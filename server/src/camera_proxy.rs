@@ -373,8 +373,7 @@ async fn wait_for_observation(
                     cameras,
                     missing_optional_cameras,
                 }) => {
-                    let Some(latest) = hebbian_rua_core::server_api::server_state(links).await
-                    else {
+                    let Some(latest) = hebbian_rua_core::runtime::server_state(links).await else {
                         continue;
                     };
                     let Some(selected) = latest.arms.iter().find(|arm| arm.arm == wait.arm) else {
@@ -459,7 +458,7 @@ async fn capture_observation(
             "Server state is not ready".to_owned(),
         )
     };
-    let mut state = hebbian_rua_core::server_api::server_state(links)
+    let mut state = hebbian_rua_core::runtime::server_state(links)
         .await
         .ok_or_else(state_unavailable)?;
     state

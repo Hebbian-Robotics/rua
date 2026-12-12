@@ -8,10 +8,15 @@ publish = false
 
 [features]
 default = ["model"]
-model = ["dep:anyhow", "dep:nalgebra", "dep:parry3d-f64", "dep:stl_io", "dep:urdf-rs"]
+orientation = ["dep:nalgebra"]
+model = ["orientation", "dep:anyhow", "dep:parry3d-f64", "dep:stl_io", "dep:urdf-rs"]
+
+[[test]]
+name = "so101_assembly"
+required-features = ["model"]
 
 [dependencies]
-hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts" }
+hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false }
 anyhow = { version = "1.0.105", optional = true }
 nalgebra = { version = "0.35.0", optional = true }
 parry3d-f64 = { version = "0.31.1", optional = true }

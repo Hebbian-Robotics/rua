@@ -13,9 +13,8 @@ use hebbian_contracts::{
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
-use tokio_util::sync::CancellationToken;
 
-use super::job_history::{AgentEventReceipt, JobHistory};
+use crate::runtime::{AgentEventReceipt, JobHistory, JobRuntime};
 
 #[derive(Clone, Copy)]
 pub enum AgentTaskActivity {
@@ -38,18 +37,14 @@ struct RecordingEvent {
 
 #[derive(Clone)]
 struct HistoryHttpState {
-    job_history: Arc<OnceLock<JobHistory>>,
-    instance_id: String,
+    runtime: Arc<JobRuntime>,
     task_observer: Arc<OnceLock<AgentTaskObserver>>,
     recording_events: Arc<OnceLock<mpsc::Sender<RecordingEvent>>>,
-    retired: CancellationToken,
 }
 
 pub(super) fn routes<OuterState>(
-    job_history: Arc<OnceLock<JobHistory>>,
-    instance_id: String,
+    runtime: Arc<JobRuntime>,
     task_observer: Arc<OnceLock<AgentTaskObserver>>,
-    retired: CancellationToken,
 ) -> Router<OuterState>
 where
     OuterState: Clone + Send + Sync + 'static,
@@ -63,11 +58,9 @@ where
         .route("/history/search", post(search_history))
         .route("/history/changes", get(stream_history_changes))
         .with_state(HistoryHttpState {
-            job_history,
-            instance_id,
+            runtime,
             task_observer,
             recording_events: Arc::default(),
-            retired,
         })
 }
 
@@ -76,28 +69,33 @@ fn valid_identifier(value: &str) -> bool {
 }
 
 async fn stream_history_changes(State(server): State<HistoryHttpState>) -> Response {
-    let Some(history) = server.job_history.get() else {
+    let Some(history) = server.runtime.history() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let mut changes = history.subscribe();
     let (sender, receiver) = mpsc::channel(1);
-    tokio::spawn(server.retired.run_until_cancelled_owned(async move {
-        loop {
-            // WHY: The first notice refreshes any history cached before this connection.
-            let event = Event::default().event("history-changed").data("{}");
-            if sender.send(Ok::<_, Infallible>(event)).await.is_err() {
-                break;
-            }
-            tokio::select! {
-                () = sender.closed() => break,
-                update = changes.changed() => {
-                    if update.is_err() {
+    tokio::spawn(
+        server
+            .runtime
+            .stream_cancellation()
+            .run_until_cancelled_owned(async move {
+                loop {
+                    // WHY: The first notice refreshes any history cached before this connection.
+                    let event = Event::default().event("history-changed").data("{}");
+                    if sender.send(Ok::<_, Infallible>(event)).await.is_err() {
                         break;
                     }
+                    tokio::select! {
+                        () = sender.closed() => break,
+                        update = changes.changed() => {
+                            if update.is_err() {
+                                break;
+                            }
+                        }
+                    }
                 }
-            }
-        }
-    }));
+            }),
+    );
     Sse::new(ReceiverStream::new(receiver))
         .keep_alive(KeepAlive::default())
         .into_response()
@@ -127,10 +125,13 @@ async fn search_history(
         )
             .into_response();
     }
-    let Some(history) = server.job_history.get() else {
+    let Some(history) = server.runtime.history() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match history.search(query, server.instance_id.clone()).await {
+    match history
+        .search(query, server.runtime.instance_id().to_owned())
+        .await
+    {
         Ok(matches) => Json(matches).into_response(),
         Err(error) => {
             tracing::error!(%error, "Cannot search history");
@@ -150,7 +151,7 @@ async fn record_agent_event(
         )
             .into_response();
     }
-    let Some(history) = server.job_history.get() else {
+    let Some(history) = server.runtime.history() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     // INVARIANT: A finish must follow any pending recording start, including
@@ -261,7 +262,7 @@ async fn read_task_events(
         )
             .into_response();
     }
-    let Some(history) = server.job_history.get() else {
+    let Some(history) = server.runtime.history() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     match history.task_events(task_id, after).await {
@@ -282,11 +283,9 @@ mod tests {
 
     fn state() -> HistoryHttpState {
         HistoryHttpState {
-            job_history: Arc::new(OnceLock::new()),
-            instance_id: String::new(),
+            runtime: JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default()),
             task_observer: Arc::new(OnceLock::new()),
             recording_events: Arc::default(),
-            retired: CancellationToken::new(),
         }
     }
 

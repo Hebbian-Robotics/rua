@@ -2,8 +2,6 @@
 pub mod action_step;
 pub mod arm;
 pub(crate) mod arm_requests;
-#[cfg(feature = "host")]
-mod compiler;
 pub mod config;
 #[cfg(feature = "host")]
 pub mod control_link;
@@ -28,7 +26,7 @@ pub mod motion_authority;
 mod motion_guards;
 pub(crate) mod motion_values;
 pub(crate) mod numeric;
-pub mod orientation;
+pub use hebbian_robot_geometry::orientation;
 #[cfg(feature = "host")]
 pub mod planning;
 pub mod plant;
@@ -39,8 +37,10 @@ pub mod preview;
 pub mod profile;
 pub(crate) mod reference_filter;
 pub mod robot;
-pub mod self_collision;
 #[cfg(feature = "host")]
+pub mod runtime;
+pub mod self_collision;
+#[cfg(feature = "http")]
 pub mod server_api;
 #[cfg(feature = "host")]
 pub mod sim_plant;

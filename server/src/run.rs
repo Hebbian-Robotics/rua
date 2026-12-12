@@ -23,6 +23,7 @@ use hebbian_rua_core::controller_service::{ControllerConnection, controller_conn
 use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::motion_authority::MotionAuthority;
 use hebbian_rua_core::plant::{CommunicationFailure, NoPhysicsStandIn, Pacing, Plant};
+use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
 use hebbian_rua_core::server_api::{self, HttpListener, HttpScope};
 use hebbian_rua_core::sim_plant::SocketPlant;
 use hebbian_rua_server::controller_grpc::{ControllerActivation, connect_controller, wire};
@@ -505,14 +506,14 @@ impl RunningApi {
         runtime: &tokio::runtime::Handle,
         address: std::net::SocketAddr,
         capabilities: web::MediaCapabilities,
-        assignment: Option<&server_api::AssignmentCheck>,
-    ) -> anyhow::Result<(axum::Router, web::Mounted, HttpScope)> {
+        assignment: Option<&AssignmentCheck>,
+    ) -> anyhow::Result<(axum::Router, web::Mounted, Arc<JobRuntime>)> {
         let live_run = Arc::new(LiveRunStore::default());
-        let scope = HttpScope::new(
-            runtime,
+        let job_runtime = JobRuntime::new(runtime, Arc::clone(&self.controllers.shutdown));
+        let scope = HttpScope::from_runtime(
+            Arc::clone(&job_runtime),
             self.trace_directories.clone(),
             live_run.clone(),
-            Arc::clone(&self.controllers.shutdown),
         );
         if let Some(archive) = &self.web.recording_archive {
             scope.attach_trace_archive(archive.traces());
@@ -548,13 +549,13 @@ impl RunningApi {
             );
             let group = self.prefix.as_deref().unwrap_or("/");
             let _runtime = runtime.enter();
-            scope.attach_postgres_job_history(
+            job_runtime.attach_postgres_job_history(
                 &database_url,
                 Arc::from(format!("{namespace}{group}")),
                 active_recording,
             )?;
         } else {
-            scope.attach_job_history(
+            job_runtime.attach_job_history(
                 &self.web.recordings_directory.join("history.sqlite3"),
                 active_recording,
             )?;
@@ -576,9 +577,9 @@ impl RunningApi {
             .iter()
             .map(|(name, link)| (name.clone(), link.handle()))
             .collect();
-        mounted.attach_job_cameras(&scope);
+        mounted.attach_job_cameras(&job_runtime);
         mounted.attach_arms(&handles);
-        scope.attach_arms(handles, Arc::clone(&self.controllers.motion_authority));
+        job_runtime.attach_arms(handles, Arc::clone(&self.controllers.motion_authority));
         let routes = scope
             .routes()
             .merge(routes)
@@ -586,7 +587,7 @@ impl RunningApi {
             .merge(controller_supervisor::group_router(
                 self.controllers.supervisors.clone(),
             ));
-        Ok((routes, mounted, scope))
+        Ok((routes, mounted, job_runtime))
     }
 }
 

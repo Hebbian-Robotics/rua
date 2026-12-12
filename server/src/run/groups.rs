@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use hebbian_contracts::{ArmDescriptor, ConfigurationRevision, ControllerDescriptor};
-use hebbian_rua_core::server_api::{self, HttpScope};
+use hebbian_rua_core::runtime::{self, AssignmentCheck, JobRuntime};
 use hebbian_rua_server::web;
 use tokio::runtime::Handle;
 use tokio::sync::{RwLock, RwLockWriteGuard, watch};
@@ -39,7 +39,7 @@ pub(super) struct Installed {
     pub(super) revision: Option<ConfigurationRevision>,
     pub(super) api: RunningApi,
     pub(super) mounted: web::Mounted,
-    pub(super) scope: HttpScope,
+    pub(super) job_runtime: Arc<JobRuntime>,
     pub(super) authority: Arc<Authority>,
     media: Option<MediaSupervisor>,
     routes: Router,
@@ -120,7 +120,7 @@ fn earlier_observations_cannot_restore_a_superseded_assignment() {
 impl Installed {
     pub(super) fn observe_assignment(&self, matches: bool) {
         if self.authority.observe(matches) {
-            self.scope.invalidate_assignment();
+            self.job_runtime.invalidate_assignment();
             self.mounted.recording.close_admission();
             self.mounted.recording.mark_controller_interruption();
             self.mounted.recording.stop_recording();
@@ -162,7 +162,7 @@ impl Installed {
             }
         });
         let api = RunningApi::start(deployment, parked, activation.as_ref())?;
-        let (routes, mounted, scope) = api.mount(
+        let (routes, mounted, job_runtime) = api.mount(
             &group.runtime,
             group.address,
             group.capabilities.clone(),
@@ -171,7 +171,7 @@ impl Installed {
         if let Some(activation) = activation {
             let check = activation.check;
             let maintenance = Arc::clone(&group.maintenance);
-            let admitting: server_api::AssignmentCheck = Arc::new(move || {
+            let admitting: AssignmentCheck = Arc::new(move || {
                 check()?;
                 if maintenance.remaining().is_some() {
                     return Err("The controller is reserved for maintenance");
@@ -188,7 +188,7 @@ impl Installed {
                 .next()
                 .context("Missing managed controller")?;
             let online = supervisor.availability_reader();
-            scope.require_live_assignment(Arc::new(move || {
+            job_runtime.require_live_assignment(Arc::new(move || {
                 admitting()?;
                 online()
                     .then_some(())
@@ -199,7 +199,7 @@ impl Installed {
             revision,
             api,
             mounted,
-            scope,
+            job_runtime,
             authority,
             media: retained.map(|(media, _)| media),
             routes,
@@ -240,7 +240,7 @@ impl Installed {
         replacing_until_shutdown: Option<&AtomicBool>,
     ) -> Result<()> {
         self.authority.observe(false);
-        self.scope.retire();
+        self.job_runtime.retire();
         let retired = self.api.controllers.join(replacing_until_shutdown);
         runtime.block_on(self.mounted.recording.shutdown());
         self.stop_media(runtime);
@@ -383,7 +383,7 @@ impl Group {
                 .store(true, Ordering::Release);
             active.authority.observe(false);
             active.mounted.recording.close_admission();
-            active.scope.retire();
+            active.job_runtime.retire();
         }
         self.draining.send_replace(());
     }
@@ -567,7 +567,7 @@ async fn arm_state(
         }
         let handle = link.handle();
         drop(current);
-        let state = server_api::arm_state(&id, &handle).await;
+        let state = runtime::arm_state(&id, &handle).await;
         return tagged_response(Json(state).into_response(), revision);
     }
     if unavailable {

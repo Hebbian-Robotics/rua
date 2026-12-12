@@ -95,7 +95,7 @@ impl ExecutionProgress {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ExecutionRefusal {
+pub enum ExecutionRefusal {
     PriorUnknown,
     PriorRunning,
     PriorAttemptCountChanged,

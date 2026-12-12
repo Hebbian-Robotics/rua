@@ -1,6 +1,7 @@
 //! A model loop's live telemetry: unix timestamps, trace
 //! spans, plan, notes, usage and the typed run events.
 
+use crate::UnixNanos;
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -8,39 +9,6 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum number of run events and spans the server can replay per connection.
 pub const MAX_RUN_REPLAY_RECORDS: usize = 4096;
-
-/// Unix nanoseconds, written as a decimal string because they outgrow
-/// JavaScript's exact integers (as OTLP/JSON writes 64-bit integers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub struct UnixNanos(pub u64);
-
-impl Serialize for UnixNanos {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0.to_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for UnixNanos {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        if !text.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(serde::de::Error::custom(
-                "expected decimal Unix nanoseconds",
-            ));
-        }
-        text.parse().map(Self).map_err(serde::de::Error::custom)
-    }
-}
-
-impl JsonSchema for UnixNanos {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "UnixNanos".into()
-    }
-
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({"type": "string", "pattern": "^[0-9]+$"})
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum SpanStatusCode {
@@ -164,29 +132,6 @@ pub struct LiveRun {
     pub spans: Vec<TraceSpan>,
     pub usage: Option<RunUsage>,
     pub memory: RunMemory,
-}
-
-impl UnixNanos {
-    #[must_use]
-    pub fn as_unix_seconds(self) -> f64 {
-        std::time::Duration::from_nanos(self.0).as_secs_f64()
-    }
-
-    /// The current time.
-    #[must_use]
-    pub fn now() -> Self {
-        Self(crate::unix_nanoseconds())
-    }
-}
-
-/// Context supplied by the harness alongside a job dispatch.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct JobTraceContext {
-    pub task_id: Option<String>,
-    pub turn_id: Option<String>,
-    pub tool_call_id: Option<String>,
-    pub trace: Option<crate::TraceContext>,
 }
 
 /// One durable event reported by an agent harness.

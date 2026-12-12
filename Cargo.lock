@@ -1568,6 +1568,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hebbian-rua-compiler"
+version = "0.2.0"
+dependencies = [
+ "hebbian-robot-geometry",
+ "hebbian-rua-contracts",
+ "serde_json",
+]
+
+[[package]]
 name = "hebbian-rua-contracts"
 version = "0.2.0"
 dependencies = [
@@ -1607,6 +1616,7 @@ dependencies = [
  "flate2",
  "hdrhistogram",
  "hebbian-robot-geometry",
+ "hebbian-rua-compiler",
  "hebbian-rua-contracts",
  "hebbian-so101",
  "libc",

@@ -197,6 +197,30 @@ fn grouped_arm_config(x: f64) -> ControllerConfig {
 }
 
 #[test]
+fn compilation_and_lookup_recover_after_arm_assignment() {
+    let (_history_directory, server) = start_job_server();
+    let address = server.local_address();
+    let job = json!({"steps": [{"arms": {"arm": {
+        "kind": "move", "goal": {"kind": "joints", "joints": [0.1, -0.1]}
+    }}}]});
+    let compile = || request(address, "POST", "/jobs/compile", Some(&job));
+    let lookup = |id: &str| request(address, "GET", &format!("/jobs/compiled/{id}"), None);
+    assert_eq!((compile().0, lookup("unknown").0), (503, 503));
+
+    let authority = Arc::new(MotionAuthority::new());
+    let (link, _endpoint) = Link::new(&grouped_arm_config(0.0), Arc::clone(&authority)).unwrap();
+    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
+
+    assert_eq!(lookup("unknown").0, 404);
+    let (status, response) = compile();
+    assert_eq!(status, 200, "{response}");
+    let artifact = &response["artifact"];
+    let id = artifact["compilation_id"].as_str().unwrap();
+    assert_eq!(lookup(id), (200, artifact.clone()));
+    server.close();
+}
+
+#[test]
 fn cancelling_a_job_stops_both_reserved_arms() {
     let first_config = grouped_arm_config(0.0);
     let second_config = grouped_arm_config(1.0);

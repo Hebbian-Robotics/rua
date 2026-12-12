@@ -6,6 +6,8 @@ pub mod joint_limits;
 pub mod kinematics;
 #[cfg(feature = "model")]
 mod numeric;
+#[cfg(feature = "orientation")]
+pub mod orientation;
 #[cfg(feature = "model")]
 pub mod robot;
 #[cfg(feature = "model")]

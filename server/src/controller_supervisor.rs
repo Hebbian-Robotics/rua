@@ -18,7 +18,7 @@ use hebbian_rua_core::controller_service::{
 };
 use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::server_api::{AssignmentCheck, confirm_assignment};
+use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 
 use hebbian_contracts::{ControllerStatus, ReconnectRequest};
 

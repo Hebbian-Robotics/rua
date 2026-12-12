@@ -14,8 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ArmRecord, GripperOpening, JointSpeed, PoseOrientation, PoseProjection, RejectionReason,
-    Waypoint,
+    ArmRecord, GripperOpening, JointSpeed, ObservationFrame, PoseOrientation, PoseProjection,
+    RejectionReason, Waypoint,
 };
 
 /// A one-time code for enrolling a controller.
@@ -143,70 +143,6 @@ pub struct CommandSubmissionRequest {
     pub expected_revision: Option<u64>,
     #[serde(default)]
     pub trace_context: Option<crate::TraceContext>,
-}
-
-/// Submit a source or retained program under the current server instance.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SubmitJobRunRequest {
-    pub request_id: String,
-    pub server_instance_id: String,
-    pub purpose: String,
-    pub program: crate::JobProgram,
-    #[serde(default)]
-    pub expected_revisions: BTreeMap<String, u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator: Option<crate::JobOperator>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub demonstration_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trace_context: Option<crate::JobTraceContext>,
-    #[serde(default)]
-    pub await_first_admission: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capture_cameras: Vec<crate::SnapshotName>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_cameras: Vec<crate::SnapshotName>,
-}
-
-/// Why a best-effort job image was requested.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum JobImageBoundary {
-    Start,
-    Motion,
-    Step,
-    End,
-}
-
-impl std::fmt::Display for JobImageBoundary {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Start => "start",
-            Self::Motion => "motion",
-            Self::Step => "step",
-            Self::End => "end",
-        })
-    }
-}
-
-/// One image requested during a job.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct JobCameraImage {
-    pub camera: crate::SnapshotName,
-    pub frame: ObservationFrame,
-    pub elapsed_seconds: f64,
-    pub boundary: JobImageBoundary,
-}
-
-/// Selected evidence for one execution. Image timing is measured at the server.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct JobCameraHistory {
-    /// Remaining retention at the time the server prepared this response.
-    pub expires_in_seconds: f64,
-    pub images: Vec<JobCameraImage>,
-    pub missed_samples: usize,
-    pub truncated: bool,
 }
 
 /// Move several arms together: every target is planned before any arm moves,
@@ -348,15 +284,6 @@ pub struct ObservationWait {
     /// The maximum total wait, including camera capture.
     #[schemars(range(min = 1, max = 5000))]
     pub timeout_milliseconds: u32,
-}
-
-/// One captured JPEG with its source timestamp and retrieval interval.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ObservationFrame {
-    pub jpeg_base64: String,
-    /// Decimal nanoseconds, encoded as text to preserve precision across SDKs.
-    pub captured_at_unix_ns: Option<String>,
-    pub retrieved_between_unix_seconds: [f64; 2],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

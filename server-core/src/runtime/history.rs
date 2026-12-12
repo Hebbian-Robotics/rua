@@ -22,7 +22,7 @@ enum HistoryStorage {
 }
 
 #[derive(Clone)]
-pub(super) struct JobHistory {
+pub struct JobHistory {
     storage: HistoryStorage,
     active_recording: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     changes: watch::Sender<()>,
@@ -36,7 +36,7 @@ pub(super) enum JobEvent {
     RunState(Box<JobRun>),
 }
 
-pub(super) enum AgentEventReceipt {
+pub enum AgentEventReceipt {
     Recorded,
     AlreadyRecorded,
     ConflictingId,
@@ -108,7 +108,8 @@ impl JobHistory {
         })
     }
 
-    pub(super) fn subscribe(&self) -> watch::Receiver<()> {
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
     }
 
@@ -217,10 +218,7 @@ impl JobHistory {
         .await
     }
 
-    pub(super) async fn append_agent_event(
-        &self,
-        event: AgentHistoryEvent,
-    ) -> Result<AgentEventReceipt> {
+    pub async fn append_agent_event(&self, event: AgentHistoryEvent) -> Result<AgentEventReceipt> {
         if let HistoryStorage::Postgres(history) = &self.storage {
             let receipt = postgres::with_deadline(history.append_agent_event(event)).await?;
             if matches!(receipt, AgentEventReceipt::Recorded) {
@@ -259,11 +257,7 @@ impl JobHistory {
         .await
     }
 
-    pub(super) async fn task_events(
-        &self,
-        task_id: String,
-        after: i64,
-    ) -> Result<AgentHistoryPage> {
+    pub async fn task_events(&self, task_id: String, after: i64) -> Result<AgentHistoryPage> {
         const PAGE_SIZE: u16 = 100;
         if let HistoryStorage::Postgres(history) = &self.storage {
             return postgres::with_deadline(history.task_events(&task_id, after)).await;
@@ -293,7 +287,7 @@ impl JobHistory {
         .await
     }
 
-    pub(super) async fn search(
+    pub async fn search(
         &self,
         query: HistoryQuery,
         current_instance: String,

@@ -20,7 +20,7 @@ use hebbian_contracts::{
     CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, SharedCameraAccess,
 };
 use hebbian_rua_core::control_link::LinkHandle;
-use hebbian_rua_core::server_api::AssignmentCheck;
+use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime, confirm_assignment};
 use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
 use subtle::ConstantTimeEq;
 
@@ -318,15 +318,15 @@ impl Mounted {
         statuses
     }
 
-    pub fn attach_job_cameras(&self, scope: &hebbian_rua_core::server_api::HttpScope) {
+    pub fn attach_job_cameras(&self, runtime: &JobRuntime) {
         if let Some(proxy) = &self.camera_proxy {
             let inventory_proxy = Arc::clone(proxy);
-            scope.attach_camera_inventory(Arc::new(move || {
+            runtime.attach_camera_inventory(Arc::new(move || {
                 let proxy = Arc::clone(&inventory_proxy);
                 Box::pin(async move { proxy.inventory().await })
             }));
             let proxy = Arc::clone(proxy);
-            scope.attach_job_cameras(Arc::new(move |name, maximum_bytes| {
+            runtime.attach_job_cameras(Arc::new(move |name, maximum_bytes| {
                 let proxy = Arc::clone(&proxy);
                 Box::pin(async move {
                     proxy
@@ -510,7 +510,7 @@ async fn require_camera_assignment(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Result<Response, Refusal> {
-    hebbian_rua_core::server_api::confirm_assignment(&check)
+    confirm_assignment(&check)
         .await
         .map_err(|reason| refusal(StatusCode::SERVICE_UNAVAILABLE, reason))?;
     Ok(next.run(request).await)

@@ -10,7 +10,8 @@ use hebbian_contracts::{
     CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RECORDER_READY,
     RecordingStatus, RecordingWarning,
 };
-use hebbian_rua_core::server_api::{AgentTaskActivity, AssignmentCheck, confirm_assignment};
+use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
+use hebbian_rua_core::server_api::AgentTaskActivity;
 use nix::sys::signal::Signal;
 use std::{
     collections::{BTreeMap, BTreeSet},

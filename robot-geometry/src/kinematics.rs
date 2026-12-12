@@ -116,8 +116,7 @@ impl SerialChain {
     }
 }
 
-// WHY: Four components rounded to four decimals introduce at most 0.0001 norm error.
-pub const UNIT_QUATERNION_TOLERANCE: f64 = 0.00011;
+pub use crate::orientation::UNIT_QUATERNION_TOLERANCE;
 
 pub fn pose_from_xyzw(position: [f64; 3], quaternion: [f64; 4]) -> anyhow::Result<Isometry3<f64>> {
     pose_with_tolerance(position, quaternion, UNIT_QUATERNION_TOLERANCE)

@@ -630,7 +630,7 @@ impl OperatorApi {
         if !self
             .group
             .runtime
-            .block_on(installed.scope.ready_for_maintenance())
+            .block_on(installed.job_runtime.ready_for_maintenance())
         {
             return Err(Problem::blocked(
                 "An active command, reservation or job holds this controller",

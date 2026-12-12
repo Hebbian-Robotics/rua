@@ -9,7 +9,9 @@ use hebbian_contracts::{
 use nalgebra::{Matrix3, Quaternion, Rotation3, Unit, UnitQuaternion, Vector3};
 
 pub use hebbian_contracts::JAW_REFERENCE_SWITCH_APPROACH_X;
-pub use hebbian_robot_geometry::kinematics::UNIT_QUATERNION_TOLERANCE;
+
+// WHY: Four components rounded to four decimals introduce at most 0.0001 norm error.
+pub const UNIT_QUATERNION_TOLERANCE: f64 = 0.00011;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrientationRefusal {

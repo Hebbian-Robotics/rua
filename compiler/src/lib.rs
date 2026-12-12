@@ -1,18 +1,19 @@
 #![deny(clippy::disallowed_methods)]
+#![deny(clippy::wildcard_enum_match_arm)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use hebbian_contracts::{
-    Approach, ArmCommand, ArmControlMode, CompilationDiagnostic, CompiledGroupArmMove,
-    CompiledSingleArmOp, CompiledWaypoint, ContinuousWaypoints, GripperOpening, GroupedArmMoves,
-    Job, JobWaypoint, JointSpeed, MAX_JOB_STEPS, MinimumSectionDuration, MoveGoal, PoseOrientation,
-    TrajectoryLimits,
+    Approach, ArmCommand, ArmControlMode, CompilationDiagnostic, CompilationTarget,
+    CompiledGroupArmMove, CompiledJobPlan, CompiledSingleArmOp, CompiledStep, CompiledWaypoint,
+    ContinuousWaypoints, GripperOpening, GroupedArmMoves, Job, JobWaypoint, JointSpeed,
+    MAX_JOB_STEPS, MinimumSectionDuration, MoveGoal, PoseOrientation, TrajectoryLimits,
 };
-pub(crate) use hebbian_contracts::{CompilationTarget, CompiledJobPlan, CompiledStep};
+use hebbian_robot_geometry::orientation::pose_orientation_rotation;
 
-use crate::motion_values::is_valid_trajectory_limit;
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub(crate) fn compile(
+pub fn compile(
     request: &Job,
     targets: &BTreeMap<String, CompilationTarget>,
 ) -> Result<CompiledJobPlan, Vec<CompilationDiagnostic>> {
@@ -227,7 +228,7 @@ fn check_goal(goal: &MoveGoal, target: Option<&CompilationTarget>, report: &mut 
             };
             if !finite {
                 report("Pose orientation components must be finite");
-            } else if crate::orientation::pose_orientation_rotation(*orientation, axis).is_err() {
+            } else if pose_orientation_rotation(*orientation, axis).is_err() {
                 report("Invalid pose orientation");
             }
         }
@@ -241,7 +242,7 @@ fn check_limit(
     report: &mut impl FnMut(&str),
 ) {
     if let Some(value) = requested {
-        if !is_valid_trajectory_limit(value) {
+        if !TrajectoryLimits::is_valid_limit(value) {
             report(&format!("A joint {quantity} must be positive and finite"));
         } else if let Some(ceiling) = ceiling
             && value > ceiling

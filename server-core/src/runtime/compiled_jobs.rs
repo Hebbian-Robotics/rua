@@ -3,23 +3,25 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
-use hebbian_contracts::{ArmControlMode, CompilationDiagnostic, CompiledJob, Job};
+use hebbian_contracts::{
+    ArmControlMode, CompilationDiagnostic, CompilationTarget, CompiledJob, Job,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::compiler::{self, CompilationTarget};
 use crate::control_link::LinkHandle;
 
-pub(super) const COMPILATION_SCHEMA_VERSION: u32 = 7;
+pub const COMPILATION_SCHEMA_VERSION: u32 = 7;
 
-pub(super) fn supports_compilation_schema(version: Option<u64>) -> bool {
+#[must_use]
+pub fn supports_compilation_schema(version: Option<u64>) -> bool {
     version.is_some_and(|version| (6..=u64::from(COMPILATION_SCHEMA_VERSION)).contains(&version))
 }
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
 
-pub(crate) struct RetainedJobArtifact {
+pub struct RetainedJobArtifact {
     pub compilation: CompiledJob,
     files: OnceLock<ArtifactFiles>,
 }
@@ -47,7 +49,7 @@ struct JobStoreState {
     inspection_compilations: VecDeque<Arc<RetainedJobArtifact>>,
 }
 
-pub(crate) enum JobCompilation {
+pub enum JobCompilation {
     Ready(Arc<RetainedJobArtifact>),
     Rejected(Vec<CompilationDiagnostic>),
 }
@@ -106,7 +108,7 @@ impl CompiledJobStore {
         retention: CompilationRetention,
     ) -> anyhow::Result<JobCompilation> {
         let started = std::time::Instant::now();
-        let compiled = match compiler::compile(&source, targets) {
+        let compiled = match hebbian_rua_compiler::compile(&source, targets) {
             Ok(compiled) => compiled,
             Err(diagnostics) => return Ok(JobCompilation::Rejected(diagnostics)),
         };
@@ -116,7 +118,7 @@ impl CompiledJobStore {
             .iter()
             .map(|arm| (arm.clone(), targets[arm].clone()))
             .collect();
-        let compiler_version = env!("CARGO_PKG_VERSION");
+        let compiler_version = hebbian_rua_compiler::VERSION;
         let identity = serde_json::to_vec(&(
             COMPILATION_SCHEMA_VERSION,
             compiler_version,
@@ -286,7 +288,7 @@ impl RetainedJobArtifact {
         self.files.get().map(|files| files.directory.as_path())
     }
 
-    pub fn persist_execution_updates(
+    pub(super) fn persist_execution_updates(
         self: &Arc<Self>,
         mut updates: tokio::sync::watch::Receiver<hebbian_contracts::JobRun>,
     ) {
@@ -314,7 +316,7 @@ impl RetainedJobArtifact {
         });
     }
 
-    pub fn record_prepared_step(
+    pub(super) fn record_prepared_step(
         self: &Arc<Self>,
         job_run_id: &str,
         source_step: usize,
@@ -343,7 +345,7 @@ impl RetainedJobArtifact {
         Ok(())
     }
 
-    pub fn record_step_timing(
+    pub(super) fn record_step_timing(
         self: &Arc<Self>,
         job_run_id: &str,
         source_step: usize,
@@ -397,7 +399,10 @@ impl RetainedJobArtifact {
         });
     }
 
-    pub fn save_execution(&self, execution: &hebbian_contracts::JobRun) -> anyhow::Result<()> {
+    pub(super) fn save_execution(
+        &self,
+        execution: &hebbian_contracts::JobRun,
+    ) -> anyhow::Result<()> {
         #[derive(Serialize)]
         struct ExecutionManifest<'a> {
             schema_version: u32,

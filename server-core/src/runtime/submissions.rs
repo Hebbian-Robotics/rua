@@ -3,10 +3,12 @@ use std::sync::{Arc, Mutex, Weak};
 
 use hebbian_contracts::{
     ArmRecord, CommandAnswer, CommandSubmissionRequest, JobRun, OperationStatus,
+    SubmitJobRunRequest,
 };
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use super::{JobError, JobRuntime};
 use crate::sync::LockUnpoisoned;
 
 pub(super) const MAX_RETAINED_SUBMISSIONS: usize = 10_000;
@@ -63,11 +65,7 @@ pub(super) async fn wait_for_outcome<Reply: Clone, Failure: Clone>(
     }
 }
 
-pub(crate) use hebbian_contracts::SubmitJobRunRequest as JobSubmissionRequest;
-
-pub(super) fn job_request_fingerprint(
-    request: &JobSubmissionRequest,
-) -> serde_json::Result<String> {
+pub(super) fn job_request_fingerprint(request: &SubmitJobRunRequest) -> serde_json::Result<String> {
     use sha2::{Digest, Sha256};
 
     let mut canonical_request = request.clone();
@@ -76,25 +74,10 @@ pub(super) fn job_request_fingerprint(
     Ok(format!("{:x}", Sha256::digest(canonical)))
 }
 
-#[derive(Clone)]
-pub(crate) enum JobSubmissionError {
-    Unavailable(&'static str),
-    Cancelled,
-    PreviouslySubmitted,
-    PreviouslyRejected(String),
-    InvalidDemonstrationLabel,
-    MissingPurpose,
-    MissingCompilation,
-    IncompatibleCompilation,
-    ExecutionRefused(super::executions::ExecutionRefusal),
-    CompilationRejected(Vec<hebbian_contracts::CompilationDiagnostic>),
-    Internal(String),
-}
-
-type JobOutcome = Option<RequestOutcome<String, JobSubmissionError>>;
+type JobOutcome = Option<RequestOutcome<String, JobError>>;
 
 struct JobSubmission {
-    request: JobSubmissionRequest,
+    request: Arc<SubmitJobRunRequest>,
     outcome: watch::Sender<JobOutcome>,
     cancellation: watch::Sender<bool>,
     progress: Weak<watch::Sender<JobRun>>,
@@ -192,13 +175,41 @@ impl SubmissionHistory {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum SubmissionRequest {
-    Single(CommandSubmissionRequest),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct OperationId(Uuid);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestError {
+    InvalidOperationId,
+    InstanceChanged,
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidOperationId => "Expected a UUID v4 operation ID",
+            Self::InstanceChanged => "Server instance changed; request outcome is unknown",
+        })
+    }
+}
+
+impl JobRuntime {
+    pub(super) fn require_server_instance(&self, id: &str) -> Result<(), RequestError> {
+        if self.instance_id == id {
+            Ok(())
+        } else {
+            Err(RequestError::InstanceChanged)
+        }
+    }
+}
+
+impl TryFrom<&str> for OperationId {
+    type Error = RequestError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::parse(value).ok_or(RequestError::InvalidOperationId)
+    }
+}
 
 impl OperationId {
     pub(super) fn parse(value: &str) -> Option<Self> {
@@ -309,7 +320,7 @@ impl ControlIdLedgerState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum CommandOutcomeUnknown {
+pub enum CommandOutcomeUnknown {
     AdmissionWorker,
     ControllerReplyLost,
     MissingArm(String),
@@ -369,7 +380,7 @@ enum OperationState {
 }
 
 struct Operation {
-    request: SubmissionRequest,
+    request: CommandSubmissionRequest,
     admission: watch::Sender<Option<AdmissionResponse>>,
     completion: watch::Sender<Option<TerminalMotion>>,
     state: OperationState,
@@ -540,7 +551,7 @@ impl Operations {
     pub(super) fn reserve(
         &self,
         id: OperationId,
-        request: SubmissionRequest,
+        request: CommandSubmissionRequest,
     ) -> SubmissionReservation {
         let mut entries = self.history.lock_unpoisoned();
         match entries.reserve_slot(id) {
@@ -588,7 +599,7 @@ impl Operations {
     pub(super) fn track_job(
         &self,
         id: OperationId,
-        progress: &super::executions::ExecutionProgress,
+        progress: &super::execution_registry::ExecutionProgress,
     ) {
         let mut entries = self.history.lock_unpoisoned();
         if let Some(Submission::Job(job)) = entries.retained.get_mut(&id) {
@@ -599,7 +610,7 @@ impl Operations {
     pub(super) fn reserve_job(
         &self,
         id: OperationId,
-        request: JobSubmissionRequest,
+        request: Arc<SubmitJobRunRequest>,
     ) -> JobReservation {
         self.history.lock_unpoisoned().reserve_job(id, request)
     }
@@ -610,7 +621,11 @@ impl Operations {
 }
 
 impl SubmissionHistory {
-    fn reserve_job(&mut self, id: OperationId, request: JobSubmissionRequest) -> JobReservation {
+    fn reserve_job(
+        &mut self,
+        id: OperationId,
+        request: Arc<SubmitJobRunRequest>,
+    ) -> JobReservation {
         if self.early_job_cancellations.contains(&id) {
             return JobReservation::Cancelled;
         }
@@ -666,7 +681,7 @@ impl SubmissionHistory {
 
 #[cfg(test)]
 mod tests {
-    use super::{Operations, SubmissionRequest, SubmissionReservation};
+    use super::{Operations, SubmissionReservation};
     use hebbian_contracts::{
         CommandAnswer, CommandSubmissionRequest, ControlCommand, RejectionReason,
     };
@@ -674,25 +689,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_worker_resolves_the_original_request_and_its_retry() {
-        use super::{JobReservation, JobSubmissionRequest, SubmissionCompletion, wait_for_outcome};
+        use super::{JobReservation, SubmissionCompletion, wait_for_outcome};
+        use hebbian_contracts::SubmitJobRunRequest;
+        use std::sync::Arc;
 
         let submissions = Operations::default();
         let request_id = super::OperationId(Uuid::new_v4());
-        let request: JobSubmissionRequest = serde_json::from_value(serde_json::json!({
+        let request: SubmitJobRunRequest = serde_json::from_value(serde_json::json!({
             "request_id": request_id.canonical_string(),
             "server_instance_id": "instance",
             "purpose": "Preserve the result of failed admission",
             "program": {"kind": "source", "job": {"steps": []}}
         }))
         .unwrap();
+        let request = Arc::new(request);
         let JobReservation::New { outcome, .. } =
-            submissions.reserve_job(request_id, request.clone())
+            submissions.reserve_job(request_id, Arc::clone(&request))
         else {
             panic!("the first submission must reserve the request");
         };
         let response = SubmissionCompletion::start(
             outcome,
-            super::JobSubmissionError::Unavailable("Job outcome is unknown"),
+            super::JobError::Unavailable("Job outcome is unknown"),
             |completion| {
                 let worker = tokio::spawn(async move {
                     std::future::pending::<()>().await;
@@ -714,9 +732,7 @@ mod tests {
             .unwrap();
             assert!(matches!(
                 outcome,
-                Err(super::JobSubmissionError::Unavailable(
-                    "Job outcome is unknown"
-                ))
+                Err(super::JobError::Unavailable("Job outcome is unknown"))
             ));
         }
     }
@@ -733,16 +749,14 @@ mod tests {
             expected_revision: None,
             trace_context: None,
         };
-        let SubmissionReservation::New { pending, .. } = submissions.reserve(
-            super::OperationId(id),
-            SubmissionRequest::Single(request.clone()),
-        ) else {
+        let SubmissionReservation::New { pending, .. } =
+            submissions.reserve(super::OperationId(id), request.clone())
+        else {
             panic!("first submission must be new");
         };
-        let SubmissionReservation::Existing(receiver) = submissions.reserve(
-            super::OperationId(id),
-            SubmissionRequest::Single(request.clone()),
-        ) else {
+        let SubmissionReservation::Existing(receiver) =
+            submissions.reserve(super::OperationId(id), request.clone())
+        else {
             panic!("retry must follow the original");
         };
         let outcome = CommandAnswer::Refused {
@@ -751,17 +765,16 @@ mod tests {
         };
         pending.complete(Ok(outcome.clone()));
         assert_eq!(*receiver.borrow(), Some(Ok(outcome.clone())));
-        let SubmissionReservation::Existing(later) = submissions.reserve(
-            super::OperationId(id),
-            SubmissionRequest::Single(request.clone()),
-        ) else {
+        let SubmissionReservation::Existing(later) =
+            submissions.reserve(super::OperationId(id), request.clone())
+        else {
             panic!("completed retry must follow the original");
         };
         assert_eq!(*later.borrow(), Some(Ok(outcome)));
         let mut changed = request;
         changed.arm = "right".into();
         assert!(matches!(
-            submissions.reserve(super::OperationId(id), SubmissionRequest::Single(changed)),
+            submissions.reserve(super::OperationId(id), changed),
             SubmissionReservation::Conflict
         ));
     }
@@ -771,14 +784,14 @@ mod tests {
         let submissions = Operations::default();
         let id = Uuid::new_v4();
         let operation = super::OperationId(id);
-        let request = SubmissionRequest::Single(CommandSubmissionRequest {
+        let request = CommandSubmissionRequest {
             operation_id: id.to_string(),
             server_instance_id: Uuid::new_v4().to_string(),
             arm: "left".into(),
             command: ControlCommand::Enable,
             expected_revision: None,
             trace_context: None,
-        });
+        };
         let SubmissionReservation::New {
             pending, response, ..
         } = submissions.reserve(operation, request.clone())
@@ -815,10 +828,9 @@ mod tests {
                 expected_revision: None,
                 trace_context: None,
             };
-            let SubmissionReservation::New { pending, .. } = submissions.reserve(
-                super::OperationId(id),
-                SubmissionRequest::Single(request.clone()),
-            ) else {
+            let SubmissionReservation::New { pending, .. } =
+                submissions.reserve(super::OperationId(id), request.clone())
+            else {
                 panic!(
                     "new commands must remain available after completed outcomes fill the cache"
                 );
@@ -828,10 +840,7 @@ mod tests {
         }
         let (oldest, request) = requests.remove(0);
         assert!(matches!(
-            submissions.reserve(
-                super::OperationId(oldest),
-                SubmissionRequest::Single(request)
-            ),
+            submissions.reserve(super::OperationId(oldest), request),
             SubmissionReservation::Expired
         ));
     }
