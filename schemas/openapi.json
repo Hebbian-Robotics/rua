@@ -9705,6 +9705,16 @@
               "example": "\"7\"",
               "type": "string"
             }
+          },
+          {
+            "description": "Server attachment receipt read independently from the motor host's locked motor.lock file. On status reads, reject a stale or unrelated attachment.",
+            "in": "header",
+            "name": "X-Rua-Motor-Attachment",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -9773,6 +9783,16 @@
             "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
             "in": "header",
             "name": "X-Rua-Maintenance",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Server attachment receipt read independently from the motor host's locked motor.lock file. On status reads, reject a stale or unrelated attachment.",
+            "in": "header",
+            "name": "X-Rua-Motor-Attachment",
             "required": false,
             "schema": {
               "format": "uuid",

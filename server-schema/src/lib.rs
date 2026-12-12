@@ -637,6 +637,7 @@ fn management_contract(operation: &mut Value, responses: &mut Value, method: &st
         Some("reserve_group_maintenance" | "reserve_controller_update")
     );
     let status = operation["operationId"] == "get_group_configuration_status";
+    let controller_update = operation["operationId"] == "reserve_controller_update";
     if let Some(parameters) = operation["parameters"].as_array_mut() {
         if method != "get" {
             parameters.push(json!({
@@ -650,6 +651,13 @@ fn management_contract(operation: &mut Value, responses: &mut Value, method: &st
                 "name": "X-Rua-Maintenance", "in": "header", "required": method == "delete",
                 "schema": {"type": "string", "format": "uuid"},
                 "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation."
+            }));
+        }
+        if status || controller_update {
+            parameters.push(json!({
+                "name": "X-Rua-Motor-Attachment", "in": "header", "required": controller_update,
+                "schema": {"type": "string", "format": "uuid"},
+                "description": "Server attachment receipt read independently from the motor host's locked motor.lock file. On status reads, reject a stale or unrelated attachment."
             }));
         }
         if method == "put" {
