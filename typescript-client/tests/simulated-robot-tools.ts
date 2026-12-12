@@ -212,9 +212,11 @@ try {
   );
   assert.equal(gripperRecord.command.kind, "gripper");
   assert.equal(gripperRecord.phase.kind, "finished");
+  const gripperModel = gripper.modelData as {
+    steps: { record: { joint_speed_degrees_per_second: number } }[][];
+  };
   assert.equal(
-    (gripper.modelData as { joint_speed_degrees_per_second: number })
-      .joint_speed_degrees_per_second,
+    gripperModel.steps[0]?.[0]?.record.joint_speed_degrees_per_second,
     Math.round(context.maxJointSpeedDegreesPerSecond * 10) / 10,
   );
   const homeJoints = (await connection.state()).arms.find(
