@@ -313,12 +313,15 @@ impl ServerConfiguration {
             self.shared_cameras.is_empty() || !web.local_cameras_only,
             "Shared cameras require LiveKit"
         );
-        profile::validate_arm_names(
-            api_groups
-                .iter()
-                .map(|(name, configuration)| configuration.storage_id.as_deref().unwrap_or(name)),
-        )
-        .context("Invalid API group storage IDs")?;
+        let mut storage_ids = BTreeSet::new();
+        for (name, configuration) in api_groups {
+            let storage_id = configuration.storage_id.as_deref().unwrap_or(name);
+            profile::validate_arm_names([storage_id]).context("Invalid API group storage ID")?;
+            ensure!(
+                storage_ids.insert(storage_id.to_ascii_lowercase()),
+                "API group storage IDs must be distinct regardless of case: {storage_id:?}"
+            );
+        }
         for (camera, sharing) in &self.shared_cameras {
             ensure!(
                 api_groups.contains_key(&sharing.publisher_group)
@@ -1076,25 +1079,27 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
 mod tests {
     use super::*;
 
-    fn configured_camera_rooms(
+    fn configured_camera_deployments(
         namespace: Option<uuid::Uuid>,
         recordings_directory: &Path,
-    ) -> anyhow::Result<Vec<(String, String)>> {
+        left_route: &str,
+        storage_id: Option<&str>,
+    ) -> anyhow::Result<Vec<ApiDeployment>> {
         let mut configuration_json = serde_json::json!({
             "arms": {
                 "left": {},
                 "right": {}
             },
             "controllers": {
-                "left": {"arms": ["left"], "deployment": {"mode": "stand_in"}},
+                (left_route): {"arms": ["left"], "deployment": {"mode": "stand_in"}},
                 "right": {"arms": ["right"], "deployment": {"mode": "stand_in"}}
             },
             "api_groups": {
-                "left": {"media_address": "127.0.0.1:19197"},
+                (left_route): {"media_address": "127.0.0.1:19197", "storage_id": storage_id},
                 "right": {"media_address": "127.0.0.1:19198"}
             },
             "shared_cameras": {
-                "overview": {"publisher_group": "left", "viewer_groups": ["right"]}
+                "overview": {"publisher_group": left_route, "viewer_groups": ["right"]}
             }
         });
         if let Some(namespace) = namespace {
@@ -1127,7 +1132,14 @@ mod tests {
             phone_page_url: String::new(),
             media_status: hebbian_rua_server::media_status::MediaStatus::default(),
         };
-        group_api_deployments(groups, &mut configuration, &web)?
+        group_api_deployments(groups, &mut configuration, &web)
+    }
+
+    fn configured_camera_rooms(
+        namespace: Option<uuid::Uuid>,
+        recordings_directory: &Path,
+    ) -> anyhow::Result<Vec<(String, String)>> {
+        configured_camera_deployments(namespace, recordings_directory, "left", None)?
             .into_iter()
             .map(|deployment| {
                 assert_eq!(
@@ -1150,6 +1162,31 @@ mod tests {
                 Ok((deployment.media.room, shared_media.room.clone()))
             })
             .collect()
+    }
+
+    #[test]
+    fn renamed_controller_keeps_existing_storage() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let original = configured_camera_deployments(None, directory.path(), "left", None)?;
+        let recording_path = original[0].web.recordings_directory.join("recording.mcap");
+        let history_path = original[0].web.recordings_directory.join("history.sqlite3");
+        std::fs::write(recording_path, b"recording")?;
+        std::fs::write(history_path, b"history")?;
+
+        let renamed =
+            configured_camera_deployments(None, directory.path(), "new-route", Some("left"))?;
+        let deployment = &renamed[0];
+        assert_eq!(deployment.groups[0].name, "new-route");
+        assert_eq!(deployment.storage_scope.as_deref(), Some("left"));
+        assert_eq!(
+            std::fs::read(deployment.web.recordings_directory.join("recording.mcap"))?,
+            b"recording"
+        );
+        assert_eq!(
+            std::fs::read(deployment.web.recordings_directory.join("history.sqlite3"))?,
+            b"history"
+        );
+        Ok(())
     }
 
     #[test]

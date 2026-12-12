@@ -103,7 +103,7 @@ Set an API group's optional `storage_id` when renaming a controller route that
 already has recordings or run history. Use the group's previous storage ID
 (or its previous group name if unset). The same ID selects local recordings,
 the recording archive, and Postgres run history. IDs must be distinct within
-the server and follow the same naming rules as controller groups. An unset
+the server regardless of case and follow the same naming rules as controller groups. An unset
 ID uses the current group name.
 
 Root inventory covers the whole server. Group inventory covers only that
