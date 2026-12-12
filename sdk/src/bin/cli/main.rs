@@ -95,6 +95,8 @@ async fn main() -> ExitCode {
     if let Some(arms) = matches.subcommand_matches("arms") {
         return hosted::run_arms_matches(arms).await;
     }
+    let server_is_explicit =
+        matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
     let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
     if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");
@@ -113,7 +115,7 @@ async fn main() -> ExitCode {
             )
         );
     let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
-    match execute(cli).await {
+    match execute(cli, server_is_explicit).await {
         Ok(value) => {
             if invite_url_only && let Some(url) = value.get("url").and_then(Value::as_str) {
                 println!("{url}");
@@ -158,7 +160,9 @@ async fn select_special_command_server(
     let server = matches
         .get_one::<String>("server")
         .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
-    hosted::resolve_robot(server, *workspace, robot)
+    let server_is_explicit =
+        matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
+    hosted::resolve_robot(server, server_is_explicit, *workspace, robot)
         .await
         .map(Some)
 }
@@ -173,9 +177,10 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
         .transpose()
 }
 
-async fn execute(mut cli: Cli) -> Result<Value, Failure> {
+async fn execute(mut cli: Cli, server_is_explicit: bool) -> Result<Value, Failure> {
     if let (Some(robot), Some(workspace)) = (&cli.robot, cli.workspace) {
-        cli.server = hosted::resolve_robot(&cli.server, workspace, robot).await?;
+        cli.server =
+            hosted::resolve_robot(&cli.server, server_is_explicit, workspace, robot).await?;
     }
     let options = ConnectOptions {
         server: cli.server.clone(),

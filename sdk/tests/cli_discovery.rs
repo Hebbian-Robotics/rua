@@ -240,3 +240,24 @@ fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::er
     assert!(serde_json::from_slice::<Value>(&output.stdout)?.is_object());
     Ok(())
 }
+
+#[test]
+fn selected_robot_rejects_conflicting_api_and_server_origins()
+-> Result<(), Box<dyn std::error::Error>> {
+    let result = Command::new(env!("CARGO_BIN_EXE_rua"))
+        .args([
+            "--server",
+            "https://prod.example",
+            "--workspace",
+            "d1000000-0000-4000-8000-000000000001",
+            "--robot",
+            "monet",
+            "state",
+        ])
+        .env("RUA_API_URL", "https://staging.example")
+        .env("HEBBIAN_RUA_BEARER_TOKEN", "test-session")
+        .output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("different origins"));
+    Ok(())
+}
