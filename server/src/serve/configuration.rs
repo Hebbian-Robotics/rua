@@ -58,6 +58,7 @@ struct SharedCameraConfiguration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupMediaConfiguration {
+    storage_id: Option<String>,
     media_address: SocketAddr,
     #[serde(default)]
     camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy,
@@ -312,6 +313,12 @@ impl ServerConfiguration {
             self.shared_cameras.is_empty() || !web.local_cameras_only,
             "Shared cameras require LiveKit"
         );
+        profile::validate_arm_names(
+            api_groups
+                .iter()
+                .map(|(name, configuration)| configuration.storage_id.as_deref().unwrap_or(name)),
+        )
+        .context("Invalid API group storage IDs")?;
         for (camera, sharing) in &self.shared_cameras {
             ensure!(
                 api_groups.contains_key(&sharing.publisher_group)
@@ -776,6 +783,7 @@ fn group_api_deployments(
             let media_config = api_groups
                 .remove(&name)
                 .context("Missing validated API group")?;
+            let storage_id = media_config.storage_id.unwrap_or_else(|| name.clone());
             let room = grouped_media_room(media_room_namespace, MediaRoomKind::Controller, &name);
             let shared_cameras: BTreeMap<_, _> = camera_rooms
                 .iter()
@@ -798,7 +806,7 @@ fn group_api_deployments(
                 room: Some(room.clone()),
                 shared_cameras: shared_cameras.clone(),
                 media_address: Some(media_config.media_address),
-                recordings_directory: isolated_directory(&recordings_root, &name)?,
+                recordings_directory: isolated_directory(&recordings_root, &storage_id)?,
                 media_status: hebbian_rua_server::media_status::MediaStatus::default(),
                 ..web.clone()
             };
@@ -813,7 +821,7 @@ fn group_api_deployments(
             };
             Ok(ApiDeployment {
                 activation_directory: None,
-                group_scope: Some(name),
+                storage_scope: Some(storage_id),
                 groups: vec![group],
                 web: group_web,
                 media,
@@ -1053,7 +1061,7 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     management::start(
         vec![ApiDeployment {
             activation_directory: None,
-            group_scope: None,
+            storage_scope: None,
             groups,
             web,
             media,

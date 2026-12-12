@@ -601,7 +601,7 @@ pub(super) fn mount(
             }
             _ => None,
         };
-        let scoped_only = deployment.group_scope.is_some() || require_gateway_membership;
+        let scoped_only = deployment.storage_scope.is_some() || require_gateway_membership;
         anyhow::ensure!(
             !scoped_only || controller.is_some(),
             "Controller-scoped access requires one controller per API group"
