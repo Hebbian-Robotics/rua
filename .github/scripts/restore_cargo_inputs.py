@@ -22,7 +22,7 @@ def fingerprint(files: list[Path]) -> str:
     return digest.hexdigest()
 
 
-def previous_timestamps() -> dict[str, int]:
+def previous_timestamps() -> dict[str, list[int]]:
     # WHY: Scheduled and manual checks also exercise a fresh checkout.
     if os.environ["GITHUB_EVENT_NAME"] not in {"pull_request", "push"}:
         return {}
@@ -50,19 +50,26 @@ def main() -> None:
         groups[path.parts[0]].append(path)
 
     previous = previous_timestamps()
-    current: dict[str, int] = {}
+    current: dict[str, list[int]] = {}
     for group, files in groups.items():
         if any(path.is_symlink() for path in files):
             continue
         key = configuration + fingerprint(files)
+        # WHY: Cargo can fingerprint a build script by its newest input's path
+        # and time. Giving every file the same time changes which path wins.
+        timestamps = [path.stat().st_mtime_ns for path in files]
+        earliest = min(timestamps)
         cached = previous.get(key)
-        if isinstance(cached, int) and 0 < cached < min(
-            path.stat().st_mtime_ns for path in files
+        if (
+            isinstance(cached, list)
+            and len(cached) == len(files)
+            and all(isinstance(value, int) and 0 < value < earliest for value in cached)
         ):
-            for path in files:
-                os.utime(path, ns=(path.stat().st_atime_ns, cached))
+            for path, timestamp in zip(files, cached, strict=True):
+                os.utime(path, ns=(path.stat().st_atime_ns, timestamp))
             print(f"Restored Cargo input timestamps for {group}")
-        current[key] = max(path.stat().st_mtime_ns for path in files)
+            timestamps = cached
+        current[key] = timestamps
 
     # CONSTRAINT: Keep only the last checkout alongside its artifacts. Reverting
     # a change must never recover an older timestamp against a newer build.

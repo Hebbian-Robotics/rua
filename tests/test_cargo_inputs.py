@@ -19,6 +19,8 @@ def test_cargo_reuses_only_unchanged_inputs_from_the_last_checkout(
     for source in (client, server):
         source.parent.mkdir()
         source.write_text("pub const VERSION: u8 = 1;")
+    manifest = client.with_name("Cargo.toml")
+    manifest.write_text('[package]\nname = "client"\n')
     clippy = tmp_path / "clippy.toml"
     clippy.touch()
     subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
@@ -27,6 +29,7 @@ def test_cargo_reuses_only_unchanged_inputs_from_the_last_checkout(
     def checkout(timestamp: int, event: str = "pull_request") -> tuple[int, int]:
         for source in (client, server):
             os.utime(source, (timestamp, timestamp))
+        os.utime(manifest, (timestamp + 1, timestamp + 1))
         subprocess.run(
             [sys.executable, str(RESTORE)],
             cwd=tmp_path,
@@ -37,6 +40,7 @@ def test_cargo_reuses_only_unchanged_inputs_from_the_last_checkout(
 
     assert checkout(100, "push") == (100, 100)
     assert checkout(200) == (100, 100)
+    assert manifest.stat().st_mtime == 101
     server.write_text("pub const VERSION: u8 = 2;")
     assert checkout(300) == (100, 300)
     server.write_text("pub const VERSION: u8 = 1;")
