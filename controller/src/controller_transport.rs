@@ -16,6 +16,9 @@ pub struct ControllerInstanceId(pub [u8; 16]);
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct MotorRuntimeId(pub [u8; 16]);
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MotorAttachmentId(pub [u8; 16]);
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct ControllerRequestId(pub u64);
 
@@ -52,6 +55,7 @@ pub enum ControllerAnswer {
 #[derive(Debug, Deserialize, Serialize)]
 pub enum ControllerMessage {
     Ready(Option<MotorRuntimeId>),
+    Activated(MotorAttachmentId),
     Shutdown,
     Request {
         request_id: ControllerRequestId,

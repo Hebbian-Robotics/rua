@@ -1,6 +1,7 @@
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -169,14 +170,20 @@ pub(super) struct MotorSocket {
     stream: UnixStream,
     motor_runtime_id: MotorRuntimeId,
     instance: ControllerInstanceId,
-    ready: Arc<AtomicBool>,
+    activation: Arc<AtomicBool>,
+    deadline: Option<Instant>,
+    lock: Arc<File>,
 }
 
 pub(super) fn handshake(
     mut stream: UnixStream,
     motor_runtime_id: MotorRuntimeId,
+    lock: Arc<File>,
+    deadline: Option<Instant>,
     timeout: Duration,
 ) -> anyhow::Result<(Assignment, Session<MotorSocket>)> {
+    // CONSTRAINT: Accepted sockets can inherit the listener's nonblocking mode on macOS.
+    stream.set_nonblocking(false)?;
     let mut reader = HandshakeReader {
         stream: &mut stream,
         deadline: Instant::now() + timeout,
@@ -193,13 +200,23 @@ pub(super) fn handshake(
     );
     validate_assignment(&hello.assignment.configuration)?;
     let instance = ControllerInstanceId(*uuid::Uuid::from_slice(&hello.instance)?.as_bytes());
+    let activation = Arc::new(AtomicBool::new(false));
     let socket = MotorSocket {
         stream,
         motor_runtime_id,
         instance,
-        ready: Arc::default(),
+        activation: Arc::clone(&activation),
+        deadline,
+        lock,
     };
-    Ok((hello.assignment, Session { instance, socket }))
+    Ok((
+        hello.assignment,
+        Session {
+            instance,
+            socket,
+            activation: Some(activation),
+        },
+    ))
 }
 
 #[derive(Debug)]
@@ -236,19 +253,49 @@ impl ControllerConnection for MotorSocket {
     ) -> io::Result<()> {
         self.check_instance(instance)?;
         let frame = wire::ControllerFrame::try_from(message)?;
-        self.stream.write_all(&encode(&frame, FRAME_LIMIT)?)?;
-        if matches!(message, ControllerMessage::Ready(_)) {
-            self.ready.store(true, Ordering::Release);
-        }
-        Ok(())
+        self.stream.write_all(&encode(&frame, FRAME_LIMIT)?)
     }
 
     fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage> {
         self.check_instance(instance)?;
+        if !self.activation.load(Ordering::Acquire) {
+            let input: Input = if let Some(deadline) = self.deadline {
+                let mut reader = HandshakeReader {
+                    stream: &mut self.stream,
+                    deadline,
+                };
+                let frame = read_frame(&mut reader, FRAME_LIMIT)?;
+                self.stream.set_read_timeout(None)?;
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                frame
+            } else {
+                read_frame(&mut self.stream, FRAME_LIMIT)?
+            };
+            let Some(Request::Server(frame)) = input.request else {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            };
+            match ControllerMessage::try_from(frame)? {
+                ControllerMessage::Shutdown => return Ok(ControllerMessage::Shutdown),
+                ControllerMessage::Activated(attachment) => {
+                    // INVARIANT: A deployment must obtain this server-issued receipt
+                    // independently on the host, from the owner of the live lock.
+                    let receipt = format!(
+                        "{} {}\n",
+                        uuid::Uuid::from_bytes(self.motor_runtime_id.0),
+                        uuid::Uuid::from_bytes(attachment.0)
+                    );
+                    self.lock.write_all_at(receipt.as_bytes(), 0)?;
+                    self.activation.store(true, Ordering::Release);
+                }
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
+        }
         let input: Input = read_frame(&mut self.stream, FRAME_LIMIT)?;
         match input.request {
             Some(Request::Server(frame)) => frame.try_into(),
-            Some(Request::Detach(())) if self.ready.load(Ordering::Acquire) => {
+            Some(Request::Detach(())) => {
                 Err(io::Error::new(io::ErrorKind::BrokenPipe, ControllerUpdate))
             }
             _ => Err(io::Error::new(
@@ -263,7 +310,9 @@ impl ControllerConnection for MotorSocket {
             stream: self.stream.try_clone()?,
             motor_runtime_id: self.motor_runtime_id,
             instance: self.instance,
-            ready: Arc::clone(&self.ready),
+            activation: Arc::clone(&self.activation),
+            deadline: self.deadline,
+            lock: Arc::clone(&self.lock),
         })
     }
 

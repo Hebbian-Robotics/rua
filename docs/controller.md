@@ -266,16 +266,24 @@ that process and its guards running throughout a controller update.
 2. On a [managed group](controller-configuration.md#enable-local-configuration-management),
    read `GET /v1/controllers/{id}/configuration/status`. Record the revision,
    configuration ID, motor runtime ID and arm modes. Wait for all work and
-   recording to finish. Each arm must be holding or disabled.
+   recording to finish. Each arm must be holding or disabled. Independently
+   check the host's motor service and its active lock on `motor.lock` in the
+   shared directory. The file holds two space-separated UUIDs. The first
+   identifies the motor process and must match status. The second confirms
+   the server activated this connection. Keep it private. A runtime ID from
+   status alone cannot establish who owns the motors.
 3. Reserve `POST /v1/controllers/{id}/configuration/maintenance/controller-update`
-   with the management credential and the quoted revision in `If-Match`.
+   with the management credential, the quoted revision in `If-Match` and
+   the second UUID from the locked file in `X-Rua-Motor-Attachment`.
    This blocks new work and cannot authorize configuration writes.
 4. Send `SIGTERM` to the network controller only. Start the replacement
    immediately with the same arguments and enrollment. Remote control and
    telemetry pause while it reconnects. Allow up to 30 seconds from detach
    for a compatible session, including any retry with the previous executable.
    The motor runtime checks that the group has settled before granting that window.
-5. Check status with the reservation ID in `X-Rua-Maintenance`. Require fresh
+5. Read the locked file again. Require the same motor process and a new
+   attachment. Check status with that new UUID in `X-Rua-Motor-Attachment`
+   and the reservation ID in `X-Rua-Maintenance`. Require fresh
    feedback, unchanged arm modes and matching configuration and motor runtime IDs.
    Release with `DELETE /v1/controllers/{id}/configuration/maintenance` using
    the same ID and revision. Start a fresh run when ready.

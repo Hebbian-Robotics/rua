@@ -14,7 +14,7 @@ pub mod wire {
 use std::{error::Error, io};
 
 use hebbian_rua_controller::controller_transport::{
-    ControllerEvent, ControllerMessage, ControllerRequestId, MotorRuntimeId,
+    ControllerEvent, ControllerMessage, ControllerRequestId, MotorAttachmentId, MotorRuntimeId,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -55,7 +55,9 @@ impl TryFrom<&ControllerMessage> for ControllerFrame {
                 payload: encode_payload(event)?,
                 rest_gripper_angle: *rest_gripper_angle,
             }),
-            ControllerMessage::Request { .. } | ControllerMessage::Shutdown => {
+            ControllerMessage::Request { .. }
+            | ControllerMessage::Shutdown
+            | ControllerMessage::Activated(_) => {
                 return Err(unexpected_frame());
             }
         };
@@ -103,6 +105,9 @@ impl TryFrom<&ControllerMessage> for ServerFrame {
         use server_frame::Message;
         let message = match message {
             ControllerMessage::Shutdown => Message::Shutdown(wire::Shutdown {}),
+            ControllerMessage::Activated(id) => Message::Activated(wire::Activated {
+                attachment_id: id.0.to_vec(),
+            }),
             ControllerMessage::Request {
                 request_id,
                 arm,
@@ -131,6 +136,12 @@ impl TryFrom<ServerFrame> for ControllerMessage {
         use server_frame::Message;
         match frame.message {
             Some(Message::Shutdown(_)) => Ok(Self::Shutdown),
+            Some(Message::Activated(message)) => Ok(Self::Activated(MotorAttachmentId(
+                message
+                    .attachment_id
+                    .try_into()
+                    .map_err(|_| unexpected_frame())?,
+            ))),
             Some(Message::Request(request)) => Ok(Self::Request {
                 request_id: ControllerRequestId(request.request_id),
                 arm: request.arm,

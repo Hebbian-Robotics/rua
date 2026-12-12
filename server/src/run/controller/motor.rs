@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,18 +45,21 @@ pub(crate) fn run_motor_runtime(
 struct Listener {
     runtime_id: MotorRuntimeId,
     socket: UnixListener,
-    _lock: File,
+    lock: Arc<File>,
 }
 
 impl Listener {
     fn bind(address: &Path) -> anyhow::Result<Self> {
         let lock = File::options()
             .create(true)
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
             .truncate(false)
             .write(true)
             .open(address.with_extension("lock"))?;
         lock.try_lock()
             .context("Another motor runtime owns this directory")?;
+        lock.set_len(0)?;
         match address.symlink_metadata() {
             Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(address)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -68,7 +71,7 @@ impl Listener {
         socket.set_nonblocking(true)?;
         Ok(Self {
             socket,
-            _lock: lock,
+            lock: Arc::new(lock),
             runtime_id: MotorRuntimeId(*uuid::Uuid::new_v4().as_bytes()),
         })
     }
@@ -91,6 +94,8 @@ impl Listener {
                     let connection = match socket::handshake(
                         stream,
                         self.runtime_id,
+                        Arc::clone(&self.lock),
+                        deadline,
                         remaining.min(HANDSHAKE_TIMEOUT),
                     ) {
                         Ok(connection) => connection,

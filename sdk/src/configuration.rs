@@ -206,19 +206,48 @@ impl ConfigurationClient {
         json(self.mutation(Method::POST, &["maintenance"], expected, None)?).await
     }
 
+    fn with_motor_attachment(
+        request: RequestBuilder,
+        attachment: uuid::Uuid,
+    ) -> Result<RequestBuilder> {
+        let mut receipt = header::HeaderValue::from_str(&attachment.to_string())
+            .map_err(|_| invalid("Invalid motor attachment"))?;
+        receipt.set_sensitive(true);
+        Ok(request.header("X-Rua-Motor-Attachment", receipt))
+    }
+
+    /// Verify the live attachment receipt read from the motor runtime's locked file.
+    ///
+    /// # Errors
+    /// Returns a conflict for a stale receipt or reservation, or a server or network error.
+    pub async fn status_for_motor_attachment(
+        &self,
+        reservation: &MaintenanceReservation,
+        attachment: uuid::Uuid,
+    ) -> Result<ConfigurationStatus> {
+        let url = transport::endpoint(self.endpoint.as_str(), &["status"])?;
+        let request = Self::with_reservation(self.http.get(url), Some(reservation))?;
+        json(Self::with_motor_attachment(request, attachment)?).await
+    }
+
     /// Fence new work while replacing the network controller of a settled, supervised group.
     /// The motor runtime must stay running. This reservation cannot authorize configuration changes.
+    /// Read the attachment from the host's locked motor.lock file, independently of status.
     ///
     /// # Errors
     /// Refuses stale, offline, busy or unsettled groups and returns connection failures.
-    pub async fn reserve_controller_update(&self, expected: u64) -> Result<MaintenanceReservation> {
-        json(self.mutation(
+    pub async fn reserve_controller_update(
+        &self,
+        expected: u64,
+        attachment: uuid::Uuid,
+    ) -> Result<MaintenanceReservation> {
+        let request = self.mutation(
             Method::POST,
             &["maintenance", "controller-update"],
             expected,
             None,
-        )?)
-        .await
+        )?;
+        json(Self::with_motor_attachment(request, attachment)?).await
     }
 
     /// Release using the revision active after the change.

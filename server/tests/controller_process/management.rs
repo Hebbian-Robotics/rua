@@ -959,7 +959,13 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
     let first = server.ready(&["left", "right"]).await?;
     server.group.release(1, &maintenance).await?;
     assert!(first.motor_runtime_id.is_none());
-    assert!(server.group.reserve_controller_update(1).await.is_err());
+    assert!(
+        server
+            .group
+            .reserve_controller_update(1, Uuid::new_v4())
+            .await
+            .is_err()
+    );
     let mut changed = first.desired.configuration;
     changed.arms.remove("right");
     let plan = server.group.plan(changed).await?;
@@ -1089,7 +1095,13 @@ async fn supervised_pair(directory: &Path) -> Result<(Server, Child, tokio::proc
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
     let credential = Uuid::new_v4().to_string();
     let server = Server::start(directory, Some((address, &credential))).await?;
-    assert!(server.group.reserve_controller_update(1).await.is_err());
+    assert!(
+        server
+            .group
+            .reserve_controller_update(1, Uuid::new_v4())
+            .await
+            .is_err()
+    );
     let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
     // WHY: Observe the actual loop process. A supervisor could otherwise mask an outage by restarting it.
     let motor = tokio::process::Command::new(executable)
@@ -1118,13 +1130,32 @@ async fn supervised_pair(directory: &Path) -> Result<(Server, Child, tokio::proc
 
 #[tokio::test]
 async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::{UnixListener, UnixStream};
     let temporary = tempfile::tempdir()?;
     let (server, mut motor, mut controller) = supervised_pair(temporary.path()).await?;
     let mut connection = controller.spawn()?;
     server.ready(&["left", "right"]).await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    // WHY: Interrupt the replacement between the local Ready and server activation.
+    // Its valid handshake must not buy another five seconds.
+    let socket = temporary.path().join("motor/motor.sock");
+    let backend = socket.with_extension("backend");
+    std::fs::rename(&socket, &backend)?;
+    let listener = UnixListener::bind(&socket)?;
     connection.kill().await?;
-    let status = timeout(STARTUP, motor.wait()).await??;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(7);
+    sleep(Duration::from_secs(3)).await;
+    let mut candidate = controller.spawn()?;
+    let (mut worker, _) = timeout(Duration::from_secs(2), listener.accept()).await??;
+    let mut owner = UnixStream::connect(&backend).await?;
+    let length = worker.read_u32().await?;
+    owner.write_u32(length).await?;
+    tokio::io::copy(&mut worker.take(u64::from(length)), &mut owner).await?;
+    timeout(Duration::from_secs(2), owner.read_u32()).await??;
+    candidate.kill().await?;
+    drop(owner);
+    let status = tokio::time::timeout_at(deadline, motor.wait()).await??;
     assert_eq!(
         status.code(),
         Some(hebbian_rua_server::controller_process::ENROLLED_CONTROLLER_RETRY)
@@ -1141,7 +1172,22 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     let initial = server.ready(&["left", "right"]).await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     assert!(server.group.reserve(1).await.is_err());
-    let reservation = server.group.reserve_controller_update(1).await?;
+    let receipt = || -> Result<Uuid> {
+        let contents = std::fs::read_to_string(temporary.path().join("motor/motor.lock"))?;
+        let (runtime, attachment) = contents.trim().split_once(' ').context("motor receipt")?;
+        assert_eq!(Some(runtime), initial.motor_runtime_id.as_deref());
+        Ok(Uuid::parse_str(attachment)?)
+    };
+    let previous = receipt()?;
+    let public_id = Uuid::parse_str(initial.motor_runtime_id.as_deref().context("runtime")?)?;
+    assert!(
+        server
+            .group
+            .reserve_controller_update(1, public_id)
+            .await
+            .is_err()
+    );
+    let reservation = server.group.reserve_controller_update(1, previous).await?;
     let instance = server.get("instance").await?;
     assert_eq!(
         server.rehome(&instance, &[]).send().await?.status(),
@@ -1163,6 +1209,17 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     assert_eq!(initial.configuration_id, resumed.configuration_id);
     assert!(initial.motor_runtime_id.is_some());
     assert_eq!(initial.motor_runtime_id, resumed.motor_runtime_id);
+    assert!(
+        server
+            .group
+            .status_for_motor_attachment(&reservation, previous)
+            .await
+            .is_err()
+    );
+    server
+        .group
+        .status_for_motor_attachment(&reservation, receipt()?)
+        .await?;
     assert!(motor.try_wait()?.is_none());
     set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
     let mut target = resumed.desired.configuration;

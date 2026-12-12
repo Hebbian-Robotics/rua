@@ -225,6 +225,13 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     ))
 }
 
+fn motor_attachment(headers: &HeaderMap) -> Result<Option<uuid::Uuid>> {
+    single(headers, "x-rua-motor-attachment")?
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+        .map_err(|_| Problem(StatusCode::BAD_REQUEST, "Invalid motor attachment".into()))
+}
+
 fn maintenance_id(headers: &HeaderMap) -> Result<Option<uuid::Uuid>> {
     single(headers, "x-rua-maintenance")?
         .map(uuid::Uuid::parse_str)
@@ -345,6 +352,7 @@ async fn desired(State(api): State<Arc<OperatorApi>>) -> Result<Response> {
 
 async fn status(State(api): State<Arc<OperatorApi>>, headers: HeaderMap) -> Result<Response> {
     let maintenance = maintenance_id(&headers)?;
+    let attachment = motor_attachment(&headers)?;
     blocking(move || {
         let current = api.group.current.blocking_read();
         let desired = api.read(current.as_ref())?;
@@ -354,6 +362,9 @@ async fn status(State(api): State<Arc<OperatorApi>>, headers: HeaderMap) -> Resu
             .block_on(api.observe(current.as_ref(), desired));
         if maintenance.is_some() {
             api.group.maintenance.check(maintenance)?;
+        }
+        if let Some(expected) = attachment {
+            api.check_motor_attachment(current.as_ref(), expected)?;
         }
         Ok(Json(status).into_response())
     })
@@ -405,6 +416,7 @@ async fn reserve_for(
     scope: MaintenanceScope,
 ) -> Result<Response> {
     let conditions = Conditions::parse(headers)?;
+    let expected_attachment = motor_attachment(headers)?;
     blocking(move || {
         let _edit = api.edit()?;
         let desired = api.expected(&conditions)?;
@@ -421,6 +433,16 @@ async fn reserve_for(
             ));
         }
         let _attachment = api.reserve_idle(current.as_ref(), scope)?;
+        if scope == MaintenanceScope::ControllerUpdate {
+            // ROBOT-SAFETY: A controller's self-reported runtime ID is diagnostic only. The
+            // operator separately reads the live host's receipt for this exact session.
+            api.check_motor_attachment(
+                current.as_ref(),
+                expected_attachment.ok_or_else(|| {
+                    Problem::blocked("Read the current motor attachment from the controller host")
+                })?,
+            )?;
+        }
         Ok(Json(api.group.maintenance.reserve(scope)?).into_response())
     })
     .await
@@ -676,6 +698,22 @@ impl OperatorApi {
             .ok_or_else(Problem::unavailable)
     }
 
+    fn check_motor_attachment(
+        &self,
+        active: Option<&Installed>,
+        expected: uuid::Uuid,
+    ) -> Result<()> {
+        if !self
+            .supervisor(active.ok_or_else(Problem::unavailable)?)?
+            .matches_motor_attachment(expected)
+        {
+            return Err(Problem::blocked(
+                "The motor attachment changed. Check the controller host.",
+            ));
+        }
+        Ok(())
+    }
+
     fn reserve_idle(
         &self,
         active: Option<&Installed>,
@@ -702,9 +740,7 @@ impl OperatorApi {
                 "A recording is active or still finalizing",
             ));
         }
-        if scope == MaintenanceScope::ControllerUpdate
-            && (attachment.is_none() || supervisor.observation().2.is_none())
-        {
+        if scope == MaintenanceScope::ControllerUpdate && attachment.is_none() {
             return Err(Problem::blocked(
                 "Controller updates require an independently managed controller",
             ));

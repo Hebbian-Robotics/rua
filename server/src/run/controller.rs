@@ -160,6 +160,7 @@ type ControllerSocket =
 struct Session<Connection> {
     instance: ControllerInstanceId,
     socket: Connection,
+    activation: Option<Arc<AtomicBool>>,
 }
 
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -262,6 +263,7 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
         mut recovery: Recovery,
         mut reconnect: impl FnMut(Instant) -> anyhow::Result<Session<Connection>>,
     ) -> anyhow::Result<()> {
+        let mut pending_deadline = None;
         loop {
             let result = serve_controller(
                 session.socket,
@@ -276,7 +278,24 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
                 .err()
                 .ok_or_else(|| anyhow::anyhow!("Controller connection ended unexpectedly"))?;
             let detached = Instant::now();
-            let deadline = recovery.handoff_deadline(&error, &self.arms, detached)?;
+            // ROBOT-SAFETY: Opening a socket, sending Hello or even writing Ready locally
+            // cannot renew the handoff. Only the server's activation acknowledges success.
+            let acknowledged = session
+                .activation
+                .is_some_and(|state| state.load(Ordering::Acquire));
+            let deadline = match pending_deadline {
+                Some(end) if !acknowledged => {
+                    ensure!(
+                        detached < end,
+                        "Controller replacement did not activate: {error}"
+                    );
+                    end
+                }
+                _ => recovery.handoff_deadline(&error, &self.arms, detached)?,
+            };
+            if recovery == Recovery::ReplaceController {
+                pending_deadline = Some(deadline);
+            }
             if recovery == Recovery::ReconnectOnce {
                 recovery = Recovery::Guard;
             }
@@ -394,6 +413,7 @@ fn run_connected(
         Session {
             instance: target.instance,
             socket,
+            activation: None,
         },
         shutdown_requested,
         if managed {
@@ -416,7 +436,11 @@ fn run_connected(
                 )
                 .await?
             })?;
-            Ok(Session { instance, socket })
+            Ok(Session {
+                instance,
+                socket,
+                activation: None,
+            })
         },
     )?;
     if let Some(trace_shipping) = trace_shipping {

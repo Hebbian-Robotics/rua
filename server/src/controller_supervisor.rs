@@ -226,6 +226,17 @@ impl ControllerSupervisor {
     }
 
     #[must_use]
+    pub fn matches_motor_attachment(&self, attachment: uuid::Uuid) -> bool {
+        use hebbian_rua_controller::controller_transport::MotorAttachmentId;
+        let phase = self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        matches!(&*phase, ControllerPhase::Online { readiness, .. }
+            if readiness.matches_attachment(MotorAttachmentId(*attachment.as_bytes())))
+    }
+
+    #[must_use]
     pub fn observation(&self) -> (ControllerStatus, Option<uuid::Uuid>, Option<uuid::Uuid>) {
         let phase = self
             .phase

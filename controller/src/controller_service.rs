@@ -18,7 +18,8 @@ use crate::controller_bridge::ServerSession;
 #[cfg(test)]
 use crate::controller_transport::ControllerTransport;
 use crate::controller_transport::{
-    ControllerConnection, ControllerEvent, ControllerInstanceId, ControllerMessage, MotorRuntimeId,
+    ControllerConnection, ControllerEvent, ControllerInstanceId, ControllerMessage,
+    MotorAttachmentId, MotorRuntimeId,
 };
 use crate::motion_authority::MotionAuthority;
 
@@ -241,9 +242,28 @@ pub fn controller_connection_closed(error: &io::Error) -> bool {
 // INVARIANT: Issued only after readiness is received and the session is activated.
 pub struct ReadyController {
     motor_runtime_id: Option<MotorRuntimeId>,
+    attachment: Option<MotorAttachmentId>,
 }
 
 impl ReadyController {
+    fn activate(
+        session: &mut ServerSession,
+        instance: ControllerInstanceId,
+        motor_runtime_id: Option<MotorRuntimeId>,
+    ) -> io::Result<Self> {
+        session.activate(instance).map_err(io::Error::other)?;
+        Ok(Self {
+            motor_runtime_id,
+            attachment: motor_runtime_id
+                .map(|_| MotorAttachmentId(*uuid::Uuid::new_v4().as_bytes())),
+        })
+    }
+
+    #[must_use]
+    pub fn matches_attachment(&self, expected: MotorAttachmentId) -> bool {
+        self.attachment == Some(expected)
+    }
+
     #[must_use]
     pub fn motor_runtime_id(&self) -> Option<MotorRuntimeId> {
         self.motor_runtime_id
@@ -275,26 +295,25 @@ pub fn serve_server_connection(
     on_unavailable: impl FnOnce(),
 ) -> io::Result<()> {
     socket.set_controller_write_timeout(WRITE_TIMEOUT)?;
-    let writer_socket = socket.duplicate()?;
+    let mut writer = socket.duplicate()?;
     let messages = read_controller_messages(socket.duplicate()?, instance);
-    let motor_runtime_id = wait_for_controller_ready(&messages, shutdown, links, on_startup_issue)
-        .and_then(|id| {
-            session
-                .activate(instance)
-                .map(|()| id)
-                .map_err(io::Error::other)
-        })
+    let ready = wait_for_controller_ready(&messages, shutdown, links, on_startup_issue)
+        .and_then(|id| ReadyController::activate(session, instance, id))
         .inspect_err(|_| {
             let _ = socket.close();
         })?;
-    on_ready(ReadyController { motor_runtime_id });
-    let mut writer = writer_socket;
+    let attachment = ready.attachment;
+    on_ready(ready);
     let started_at = Instant::now();
     let mut feedback_times: BTreeMap<String, Option<Instant>> =
         links.keys().map(|name| (name.clone(), None)).collect();
     let mut shutdown_deadline = None;
     let mut on_unavailable = Some(on_unavailable);
     let result = (|| -> io::Result<()> {
+        // INVARIANT: Only an activated server session can end a motor handoff window.
+        if let Some(attachment) = attachment {
+            writer.send_message(instance, &ControllerMessage::Activated(attachment))?;
+        }
         loop {
             if let Some(deadline) = shutdown_deadline {
                 if Instant::now() >= deadline {
@@ -338,7 +357,11 @@ pub fn serve_server_connection(
                 Ok(Ok(ControllerMessage::Event(event))) => {
                     publish_controller_event(links, &mut feedback_times, event)?;
                 }
-                Ok(Ok(ControllerMessage::Request { .. } | ControllerMessage::Shutdown)) => {
+                Ok(Ok(
+                    ControllerMessage::Request { .. }
+                    | ControllerMessage::Shutdown
+                    | ControllerMessage::Activated(_),
+                )) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Controller sent a request to the server",

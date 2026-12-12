@@ -193,6 +193,7 @@ fn write_controller_messages(
                 }
             },
             ControllerMessage::Ready(_)
+            | ControllerMessage::Activated(_)
             | ControllerMessage::Shutdown
             | ControllerMessage::Request { .. }
             | ControllerMessage::Answer { .. } => {

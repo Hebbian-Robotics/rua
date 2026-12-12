@@ -24,6 +24,7 @@ message ServerFrame {
   oneof message {
     Request request = 1;
     Shutdown shutdown = 2;
+    Activated activated = 3;
   }
 }
 
@@ -37,6 +38,8 @@ message Ready {
   optional bytes motor_runtime_id = 1;
 }
 message Shutdown {}
+// INVARIANT: Issued by the server once per supervised attachment. Never exposed by status.
+message Activated { bytes attachment_id = 1; }
 
 message Request {
   uint64 request_id = 1;
