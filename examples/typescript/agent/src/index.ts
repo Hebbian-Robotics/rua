@@ -1,7 +1,7 @@
 export { type LoopConfig, unsupportedRunMotionLimits } from "./loop.js";
 export {
   DEFAULT_INFERENCE_MODE,
-  DEFAULT_REASONING_EFFORT,
+  defaultReasoningEffort,
   INFERENCE_MODES,
   type InferenceMode,
   PROVIDER_INFERENCE_MODES,

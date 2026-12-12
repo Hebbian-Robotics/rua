@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { DEFAULT_RUA_URL } from "hebbian-rua";
-import { type LoopConfig, requirePositiveModelTurnLimit } from "./loop.js";
+import type { LoopConfig } from "./loop.js";
 import { cameraNames } from "./observation.js";
 import {
   DEFAULT_INFERENCE_MODE,
   DEFAULT_OPENAI_MODEL,
-  DEFAULT_REASONING_EFFORT,
+  defaultReasoningEffort,
   INFERENCE_MODES,
   type InferenceMode,
   PROVIDERS,
@@ -48,16 +48,11 @@ function createCommand(): Command {
       "--model <id>",
       `Model ID. OpenAI defaults to ${DEFAULT_OPENAI_MODEL}.`,
     )
-    .option("--max-turns <count>", "Maximum number of model turns.", (value) =>
-      requirePositiveModelTurnLimit(Number(value)),
-    )
     .addOption(
       new Option(
         "--reasoning-effort <level>",
-        "Persistent reasoning requires GPT-6.3 Astra. Most Gemini models refuse xhigh.",
-      )
-        .choices(REASONING_EFFORTS)
-        .default(DEFAULT_REASONING_EFFORT),
+        "Defaults to persistent on GPT-6.3 Astra and high on other models.",
+      ).choices(REASONING_EFFORTS),
     )
     .addOption(
       new Option(
@@ -77,8 +72,7 @@ interface CommandOptions {
   optionalCamera?: string;
   provider: Provider;
   model?: string;
-  maxTurns?: number;
-  reasoningEffort: ReasoningEffort;
+  reasoningEffort?: ReasoningEffort;
   inferenceMode: InferenceMode;
   record?: boolean;
 }
@@ -124,7 +118,9 @@ export function parseCommandLine(
     values.model?.trim() ??
     (provider === "openai" ? DEFAULT_OPENAI_MODEL : undefined);
   if (!model) throw new Error("Pass a nonempty model ID with --model");
-  const { maxTurns: maxModelTurns, reasoningEffort, inferenceMode } = values;
+  const { inferenceMode } = values;
+  const reasoningEffort =
+    values.reasoningEffort ?? defaultReasoningEffort(provider, model);
   const settingsProblem =
     unsupportedReasoningEffort(provider, model, reasoningEffort) ??
     unsupportedInferenceMode(provider, model, inferenceMode);
@@ -140,7 +136,6 @@ export function parseCommandLine(
       optionalCameras: optional,
       provider,
       model,
-      ...(maxModelTurns === undefined ? {} : { maxModelTurns }),
       reasoningEffort,
       inferenceMode,
       record: values.record ?? false,

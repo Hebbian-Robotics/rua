@@ -20,6 +20,7 @@ import { Tooltip } from "@/components/ui/tooltip.js";
 import {
   DEFAULT_INFERENCE_MODE,
   DEFAULT_OPENAI_MODEL,
+  defaultReasoningEffort,
 } from "../../../../agent/src/providers/types.js";
 import {
   inferenceModeSchema,
@@ -104,7 +105,11 @@ export function AgentControl({
   });
   const sendBlockerNotice = useRef<HTMLParagraphElement>(null);
   const lastCompositionEnd = useRef<number | null>(null);
-  const { reasoning, preferredInferenceMode, cameras } = runOptions;
+  const {
+    reasoning: preferredReasoning,
+    preferredInferenceMode,
+    cameras,
+  } = runOptions;
   const [preparingImages, setPreparingImages] = useState(0);
   const preparingPromptImage = preparingImages > 0;
   const [promptImageError, setPromptImageError] = useState("");
@@ -127,6 +132,13 @@ export function AgentControl({
   const model = customModelSelected
     ? (modelSelection.model ?? "")
     : presetModel;
+  const modelDefaultReasoning = defaultReasoningEffort(selectedProvider, model);
+  const supportsPersistent = modelDefaultReasoning === "persistent";
+  const reasoningOverride =
+    preferredReasoning === "persistent" && !supportsPersistent
+      ? null
+      : preferredReasoning;
+  const reasoning = reasoningOverride ?? modelDefaultReasoning;
   const inferenceModes = inferenceModeOptions(currentProvider?.provider);
   // WHY: A mode the current provider lacks, such as ultrafast after leaving OpenAI, falls back to standard.
   const inferenceMode = inferenceModes.some(
@@ -662,16 +674,21 @@ export function AgentControl({
                     Reasoning
                     <NativeSelect
                       id="agent-reasoning"
-                      value={reasoning}
+                      value={reasoningOverride ?? ""}
                       onChange={(event) =>
                         onRunOptionsChange({
                           ...runOptions,
-                          reasoning: reasoningEffortSchema.parse(
-                            event.currentTarget.value,
-                          ),
+                          reasoning: event.currentTarget.value
+                            ? reasoningEffortSchema.parse(
+                                event.currentTarget.value,
+                              )
+                            : null,
                         })
                       }
                     >
+                      <NativeSelectOption value="">
+                        Default ({supportsPersistent ? "Persistent" : "High"})
+                      </NativeSelectOption>
                       <NativeSelectOption value="low">Low</NativeSelectOption>
                       <NativeSelectOption value="medium">
                         Medium
@@ -682,10 +699,7 @@ export function AgentControl({
                       </NativeSelectOption>
                       <NativeSelectOption
                         value="persistent"
-                        disabled={
-                          selectedProvider !== "openai" ||
-                          model !== DEFAULT_OPENAI_MODEL
-                        }
+                        disabled={!supportsPersistent}
                       >
                         Persistent
                       </NativeSelectOption>

@@ -26,7 +26,6 @@ questions, so start it resting on the table.
     uv run --project examples/python examples/applications/inspect-blocks/inspect_blocks.py --camera wrist
 """
 
-MAX_TURNS = 20
 GESTURE_SPEED = 0.8  # rad/s; the profile caps all motion anyway
 # Gripper 22 cm forward, 14 cm up, tilted ~30 degrees below horizontal, facing the
 # user. Chosen so the nod keeps 0.77 rad from the wrist limit on this arm.
@@ -72,10 +71,11 @@ async def inspect_and_decide(
     run = RUNS / time.strftime("%Y%m%d-%H%M%S")
     run.mkdir(parents=True)
     (run / "question.txt").write_text(question + "\n")
-    for number in range(MAX_TURNS):
+    turn_number = 0
+    while True:
         observation = await robot_tools.observe()
         messages.append(observation.message)
-        save_frames(observation.message, run / f"turn{number:02d}")
+        save_frames(observation.message, run / f"turn{turn_number:02d}")
         response = await client.responses.create(
             model=model,
             instructions=instructions,
@@ -88,8 +88,10 @@ async def inspect_and_decide(
         with (run / "log.txt").open("a") as log:
             for output in response.output:
                 if output.type == "function_call":
-                    log.write(f"turn{number:02d} {output.name} {output.arguments}\n")
-            log.write(f"turn{number:02d} text: {response.output_text}\n")
+                    log.write(
+                        f"turn{turn_number:02d} {output.name} {output.arguments}\n"
+                    )
+            log.write(f"turn{turn_number:02d} text: {response.output_text}\n")
         turn = await robot_tools.execute(
             response,
             expected_revisions=observation.revisions,
@@ -102,7 +104,7 @@ async def inspect_and_decide(
         if not turn.results:
             match = ANSWER.search(response.output_text)
             return (match.group(1).upper() if match else None), response.output_text
-    return None, f"No answer after {MAX_TURNS} turns."
+        turn_number += 1
 
 
 def save_frames(observation: Mapping[str, Any], prefix: Path) -> None:
