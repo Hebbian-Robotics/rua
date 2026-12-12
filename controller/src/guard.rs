@@ -702,9 +702,11 @@ mod tests {
         reader.read_exact(&mut byte).unwrap();
         assert_eq!(byte, *b".");
         let filling = [b'.'; 4096];
+        let mut filled = 0;
         loop {
             match writer.write(&filling) {
-                Ok(_) => {}
+                Ok(0) => panic!("pipe write made no progress"),
+                Ok(count) => filled += count,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(error) => panic!("{error}"),
             }
@@ -714,10 +716,9 @@ mod tests {
             failure.downcast_ref::<std::io::Error>().unwrap().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        reader.read_exact(&mut byte).unwrap();
-        // CONSTRAINT: Drain enough to make room even on pipes that reserve space in pages.
-        let mut drained = [0; 4095];
-        reader.read_exact(&mut drained).unwrap();
+        // CONSTRAINT: A macOS pipe may fill in less than one chunk. Drain what was
+        // written so the next heartbeat also fits on systems that free whole pages.
+        reader.read_exact(&mut vec![0; filled]).unwrap();
         write_heartbeat(&mut writer).unwrap();
     }
 
