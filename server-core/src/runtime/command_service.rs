@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
-use crate::arm::{Rejection, rejection};
-use crate::control_link::{LinkHandle, SubmissionAuthority};
+use hebbian_rua_controller::arm::{Rejection, rejection};
+use hebbian_rua_controller::control_link::{LinkHandle, SubmissionAuthority};
 
 use super::admission::{AdmissionClosed, AdmissionState};
 use super::submissions::{
@@ -342,7 +342,7 @@ async fn await_motion_completion(
 
 fn prepare_single_command(
     links: &BTreeMap<String, LinkHandle>,
-    generation: Vec<crate::motion_authority::GenerationTicket>,
+    generation: Vec<hebbian_rua_controller::motion_authority::GenerationTicket>,
     input: CommandSubmissionRequest,
 ) -> Result<impl FnOnce(&mut AdmissionState) -> CommandAdmission + use<>, Rejection> {
     let link = links
@@ -380,19 +380,17 @@ fn prepare_single_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arm_requests::{ArmRequest, SingleArmRequest};
-    use crate::control_link::Link;
-    use crate::controller_endpoint::ControllerEndpoint;
-    use crate::motion_authority::MotionAuthority;
+    use hebbian_rua_controller::config::ControllerConfig;
+    use hebbian_rua_controller::control_link::Link;
+    use hebbian_rua_controller::controller_bridge::{PendingServerAnswer, ServerArm};
+    use hebbian_rua_controller::controller_transport::ControllerRequest;
+    use hebbian_rua_controller::motion_authority::MotionAuthority;
     use std::time::Duration;
 
-    fn server_with_controller() -> (Arc<JobRuntime>, Link, ControllerEndpoint) {
-        let config = crate::config::ControllerConfig::parse(include_str!(
-            "../../tests/support/two_joint_config.json"
-        ))
-        .unwrap();
+    fn server_with_controller() -> (Arc<JobRuntime>, Link, ServerArm) {
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
-        let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
+        let (link, endpoint) = Link::for_server(&config, Arc::clone(&authority)).unwrap();
         let server = JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default());
         server.install_arms(
             BTreeMap::from([("arm".to_owned(), link.handle())]),
@@ -416,10 +414,12 @@ mod tests {
         )
     }
 
-    async fn next_controller_request(endpoint: &ControllerEndpoint) -> ArmRequest {
+    async fn next_controller_request(
+        endpoint: &ServerArm,
+    ) -> (ControllerRequest, PendingServerAnswer) {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if let Some(request) = endpoint.inbox.next() {
+                if let Some(request) = endpoint.next_request() {
                     return request;
                 }
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -439,11 +439,14 @@ mod tests {
             admit_command(Arc::clone(&server), id, request.clone()).await,
             Err(CommandError::LedgerUnavailable)
         ));
-        let ArmRequest::Single(SingleArmRequest::Submit {
-            command,
-            fencing_token,
-            ..
-        }) = next_controller_request(&endpoint).await
+        let (
+            ControllerRequest::Submit {
+                command,
+                fencing_token,
+                ..
+            },
+            _,
+        ) = next_controller_request(&endpoint).await
         else {
             panic!("expected a safety stop");
         };
@@ -474,12 +477,12 @@ mod tests {
             admit_command(Arc::clone(&server), id, request).await,
             Err(CommandError::LedgerUnavailable)
         ));
-        assert!(endpoint.inbox.next().is_none());
+        assert!(endpoint.next_request().is_none());
 
         server.control_ids.set_read_only(false);
         let (fresh_id, fresh_request) = enable_request(&server);
         let fresh = tokio::spawn(admit_command(Arc::clone(&server), fresh_id, fresh_request));
-        let ArmRequest::Single(SingleArmRequest::Submit { command, reply, .. }) =
+        let (ControllerRequest::Submit { command, .. }, reply) =
             next_controller_request(&endpoint).await
         else {
             panic!("expected enable after the ledger recovered");
@@ -502,8 +505,7 @@ mod tests {
         let (id, mut request) = enable_request(&server);
         request.command = ControlCommand::Disable;
         let first = tokio::spawn(admit_command(Arc::clone(&server), id, request.clone()));
-        let ArmRequest::Single(SingleArmRequest::Submit { reply, .. }) =
-            next_controller_request(&endpoint).await
+        let (ControllerRequest::Submit { .. }, reply) = next_controller_request(&endpoint).await
         else {
             panic!("expected a controller submission");
         };
@@ -537,7 +539,7 @@ mod tests {
             admit_command(Arc::clone(&server), id, request).await,
             Err(CommandError::Expired)
         ));
-        assert!(endpoint.inbox.next().is_none());
+        assert!(endpoint.next_request().is_none());
         link.close();
     }
 
@@ -546,8 +548,7 @@ mod tests {
         let (server, link, endpoint) = server_with_controller();
         let (id, request) = enable_request(&server);
         let first = tokio::spawn(admit_command(Arc::clone(&server), id, request.clone()));
-        let ArmRequest::Single(SingleArmRequest::Submit { reply, .. }) =
-            next_controller_request(&endpoint).await
+        let (ControllerRequest::Submit { .. }, reply) = next_controller_request(&endpoint).await
         else {
             panic!("expected a controller submission");
         };
@@ -569,7 +570,7 @@ mod tests {
                 ))
             ));
         }
-        assert!(endpoint.inbox.next().is_none());
+        assert!(endpoint.next_request().is_none());
         link.close();
     }
 }

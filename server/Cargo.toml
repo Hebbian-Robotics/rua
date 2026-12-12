@@ -15,6 +15,10 @@ name = "hebbian-rua-server"
 path = "src/main.rs"
 
 [dependencies]
+hebbian-rua-controller = { path = "../controller", features = ["host"] }
+hebbian-rua-simulator = { path = "../adapters/simulator" }
+hebbian-rua-so101 = { path = "../adapters/so101", features = ["host"] }
+toml = "0.9.12"
 hebbian-rua-controller-cloud = { path = "../controller-cloud", features = ["server"] }
 base64 = "0.22"
 tracing.workspace = true
@@ -59,6 +63,7 @@ mimalloc = { version = "0.1.52", features = ["v2"] }
 
 
 [dev-dependencies]
+serialport = { version = "4.10.1", default-features = false }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 flate2 = "1"

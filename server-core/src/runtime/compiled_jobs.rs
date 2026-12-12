@@ -4,19 +4,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
 use hebbian_contracts::{
-    ArmControlMode, CompilationDiagnostic, CompilationTarget, CompiledJob, Job,
+    ArmControlMode, COMPILATION_SCHEMA_VERSION, CompilationDiagnostic, CompilationTarget,
+    CompiledJob, Job,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::control_link::LinkHandle;
-
-pub const COMPILATION_SCHEMA_VERSION: u32 = 7;
-
-#[must_use]
-pub fn supports_compilation_schema(version: Option<u64>) -> bool {
-    version.is_some_and(|version| (6..=u64::from(COMPILATION_SCHEMA_VERSION)).contains(&version))
-}
+use hebbian_rua_controller::control_link::LinkHandle;
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
@@ -320,7 +314,7 @@ impl RetainedJobArtifact {
         self: &Arc<Self>,
         job_run_id: &str,
         source_step: usize,
-        actions: &[crate::action_step::PreparedArmAction],
+        actions: &[hebbian_rua_controller::action_step::PreparedArmAction],
     ) -> anyhow::Result<()> {
         #[derive(Serialize)]
         struct PreparedStepSnapshot<'a> {
@@ -328,7 +322,7 @@ impl RetainedJobArtifact {
             compilation_id: &'a str,
             job_run_id: &'a str,
             source_step: usize,
-            prepared_actions: &'a [crate::action_step::PreparedArmAction],
+            prepared_actions: &'a [hebbian_rua_controller::action_step::PreparedArmAction],
         }
         let contents = serde_json::to_vec(&PreparedStepSnapshot {
             schema_version: COMPILATION_SCHEMA_VERSION,
@@ -562,13 +556,15 @@ mod tests {
             .record_prepared_step(
                 &execution.id,
                 0,
-                &[crate::action_step::PreparedArmAction::gripper(
-                    "left".into(),
-                    crate::action_step::PreparedGripper {
-                        angle: hebbian_contracts::JawAngle::try_from(0.6).unwrap(),
-                        joint_speed: None,
-                    },
-                )],
+                &[
+                    hebbian_rua_controller::action_step::PreparedArmAction::gripper(
+                        "left".into(),
+                        hebbian_rua_controller::action_step::PreparedGripper {
+                            angle: hebbian_contracts::JawAngle::try_from(0.6).unwrap(),
+                            joint_speed: None,
+                        },
+                    ),
+                ],
             )
             .unwrap();
         let prepared_path = directory.join("executions/execution-a/step-0.prepared.json");

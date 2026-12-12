@@ -13,7 +13,7 @@ pub mod wire {
 
 use std::{error::Error, io};
 
-use hebbian_rua_core::controller_transport::{
+use hebbian_rua_controller::controller_transport::{
     ControllerEvent, ControllerMessage, ControllerRequestId,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -132,8 +132,8 @@ impl TryFrom<ServerFrame> for ControllerMessage {
 use std::sync::Arc;
 use std::time::Duration;
 
-use hebbian_rua_core::controller_transport::ControllerConnection;
-use hebbian_rua_core::controller_transport::ControllerInstanceId;
+use hebbian_rua_controller::controller_transport::ControllerConnection;
+use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use tokio::{
     runtime::Handle,
     sync::{Mutex, mpsc, watch},
@@ -336,38 +336,15 @@ pub async fn redeem_controller_pairing_code(
     Ok(uuid::Uuid::parse_str(&response.into_inner().credential)?)
 }
 
-pub async fn fetch_controller_configuration(
-    endpoint: tonic::transport::Endpoint,
-    credential: &str,
-) -> anyhow::Result<wire::ControllerConfiguration> {
-    fetch_configuration_with_limit(endpoint, credential, CONFIGURATION_LIMIT).await
-}
-
-pub async fn fetch_configuration_with_limit(
-    endpoint: tonic::transport::Endpoint,
-    credential: &str,
-    limit: usize,
-) -> anyhow::Result<wire::ControllerConfiguration> {
-    fetch_configuration(endpoint, credential, limit, false).await
-}
-
 pub async fn fetch_controller_manifest(
     endpoint: tonic::transport::Endpoint,
     credential: &str,
-) -> anyhow::Result<wire::ControllerConfiguration> {
-    fetch_configuration(endpoint, credential, CONFIGURATION_LIMIT, true).await
-}
-
-async fn fetch_configuration(
-    endpoint: tonic::transport::Endpoint,
-    credential: &str,
     limit: usize,
-    manifest_only: bool,
 ) -> anyhow::Result<wire::ControllerConfiguration> {
     let mut client = ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT))
         .await?
         .max_decoding_message_size(limit);
-    let request = authenticated_request(wire::ConfigurationRequest { manifest_only }, credential)?;
+    let request = authenticated_request(wire::ConfigurationRequest {}, credential)?;
     Ok(tokio::time::timeout(
         CONFIGURATION_DOWNLOAD_TIMEOUT,
         client.get_configuration(request),
@@ -380,21 +357,25 @@ pub async fn fetch_controller_model(
     endpoint: tonic::transport::Endpoint,
     credential: &str,
     digest: &[u8; 32],
+    limit: usize,
 ) -> anyhow::Result<wire::ControllerModel> {
     let mut client = ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT))
         .await?
-        .max_decoding_message_size(CONFIGURATION_LIMIT);
+        .max_decoding_message_size(limit);
     let request = authenticated_request(
         wire::ModelRequest {
             digest: digest.to_vec(),
         },
         credential,
     )?;
-    Ok(
-        tokio::time::timeout(MODEL_DOWNLOAD_TIMEOUT, client.get_model(request))
-            .await??
-            .into_inner(),
-    )
+    let model = tokio::time::timeout(MODEL_DOWNLOAD_TIMEOUT, client.get_model(request))
+        .await??
+        .into_inner();
+    anyhow::ensure!(
+        model.digest() == *digest,
+        "Downloaded controller model does not match its digest"
+    );
+    Ok(model)
 }
 
 pub async fn connect_controller(

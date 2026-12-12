@@ -125,9 +125,11 @@ file means the server observed a controller interruption. Use it to flag the
 telemetry gap in clip tooling and use the MCAP's `/recording/status` channel to
 read the archive's outcome. A recorder whose supervising server exits finalizes
 as incomplete when possible.
-Recording requests are rejected when recording is disabled. Previously saved
-recordings remain available for playback. The viewer reports recorder failures;
-camera streaming runs separately.
+When recording is disabled, the server still serves saved recordings.
+The viewer requires a `/recording/status` message in finalized MCAP files.
+If capture ends mid-write, the viewer can play the readable data and shows
+a warning that the file was never finalized.
+Camera streaming runs independently of recording.
 Startup requires LiveKit credentials and a successful `ffmpeg -version` check
 by default. The server reports a startup error when a required dependency is
 missing.

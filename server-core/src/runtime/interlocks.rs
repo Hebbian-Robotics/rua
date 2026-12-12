@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use hebbian_contracts::{ArmMode, Interlock, Sample};
+use hebbian_contracts::{ArmMode, Interlock, MAX_LIVE_FEEDBACK_AGE, Sample};
 
-use crate::control_link::{LinkHandle, MAX_LIVE_FEEDBACK_AGE};
+use hebbian_rua_controller::control_link::LinkHandle;
 
 const FEEDBACK_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -92,15 +92,13 @@ mod tests {
     use hebbian_contracts::ArmRecoveryIssue;
 
     use super::*;
-    use crate::config::ControllerConfig;
-    use crate::control_link::Link;
-    use crate::motion_authority::MotionAuthority;
+    use hebbian_rua_controller::config::ControllerConfig;
+    use hebbian_rua_controller::control_link::Link;
+    use hebbian_rua_controller::motion_authority::MotionAuthority;
 
     #[tokio::test]
     async fn reconnection_reconciles_recovery_interlocks() {
-        let config =
-            ControllerConfig::parse(include_str!("../../tests/support/two_joint_config.json"))
-                .unwrap();
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let handle = link.handle();
         let admission = super::super::admission::AdmissionOwner::start(

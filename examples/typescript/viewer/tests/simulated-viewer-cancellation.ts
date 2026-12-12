@@ -90,10 +90,7 @@ try {
   const phase = trace.run?.steps[0]?.[0]?.record.phase;
   assert.ok(phase?.kind === "finished");
   assert.equal(phase.completion.outcome, "stopped");
-  assert.equal(
-    trace.submission?.demonstration_label,
-    "cancelled demonstration",
-  );
+  assert.equal(trace.submission.demonstration_label, "cancelled demonstration");
 } finally {
   for (const stream of openStreams) stream.close();
 }

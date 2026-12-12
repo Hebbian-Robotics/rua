@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hebbian_rua_core::arm::ReachGoal;
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::preview::{Preview, PreviewOutcome, PreviewRequest};
-use hebbian_rua_core::robot::Robot;
+use hebbian_rua_controller::arm::ReachGoal;
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::preview::{Preview, PreviewOutcome, PreviewRequest};
+use hebbian_rua_controller::robot::Robot;
 use serde_json::{Value, json};
 
 use super::support::LinkClient;
@@ -80,7 +80,6 @@ fn config_with_following_lag(assets: &Path, following_lag_seconds: f64) -> Contr
         "driven_joints": JOINTS,
         "surface_guard": null,
         "self_collision": null,
-        "feetech": null,
         "tool_link": TOOL_LINK,
         "policy": {
             "kind": "so101_pose_v1",
@@ -240,8 +239,8 @@ fn an_arm_without_a_policy_refuses_to_rehearse() {
 #[test]
 #[ignore = "requires a private SO-101 policy checkpoint and ORT_DYLIB_PATH"]
 fn a_live_policy_reach_uses_direct_bounded_actions_and_completes_in_simulation() {
-    use hebbian_rua_core::control_loop::run;
-    use hebbian_rua_core::plant::NoPhysicsStandIn;
+    use hebbian_rua_controller::control_loop::run;
+    use hebbian_rua_controller::plant::NoPhysicsStandIn;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     let assets = policy_assets();

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::control_link::{LinkHandle, MAX_LIVE_FEEDBACK_AGE};
-use hebbian_contracts::{ArmMode, ArmState, ControllerKind, RobotState};
+use hebbian_contracts::{ArmMode, ArmState, ControllerKind, MAX_LIVE_FEEDBACK_AGE, RobotState};
+use hebbian_rua_controller::control_link::LinkHandle;
 
 pub async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
     let config = link.config();
@@ -106,13 +106,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::config::{ControllerConfig, TEST_CONFIG};
-    use crate::control_link::Link;
-    use crate::motion_authority::MotionAuthority;
+    use hebbian_contracts::Sample;
+    use hebbian_rua_controller::config::ControllerConfig;
+    use hebbian_rua_controller::control_link::Link;
+    use hebbian_rua_controller::motion_authority::MotionAuthority;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn server_reports_only_fixed_joint_origins_in_world_coordinates() {
-        let mut input: serde_json::Value = serde_json::from_str(TEST_CONFIG).unwrap();
+        let mut input: serde_json::Value =
+            serde_json::from_str(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots/so101/model/robot.urdf");
         let directory = tempfile::tempdir().unwrap();
         let urdf = directory.path().join("robot.urdf");
@@ -149,5 +152,23 @@ mod tests {
         for (actual, expected) in coordinates.iter().zip([0.5, -0.161_164_7, 0.1624]) {
             assert!((actual.as_f64().unwrap() - expected).abs() < 1e-6);
         }
+    }
+
+    #[tokio::test]
+    async fn server_feedback_timestamp_only_changes_with_a_new_sample() {
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        let (link, _server) = Link::for_server(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let links = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        link.publish_sample(Sample::blank());
+        let first = server_state(&links).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let unchanged = server_state(&links).await.unwrap();
+        let sampled_at = first.arms[0].sampled_unix_nano.unwrap();
+        assert_eq!(unchanged.arms[0].sampled_unix_nano, Some(sampled_at));
+
+        link.publish_sample(Sample::blank());
+        let next = server_state(&links).await.unwrap();
+        assert!(next.arms[0].sampled_unix_nano.unwrap() > sampled_at);
+        link.close();
     }
 }

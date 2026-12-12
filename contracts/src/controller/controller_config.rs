@@ -187,8 +187,7 @@ pub struct BackendConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(rename = "ControllerConfigInput")]
-pub struct ControllerConfigInput<DriverConfig> {
+pub struct ControllerConfigInput {
     /// The robot description, and the joints the controller drives: the arm's in
     /// order, then the gripper's when it has one.
     pub urdf: String,
@@ -197,8 +196,6 @@ pub struct ControllerConfigInput<DriverConfig> {
     pub surface_guard: Option<SurfaceGuardConfig>,
     /// `None` when the profile turns the self-collision check off.
     pub self_collision: Option<SelfCollisionConfig>,
-    /// `None` for a robot without a Feetech bus, such as the simulator.
-    pub feetech: Option<DriverConfig>,
     /// A registered controller backend with its own configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<BackendConfig>,
@@ -209,11 +206,10 @@ pub struct ControllerConfigInput<DriverConfig> {
     /// Physical settings for the profile's simulator model, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simulation_model: Option<SimulationModelConfig>,
-    /// Required with a Feetech bus; `None` skips the drift checks, as for the simulator.
+    /// Powered backends require drift checks before enabling torque.
     #[serde(default)]
     pub enable_checks: Option<EnableChecks>,
-    /// Required with a Feetech bus; `None` for a plant with nothing to guard,
-    /// such as the simulator.
+    /// Powered backends require a guard to supervise the controller.
     #[serde(default)]
     pub guard: Option<GuardConfig>,
     /// The URDF link whose pose a finished command reports as where the arm

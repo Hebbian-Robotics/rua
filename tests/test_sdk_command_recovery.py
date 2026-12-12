@@ -286,7 +286,6 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
                         saved = await replacement_client.inspect_execution_trace(
                             execution.id
                         )
-                        assert saved.submission is not None
                         assert saved.submission.trace_context == context
                         matches = await replacement_client.search_history(
                             HistoryQuery(
@@ -650,7 +649,6 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
             ):
                 assert run.phase.state == "completed"
                 saved = await client.inspect_execution_trace(run.id)
-                assert saved.submission is not None
                 metadata = saved.submission.trace_context
                 assert metadata is not None
                 assert metadata.task_id == expected_context.task_id

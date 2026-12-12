@@ -6,8 +6,6 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-import pytest
-
 from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     Job,
@@ -23,78 +21,6 @@ from hebbian_rua.client.contract.server_api import (
 from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.history_archive import export_history, merge_history, query_history
 from tests.fixture_server import ARM, server_process, wait_until_server_live
-
-
-@pytest.mark.parametrize("first_archive", ["legacy", "current", "stale"])
-def test_archive_merge_indexes_job_purpose(tmp_path: Path, first_archive: str) -> None:
-    archives = []
-    for run_id in ("legacy", "current"):
-        source = tmp_path / f"{run_id}-recordings"
-        source.mkdir()
-        with closing(sqlite3.connect(source / "history.sqlite3")) as database:
-            database.executescript(
-                """
-                CREATE TABLE job_submissions (
-                    run_id TEXT PRIMARY KEY, server_instance_id TEXT, submitted_unix_nano TEXT
-                );
-                CREATE TABLE job_events (
-                    sequence INTEGER PRIMARY KEY, run_id TEXT, received_unix_nano TEXT,
-                    kind TEXT, payload TEXT
-                );
-                CREATE TABLE agent_events (
-                    sequence INTEGER PRIMARY KEY, event_id TEXT, task_id TEXT,
-                    received_unix_nano TEXT, payload TEXT
-                );
-                CREATE VIRTUAL TABLE job_event_text USING fts5(text, tokenize = 'unicode61');
-                """
-            )
-            search_field = (
-                "purpose"
-                if run_id == "current" and first_archive != "stale"
-                else "operator.label"
-            )
-            database.executescript(
-                f"""
-                CREATE VIEW job_event_search_documents AS
-                SELECT sequence, payload ->> '$.{search_field}' AS text FROM job_events;
-                CREATE TRIGGER index_job_event AFTER INSERT ON job_events BEGIN
-                    INSERT INTO job_event_text(rowid, text)
-                    SELECT sequence, text FROM job_event_search_documents
-                    WHERE sequence = NEW.sequence;
-                END;
-                """
-            )
-            with database:
-                payload: dict[str, object] = {"operator": {"label": "Operator"}}
-                if run_id == "current":
-                    payload["purpose"] = "Inspect quartzneedle"
-                database.execute(
-                    "INSERT INTO job_submissions VALUES (?, 'test', '1')", (run_id,)
-                )
-                database.execute(
-                    "INSERT INTO job_events (run_id, received_unix_nano, kind, payload) "
-                    "VALUES (?, '1', 'submitted', ?)",
-                    (run_id, json.dumps(payload)),
-                )
-        archive = tmp_path / run_id
-        export_history(source, archive)
-        archives.append(archive)
-
-    merged = tmp_path / "merged"
-    merge_history(archives if first_archive == "legacy" else archives[::-1], merged)
-    output = io.StringIO()
-    query_history(
-        merged,
-        """
-        SELECT events.run_id, events.payload ->> '$.purpose' AS purpose
-        FROM job_event_text JOIN job_events events ON events.sequence = job_event_text.rowid
-        WHERE job_event_text MATCH 'quartzneedle'
-        """,
-        output,
-    )
-    assert [json.loads(line) for line in output.getvalue().splitlines()] == [
-        {"run_id": "current", "purpose": "Inspect quartzneedle"}
-    ]
 
 
 def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
@@ -194,6 +120,14 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
 
     sources = records("SELECT DISTINCT server_instance_id FROM job_submissions")
     assert len(sources) == 2
+    indexed_jobs = records(
+        """
+        SELECT events.run_id FROM job_event_text
+        JOIN job_events events ON events.sequence = job_event_text.rowid
+        WHERE job_event_text MATCH '"Verify job execution"'
+        """
+    )
+    assert {job["run_id"] for job in indexed_jobs} == set(run_ids)
     (decision,) = records(
         """
         SELECT trace.run_id, trace.capture, turn.payload -> '$.event.input' AS observation,

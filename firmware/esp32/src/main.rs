@@ -13,18 +13,22 @@ use esp_idf_svc::{
     io::vfs::{BlockingStdIo, MountedEventfs},
     nvs::{EspDefaultNvsPartition, EspNvs},
 };
-use hebbian_rua_controller_cloud::{
-    assets::install_assets, connect_controller, fetch_configuration_with_limit,
-};
-use hebbian_rua_core::{
+use hebbian_rua_controller::{
     config::ControllerConfig, controller_session::run_arm_session,
-    controller_transport::ControllerInstanceId, plant::Plant, so101::open_uart_plant,
+    controller_transport::ControllerInstanceId, plant::Plant,
 };
+use hebbian_rua_controller_cloud::{
+    assets::install_assets, connect_controller, fetch_controller_manifest, fetch_controller_model,
+};
+use hebbian_rua_so101::open_uart_plant;
+use prost::Message;
 
 use crate::{
     platform::{ASSET_DIRECTORY, AssetVolume, Settings},
     uart::FeetechUart,
 };
+
+const ASSIGNMENT_LIMIT: usize = 6 * 1024 * 1024;
 
 fn main() {
     esp_idf_hal::sys::link_patches();
@@ -57,12 +61,15 @@ fn run_controller() -> Result<()> {
     let endpoint = settings.endpoint()?;
 
     let credential = runtime.block_on(settings.enroll(&mut storage, endpoint.clone()))?;
-    let configuration = runtime.block_on(fetch_configuration_with_limit(
+    let configuration = runtime.block_on(fetch_controller_manifest(
         endpoint.clone(),
         &credential,
-        6 * 1024 * 1024,
+        ASSIGNMENT_LIMIT,
     ))?;
     let configuration_id = uuid::Uuid::from_slice(&configuration.configuration_id)?;
+    let model_limit = ASSIGNMENT_LIMIT
+        .checked_sub(configuration.encoded_len())
+        .context("Controller assignment exceeds the transfer limit")?;
     ensure!(
         configuration.arms.len() == 1,
         "This firmware drives one assigned arm"
@@ -73,7 +80,17 @@ fn run_controller() -> Result<()> {
         .next()
         .context("Missing assigned arm")?;
     let name = assigned_arm.name.clone();
-    let mut input = install_assets(assigned_arm, &Path::new(ASSET_DIRECTORY).join("assignment"))?;
+    let model = runtime.block_on(fetch_controller_model(
+        endpoint.clone(),
+        &credential,
+        &assigned_arm.expected_model_digest()?,
+        model_limit,
+    ))?;
+    let mut input = install_assets(
+        &assigned_arm.config_json,
+        model,
+        &Path::new(ASSET_DIRECTORY).join("assignment"),
+    )?;
     if input.guard.take().is_some() {
         println!(
             "The firmware uses in-loop safety checks without the independent Unix guard process"

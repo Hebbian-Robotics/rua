@@ -23,6 +23,7 @@ __pycache__/
 
 # Controller traces and cycle timings
 /traces/
+/controller/traces/
 /server-core/traces/
 /server/traces/
 # Keep local artifacts from the prior directory layout out of the repository.

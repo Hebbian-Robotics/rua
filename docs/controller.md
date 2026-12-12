@@ -64,15 +64,14 @@ For a separately launched controller, use `remote` with `address`,
 its own listen address and random UUID credential. Set `credential_env` to
 the name of the server environment variable holding that credential.
 
-Updated server and controller processes prefer hybrid `X25519MLKEM768` key
-exchange over TLS 1.3. Classical key exchange remains available for older
-peers. You can keep your current certificate and private key.
+The server and Unix controller prefer hybrid `X25519MLKEM768` key exchange
+over TLS 1.3. The [ESP32-S3 controller](../firmware/esp32/README.md) uses
+classical key exchange with the same listener.
 
 For newly issued certificates, P-384 and RSA-3072 are classical options.
 For private PKI, consider ML-DSA after verifying that every TLS peer,
 including any proxy that terminates the connection, accepts the certificate
-chain and supports the leaf key. Keep a classical certificate while older
-controllers still need to connect.
+chain and supports the leaf key.
 
 ### Serving independent controllers from one process
 
@@ -89,8 +88,8 @@ serve one arm or a set of arms that operate together.
 ```
 
 Point the gateway to the server's private HTTP origin. Each controller
-group's API is mounted below `/groups/<controller-group>` and has its own instance ID,
-jobs, event stream, history, recordings, and LiveKit room. Configure
+group has its own API at `/v1/controllers/<controller-group>`, with a separate
+instance ID, jobs, event stream, history, recordings, and LiveKit room. Configure
 any server-side cameras in the corresponding group's `cameras` and
 `usb_cameras` maps. The simulator camera socket is available in the
 unscoped deployment. Protect the HTTP origin so participant requests go
@@ -102,20 +101,20 @@ to its room. A group defaults to `"require_gateway"`, which requires
 the issuer token used by the authenticated Cloud gateway.
 
 On a Cloud origin, set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to
-require the gateway’s expected arm set on canonical controller routes
-and disable root inventory access. Restrict the origin to trusted
-gateway traffic. The private legacy group mount also serves local
-media and health checks.
+require the gateway’s expected arm set and disable unscoped inventory
+and controller access. `GET /health` stays available. Use one controller
+per API group. The gateway and local media processes send
+`X-RUA-Expected-Controller-Arms` as a JSON array of all provisioned arm
+names, including any currently inactive arms. A mismatch returns HTTP 409.
+Restrict the origin to trusted gateway traffic.
 
 Use `GET /v1/controllers` to list controllers and their arm IDs, and
 `GET /v1/arms` to look up the controller for each arm. The root paths
 list the server inventory. Requests under a group prefix list only that
 controller and its arms. Use `GET /v1/arms/<arm-id>/state` to read
 one arm’s state.
-The controller API is also available at `/v1/controllers/<controller-group>`.
-For example, `GET /v1/controllers/left_controller/state` reads that
-controller’s arm state.
-This prefix is also available when the server has only one controller.
+For example, `GET /v1/controllers/left_controller/state` reads the arm
+state for `left_controller`. This prefix also works on a single-controller server.
 Use the controller URL as the SDK's server URL to scope jobs
 and events to that controller. For the CLI, the same URL works with
 `--server` or `HEBBIAN_RUA_SERVER_URL`.
@@ -215,11 +214,12 @@ set the group credential and start the controller.
 hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
 ```
 
-The controller downloads its arm configuration and matches the USB adapter by
-serial. On Unix, controllers under the same OS account share a model cache at
+The controller downloads a manifest with the arm configuration, USB serial,
+and model digest. It matches the USB adapter by serial. On Unix, controllers
+under the same OS account share a model cache at
 `$XDG_CACHE_HOME/rua/controller-models` (default
-`~/.cache/rua/controller-models`). The server sends a model digest with the
-configuration. A controller downloads the assets only on a cache miss and
+`~/.cache/rua/controller-models`). A controller downloads model assets by
+digest on a cache miss and
 checks the digest before reusing or saving them. Arms using the same assets
 share one cache entry even when their calibration and USB serials differ. See [server configuration](#configuring-the-server)
 for manual setup and supported model files.
@@ -248,8 +248,8 @@ setpoints and powered servos can hold their last goal.
 
 For manual setup and other hardware backends, pass the assigned arm names and
 local JSON paths as `--arm NAME=PATH` and use `--hardware` for real servos.
-The controller and server derive the configuration ID from the assigned
-configuration and assets. Both must use the same configuration to attach.
+The controller and server derive the configuration ID from the arm manifest,
+including the model digest. Both must use the same configuration to attach.
 For a remote listener with an assigned USB serial, let the controller fetch
 its configuration so the serial assignment is included. Restart the server
 and controller to apply a configuration change.
@@ -281,11 +281,12 @@ normal torque-off startup check. Start a fresh run after reconnecting.
 ## Adding an arm backend
 
 Start with the [robot integration layout](../robots/README.md#adding-a-model).
-Register the backend in [`controller_backend.rs`](../server/src/controller_backend.rs).
-The registry owns backend-specific validation, and startup validates each arm
-before opening a device.
+Put the device implementation in a crate under [adapters](../adapters).
+Depend on the [controller](../controller/Cargo.toml) and register the backend
+in [`controller_backend.rs`](../server/src/controller_backend.rs).
+The registry calls the adapter's validation for each arm before opening a device.
 
-- For feedback only, implement [`ObservationSource`](../server-core/src/plant.rs)
+- For feedback only, implement [`ObservationSource`](../controller/src/plant.rs)
   and register an `ObservationOnly` backend. Open the device using read-only
   operations. The controller wraps the source and refuses enable and actuator
   commands. The adapter supplies feedback and has no actuator command methods.
@@ -293,7 +294,7 @@ before opening a device.
   provide an independent guard. The plant must confirm torque is off before
   startup and wire its guard into the plant lifecycle.
 
-The [fixed feedback adapter](../server/src/controller_backend/fixed_feedback.rs)
+The [fixed feedback adapter](../adapters/simulator/src/fixed_feedback.rs)
 is a runnable example that uses no hardware. Its deployment mode is
 `hardware` because that mode selects a registered backend. Run it from a
 prepared source checkout.
@@ -322,11 +323,10 @@ settings = { device = "example-device" }
 
 The generated per-arm controller JSON carries that entry as `backend`. The
 same JSON works for a separately launched controller with `--hardware`.
-Existing `driver = "feetech"` profiles still generate `feetech` settings
-and select the Feetech backend. For a named Feetech backend, put the controller
-bus settings under `settings` and use the backend name `feetech`. Feetech
-profiles must use `percent_of_rated_load` for effort limits. Named backend
-profiles use joint limits from the URDF. Ensure they reflect the installed arm.
+The stock SO-101 profile resolves its calibration and motor mapping into
+`backend.name = "feetech"` and `backend.settings`. Hardware profiles must use
+`percent_of_rated_load` for Feetech effort limits. For explicit per-arm
+backends, joint limits come from the URDF. Check them against the installed arm.
 
 Report joint positions in radians and velocities in radians per second, in the
 configured arm joint order. Effort feedback must use the same scale as the
@@ -343,7 +343,7 @@ arm names and settings before connecting to a simulator.
 
 The server, controller and media process write timestamped diagnostics to
 stderr. Set `RUST_LOG` when starting the server to choose levels by module.
-For example, `RUST_LOG=warn,hebbian_rua_core::guard=debug` shows guard
+For example, `RUST_LOG=warn,hebbian_rua_controller::guard=debug` shows guard
 startup details alongside warnings and errors. The server's child processes
 inherit the filter. Guard reports and the bound HTTP address are emitted
 independently of it.
@@ -352,15 +352,15 @@ independently of it.
 
 | Input | Final reference owner |
 | --- | --- |
-| Planned joint-space sections | [Trajectory execution](../server-core/src/control_loop/activity/trajectory.rs) and [scalar path generator](../server-core/src/corner_path.rs) |
-| Single-arm pass-through waypoints | [Local Ruckig waypoint solver](../server-core/src/corner_path/continuous.rs) |
-| Changing joint destinations and normal braking | [Reference filter](../server-core/src/reference_filter.rs) |
-| Learned pose goals | [Learned reach and stream handling](../server-core/src/control_loop/activity/learned.rs) |
+| Planned joint-space sections | [Trajectory execution](../controller/src/control_loop/activity/trajectory.rs) and [scalar path generator](../controller/src/corner_path.rs) |
+| Single-arm pass-through waypoints | [Local Ruckig waypoint solver](../controller/src/corner_path/continuous.rs) |
+| Changing joint destinations and normal braking | [Reference filter](../controller/src/reference_filter.rs) |
+| Learned pose goals | [Learned reach and stream handling](../controller/src/control_loop/activity/learned.rs) |
 
 Direct moves follow straight joint-space sections. The scalar trajectory
 targets the actual section endpoint and retains commanded velocity and
 acceleration between updates. Sending those setpoints through the destination
-filter again would change the checked path. [Tracking regressions](../server-core/tests/integration/tracking.rs)
+filter again would change the checked path. [Tracking regressions](../controller/tests/integration/tracking.rs)
 exercise bounds, path geometry and stuck-arm behavior.
 
 A continuous move uses Ruckig to compute section durations and share velocity
@@ -374,8 +374,8 @@ waypoint jaw command after confirmation and a successful arm setpoint write.
 It waits for the final jaw command before completing the move.
 
 Grouped trajectories share a progress gate and use feedback from the same cycle.
-The [group implementation](../server-core/src/control_loop/group.rs) handles member
-failure and coordinated stopping. All paths share the [final setpoint guards](../server-core/src/motion_guards.rs).
+The [group implementation](../controller/src/control_loop/group.rs) handles member
+failure and coordinated stopping. All paths share the [final setpoint guards](../controller/src/motion_guards.rs).
 Planning uses a snapshot, so the loop still checks live feedback. A protective
 trip can override normal trajectory braking.
 
@@ -396,7 +396,7 @@ The SO-101 ONNX adapter converts pose goals and recent joint feedback into
 joint targets. The runner evaluates the policy synchronously when the cycle
 requests it, then passes the result through the usual setpoint guards. See
 [learned-policy setup](hardware.md#learned-policies) for profile configuration.
-The [adapter](../server-core/src/so101/policy.rs) defines the model's inputs,
+The [SO-101 pose policy](../controller/src/policy/so101.rs) defines the model's inputs,
 observation history, action scaling and required metadata. Set
 `ORT_DYLIB_PATH` if the server needs an explicit path to ONNX Runtime.
 
@@ -406,8 +406,8 @@ with a compatible model.
 ### Previewing a policy pose
 
 A preview reports planned IK joints for an IK arm and the rehearsal endpoint
-for a policy arm. [Preview](../server-core/src/preview.rs) uses the shared
-[reach assessment](../server-core/src/policy/reach.rs) with its own policy history
+for a policy arm. [Preview](../controller/src/preview.rs) uses the shared
+[reach assessment](../controller/src/policy/reach.rs) with its own policy history
 and a stand-in with no physics. It leaves live commands and policy state untouched.
 The stand-in has no load, backlash, table or contact, so the result only estimates
 policy behavior without them. Apply the [physical arm guide](hardware.md) when
@@ -415,7 +415,7 @@ operating hardware.
 
 ## The cycle trace
 
-The [trace writer](../server-core/src/trace.rs) defines the JSONL fields, queue
+The [trace writer](../controller/src/trace.rs) defines the JSONL fields, queue
 capacity and drop accounting. The writer publishes a trace segment after 6,000 records or when it closes
 successfully. The local trace API also exposes the current segment. If the
 controller exits before closing the trace, the
@@ -468,7 +468,7 @@ traces may report nominal cycle intervals, so use hardware traces for hardware
 timing comparisons.
 
 To investigate a slow cycle, separate request admission, feedback read,
-reference computation and writes using the timing fields. The [motor loop](../server-core/src/control_loop/mod.rs) defines phase order and
+reference computation and writes using the timing fields. The [motor loop](../controller/src/control_loop/mod.rs) defines phase order and
 where admission yields. A batch budget cannot preempt an individual request or serial
 operation. Use the [SO-101 dependency guide](development.md#so-101-dependency) to locate the
 pinned runtime that owns servo retries and environmental checks. Retain both the

@@ -2,6 +2,10 @@
 // locally; recording announcements use a bounded worker, and unavailable cameras
 // report camera availability rather than blocking server request handling.
 
+mod controller;
+
+pub use controller::{ControllerScope, TelemetrySource};
+
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -19,7 +23,7 @@ use crate::web_types::{Refusal, ServedArms, refusal};
 use hebbian_contracts::{
     CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, SharedCameraAccess,
 };
-use hebbian_rua_core::control_link::LinkHandle;
+use hebbian_rua_controller::control_link::LinkHandle;
 use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime, confirm_assignment};
 use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
 use subtle::ConstantTimeEq;
@@ -33,11 +37,6 @@ fn connectable_local_address(address: SocketAddr) -> SocketAddr {
         ip => ip,
     };
     SocketAddr::new(ip, address.port())
-}
-
-#[must_use]
-pub fn local_http_url(address: SocketAddr) -> String {
-    format!("http://{}", connectable_local_address(address))
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
@@ -366,9 +365,9 @@ pub fn mount(
     capabilities: MediaCapabilities,
     controller_available: impl Fn() -> bool + Send + Sync + 'static,
 ) -> (Router, Mounted) {
-    mount_at_url(
+    mount_with_telemetry(
         runtime,
-        local_http_url(address),
+        TelemetrySource::new(address, None),
         settings,
         capabilities,
         None,
@@ -376,9 +375,9 @@ pub fn mount(
     )
 }
 
-pub fn mount_at_url(
+pub fn mount_with_telemetry(
     runtime: &tokio::runtime::Handle,
-    server_url: String,
+    telemetry: TelemetrySource,
     settings: WebSettings,
     capabilities: MediaCapabilities,
     assignment: Option<AssignmentCheck>,
@@ -410,7 +409,7 @@ pub fn mount_at_url(
     let media_connect_address = settings.media_address.map(connectable_local_address);
     // WHY: The manager spawns its recording announcer, so it needs the server's runtime.
     let _runtime = runtime.enter();
-    let manager = RecordingManager::new(recording, server_url, controller_available);
+    let manager = RecordingManager::new(recording, telemetry, controller_available);
     let arms = ServedArms::default();
     let recording_manager = manager.clone();
     let upload_manager = manager.clone();

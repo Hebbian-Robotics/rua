@@ -58,7 +58,7 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
         let telemetry_stopped = stopped.clone();
         publishing_tasks.spawn(async move {
             if let Err(error) =
-                livekit_cameras::follow_server(&arguments.server_url, telemetry_stopped).await
+                livekit_cameras::follow_server(&arguments.telemetry, telemetry_stopped).await
             {
                 tracing::warn!(%error, "Server telemetry stopped");
             }

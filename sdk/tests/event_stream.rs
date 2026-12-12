@@ -34,13 +34,14 @@ async fn open_event_stream(
                 let events = stream::iter((!resumed).then_some(Ok::<_, Infallible>(snapshot)))
                     .chain(stream::pending());
                 let response = Sse::new(events);
-                if keepalive {
+                let response = if keepalive {
                     response
                         .keep_alive(KeepAlive::new().interval(Duration::from_secs(5)))
                         .into_response()
                 } else {
                     response.into_response()
-                }
+                };
+                ([("x-rua-run-cursor", "server")], response)
             }
         }),
     );
@@ -215,9 +216,12 @@ async fn recording_requests_are_independent_of_the_shared_reader() -> TestResult
                 let requests = requests.clone();
                 async move {
                     let _ = requests.send(());
-                    Sse::new(
-                        stream::iter([Ok::<_, Infallible>(rotation_test_snapshot())])
-                            .chain(stream::pending()),
+                    (
+                        [("x-rua-run-cursor", "server")],
+                        Sse::new(
+                            stream::iter([Ok::<_, Infallible>(rotation_test_snapshot())])
+                                .chain(stream::pending()),
+                        ),
                     )
                 }
             }),
@@ -260,7 +264,10 @@ async fn planned_rotation_resumes_the_cursor_until_the_reader_is_closed() -> Tes
                         Ok::<_, Infallible>(Event::default().event("rua_stream_rotate").data("{}"))
                     }
                 });
-                Sse::new(stream::iter([Ok::<_, Infallible>(snapshot)]).chain(next))
+                (
+                    [("x-rua-run-cursor", "server")],
+                    Sse::new(stream::iter([Ok::<_, Infallible>(snapshot)]).chain(next)),
+                )
             }
         }),
     );

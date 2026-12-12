@@ -6,7 +6,7 @@ use std::{
 };
 
 use esp_idf_hal::{delay::TickType, uart::UartDriver};
-use hebbian_rua_core::so101::SerialTransport;
+use hebbian_rua_so101::SerialTransport;
 
 #[derive(Clone)]
 pub(crate) struct FeetechUart {

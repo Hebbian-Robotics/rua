@@ -7,15 +7,13 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, ensure};
-use hebbian_rua_core::controller_transport::ControllerInstanceId;
+use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use uuid::Uuid;
 
-use crate::controller_grpc::{
-    ControllerAssignment, ControllerIngress, ServerConnection,
-    wire::controller_link_server::ControllerLinkServer,
-};
+use crate::controller_grpc::{ControllerAssignment, ControllerIngress, ServerConnection};
+use hebbian_rua_controller_cloud::wire::controller_link_server::ControllerLinkServer;
 
 const REMEMBERED_REPORTS: usize = 128;
 

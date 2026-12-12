@@ -1,0 +1,19 @@
+[package]
+name = "hebbian-rua-simulator"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.92"
+authors = ["Hebbian Robotics"]
+license = "MIT"
+description = "Socket simulation and fixed feedback adapters for the RUA controller."
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+hebbian-contracts = { package = "hebbian-rua-contracts", path = "../../contracts", default-features = false }
+hebbian-rua-controller = { path = "../../controller", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

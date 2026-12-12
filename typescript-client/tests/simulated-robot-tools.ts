@@ -262,7 +262,7 @@ try {
   const trace = await queryHistory({ run_id: matchingJob.run_id });
   assert.equal(trace.isError, false, trace.text);
   const saved = executionTraceSchema.parse(JSON.parse(trace.text));
-  assert.equal(saved.submission?.purpose, "Check the commanded motion");
+  assert.equal(saved.submission.purpose, "Check the commanded motion");
   assert.equal(saved.run?.phase.state, "completed");
   for (const argumentsValue of [
     {},

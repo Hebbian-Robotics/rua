@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { RecordingClock } from "@hebbian/mcap-tools/playback-clock";
-import type { IReadable } from "@mcap/core";
 import {
   ALL_FORMATS,
   BufferSource,
@@ -13,17 +12,14 @@ import {
   loadRecording,
   recordingBounds,
 } from "../src/recording-timeline.js";
+import { finalizedRecording } from "./recording-fixture.js";
 
 // CONSTRAINT: Migrated from the recorder's production output: camera "chest", three segments
 // of 3, 1 and 1 frames at irregular times, the second one rotated.
 const bytes = new Uint8Array(
   readFileSync(new URL("fixtures/with-video.mcap", import.meta.url)),
 );
-const readable: IReadable = {
-  size: async () => BigInt(bytes.length),
-  read: async (offset, length) =>
-    bytes.slice(Number(offset), Number(offset + length)),
-};
+const readable = await finalizedRecording(bytes, 1_700_000_002_000_000_000n);
 
 test("segment markers become clips with their capture times and picture sizes", async () => {
   const { timeline } = await loadRecording(readable);

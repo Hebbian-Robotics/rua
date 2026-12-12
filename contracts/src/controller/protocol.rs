@@ -20,6 +20,9 @@ pub struct ArmMove {
     pub pose_limited: Option<PoseLimited>,
 }
 
+/// Controller evidence beyond this age cannot establish readiness.
+pub const MAX_LIVE_FEEDBACK_AGE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// One control cycle's state; a sample, so a slow client may miss some.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sample {

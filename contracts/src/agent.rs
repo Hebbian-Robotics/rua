@@ -857,6 +857,37 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
     )
 }
 
+/// Supply the action tags omitted from model tool arguments.
+pub fn tag_job_actions(steps: &mut serde_json::Value) {
+    let Some(steps) = steps.as_array_mut() else {
+        return;
+    };
+    for step in steps {
+        let actions = match step
+            .get_mut("arms")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            Some(arms) => arms.values_mut().collect::<Vec<_>>(),
+            None => vec![step],
+        };
+        for action in actions {
+            let Some(fields) = action.as_object_mut() else {
+                continue;
+            };
+            if !fields.contains_key("kind") {
+                let kind = if fields.contains_key("goal") {
+                    "move"
+                } else if fields.contains_key("gripper_opening") {
+                    "gripper"
+                } else {
+                    continue;
+                };
+                fields.insert("kind".into(), kind.into());
+            }
+        }
+    }
+}
+
 /// Parse a specialized interface into the general server step representation.
 ///
 /// # Errors
@@ -868,7 +899,7 @@ pub fn parse_job_tool_arguments(
 ) -> Result<JobArguments, String> {
     configuration.validate()?;
     if let Some(steps) = arguments.get_mut("steps") {
-        crate::tag_job_actions(steps);
+        tag_job_actions(steps);
     }
     let job = match &configuration.scope {
         JobScope::SingleArm => {

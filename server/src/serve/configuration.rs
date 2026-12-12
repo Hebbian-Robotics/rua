@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use hebbian_contracts::CameraName;
-use hebbian_rua_core::config::{BasePose, SimPlantConfig};
-use hebbian_rua_core::control_loop::validate_group_frequency;
-use hebbian_rua_core::profile::{self, JointLimitSource, RobotProfile};
+use hebbian_rua_controller::config::{BasePose, SimPlantConfig};
+use hebbian_rua_controller::control_loop::validate_group_frequency;
 use hebbian_rua_server::controller_pairing::PairingIssuer;
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
+use hebbian_rua_server::profile::{self, JointLimitSource, RobotProfile};
 use hebbian_rua_server::recording::SharedRecordingNotice;
 use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRoom, WebSettings};
 use serde::Deserialize;
@@ -23,9 +23,9 @@ use server_access::new_room_name;
 use sha2::{Digest, Sha256};
 
 use crate::commands::ServeArguments;
-use crate::controller_setup::DEFAULT_STAND_IN_LAG_SECONDS;
+use crate::controller_setup::{ConfiguredArm, DEFAULT_STAND_IN_LAG_SECONDS};
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
-use crate::run::{ApiDeployment, ConfiguredArm, ControllerDeployment, ControllerGroup};
+use crate::run::{ApiDeployment, ControllerDeployment, ControllerGroup};
 use crate::so101::SelectionArguments;
 
 use super::{
@@ -418,8 +418,7 @@ impl ServerConfiguration {
                     _ => self.arms[arm].so101_serial.as_ref(),
                 };
                 if let Some(serial) = serial {
-                    let identity =
-                        hebbian_rua_core::so101::discovery::ControllerSerial::parse(serial)?;
+                    let identity = hebbian_rua_so101::discovery::ControllerSerial::parse(serial)?;
                     ensure!(
                         group_adapters.insert(identity.clone()),
                         "Controller {controller} assigns the same USB serial twice"
@@ -433,7 +432,7 @@ impl ServerConfiguration {
                     // WHY: Independent registries can contain adapters with the same serial.
                     // Resolve aliases before checking exclusive ownership inside one registry.
                     let registry = self.arms[arm].so101_config_directory.as_ref().map_or_else(
-                        hebbian_rua_core::so101::discovery::default_arm_config_directory,
+                        hebbian_rua_so101::setup::default_arm_config_directory,
                         |relative| Ok(config_directory.join(relative)),
                     )?;
                     let registry = registry.canonicalize().unwrap_or(registry);
@@ -543,7 +542,8 @@ fn resolve_arm_profile<'a>(
         .calibration_directory
         .as_ref()
         .map(|path| profiles.config_directory.join(path));
-    let local_calibration = explicit_calibration.unwrap_or_else(profile::lerobot_calibration_root);
+    let local_calibration = explicit_calibration
+        .unwrap_or_else(hebbian_rua_so101::calibration::lerobot_calibration_root);
     if let Some(serial) = &arm.so101_serial {
         let selection = SelectionArguments {
             so101_serial: Some(serial.clone()),
@@ -633,14 +633,12 @@ fn configured_arm(
     if uses_local_hardware {
         if let Some(serial) = &arm.so101_serial {
             // WHY: Resolve only after this arm is selected and its controller process starts.
-            let config = input
-                .feetech
-                .as_mut()
-                .context("Registered arm needs Feetech settings")?;
-            config.port = crate::controller_setup::assigned_usb_reference(serial)?;
+            hebbian_rua_so101::config::resolve_port(&mut input, |_| {
+                crate::controller_setup::assigned_usb_reference(serial)
+            })?;
         }
         ensure!(
-            input.feetech.is_some() || input.backend.is_some(),
+            input.backend.is_some(),
             "A hardware group needs a hardware backend in each arm profile"
         );
     }
@@ -1194,7 +1192,10 @@ mod tests {
             "profile_arm": "arm",
             "calibration_directory": "customer-calibration",
         }))?;
-        let path = profile::so_follower_calibration_path(&root.join("customer-calibration"), "arm");
+        let path = hebbian_rua_so101::calibration::so_follower_calibration_path(
+            &root.join("customer-calibration"),
+            "arm",
+        );
         std::fs::create_dir_all(path.parent().context("calibration directory")?)?;
         let mut calibration = serde_json::Map::new();
         for motor in 1..=6 {

@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use hebbian_rua_core::profile::{
+use hebbian_rua_server::profile::discovery::load_registered_profile;
+use hebbian_rua_server::profile::{
     RobotProfile, load_robot_profile, load_robot_profile_with_fragments,
 };
-use hebbian_rua_core::so101::calibration::{calibrated_joint_limits, lerobot_calibration_root};
-use hebbian_rua_core::so101::discovery::{self, ControllerSerial};
-use hebbian_rua_core::so101::registry::{CalibrationInstallation, install_calibration};
+use hebbian_rua_so101::calibration::{calibrated_joint_limits, lerobot_calibration_root};
+use hebbian_rua_so101::discovery::{self, ControllerSerial};
+use hebbian_rua_so101::registry::{CalibrationInstallation, install_calibration};
 
 #[derive(clap::Args, Default)]
 pub(crate) struct SelectionArguments {
@@ -26,7 +27,7 @@ impl SelectionArguments {
     fn directory(&self) -> anyhow::Result<PathBuf> {
         self.so101_config_directory
             .clone()
-            .map_or_else(discovery::default_arm_config_directory, Ok)
+            .map_or_else(hebbian_rua_so101::setup::default_arm_config_directory, Ok)
     }
 
     fn require_explicit_profile(&self) -> anyhow::Result<()> {
@@ -89,8 +90,7 @@ impl SelectionArguments {
         } else {
             &[]
         };
-        let mut profile =
-            selected.load_profile_with_fragments(profile_directory, extra_fragments)?;
+        let mut profile = load_registered_profile(&selected, profile_directory, extra_fragments)?;
         if let Some(onnx) = policy_onnx {
             Self::apply_policy_onnx(&mut profile, onnx)?;
         }
@@ -148,7 +148,7 @@ impl SelectionArguments {
         } else {
             &[]
         };
-        let mut profile = registered.load_profile_with_fragments(profile_directory, fragments)?;
+        let mut profile = load_registered_profile(&registered, profile_directory, fragments)?;
         if let Some(onnx) = policy_onnx {
             Self::apply_policy_onnx(&mut profile, onnx)?;
         }
@@ -207,7 +207,7 @@ impl SelectionArguments {
             },
             directory,
         };
-        let registered_profile = registered.load_profile(profile_directory)?;
+        let registered_profile = load_registered_profile(&registered, profile_directory, &[])?;
         ensure!(
             registered_profile.urdf == profile.urdf,
             "SO-101 {} is set up as {}, but profile {} is for {}",
@@ -237,7 +237,7 @@ impl SelectionArguments {
 pub(crate) fn print_discovered(config_directory: Option<&Path>) -> anyhow::Result<()> {
     let directory = config_directory
         .map(Path::to_owned)
-        .map_or_else(discovery::default_arm_config_directory, Ok)?;
+        .map_or_else(hebbian_rua_so101::setup::default_arm_config_directory, Ok)?;
     let matches = discovery::discover(&directory)?;
     println!("{}", serde_json::to_string_pretty(&matches)?);
     Ok(())
@@ -247,7 +247,7 @@ pub(crate) fn print_discovered(config_directory: Option<&Path>) -> anyhow::Resul
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use hebbian_rua_core::profile::load_robot_profile_with_fragments;
+    use hebbian_rua_server::profile::load_robot_profile_with_fragments;
 
     use super::SelectionArguments;
 
@@ -400,9 +400,9 @@ mod tests {
             },
             directory: registry.0.join("arms").join("ARM_A"),
         };
-        let profile = registered
-            .load_profile_with_fragments(&profiles(), &["so101-policy-settings"])
-            .unwrap();
+        let profile =
+            super::load_registered_profile(&registered, &profiles(), &["so101-policy-settings"])
+                .unwrap();
         assert!(profile.policy.is_some());
         assert!(profile.feetech().is_some());
         assert!((profile.control.frequency_hertz - 50.0).abs() < 1e-12);

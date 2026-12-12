@@ -8,11 +8,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use hebbian_rua_core::config::{ControllerConfig, ControllerConfigInput};
+use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
 use hebbian_rua_server::web::WebSettings;
 
 use crate::commands::ServeArguments;
-use crate::run::ConfiguredArm;
+use crate::controller_setup::ConfiguredArm;
 
 const SIMULATOR_ARMS_FILE: &str = ".simulator-arms.json";
 
@@ -78,8 +78,13 @@ fn write_arm_config(
     let name = arm.parse()?;
     let config = ControllerConfig::try_from(input)
         .with_context(|| format!("Invalid config for arm {arm}"))?;
-    if uses_local_hardware || config.feetech.is_some() {
-        crate::controller_backend::backend_for(&config)
+    if uses_local_hardware
+        || config
+            .backend
+            .as_ref()
+            .is_some_and(|backend| backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME)
+    {
+        crate::controller_backend::validate_backend(&config)
             .with_context(|| format!("Invalid config for arm {arm}"))?;
     }
     let config_path = directory.join(format!("{arm}.json"));

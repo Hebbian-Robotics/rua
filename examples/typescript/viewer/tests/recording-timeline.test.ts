@@ -8,6 +8,7 @@ import {
   type RecordingTimeline,
   recordingBounds,
 } from "../src/recording-timeline.js";
+import { finalizedRecording, finishRecording } from "./recording-fixture.js";
 
 // CONSTRAINT: Migrated from the Rust recorder's MCAP output (zstd chunks): one arm sample,
 // an empty one, a command, an observation, two span updates and a bad sample.
@@ -23,8 +24,36 @@ function bytesReadable(bytes: Uint8Array): IReadable {
   };
 }
 
+test("a finalized recording requires an explicit status even with malformed telemetry", async () => {
+  await expect(loadRecording(bytesReadable(take))).rejects.toThrow(
+    "Finalized recording is missing /recording/status",
+  );
+});
+
+test.each([true, false])(
+  "reads the final status without a chunk index (summary present = %s)",
+  async (withSummary) => {
+    const recording = new TempBuffer();
+    const writer = new McapWriter({
+      writable: recording,
+      useChunks: false,
+      useStatistics: withSummary,
+      repeatChannels: withSummary,
+      useSummaryOffsets: withSummary,
+    });
+    await writer.start();
+    await finishRecording(writer, 1n);
+
+    const { timeline } = await loadRecording(recording);
+    expect(timeline.outcome).toEqual({ status: "complete" });
+    expect(timeline.truncated).toBe(false);
+  },
+);
+
 test("builds aligned arm tracks, events and spans from a recorder-written MCAP", async () => {
-  const { timeline } = await loadRecording(bytesReadable(take));
+  const { timeline } = await loadRecording(
+    await finalizedRecording(take, 3_000_000_000n),
+  );
   expect(timeline.truncated).toBe(true);
   expect(timeline.state?.times).toEqual([1, 2]);
   const [arm] = timeline.state?.arms ?? [];
@@ -140,6 +169,7 @@ test("a recording cut off mid-write keeps what was read before the cut", async (
   const { timeline } = await loadRecording(
     bytesReadable(take.slice(0, take.length - 40)),
   );
+  expect(timeline.outcome.status).toBe("unfinalized");
   expect(timeline.truncated).toBe(true);
   expect(timeline.state?.times).toEqual([1, 2]);
   expect(timeline.events).toContainEqual(
@@ -217,7 +247,7 @@ test("single-frame display time stops at the next segment of the same camera", a
       });
     }
   }
-  await writer.end();
+  await finishRecording(writer, origin + 20_000_000n);
 
   const { timeline } = await loadRecording(recording);
   const [endedOnly, pending, first, side, second] = timeline.clips;
@@ -241,6 +271,7 @@ test("playback bounds exclude replayed events and support many camera segments",
     spans: [],
     state: null,
     truncated: false,
+    outcome: { status: "complete" },
   };
   expect(recordingBounds(timeline)).toEqual({ start: 0, end: 0 });
   timeline.events = [

@@ -630,122 +630,105 @@ function createRobotToolsCore(
           ),
         ).pipe(Effect.map((run) => motionStepResult(item.call, run))),
       )
-      .with(
-        { kind: "message", message: { kind: "move_arms" } },
-        ({ call, message }) =>
-          fromPromise((signal) =>
-            runMotionStep(
-              {
-                arms: Object.fromEntries(
-                  Object.entries(message.command.goals).map(([arm, goal]) => [
-                    arm,
-                    {
-                      kind: "move" as const,
-                      goal,
-                      gripper_opening: null,
-                      max_joint_speed: message.command.max_joint_speed ?? null,
-                    },
-                  ]),
-                ),
-              },
-              message.expected_revisions,
-              "Move the selected arms together.",
-              signal,
-              jobTrace,
-            ),
-          ).pipe(Effect.map((run) => motionStepResult(call, run))),
-      )
-      .with(
-        { kind: "message", message: { kind: "command" } },
-        ({ call, message }) =>
-          fromPromise((signal) => {
-            const command = message.command;
-            if (command.kind === "stop")
-              return connection
-                .arm(message.arm, { signal, traceContext })
-                .stop()
-                .then((answer) => toolCommandResult(call, answer));
-            if (command.kind !== "set_gripper")
-              throw new Error("Unsupported robot tool command");
-            return runMotionStep(
-              {
-                arms: {
-                  [message.arm]: {
-                    kind: "gripper",
-                    gripper_opening: command.opening,
+      .with({ kind: "move_arms" }, ({ call, command }) =>
+        fromPromise((signal) =>
+          runMotionStep(
+            {
+              arms: Object.fromEntries(
+                Object.entries(command.goals).map(([arm, goal]) => [
+                  arm,
+                  {
+                    kind: "move" as const,
+                    goal,
+                    gripper_opening: null,
                     max_joint_speed: command.max_joint_speed ?? null,
                   },
-                },
-              },
-              revisions,
-              "Set the gripper opening.",
-              signal,
-              jobTrace,
-            ).then((run) => motionStepResult(call, run));
-          }),
+                ]),
+              ),
+            },
+            revisions,
+            "Move the selected arms together.",
+            signal,
+            jobTrace,
+          ),
+        ).pipe(Effect.map((run) => motionStepResult(call, run))),
       )
-      .with(
-        {
-          kind: "message",
-          message: { kind: "start_job" },
-        },
-        ({ call, message }) =>
-          Effect.gen(function* () {
-            const submission = tracking.jobImages.beginSubmission(call.id);
-            const { execution, selection } = yield* fromPromise((signal) =>
-              beginJob(
-                capJob(message.job, options.motionLimits),
-                message.purpose,
-                signal,
-                {
-                  expectedRevisions: message.expected_revisions,
-                  operator: { holder: "agent", label: "Agent" },
-                  traceContext: jobTrace,
-                },
-                captureCameras,
-              ),
-            ).pipe(
-              Effect.map((execution) => ({
-                execution,
-                selection: tracking.jobImages.finishSubmission(
-                  submission,
-                  captureCameras.length ? execution.id : undefined,
-                ),
-              })),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  tracking.jobImages.finishSubmission(submission);
-                }),
-              ),
-            );
-            const sequence = yield* fromPromise((signal) =>
-              execution.wait({ signal }),
-            );
-            tracking.pendingJobs.delete(execution.id);
-            if (selection) yield* refreshJobImages(selection);
-            const outcome = jobOutcome(sequence);
-            const outcomes = sequence.steps
-              .flat()
-              .map(({ record }) => modelRecordRule(record).class);
-            const modes = (yield* serverState()).arms
-              .filter((candidate) => sequence.arms.includes(candidate.arm))
-              .map((candidate) => candidate.mode);
-            return result(
-              call,
-              sequence,
-              outcome.kind === "completed" ? "returned" : "incomplete",
+      .with({ kind: "stop" }, ({ arm, call }) =>
+        fromPromise((signal) =>
+          connection
+            .arm(arm, { signal, traceContext })
+            .stop()
+            .then((answer) => toolCommandResult(call, answer)),
+        ),
+      )
+      .with({ kind: "set_arm_gripper" }, ({ arm, action, call }) =>
+        fromPromise((signal) =>
+          runMotionStep(
+            { arms: { [arm]: action } },
+            revisions,
+            "Set the gripper opening.",
+            signal,
+            jobTrace,
+          ),
+        ).pipe(Effect.map((run) => motionStepResult(call, run))),
+      )
+      .with({ kind: "run_job" }, ({ call, job, purpose }) =>
+        Effect.gen(function* () {
+          const submission = tracking.jobImages.beginSubmission(call.id);
+          const { execution, selection } = yield* fromPromise((signal) =>
+            beginJob(
+              capJob(job, options.motionLimits),
+              purpose,
+              signal,
               {
-                jobOutcome: outcome,
-                interruption: toolInterruption(
-                  outcomes.includes("faulted") || modes.includes("faulted"),
-                  outcome.kind === "uncertain" ||
-                    outcomes.includes("interrupted") ||
-                    modes.includes("disconnected") ||
-                    modes.includes("reconnected"),
-                ),
+                expectedRevisions: revisions,
+                operator: { holder: "agent", label: "Agent" },
+                traceContext: jobTrace,
               },
-            );
-          }),
+              captureCameras,
+            ),
+          ).pipe(
+            Effect.map((execution) => ({
+              execution,
+              selection: tracking.jobImages.finishSubmission(
+                submission,
+                captureCameras.length ? execution.id : undefined,
+              ),
+            })),
+            Effect.ensuring(
+              Effect.sync(() => {
+                tracking.jobImages.finishSubmission(submission);
+              }),
+            ),
+          );
+          const sequence = yield* fromPromise((signal) =>
+            execution.wait({ signal }),
+          );
+          tracking.pendingJobs.delete(execution.id);
+          if (selection) yield* refreshJobImages(selection);
+          const outcome = jobOutcome(sequence);
+          const outcomes = sequence.steps
+            .flat()
+            .map(({ record }) => modelRecordRule(record).class);
+          const modes = (yield* serverState()).arms
+            .filter((candidate) => sequence.arms.includes(candidate.arm))
+            .map((candidate) => candidate.mode);
+          return result(
+            call,
+            sequence,
+            outcome.kind === "completed" ? "returned" : "incomplete",
+            {
+              jobOutcome: outcome,
+              interruption: toolInterruption(
+                outcomes.includes("faulted") || modes.includes("faulted"),
+                outcome.kind === "uncertain" ||
+                  outcomes.includes("interrupted") ||
+                  modes.includes("disconnected") ||
+                  modes.includes("reconnected"),
+              ),
+            },
+          );
+        }),
       )
       .exhaustive();
   }
@@ -762,7 +745,6 @@ function createRobotToolsCore(
           jobScope: catalog.jobScope,
           jobActions: catalog.jobActions,
           availableToolNames,
-          revisions,
         }),
       );
       const results = yield* Effect.forEach(

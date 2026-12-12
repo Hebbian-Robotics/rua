@@ -189,15 +189,6 @@ async fn check_livekit(client: &Client, server: &Url) -> Result<LiveKitStatus> {
             response.json().await.context("Could not get room access")?;
         return Ok(LiveKitStatus::Off(refusal.detail));
     }
-    if response.status() == StatusCode::SERVICE_UNAVAILABLE {
-        // WHY: Older servers reported disabled remote cameras through a legacy detail string.
-        let refusal: hebbian_rua_server::web_types::RefusalBody =
-            response.json().await.context("Could not get room access")?;
-        if let Some(reason) = refusal.detail.strip_prefix("Cameras are off: ") {
-            return Ok(LiveKitStatus::Off(reason.to_owned()));
-        }
-        anyhow::bail!("Room access is unavailable");
-    }
     let access: RoomAccess = response.error_for_status()?.json().await?;
     let has_video = tokio::time::timeout(ROOM_PROBE_TIMEOUT, probe_room(&access))
         .await

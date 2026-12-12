@@ -10,7 +10,8 @@ instructions.
 
 See [Contributing](../CONTRIBUTING.md#code-quality) for routine local checks.
 Use `uv run rua-dev check-architecture` to check Rust dependency boundaries.
-For compiler feedback on a control-loop or server HTTP edit, run
+For compiler feedback on a control-loop edit, run
+`cargo check --locked -p hebbian-rua-controller`. For an HTTP edit, run
 `cargo check --locked -p hebbian-rua-core`. The
 [generated contract check](#generated-contracts-and-sdks) compares generated
 artifacts with the committed files.
@@ -22,8 +23,8 @@ tests. The tests that exercise the SDK and CLI against a real simulated
 server live in the server's `sdk` test target. Run
 `cargo test --locked -p hebbian-rua-server --test sdk` after asset setup.
 Tests cover
-[motion reservations](../server-core/src/motion_authority.rs) and
-[arm commands and recovery events](../server-core/src/arm/tests.rs).
+[motion reservations](../controller/src/motion_authority.rs) and
+[arm commands and recovery events](../controller/src/arm/tests.rs).
 
 Server integration tests also run the packed TypeScript SDK against a
 deterministic server and camera. The installed-wheel check exercises the
@@ -36,6 +37,20 @@ checkpoint at `.cache/so101-policy-assets/policy.onnx`, then run:
 
 ```sh
 cargo test --locked -p hebbian-rua-core --test integration -- preview:: --include-ignored
+```
+
+### Controller and plant adapters
+
+For a controller or plant change, check each target independently. The
+simulator needs only the portable controller. The SO-101 adapter adds
+serial discovery and guard supervision on the host. Both host and
+embedded builds use only the controller layer of the shared contracts.
+
+```sh
+cargo test --locked -p hebbian-rua-controller --no-default-features
+cargo test --locked -p hebbian-rua-simulator
+cargo check --locked -p hebbian-rua-so101 --no-default-features
+cargo test --locked -p hebbian-rua-so101 --features host
 ```
 
 ### CI and local feedback
@@ -110,7 +125,7 @@ Exercise the [job runtime](../server-core/src/runtime/mod.rs) with a simulated
 controller and SQLite history, with the HTTP adapter disabled.
 
 ```sh
-cargo test --locked -p hebbian-rua-core --no-default-features --features host --test integration job_runtime
+cargo test --locked -p hebbian-rua-core --no-default-features --test integration job_runtime
 ```
 
 With the server binary and SDK built, run the two-arm restart test.
@@ -185,7 +200,7 @@ Keep private calibration, credentials, configuration, and recordings local.
 
 ### SO-101 dependency
 
-Update the [hardware runtime pin](../server-core/Cargo.toml), refresh `Cargo.lock`,
+Update the [hardware runtime pin](../adapters/so101/Cargo.toml), refresh `Cargo.lock`,
 and run the affected server tests. To update robot models, change the revision
 and checksums in [the asset manifest](../robots/so101/assets.toml), run
 `uv run rua-dev setup`, and check the affected profiles and geometry.

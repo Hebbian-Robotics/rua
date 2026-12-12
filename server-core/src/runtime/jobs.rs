@@ -13,7 +13,7 @@ use super::{
     executor::{JobStart, StartedJob, run_compiled_job},
     submissions::OperationId,
 };
-use crate::control_link::LinkHandle;
+use hebbian_rua_controller::control_link::LinkHandle;
 
 #[derive(Clone, Debug)]
 pub enum JobError {

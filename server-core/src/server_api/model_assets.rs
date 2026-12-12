@@ -67,8 +67,10 @@ mod tests {
 
     #[test]
     fn serves_the_control_model_and_its_referenced_meshes_without_exposing_other_files() {
-        let directory =
-            std::env::temp_dir().join(format!("model-assets-{}", crate::arm::new_identifier()));
+        let directory = std::env::temp_dir().join(format!(
+            "model-assets-{}",
+            hebbian_rua_controller::arm::new_identifier()
+        ));
         std::fs::create_dir_all(directory.join("meshes")).unwrap();
         let urdf = directory.join("selected.urdf");
         let description = br#"<robot name="selected"><link name="gripper">

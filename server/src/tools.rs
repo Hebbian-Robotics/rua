@@ -1,19 +1,12 @@
-#![allow(
-    clippy::disallowed_types,
-    clippy::disallowed_methods,
-    reason = "Explicit maintenance commands inspect registers and release hardware independently of server motion."
-)]
-
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use hebbian_rua_core::guard::serial_bus_may_be_busy;
-use hebbian_rua_core::kinematics::pose_from_xyzw;
-use hebbian_rua_core::profile;
-use hebbian_rua_core::robot::Robot;
-use hebbian_rua_core::so101::driver::open_servos;
-use hebbian_rua_core::so101::policy::{self, Policy};
+use hebbian_rua_controller::kinematics::pose_from_xyzw;
+use hebbian_rua_controller::policy::so101::{self as policy, Policy};
+use hebbian_rua_controller::robot::Robot;
+use hebbian_rua_server::profile;
+use hebbian_rua_so101::driver::{HardwareInspection, inspect_hardware, release_hardware};
 use serde::Deserialize;
 
 use crate::controller_setup::load_config;
@@ -24,29 +17,6 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Re
         std::fs::read_to_string(path).with_context(|| format!("Cannot read {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("Cannot parse {}", path.display()))
 }
-
-const SERVO_TUNING_REGISTERS: &[&str] = &[
-    "p_coefficient",
-    "i_coefficient",
-    "d_coefficient",
-    "acceleration",
-    "maximum_acceleration",
-    "acceleration_multiplier",
-    "minimum_startup_force",
-    "cw_dead_zone",
-    "ccw_dead_zone",
-    "return_delay_time",
-    "torque_limit",
-    "max_torque_limit",
-    "protective_torque",
-    "overload_torque",
-    "protection_current",
-    "protection_time",
-    "goal_speed",
-    "maximum_velocity_limit",
-    "operating_mode",
-    "unloading_condition",
-];
 
 fn print_register_table(ids: &[u8], registers: &[(String, Result<Vec<i64>, String>)]) {
     eprintln!(
@@ -73,18 +43,17 @@ fn print_register_table(ids: &[u8], registers: &[(String, Result<Vec<i64>, Strin
 }
 
 pub(crate) fn check_arm(config_path: &Path) -> anyhow::Result<()> {
-    let config = load_config(config_path)?;
-    let mut servos = open_servos(&config).map_err(|error| {
-        if serial_bus_may_be_busy(&error) {
-            error.context("A running RUA server or another process may be holding the serial port")
-        } else {
-            error
-        }
-    })?;
-    servos.preflight()?;
-    let feedback = servos.read_feedback()?;
-    let registers = servos.dump_registers(SERVO_TUNING_REGISTERS);
-    print_register_table(servos.driven_ids(), &registers);
+    inspect_hardware(&load_config(config_path)?, print_inspection)
+}
+
+fn print_inspection(inspection: HardwareInspection<'_>) {
+    let HardwareInspection {
+        motor_ids,
+        registers,
+        feedback,
+        bus_timing,
+    } = inspection;
+    print_register_table(motor_ids, &registers);
     let register_values: serde_json::Map<String, serde_json::Value> = registers
         .into_iter()
         .map(|(name, values)| {
@@ -98,16 +67,15 @@ pub(crate) fn check_arm(config_path: &Path) -> anyhow::Result<()> {
     println!(
         "{}",
         serde_json::json!({
-            "motor_ids": servos.driven_ids(),
+            "motor_ids": motor_ids,
             "registers": register_values,
             "positions": feedback.positions,
             "efforts": feedback.efforts,
             "temperatures_celsius": feedback.temperatures_celsius,
             "gripper_angle": feedback.gripper_angle,
-            "bus": bus_timing_json(servos.bus().timing()),
+            "bus": bus_timing_json(bus_timing),
         })
     );
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -172,14 +140,13 @@ pub(crate) fn replay_policy(trace_path: &Path) -> anyhow::Result<()> {
 }
 
 pub(crate) fn disable_arm(config_path: &Path) -> anyhow::Result<()> {
-    open_servos(&load_config(config_path)?)?.release()
+    release_hardware(&load_config(config_path)?)
 }
 
 pub(crate) fn check_config(config_path: &Path) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
-    crate::controller_backend::backend_for(&config)
+    crate::controller_backend::validate_backend(&config)
         .with_context(|| format!("Invalid config {}", config_path.display()))
-        .map(drop)
 }
 
 pub(crate) fn print_profile_config(
@@ -203,11 +170,9 @@ pub(crate) fn print_profile_config(
         &robot_profile,
         arm,
         joint_limits,
-        &profile::lerobot_calibration_root(),
+        &hebbian_rua_so101::calibration::lerobot_calibration_root(),
     )?;
-    if config.feetech.is_some() {
-        crate::controller_backend::backend_for(&config)?;
-    }
+    crate::controller_backend::validate_backend(&config)?;
     println!("{}", serde_json::to_string_pretty(&config)?);
     Ok(())
 }

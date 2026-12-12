@@ -13,9 +13,8 @@ use uuid::Uuid;
 use super::{
     AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryJobMatch,
     HistoryMatches, HistoryQuery, HistoryTaskMatch, JobEvent, JobRecordingReference, JobRun,
-    JobSubmissionRecord, OperatorRole, UnixNanos, decode_saved_event, decode_saved_run,
-    event_payload, resolve_interrupted_phase, resolve_interrupted_run,
-    resolve_interrupted_submission,
+    JobSubmissionRecord, OperatorRole, UnixNanos, event_payload, resolve_interrupted_phase,
+    resolve_interrupted_run, resolve_interrupted_submission,
 };
 
 #[derive(Clone)]
@@ -253,10 +252,10 @@ impl PostgresHistory {
         .bind(kind)
         .fetch_optional(connection)
         .await?;
-        let Some(payload) = payload else {
-            return Ok(None);
-        };
-        Ok(decode_saved_event(kind, payload)?)
+        payload
+            .map(serde_json::from_value)
+            .transpose()
+            .with_context(|| format!("Invalid saved {kind} event"))
     }
 
     pub(super) async fn inspect_run(
@@ -287,7 +286,7 @@ impl PostgresHistory {
         .await?;
         saved
             .map(|(payload, recorded_instance, checkpoint_at)| {
-                let run = decode_saved_run(payload)?;
+                let run = serde_json::from_value(payload).context("Invalid saved job run")?;
                 Ok(resolve_interrupted_run(
                     run,
                     &recorded_instance.to_string(),
@@ -344,7 +343,8 @@ impl PostgresHistory {
             submitted_unix_nano: UnixNanos(submitted_at.try_into()?),
             submission: self
                 .latest_event(&mut transaction, &id, "submitted")
-                .await?,
+                .await?
+                .context("Missing saved job submission")?,
             compilation: self.latest_event(&mut transaction, &id, "compiled").await?,
             rejection,
             recordings,

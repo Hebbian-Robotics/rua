@@ -22,11 +22,23 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[derive(clap::Args)]
+pub struct TelemetryArguments {
+    #[arg(long, default_value = "http://127.0.0.1:8792")]
+    server_url: String,
+    /// Provisioned controller membership, including inactive arms.
+    #[arg(long = "expected-controller-arm")]
+    expected_controller_arms: Vec<String>,
+}
+
 /// Follow server telemetry independently of `LiveKit` publishing.
 /// # Errors
 /// Returns local telemetry errors; connection loss is retried with resume.
-pub async fn follow_server(url: &str, stopped: CancellationToken) -> Result<(), RecorderError> {
-    server_telemetry::subscribe(url, None, stopped).await
+pub async fn follow_server(
+    telemetry: &TelemetryArguments,
+    stopped: CancellationToken,
+) -> Result<(), RecorderError> {
+    server_telemetry::subscribe(telemetry, None, stopped).await
 }
 
 #[derive(Parser)]
@@ -38,8 +50,8 @@ pub struct Arguments {
     camera_rooms: Vec<String>,
     #[arg(long)]
     directory: PathBuf,
-    #[arg(long, default_value = "http://127.0.0.1:8792")]
-    pub(crate) server_url: String,
+    #[command(flatten)]
+    telemetry: TelemetryArguments,
     /// The launching server. If it exits, the recorder finalizes the file as incomplete.
     #[arg(long)]
     pub(crate) server_pid: Option<u32>,
@@ -88,7 +100,7 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     let state_stopped = stopped.clone();
     let state_task = tokio::spawn(async move {
         let result = server_telemetry::subscribe(
-            &arguments.server_url,
+            &arguments.telemetry,
             Some(&state_archive),
             state_stopped.clone(),
         )

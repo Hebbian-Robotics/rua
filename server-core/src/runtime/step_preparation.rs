@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
 
-use crate::action_step::{PreparedArmAction, PreparedGripper, PreparedMovement};
-use crate::config::ControllerConfig;
-use crate::control_link::LinkHandle;
-use crate::corner_path::StopRequiredWaypoints;
-use crate::planning::Planner;
 use hebbian_contracts::{
     ArmMode, CompiledSingleArmOp, CompiledWaypoint, GripperOpening, JointSpeed, MoveGoal,
     PlannedMotion, PoseOrientation, RejectionReason, Sample, Waypoint,
 };
+use hebbian_rua_controller::action_step::{PreparedArmAction, PreparedGripper, PreparedMovement};
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::LinkHandle;
+use hebbian_rua_controller::corner_path::StopRequiredWaypoints;
+use hebbian_rua_controller::planning::Planner;
 
-use crate::arm::{Rejection, rejection};
+use hebbian_rua_controller::arm::{Rejection, rejection};
 
 const FEEDBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -31,7 +31,7 @@ pub(super) struct StepLoweringContext<'a> {
 struct ArmLoweringTarget<'a> {
     config: &'a ControllerConfig,
     planner: Option<&'a Planner>,
-    gripper: Option<&'a crate::config::GripperLimits>,
+    gripper: Option<&'a hebbian_rua_controller::config::GripperLimits>,
 }
 
 impl<'a> From<&'a LinkHandle> for ArmLoweringTarget<'a> {
@@ -538,8 +538,8 @@ mod tests {
     use hebbian_contracts::{CompiledGroupArmMove, CompiledStep, MinimumSectionDuration};
 
     fn test_config() -> ControllerConfig {
-        let mut input: crate::config::ControllerConfigInput =
-            serde_json::from_str(crate::config::TEST_CONFIG).unwrap();
+        let mut input: hebbian_rua_controller::config::ControllerConfigInput =
+            serde_json::from_str(crate::TEST_CONTROLLER_CONFIG).unwrap();
         input.urdf = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../robots/so101/model/robot.urdf"
@@ -560,7 +560,7 @@ mod tests {
         input.lower_limits = vec![-1.0; 5];
         input.upper_limits = vec![1.0; 5];
         input.joint_effort_limits = vec![10.0; 5];
-        input.gripper = Some(crate::config::GripperLimits {
+        input.gripper = Some(hebbian_rua_controller::config::GripperLimits {
             closed_radians: 0.0,
             open_radians: 1.0,
             position_tolerance_radians: 0.02,

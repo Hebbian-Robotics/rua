@@ -1,5 +1,5 @@
 use hebbian_contracts::{ServerMessage, TraceFile};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,13 +22,11 @@ use tokio::io::BufReader;
 use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
 
-use crate::control_link::LinkHandle;
-
 use super::http_state::ServerHttpState;
 use super::job_http;
 use crate::runtime::{
-    CameraInventorySource, CommandError, JobRuntime, PosePreviewBatchError, RequestError,
-    SHUTTING_DOWN, ServerEvent, SnapshotSubscription,
+    CommandError, JobRuntime, PosePreviewBatchError, RequestError, SHUTTING_DOWN, ServerEvent,
+    SnapshotSubscription,
 };
 
 pub(super) type HttpFailure = (StatusCode, String);
@@ -47,38 +45,8 @@ pub struct HttpScope {
 }
 
 impl HttpScope {
-    pub fn require_live_assignment(&self, check: super::AssignmentCheck) {
-        self.server_state.runtime.require_live_assignment(check);
-    }
-
-    pub fn retire(&self) {
-        self.server_state.runtime.retire();
-    }
-
-    pub fn invalidate_assignment(&self) {
-        self.server_state.runtime.invalidate_assignment();
-    }
-
-    pub async fn ready_for_maintenance(&self) -> bool {
-        self.server_state.runtime.ready_for_maintenance().await
-    }
-
     #[must_use]
     pub fn new(
-        runtime: &tokio::runtime::Handle,
-        trace_directories: Vec<PathBuf>,
-        telemetry: Arc<dyn crate::server_api::telemetry::RunTelemetry>,
-        shutdown_requested: Arc<AtomicBool>,
-    ) -> Self {
-        Self::from_runtime(
-            JobRuntime::new(runtime, shutdown_requested),
-            trace_directories,
-            telemetry,
-        )
-    }
-
-    #[must_use]
-    pub fn from_runtime(
         runtime: Arc<JobRuntime>,
         trace_directories: Vec<PathBuf>,
         telemetry: Arc<dyn super::RunTelemetry>,
@@ -109,45 +77,6 @@ impl HttpScope {
     pub fn attach_trace_archive(&self, archive: recordings::TraceArchive) {
         let _ = self.server_state.trace_archive.set(archive);
     }
-
-    pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
-        self.server_state.runtime.attach_job_cameras(source);
-    }
-
-    pub fn attach_camera_inventory(&self, source: CameraInventorySource) {
-        self.server_state.runtime.attach_camera_inventory(source);
-    }
-
-    pub fn attach_job_history(
-        &self,
-        path: &Path,
-        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
-    ) -> anyhow::Result<()> {
-        self.server_state
-            .runtime
-            .attach_job_history(path, active_recording)
-    }
-
-    pub fn attach_postgres_job_history(
-        &self,
-        database_url: &str,
-        group: Arc<str>,
-        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
-    ) -> anyhow::Result<()> {
-        self.server_state
-            .runtime
-            .attach_postgres_job_history(database_url, group, active_recording)
-    }
-
-    pub fn attach_arms(
-        &self,
-        arms: BTreeMap<String, LinkHandle>,
-        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
-    ) {
-        self.server_state
-            .runtime
-            .attach_arms(arms, motion_authority);
-    }
 }
 
 pub struct HttpServer {
@@ -160,12 +89,13 @@ impl HttpServer {
     pub fn start(
         address: &str,
         trace_directories: Vec<PathBuf>,
-        telemetry: Arc<dyn crate::server_api::telemetry::RunTelemetry>,
+        telemetry: Arc<dyn super::RunTelemetry>,
         shutdown_requested: Arc<AtomicBool>,
         extra_routes: impl FnOnce(&tokio::runtime::Handle, SocketAddr) -> anyhow::Result<Router>,
     ) -> anyhow::Result<Self> {
         let (listener, scope) = HttpListener::start(address, |runtime, bound| {
-            let scope = HttpScope::new(runtime, trace_directories, telemetry, shutdown_requested);
+            let job_runtime = JobRuntime::new(runtime, shutdown_requested);
+            let scope = HttpScope::new(job_runtime, trace_directories, telemetry);
             let router = scope.routes().merge(extra_routes(runtime, bound)?);
             Ok((router, scope))
         })?;
@@ -190,30 +120,6 @@ impl HttpServer {
     #[must_use]
     pub fn job_runtime(&self) -> &Arc<JobRuntime> {
         &self.scope.server_state.runtime
-    }
-
-    pub fn attach_job_cameras(&self, source: super::JobCameraSource) {
-        self.scope.attach_job_cameras(source);
-    }
-
-    pub fn attach_camera_inventory(&self, source: CameraInventorySource) {
-        self.scope.attach_camera_inventory(source);
-    }
-
-    pub fn attach_job_history(
-        &self,
-        path: &Path,
-        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
-    ) -> anyhow::Result<()> {
-        self.scope.attach_job_history(path, active_recording)
-    }
-
-    pub fn attach_arms(
-        &self,
-        arms: BTreeMap<String, LinkHandle>,
-        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
-    ) {
-        self.scope.attach_arms(arms, motion_authority);
     }
 
     pub fn close(self) {
@@ -750,7 +656,6 @@ async fn server_instance(
 ) -> Json<hebbian_contracts::ServerInstance> {
     Json(hebbian_contracts::ServerInstance {
         id: server_state.runtime.instance_id().to_owned(),
-        supports_operation_completion: Some(true),
     })
 }
 
@@ -915,17 +820,16 @@ async fn download_trace(
 }
 
 pub fn controller_trace_directories<'a>(
-    arms: impl ExactSizeIterator<Item = (&'a str, &'a crate::config::ControllerConfig)>,
+    arms: impl ExactSizeIterator<
+        Item = (
+            &'a str,
+            &'a hebbian_rua_controller::config::ControllerConfig,
+        ),
+    >,
 ) -> Vec<PathBuf> {
     let arm_count = arms.len();
-    // WHY: Include traces from earlier single-arm runs in the base directory.
     let directories: Vec<_> = arms
-        .flat_map(|(name, config)| {
-            [
-                PathBuf::from(&config.trace_directory),
-                config.arm_trace_directory(name, arm_count),
-            ]
-        })
+        .map(|(name, config)| config.arm_trace_directory(name, arm_count))
         .collect();
     trace_directories(directories.iter().map(PathBuf::as_path))
 }
@@ -997,6 +901,7 @@ mod event_stream_tests {
         )
         .unwrap();
         server
+            .job_runtime()
             .attach_job_history(&directory.path().join("history.sqlite3"), || None)
             .unwrap();
         let base = format!("http://{}", server.local_address());

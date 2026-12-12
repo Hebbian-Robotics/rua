@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::control_loop::ArmSetup;
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::{Feedback, NoPhysicsStandIn, Plant, PlantWritePermit};
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::control_loop::ArmSetup;
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::{Feedback, NoPhysicsStandIn, Plant, PlantWritePermit};
 use hebbian_rua_core::server_api::DiscardTelemetry;
 use hebbian_rua_core::server_api::HttpServer;
 use serde_json::{Value, json};
@@ -81,6 +81,7 @@ fn start_job_server() -> (tempfile::TempDir, HttpServer) {
     )
     .unwrap();
     server
+        .job_runtime()
         .attach_job_history(&history_directory.path().join("history.sqlite3"), || None)
         .unwrap();
     (history_directory, server)
@@ -146,7 +147,9 @@ fn server_state_reports_and_clears_a_non_hardware_protective_trip() {
         |_, _| Ok(axum::Router::new()),
     )
     .unwrap();
-    server.attach_arms(BTreeMap::from([("arm".into(), handle)]), authority);
+    server
+        .job_runtime()
+        .attach_arms(BTreeMap::from([("arm".into(), handle)]), authority);
     let overloaded = Arc::new(AtomicBool::new(false));
     let _arms = RunningArms::start(vec![(
         ArmSetup::new(
@@ -209,7 +212,9 @@ fn compilation_and_lookup_recover_after_arm_assignment() {
 
     let authority = Arc::new(MotionAuthority::new());
     let (link, _endpoint) = Link::new(&grouped_arm_config(0.0), Arc::clone(&authority)).unwrap();
-    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
+    server
+        .job_runtime()
+        .attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
 
     assert_eq!(lookup("unknown").0, 404);
     let (status, response) = compile();
@@ -228,7 +233,7 @@ fn cancelling_a_job_stops_both_reserved_arms() {
     let (first, first_endpoint) = Link::new(&first_config, Arc::clone(&control)).unwrap();
     let (second, second_endpoint) = Link::new(&second_config, Arc::clone(&control)).unwrap();
     let (_history_directory, server) = start_job_server();
-    server.attach_arms(
+    server.job_runtime().attach_arms(
         BTreeMap::from([
             ("first".into(), first.handle()),
             ("second".into(), second.handle()),
@@ -328,9 +333,11 @@ fn a_job_stops_when_its_required_camera_becomes_unavailable() {
     let authority = Arc::new(MotionAuthority::new());
     let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
     let (_history_directory, server) = start_job_server();
-    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
+    server
+        .job_runtime()
+        .attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
     let camera_available = Arc::new(AtomicBool::new(true));
-    server.attach_camera_inventory(Arc::new({
+    server.job_runtime().attach_camera_inventory(Arc::new({
         let camera_available = Arc::clone(&camera_available);
         move || {
             let available = camera_available.load(Ordering::Relaxed);

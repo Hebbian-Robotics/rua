@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,7 +6,6 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -19,10 +17,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{RwLock, RwLockWriteGuard, watch};
 use tower::ServiceExt;
 
-use super::{
-    ApiDeployment, ControllerActivation, ControllerMembership, Management, RunningApi,
-    check_expected_controller_arms, management,
-};
+use super::{ApiDeployment, ControllerActivation, Management, RunningApi, management};
 use crate::media::MediaSupervisor;
 
 pub(super) struct Group {
@@ -32,7 +27,7 @@ pub(super) struct Group {
     pub(super) runtime: Handle,
     source: Option<(Arc<dyn Management>, String)>,
     draining: tokio::sync::watch::Sender<()>,
-    address: SocketAddr,
+    telemetry: web::TelemetrySource,
     capabilities: web::MediaCapabilities,
 }
 
@@ -165,7 +160,7 @@ impl Installed {
         let api = RunningApi::start(deployment, parked, activation.as_ref())?;
         let (routes, mounted, job_runtime) = api.mount(
             &group.runtime,
-            group.address,
+            group.telemetry.clone(),
             group.capabilities.clone(),
             activation.as_ref().map(|active| &active.check),
         )?;
@@ -222,7 +217,7 @@ impl Installed {
             self.media = Some(MediaSupervisor::start(
                 &group.runtime,
                 &self.api.media,
-                &self.api.url(group.address),
+                &group.telemetry,
                 &self.api.web.media_status,
                 group.capabilities.remote_cameras(),
             ));
@@ -589,10 +584,31 @@ pub(super) fn mount(
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
-        let id = match deployment.groups.as_slice() {
-            [controller] => Some(controller.name.clone()),
+        let controller = match deployment.groups.as_slice() {
+            [controller] => {
+                let id = &controller.name;
+                let arms = management.map_or_else(
+                    || {
+                        controller
+                            .arms
+                            .iter()
+                            .map(|arm| arm.name.as_str().to_owned())
+                            .collect()
+                    },
+                    |store| store.provisioned_arms(id).into_iter().collect(),
+                );
+                Some((id.clone(), web::ControllerScope::new(id, Arc::new(arms))))
+            }
             _ => None,
         };
+        let scoped_only = deployment.group_scope.is_some() || require_gateway_membership;
+        anyhow::ensure!(
+            !scoped_only || controller.is_some(),
+            "Controller-scoped access requires one controller per API group"
+        );
+        let id = controller.as_ref().map(|(id, _)| id.clone());
+        let telemetry =
+            web::TelemetrySource::new(address, controller.as_ref().map(|(_, scope)| scope.clone()));
         let group = Arc::new(Group {
             current: RwLock::new(None),
             maintenance: Arc::default(),
@@ -600,7 +616,7 @@ pub(super) fn mount(
             runtime: runtime.clone(),
             source: management.cloned().zip(id.clone()),
             draining: tokio::sync::watch::Sender::new(()),
-            address,
+            telemetry,
             capabilities: capabilities.clone(),
         });
         let revision = management
@@ -612,44 +628,17 @@ pub(super) fn mount(
             })
             .transpose()?;
         let pending = Installed::start(&group, deployment, revision, None)?;
-        let installed = &pending.installed;
-        let prefix = installed.api.prefix.clone();
         let participant_routes = group.routes();
-        if let Some(id) = id {
-            let provisioned: Arc<BTreeSet<_>> = Arc::new(management.map_or_else(
-                || installed.api.controllers.links.keys().cloned().collect(),
-                |store| store.provisioned_arms(&id).into_iter().collect(),
-            ));
-            let scoped = participant_routes
+        if let Some((id, scope)) = controller {
+            let mut routes = participant_routes
                 .clone()
                 .merge(Directory(vec![group.clone()]).routes());
-            let mut canonical = scoped.clone();
             if let Some(store) = management {
-                canonical = canonical.merge(management::routes(&group, &id, store, &provisioned)?);
+                routes = routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
             }
-            let membership = if require_gateway_membership {
-                ControllerMembership::Required(provisioned.clone())
-            } else {
-                ControllerMembership::Optional(provisioned.clone())
-            };
-            listener = listener.nest_service(
-                &format!("/v1/controllers/{id}"),
-                canonical.layer(middleware::from_fn_with_state(
-                    membership,
-                    check_expected_controller_arms,
-                )),
-            );
-            if let Some(prefix) = &prefix {
-                listener = listener.nest_service(
-                    prefix,
-                    scoped.layer(middleware::from_fn_with_state(
-                        ControllerMembership::Optional(provisioned),
-                        check_expected_controller_arms,
-                    )),
-                );
-            }
+            listener = scope.nest(listener, routes, require_gateway_membership);
         }
-        if prefix.is_none() {
+        if !scoped_only {
             listener = listener.fallback_service(participant_routes);
         }
         pending.publish(group.current.blocking_write());

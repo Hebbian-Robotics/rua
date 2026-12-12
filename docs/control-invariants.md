@@ -6,16 +6,16 @@ state, and checks live feedback during execution. See the
 
 ## Plan guarantees
 
-The [path validator](../server-core/src/corner_path.rs) checks that a joint
+The [path validator](../controller/src/corner_path.rs) checks that a joint
 path has finite values, continuous sections and valid timing and speed.
-[Motion admission](../server-core/src/arm/motion_admission.rs) checks arm
+[Motion admission](../controller/src/arm/motion_admission.rs) checks arm
 limits after rebasing to the current hold or settling pose. The measured start
 can use the profile's recovery tolerance. Commanded destinations and subsequent
 corners must stay within the joint bounds.
 
 A coordinated step is admitted as a group. If any resource is refused, none of
 the step's commands are applied. The
-[control loop](../server-core/src/control_loop/mod.rs) checks live tracking and
+[control loop](../controller/src/control_loop/mod.rs) checks live tracking and
 setpoints throughout execution. If any member’s setpoint write goes
 unconfirmed, the group stops and requires a new command.
 
@@ -38,26 +38,26 @@ depend on configured geometry, calibration, and available feedback.
 Modeled overlap does not measure physical contact or force. Check physical
 clearance from objects and arms outside a coordinated step.
 
-The [planner](../server-core/src/planning/mod.rs) checks paths against
+The [planner](../controller/src/planning/mod.rs) checks paths against
 configured geometry off the motor control thread. The motor loop applies
-[setpoint guards](../server-core/src/motion_guards.rs) before commanding the
+[setpoint guards](../controller/src/motion_guards.rs) before commanding the
 arm. Per-cycle checks must fit within the control loop's timing budget. See
 [coordinated arm clearance](control-model.md#coordinated-arm-clearance).
 
 ### Self-contact
 
-The [self-collision guard](../server-core/src/self_collision.rs) checks modeled
+The [self-collision guard](../controller/src/self_collision.rs) checks modeled
 links. For a planned single-arm path, Parry queries and bounds on link travel
 check clearance between samples. Waypoint checks use each joint's generated
 speed in each section. A preview can stop at the last confirmed clear point
 or refuse a path from a colliding start. Check the model and calibration before changing
-[profile settings](../server-core/src/profile/mod.rs) for overlap and excluded
+[profile settings](../server/src/profile/mod.rs) for overlap and excluded
 link pairs.
 
 ### Same-controller arm clearance
 
 For arms with collision geometry and configured base poses, the
-[control loop](../server-core/src/control_loop/inter_arm.rs) checks the next
+[control loop](../controller/src/control_loop/inter_arm.rs) checks the next
 joint target against sibling arms' poses measured in the same cycle. It ends
 the affected move and writes a hold at the measured joint position when
 modeled penetration exceeds 3 mm. A synchronized move uses the existing
@@ -83,7 +83,7 @@ loop counts the geometry error separately.
 
 Set the table height relative to the arm base. Verify that plane against the
 physical setup, especially on a raised mount. The
-[surface guard](../server-core/src/surface_guard.rs) checks the lowest modeled
+[surface guard](../controller/src/surface_guard.rs) checks the lowest modeled
 geometry, including the gripper and camera assembly. It blocks further
 descent below the configured boundary and allows upward recovery. See the
 [SO-101 profile](../robots/so101/profiles/so101-common.toml) for an example configuration.
@@ -98,10 +98,10 @@ descent below the configured boundary and allows upward recovery. See the
 | Hard motor fault | Release torque where appropriate. An unsupported arm can fall. |
 | Controller loss | Keep the server available for inspection. On Unix hardware controllers, the independent guard can supervise a hold and release if required. The ESP32-S3 firmware stops sending setpoints, and powered servos can hold their last goal. |
 
-See the [runner](../server-core/src/control_loop/runner.rs),
-[recovery checks](../server-core/src/control_loop/recovery.rs), and
-[independent guard](../server-core/src/guard.rs) for the exact conditions and
-actions. Tests in the [control loop module](../server-core/src/control_loop/)
+See the [runner](../controller/src/control_loop/runner.rs),
+[recovery checks](../controller/src/control_loop/recovery.rs), and
+[independent guard](../controller/src/guard.rs) for the exact conditions and
+actions. Tests in the [control loop module](../controller/src/control_loop/)
 cover failure handling at the plant boundary.
 
 ## Simulation and replay

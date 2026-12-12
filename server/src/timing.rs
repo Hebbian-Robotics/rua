@@ -1,6 +1,6 @@
 use hdrhistogram::Histogram;
-use hebbian_rua_core::control_loop::Report;
-use hebbian_rua_core::so101::driver::BusTiming;
+use hebbian_rua_controller::control_loop::Report;
+use hebbian_rua_so101::driver::BusTiming;
 
 fn millisecond_percentiles(
     microseconds: &Histogram<u64>,

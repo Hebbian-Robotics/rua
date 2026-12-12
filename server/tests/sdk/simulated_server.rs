@@ -5,13 +5,13 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hebbian_rua::{Error, RuaClient};
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::control_loop::{ArmSetup, run_arms};
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::Plant;
-use hebbian_rua_core::profile::{JointLimitSource, controller_config, load_robot_profile};
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::control_loop::{ArmSetup, run_arms};
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::Plant;
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
+use hebbian_rua_server::profile::{JointLimitSource, controller_config, load_robot_profile};
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use hebbian_rua_server::web::{self, WebSettings};
 
@@ -83,7 +83,7 @@ impl SimulatedServer {
         let profile = load_robot_profile(profiles, "so101")?;
         let mut config =
             controller_config(&profile, ARM, JointLimitSource::Urdf, &directory)?.into_input();
-        config.feetech = None;
+        config.backend = None;
         config.guard = None;
         config.enable_checks = None;
         let trace_directory = directory.join("traces");
@@ -100,7 +100,7 @@ impl SimulatedServer {
                         yaw_radians: 0.0,
                     });
                 }
-                let config = hebbian_rua_core::config::ControllerConfig::try_from(config)?;
+                let config = hebbian_rua_controller::config::ControllerConfig::try_from(config)?;
                 let (link, endpoint) = Link::new(&config, Arc::clone(&shared_motion_authority))?;
                 Ok(((*name).to_owned(), config, link, endpoint))
             })

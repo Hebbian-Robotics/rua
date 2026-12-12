@@ -220,11 +220,6 @@ def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> N
         _merge_job_events(target, source, run_id)
 
 
-def _join_non_null(separator: str, *values: str | None) -> str:
-    # CONSTRAINT: Python's SQLite can predate concat_ws, which the archive triggers use.
-    return separator.join(value for value in values if value is not None)
-
-
 def export_history(source: Path, destination: Path) -> None:
     with _new_archive(destination):
         _snapshot(source, destination)
@@ -239,13 +234,6 @@ def merge_history(sources: Sequence[Path], destination: Path) -> None:
         _snapshot(sources[0], destination)
         with closing(sqlite3.connect(destination / DATABASE_NAME)) as target:
             target.execute("PRAGMA foreign_keys = ON")
-            target.create_function("concat_ws", -1, _join_non_null, deterministic=True)
-            # WHY: A snapshot can carry an older view and already-incomplete search rows.
-            search_schema = Path(__file__).with_name("history_search.sql")
-            target.executescript(
-                "DELETE FROM job_event_text;\n"
-                + search_schema.read_text(encoding="utf-8")
-            )
             with target:
                 for directory in sources[1:]:
                     with closing(_read_history(directory)) as source:

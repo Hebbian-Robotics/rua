@@ -14,7 +14,8 @@ export interface ServerEvent {
 
 const serverMessageEnvelope = z.object({ kind: z.string() });
 const snapshotEnvelope = z.object({
-  server_instance_id: z.string().optional(),
+  server_instance_id: z.string().min(1),
+  sequence: z.int().nonnegative(),
   run_sequence: z.int().nonnegative(),
   items: z.array(z.unknown()),
 });

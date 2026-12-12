@@ -1,12 +1,13 @@
 import {
   type ArmCommandOptions,
+  commandAnswerSchema,
   type JobRun,
   type LiveRun,
   newOperationId,
   type PreviewPose,
+  previewAnswerSchema,
   type RobotCommand,
   type RobotState,
-  serverMessageSchema,
 } from "hebbian-rua";
 import { type ManualRequest, viewerEvent } from "../shared/manual-session.js";
 
@@ -60,16 +61,6 @@ async function request(
     );
   }
   return data;
-}
-function commandAnswer(answer: unknown) {
-  const message = serverMessageSchema.parse({
-    kind: "command_answer",
-    request_id: null,
-    answer,
-  });
-  if (message.kind !== "command_answer")
-    throw new Error("Unexpected command response");
-  return message.answer;
 }
 function clearLiveState() {
   connected = false;
@@ -165,7 +156,9 @@ function motion(
     },
     { once: true },
   );
-  return request(body, signal).then(commandAnswer);
+  return request(body, signal).then((answer) =>
+    commandAnswerSchema.parse(answer),
+  );
 }
 const motionRequests = {
   sendCommand: (
@@ -206,20 +199,13 @@ export const serverConnection = {
   },
   async preview(arm: string, pose: PreviewPose) {
     const answer = await request({ kind: "preview", arm, pose });
-    const message = serverMessageSchema.parse({
-      kind: "preview_answer",
-      request_id: null,
-      answer,
-    });
-    if (message.kind !== "preview_answer")
-      throw new Error("Unexpected preview response");
-    return message.answer;
+    return previewAnswerSchema.parse(answer);
   },
   arm(arm: string, options: ArmCommandOptions = {}) {
     const power = async (
       action: Extract<ManualRequest, { kind: "power" }>["action"],
     ) =>
-      commandAnswer(
+      commandAnswerSchema.parse(
         await request(
           {
             kind: "power",

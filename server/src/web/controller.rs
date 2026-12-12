@@ -1,0 +1,115 @@
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::Response;
+
+use crate::web_types::{Refusal, refusal};
+
+#[derive(Clone)]
+pub struct ControllerScope {
+    path: String,
+    provisioned: Arc<BTreeSet<String>>,
+}
+
+impl ControllerScope {
+    #[must_use]
+    pub fn new(id: &str, provisioned: Arc<BTreeSet<String>>) -> Self {
+        Self {
+            path: format!("/v1/controllers/{id}"),
+            provisioned,
+        }
+    }
+
+    #[must_use]
+    pub fn provisioned(&self) -> &Arc<BTreeSet<String>> {
+        &self.provisioned
+    }
+
+    pub fn nest(&self, listener: Router, routes: Router, require_membership: bool) -> Router {
+        let membership = if require_membership {
+            ControllerMembership::Required(Arc::clone(&self.provisioned))
+        } else {
+            ControllerMembership::Optional(Arc::clone(&self.provisioned))
+        };
+        listener.nest_service(
+            &self.path,
+            routes.layer(middleware::from_fn_with_state(
+                membership,
+                check_expected_controller_arms,
+            )),
+        )
+    }
+}
+
+#[derive(Clone)]
+enum ControllerMembership {
+    Optional(Arc<BTreeSet<String>>),
+    Required(Arc<BTreeSet<String>>),
+}
+
+async fn check_expected_controller_arms(
+    State(membership): State<ControllerMembership>,
+    request: Request,
+    next: Next,
+) -> Result<Response, Refusal> {
+    // INVARIANT: Historical data spans the full provisioned set even when only
+    // a subset is running. Bind the gateway grant to that complete inventory.
+    let expected_memberships = request.headers().get_all("x-rua-expected-controller-arms");
+    let mut expected_memberships = expected_memberships.iter();
+    let controller_arms = match &membership {
+        ControllerMembership::Optional(arms) | ControllerMembership::Required(arms) => arms,
+    };
+    let matches_membership = match expected_memberships.next() {
+        None => matches!(membership, ControllerMembership::Optional(_)),
+        Some(expected) => {
+            expected_memberships.next().is_none()
+                && serde_json::from_slice::<Vec<String>>(expected.as_bytes()).is_ok_and(|arms| {
+                    arms.len() == controller_arms.len()
+                        && arms.into_iter().collect::<BTreeSet<_>>() == **controller_arms
+                })
+        }
+    };
+    if !matches_membership {
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            "Controller membership changed",
+        ));
+    }
+    Ok(next.run(request).await)
+}
+
+#[derive(Clone)]
+pub struct TelemetrySource {
+    address: SocketAddr,
+    scope: Option<ControllerScope>,
+}
+
+impl TelemetrySource {
+    #[must_use]
+    pub fn new(address: SocketAddr, scope: Option<ControllerScope>) -> Self {
+        Self {
+            address: super::connectable_local_address(address),
+            scope,
+        }
+    }
+
+    #[must_use]
+    pub fn arguments(&self) -> Vec<String> {
+        let mut url = format!("http://{}", self.address);
+        if let Some(scope) = &self.scope {
+            url.push_str(&scope.path);
+        }
+        let mut arguments = vec!["--server-url".to_owned(), url];
+        if let Some(scope) = &self.scope {
+            for arm in scope.provisioned.iter() {
+                arguments.push(format!("--expected-controller-arm={arm}"));
+            }
+        }
+        arguments
+    }
+}

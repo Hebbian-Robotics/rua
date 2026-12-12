@@ -8,7 +8,7 @@ SO-101 setups. A single arm can also use a compatible
   [calibration](../../docs/so101-calibration.md)
 - [Bundled hardware profile](profiles/so101.toml) and
   [simulator profile](profiles/so101-sim-only-no-real-arm.toml)
-- [Feetech adapter and SO-101 integration code](../../server-core/src/so101)
+- [Feetech adapter and SO-101 integration code](../../adapters/so101/src)
   and [CLI setup](../../server/src/so101.rs)
 - [Model asset pins](assets.toml) and [SO-101 CLI pin](cli.toml)
 

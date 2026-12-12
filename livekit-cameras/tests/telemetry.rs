@@ -1,9 +1,7 @@
-use hebbian_rua_core::{
-    config::ControllerConfig,
-    control_link::Link,
-    motion_authority::MotionAuthority,
-    server_api::{HttpListener, HttpScope, HttpServer},
+use hebbian_rua_controller::{
+    config::ControllerConfig, control_link::Link, motion_authority::MotionAuthority,
 };
+use hebbian_rua_core::server_api::{HttpListener, HttpScope, HttpServer};
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use hebbian_rua_server::web::{self, MediaCapabilities, WebSettings};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -116,7 +114,7 @@ async fn recorder_marks_controller_loss_even_if_telemetry_was_not_received()
 
 fn start_scoped_recording_server(
     directory: &std::path::Path,
-    handle: hebbian_rua_core::control_link::LinkHandle,
+    handle: hebbian_rua_controller::control_link::LinkHandle,
     authority: Arc<MotionAuthority>,
 ) -> Result<(HttpListener, web::Mounted), Box<dyn std::error::Error>> {
     let executable = directory.join("start-recorder");
@@ -156,23 +154,23 @@ exec "$(dirname "$0")/media" "$@"
         recording: true,
     };
     Ok(HttpListener::start("127.0.0.1:0", |runtime, bound| {
-        let scope = HttpScope::new(
-            runtime,
-            vec![],
-            Arc::new(LiveRunStore::default()),
-            Arc::default(),
+        let job_runtime = hebbian_rua_core::runtime::JobRuntime::new(runtime, Arc::default());
+        job_runtime.attach_arms(BTreeMap::from([("left".into(), handle)]), authority);
+        let scope = HttpScope::new(job_runtime, vec![], Arc::new(LiveRunStore::default()));
+        let controller = web::ControllerScope::new(
+            "left",
+            Arc::new(["left".to_owned(), "right".to_owned()].into()),
         );
-        scope.attach_arms(BTreeMap::from([("left".into(), handle)]), authority);
-        let (web_routes, mounted) = web::mount_at_url(
+        let (web_routes, mounted) = web::mount_with_telemetry(
             runtime,
-            format!("http://{bound}/groups/left"),
+            web::TelemetrySource::new(bound, Some(controller.clone())),
             settings,
             capabilities,
             None,
             || true,
         );
         Ok((
-            axum::Router::new().nest("/groups/left", scope.routes().merge(web_routes)),
+            controller.nest(axum::Router::new(), scope.routes().merge(web_routes), true),
             mounted,
         ))
     })?)
@@ -254,13 +252,40 @@ exec sleep 30
     Ok(())
 }
 
+fn scoped_recording_client(
+    server: &HttpListener,
+) -> Result<(reqwest::Client, String), Box<dyn std::error::Error>> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-rua-expected-controller-arms",
+        r#"["left","right"]"#.parse()?,
+    );
+    let client = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()?;
+    let url = format!(
+        "http://{}/v1/controllers/left/recording",
+        server.local_address()
+    );
+    Ok((client, url))
+}
+
+fn recording_controller_config(
+    directory: &std::path::Path,
+) -> Result<ControllerConfig, Box<dyn std::error::Error>> {
+    let mut config = ControllerConfig::parse(include_str!(
+        "../../server-core/tests/support/two_joint_config.json"
+    ))?
+    .into_input();
+    config.trace_directory = directory.join("traces").to_string_lossy().into_owned();
+    Ok(ControllerConfig::try_from(config)?)
+}
+
 #[test]
 fn back_to_back_recordings_preserve_snapshots_and_controller_interruptions()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let config = ControllerConfig::parse(include_str!(
-        "../../server-core/tests/support/two_joint_config.json"
-    ))?;
+    let config = recording_controller_config(directory.path())?;
     let authority = Arc::new(MotionAuthority::new());
     let (link, _endpoint) = Link::new(&config, Arc::clone(&authority))?;
     link.publish_log(hebbian_contracts::LoggedEvent::controller_available());
@@ -270,8 +295,7 @@ fn back_to_back_recordings_preserve_snapshots_and_controller_interruptions()
         .enable_all()
         .build()?;
     let outcome = runtime.block_on(async {
-        let client = reqwest::Client::new();
-        let recording_url = format!("http://{}/groups/left/recording", server.local_address());
+        let (client, recording_url) = scoped_recording_client(&server)?;
         verify_short_capture(&client, &recording_url, directory.path(), None).await?;
         #[cfg(target_os = "linux")]
         verify_stop_during_encoder_probe(&client, &recording_url, directory.path()).await?;
@@ -360,27 +384,20 @@ fn back_to_back_recordings_preserve_snapshots_and_controller_interruptions()
 async fn unreachable_livekit_and_server_reconnect_preserve_recording()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let mut config = ControllerConfig::parse(include_str!(
-        "../../server-core/tests/support/two_joint_config.json"
-    ))?
-    .into_input();
-    config.trace_directory = directory
-        .path()
-        .join("traces")
-        .to_string_lossy()
-        .into_owned();
-    let config = ControllerConfig::try_from(config)?;
+    let config = recording_controller_config(directory.path())?;
     let authority = Arc::new(MotionAuthority::new());
     let (link, link_endpoint) = Link::new(&config, Arc::clone(&authority))?;
     let mut link_endpoint = Some(link_endpoint);
     let server = start_server("127.0.0.1:0".into()).await?;
     let arm_links = BTreeMap::from([("left".into(), link.handle())]);
-    server.attach_arms(arm_links.clone(), Arc::clone(&authority));
+    server
+        .job_runtime()
+        .attach_arms(arm_links.clone(), Arc::clone(&authority));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let loop_shutdown_requested = Arc::clone(&shutdown_requested);
     let loop_thread = std::thread::spawn(move || {
-        let mut plant = hebbian_rua_core::plant::NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
-        hebbian_rua_core::control_loop::run(
+        let mut plant = hebbian_rua_controller::plant::NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
+        hebbian_rua_controller::control_loop::run(
             &mut plant,
             &mut link_endpoint,
             &config,
@@ -427,7 +444,7 @@ async fn unreachable_livekit_and_server_reconnect_preserve_recording()
     tokio::task::spawn_blocking(move || server.close()).await?;
     let restarted_at = hebbian_contracts::unix_nanoseconds();
     let server = start_server(address).await?;
-    server.attach_arms(arm_links, authority);
+    server.job_runtime().attach_arms(arm_links, authority);
     wait_for_recorded_message(&mut child, &recording, "/server/state", |timestamp, _| {
         timestamp > restarted_at
     })

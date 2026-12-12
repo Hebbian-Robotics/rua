@@ -14,11 +14,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use hebbian_contracts::RecordingStatus;
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::control_loop::run;
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::{
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::control_loop::run;
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::{
     Feedback, NoPhysicsStandIn, Plant, PlantWritePermit, RecoveryObservation,
 };
 use hebbian_rua_core::server_api::HttpServer;
@@ -266,13 +266,14 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         });
     let recording = mounted.recording.clone();
     server
+        .job_runtime()
         .attach_job_history(&scratch.join("history.sqlite3"), move || {
             recording.active_recording()
         })
         .unwrap();
     let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
     mounted.attach_arms(&arms);
-    server.attach_arms(arms, authority);
+    server.job_runtime().attach_arms(arms, authority);
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let loop_shutdown_requested = Arc::clone(&shutdown_requested);
     let plant_failed = Arc::new(AtomicBool::new(false));

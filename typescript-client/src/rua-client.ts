@@ -28,7 +28,6 @@ import {
   type RecordingStatusSchemaType,
   type RobotDescriptionSchemaType,
   runSpansRequestSchema,
-  serverMessageSchema,
   submitJobRunRequestSchema,
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
@@ -38,7 +37,6 @@ import { RuaConnectionError, RuaTimeoutError } from "./server-errors.js";
 import { createServerLifecycle, type LiveServer } from "./server-lifecycle.js";
 import { type BearerToken, createServerTransport } from "./server-request.js";
 import type {
-  ClientMessage,
   CommandAnswer,
   ControlCommand,
   Job,
@@ -46,6 +44,7 @@ import type {
   PreviewAnswer,
   PreviewPose,
   TraceContext,
+  TraceSpan,
 } from "./server-types.js";
 
 export type JobTraceContext = JobTraceContextSchemaType;
@@ -207,9 +206,7 @@ export interface RuaClient extends JobRequests, LiveServer {
     query: z.input<typeof historyQuerySchema>,
   ): Promise<HistoryMatchesSchemaType>;
   /** Report trace spans: running ones as they start, then finished. */
-  recordRunSpans(
-    spans: Extract<ClientMessage, { kind: "run_spans" }>["spans"],
-  ): void;
+  recordRunSpans(spans: TraceSpan[]): void;
   /** Wait up to five seconds for queued run telemetry to be sent. */
   flushRunTelemetry(): Promise<void>;
 }
@@ -260,64 +257,32 @@ export function createRuaClient(
     awaitCompletion = false,
     operationId?: string,
   ): Promise<CommandAnswer> {
-    return runCommandSubmission(
-      (identity) =>
-        api.submitCommandHttp(
-          commandSubmissionRequestSchema.parse({
-            ...identity,
-            arm,
-            command,
-            ...(expectedRevision === undefined
-              ? {}
-              : { expected_revision: expectedRevision }),
-            ...(traceContext ? { trace_context: traceContext } : {}),
-          }),
-        ),
-      signal,
-      awaitCompletion,
-      operationId,
-    );
-  }
-
-  function runCommandSubmission(
-    submit: (identity: {
-      operation_id: string;
-      server_instance_id: string;
-    }) => Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
-    signal?: AbortSignal,
-    awaitCompletion = false,
-    operationId?: string,
-  ): Promise<CommandAnswer> {
-    const lifetime = requestSignal(signal);
     return runServerEffect(
       Effect.gen(function* () {
         const { id: server_instance_id } = yield* api.getServerInstance();
         const operation_id = operationId ?? newOperationId();
-        const request = yield* attempt(() =>
-          submit({ operation_id, server_instance_id }),
+        const submission = yield* attempt(() =>
+          commandSubmissionRequestSchema.parse({
+            operation_id,
+            server_instance_id,
+            arm,
+            command,
+            expected_revision: expectedRevision,
+            trace_context: traceContext,
+          }),
         );
-        return yield* submitHttpCommand(
-          request,
-          { operation_id, server_instance_id },
-          awaitCompletion,
+        const answer = yield* retryOperationEffect(
+          api.submitCommandHttp(submission),
         );
+        if (answer.status === "refused" || !awaitCompletion) return answer;
+        const result = yield* waitForCompletion(
+          api.waitOperationHttp(operation_id, { id: server_instance_id }),
+        );
+        yield* waitForStateEvent(server_instance_id, result.state_sequence);
+        return { status: "accepted" as const, records: result.records };
       }),
-      lifetime,
+      requestSignal(signal),
     );
-  }
-
-  function parseCommandAnswer(
-    operationId: string,
-    answer: unknown,
-  ): CommandAnswer {
-    const message = serverMessageSchema.parse({
-      kind: "command_answer",
-      request_id: operationId,
-      answer,
-    });
-    if (message.kind !== "command_answer")
-      throw new RuaConnectionError("Unexpected command response");
-    return message.answer;
   }
 
   function retryOperationEffect<Result, Requirements>(
@@ -334,38 +299,6 @@ export function createRuaClient(
           Effect.fail(new RuaTimeoutError("Server request timed out")),
       }),
     );
-  }
-
-  function submitHttpCommand(
-    request: Effect.Effect<unknown, unknown, HttpClient.HttpClient>,
-    identity: {
-      operation_id: string;
-      server_instance_id: string;
-    },
-    awaitCompletion: boolean,
-  ) {
-    const { operation_id, server_instance_id } = identity;
-    const completion = waitForCompletion(
-      api.waitOperationHttp(operation_id, { id: server_instance_id }),
-    );
-
-    return Effect.gen(function* () {
-      const answer = yield* retryOperationEffect(request).pipe(
-        Effect.flatMap((response) =>
-          attempt(() => parseCommandAnswer(operation_id, response)),
-        ),
-      );
-      if (answer.status === "refused") return answer;
-      if (!awaitCompletion) return answer;
-      const result = yield* completion;
-      yield* waitForStateEvent(server_instance_id, result.state_sequence);
-      return yield* attempt(() =>
-        parseCommandAnswer(operation_id, {
-          status: "accepted",
-          records: result.records,
-        }),
-      );
-    });
   }
 
   function waitForCompletion<Value, Requirements>(
@@ -645,18 +578,7 @@ export function createRuaClient(
             return yield* Effect.fail(
               new RuaConnectionError("Preview result is missing"),
             );
-          const message = yield* attempt(() =>
-            serverMessageSchema.parse({
-              kind: "preview_answer",
-              request_id: null,
-              answer: result.answer,
-            }),
-          );
-          if (message.kind !== "preview_answer")
-            return yield* Effect.fail(
-              new RuaConnectionError("Unexpected preview result"),
-            );
-          return message.answer;
+          return result.answer;
         }),
         requestSignal(),
       ),

@@ -1587,16 +1587,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "hebbian-rua-controller"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hdrhistogram",
+ "hebbian-robot-geometry",
+ "hebbian-rua-contracts",
+ "libc",
+ "nalgebra",
+ "nix 0.31.4",
+ "ort",
+ "portable-atomic",
+ "proptest",
+ "rsruckig",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hebbian-rua-controller-cloud"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "h2",
- "hebbian-rua-core",
+ "hebbian-rua-controller",
  "prost",
  "ring",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -1614,25 +1639,17 @@ dependencies = [
  "async-compression",
  "axum",
  "flate2",
- "hdrhistogram",
- "hebbian-robot-geometry",
  "hebbian-rua-compiler",
  "hebbian-rua-contracts",
- "hebbian-so101",
- "libc",
+ "hebbian-rua-controller",
+ "hebbian-rua-simulator",
  "nalgebra",
- "nix 0.31.4",
- "ort",
- "portable-atomic",
  "proptest",
  "recordings",
  "reqwest 0.13.5",
- "rsruckig",
  "rusqlite",
- "schemars",
  "serde",
  "serde_json",
- "serialport",
  "sha2",
  "sqlx-core",
  "sqlx-postgres",
@@ -1640,7 +1657,6 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-util",
- "toml",
  "tracing",
  "urdf-rs",
  "uuid",
@@ -1680,9 +1696,12 @@ dependencies = [
  "hdrhistogram",
  "hebbian-rua",
  "hebbian-rua-contracts",
+ "hebbian-rua-controller",
  "hebbian-rua-controller-cloud",
  "hebbian-rua-core",
  "hebbian-rua-schema",
+ "hebbian-rua-simulator",
+ "hebbian-rua-so101",
  "mcap",
  "mimalloc",
  "nix 0.31.4",
@@ -1697,6 +1716,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "serialport",
  "server-access",
  "sha2",
  "signal-hook",
@@ -1706,6 +1726,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
+ "toml",
  "tonic",
  "tower",
  "tracing",
@@ -1717,6 +1738,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hebbian-rua-simulator"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hebbian-rua-contracts",
+ "hebbian-rua-controller",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hebbian-rua-so101"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "hebbian-rua-controller",
+ "hebbian-so101",
+ "serde",
+ "serde_json",
+ "serialport",
+ "tempfile",
+]
+
+[[package]]
 name = "hebbian-so101"
 version = "0.1.0"
 source = "git+https://github.com/Hebbian-Robotics/so101?rev=85c2675e8a4aadbadd14e2d4871df112eb420876#85c2675e8a4aadbadd14e2d4871df112eb420876"
@@ -1725,7 +1770,6 @@ dependencies = [
  "directories-next",
  "hdrhistogram",
  "rustypot",
- "schemars",
  "serde",
  "serde_json",
  "serialport",
@@ -2507,6 +2551,7 @@ dependencies = [
  "futures-util",
  "hebbian-mcap",
  "hebbian-rua-contracts",
+ "hebbian-rua-controller",
  "hebbian-rua-core",
  "hebbian-rua-server",
  "livekit",

@@ -10,9 +10,10 @@ server = ["tonic/server", "tonic/router"]
 [dependencies]
 anyhow = "1"
 h2 = "0.4"
-hebbian-rua-core = { path = "../server-core", default-features = false }
+hebbian-rua-controller = { path = "../controller", default-features = false }
 prost = "0.14"
 serde = "1"
+sha2 = "0.10.9"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 urdf-rs.workspace = true
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }

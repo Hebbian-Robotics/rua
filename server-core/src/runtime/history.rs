@@ -83,9 +83,7 @@ impl JobHistory {
              ) STRICT;
              CREATE INDEX IF NOT EXISTS agent_events_by_task ON agent_events(task_id, sequence);",
         )?;
-        let migration = connection.unchecked_transaction()?;
-        migration.execute_batch(include_str!("../../../hebbian_rua/history_search.sql"))?;
-        migration.commit()?;
+        connection.execute_batch(include_str!("history_search.sql"))?;
         Ok(Self {
             storage: HistoryStorage::Sqlite(Arc::new(Mutex::new(connection))),
             active_recording: Arc::new(active_recording),
@@ -387,7 +385,8 @@ impl JobHistory {
             );
             Ok(Some(ExecutionTrace {
                 submitted_unix_nano: UnixNanos(submitted_unix_nano.parse()?),
-                submission: latest_event(connection, &id, "submitted")?,
+                submission: latest_event(connection, &id, "submitted")?
+                    .context("Missing saved job submission")?,
                 compilation: latest_event(connection, &id, "compiled")?,
                 rejection,
                 recordings,
@@ -429,7 +428,7 @@ fn inspect_sqlite_run(
         .optional()?;
     saved
         .map(|(payload, recorded_instance, checkpoint_at)| {
-            let run = decode_saved_run(serde_json::from_str(&payload)?)?;
+            let run = serde_json::from_str(&payload).context("Invalid saved job run")?;
             Ok(resolve_interrupted_run(
                 run,
                 &recorded_instance,
@@ -465,103 +464,6 @@ fn event_payload(event: JobEvent) -> Result<(&'static str, serde_json::Value)> {
     })
 }
 
-fn normalize_archived_steps(steps: &mut serde_json::Value) {
-    hebbian_contracts::tag_job_actions(steps);
-    let Some(steps) = steps.as_array_mut() else {
-        return;
-    };
-    for step in steps {
-        let Some(arms) = step
-            .get_mut("arms")
-            .and_then(serde_json::Value::as_object_mut)
-        else {
-            continue;
-        };
-        for action in arms.values_mut() {
-            let Some(fields) = action.as_object_mut() else {
-                continue;
-            };
-            if let Some(legacy_speed) = fields
-                .get_mut("goal")
-                .and_then(serde_json::Value::as_object_mut)
-                .and_then(|goal| goal.remove("max_joint_speed"))
-                && fields
-                    .get("max_joint_speed")
-                    .is_none_or(serde_json::Value::is_null)
-            {
-                fields.insert("max_joint_speed".into(), legacy_speed);
-            }
-        }
-    }
-}
-
-fn decode_saved_run(mut payload: serde_json::Value) -> Result<JobRun> {
-    if let Some(steps) = payload.get_mut("requested_steps") {
-        normalize_archived_steps(steps);
-    }
-    serde_json::from_value(payload).context("Invalid saved job run")
-}
-
-fn decode_saved_event<Event: serde::de::DeserializeOwned>(
-    kind: &str,
-    mut payload: serde_json::Value,
-) -> serde_json::Result<Option<Event>> {
-    // WHY: Archived requests and inspection views predate the split between program
-    // data and execution inputs. Normalize them only at the storage boundary.
-    match kind {
-        "submitted" => {
-            if let Some(request) = payload
-                .get_mut("request")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                if request.get("kind").and_then(serde_json::Value::as_str) == Some("continuation") {
-                    request.insert("kind".into(), "continue".into());
-                }
-                if request.get("kind").and_then(serde_json::Value::as_str) == Some("compiled")
-                    && let Some(prior_job_run_id) = request
-                        .remove("prior_job_run_id")
-                        .filter(|id| !id.is_null())
-                {
-                    request.insert(
-                        "continuation".into(),
-                        serde_json::json!({
-                            "prior_job_run_id": prior_job_run_id, "parent_attempted_steps": 0
-                        }),
-                    );
-                }
-                for program_field in ["job", "remaining"] {
-                    if let Some(steps) = request
-                        .get_mut(program_field)
-                        .and_then(|program| program.get_mut("steps"))
-                    {
-                        normalize_archived_steps(steps);
-                    }
-                    if let Some(revisions) = request
-                        .get_mut(program_field)
-                        .and_then(serde_json::Value::as_object_mut)
-                        .and_then(|program| program.remove("expected_revisions"))
-                    {
-                        request.entry("expected_revisions").or_insert(revisions);
-                    }
-                }
-            }
-        }
-        "compiled" => {
-            // WHY: Older artifacts lack the target limits. Keep their original event in storage
-            // and allow the run, submission and recordings to be read independently.
-            if !super::compiled_jobs::supports_compilation_schema(
-                payload
-                    .get("schema_version")
-                    .and_then(serde_json::Value::as_u64),
-            ) {
-                return Ok(None);
-            }
-        }
-        _ => {}
-    }
-    serde_json::from_value(payload).map(Some)
-}
-
 fn latest_event<Value: serde::de::DeserializeOwned>(
     connection: &Connection,
     id: &str,
@@ -572,10 +474,11 @@ fn latest_event<Value: serde::de::DeserializeOwned>(
         [id, kind],
         |row| row.get(0),
     ).optional()?;
-    let Some(payload) = payload else {
-        return Ok(None);
-    };
-    Ok(decode_saved_event(kind, serde_json::from_str(&payload)?)?)
+    payload
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .with_context(|| format!("Invalid saved {kind} event"))
 }
 
 fn resolve_interrupted_run(
@@ -711,51 +614,35 @@ fn search_jobs(
 }
 
 #[cfg(test)]
+pub(super) fn test_submission(program: hebbian_contracts::JobProgram) -> JobSubmissionRecord {
+    JobSubmissionRecord {
+        request_fingerprint: "test-job".into(),
+        purpose: "Inspect a submitted job".into(),
+        request: hebbian_contracts::RecordedJobRequest {
+            program,
+            expected_revisions: std::collections::BTreeMap::new(),
+            await_first_admission: false,
+            capture_cameras: vec![],
+            required_cameras: vec![],
+        },
+        operator: None,
+        demonstration_label: None,
+        trace_context: None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{JobEvent, JobHistory, OperationId};
     use hebbian_contracts::{
         ExecutionFailure, HistoryQuery, JobRun, JobRunPhase, JobSubmissionRecord,
-        RecordedJobRequest,
     };
 
-    #[test]
-    fn archived_source_jobs_keep_their_execution_revisions() -> anyhow::Result<()> {
-        let archived = serde_json::json!({
-            "request": {
-                "kind": "source",
-                "job": {
-                    "steps": [{"arms": {"arm": {"gripper_opening": 0.5}}}],
-                    "expected_revisions": {"arm": 12}
-                }
-            }
-        });
-        let saved: JobSubmissionRecord = super::decode_saved_event("submitted", archived)?.unwrap();
-        let hebbian_contracts::JobProgram::Source { job } = saved.request.program else {
-            anyhow::bail!("archive did not contain a source job");
-        };
-        assert_eq!(saved.request.expected_revisions.get("arm"), Some(&12));
-        assert_eq!(job.steps.len(), 1);
-        Ok(())
-    }
-
     fn sample_submission() -> JobSubmissionRecord {
-        JobSubmissionRecord {
-            request_fingerprint: None,
-            purpose: None,
-            request: RecordedJobRequest {
-                program: hebbian_contracts::JobProgram::Compiled {
-                    compilation_id: "compiled".into(),
-                    continuation: None,
-                },
-                expected_revisions: std::collections::BTreeMap::new(),
-                await_first_admission: false,
-                capture_cameras: vec![],
-                required_cameras: vec![],
-            },
-            operator: None,
-            demonstration_label: None,
-            trace_context: None,
-        }
+        super::test_submission(hebbian_contracts::JobProgram::Compiled {
+            compilation_id: "compiled".into(),
+            continuation: None,
+        })
     }
 
     async fn reserve_job(history: &JobHistory, instance: &str) -> anyhow::Result<String> {

@@ -11,13 +11,11 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::controller_bridge::ServerSession;
-use hebbian_rua_core::controller_service::{
-    ControllerConnection, ReadyController, serve_server_connection,
-};
-use hebbian_rua_core::controller_transport::ControllerInstanceId;
-use hebbian_rua_core::motion_authority::MotionAuthority;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::controller_bridge::ServerSession;
+use hebbian_rua_controller::controller_service::{ReadyController, serve_server_connection};
+use hebbian_rua_controller::controller_transport::{ControllerConnection, ControllerInstanceId};
+use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 
 use hebbian_contracts::{ControllerStatus, ReconnectRequest};
@@ -415,9 +413,8 @@ pub fn start_remote(
     motion_authority: Arc<MotionAuthority>,
     shutdown: Arc<AtomicBool>,
 ) -> anyhow::Result<(ControllerSupervisor, ControllerWorker)> {
-    use crate::controller_grpc::{
-        ControllerAssignment, ControllerIngress, wire::controller_link_server::ControllerLinkServer,
-    };
+    use crate::controller_grpc::{ControllerAssignment, ControllerIngress};
+    use hebbian_rua_controller_cloud::wire::controller_link_server::ControllerLinkServer;
     use tokio_stream::wrappers::TcpListenerStream;
     use tonic::transport::{Server, ServerTlsConfig};
 
@@ -471,7 +468,7 @@ pub fn start_remote(
             if let Err(error) = server
                 .add_service(
                     ControllerLinkServer::new(ingress).max_encoding_message_size(
-                        crate::controller_bootstrap::CONFIGURATION_LIMIT,
+                        hebbian_rua_controller_cloud::CONFIGURATION_LIMIT,
                     ),
                 )
                 .serve_with_incoming(TcpListenerStream::new(listener))

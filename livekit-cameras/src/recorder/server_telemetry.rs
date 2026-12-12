@@ -1,4 +1,4 @@
-use super::{RecorderError, archive::RecordingArchive};
+use super::{RecorderError, TelemetryArguments, archive::RecordingArchive};
 use hebbian_contracts::server_sent_events::ServerSentEventDecoder;
 use hebbian_contracts::{
     Backoff, Event, Frame, ServerEventSnapshot, ServerMessage, unix_nanoseconds,
@@ -32,12 +32,12 @@ struct ReplayCursors {
 }
 
 pub(super) async fn subscribe(
-    url: &str,
+    telemetry: &TelemetryArguments,
     archive: Option<&RecordingArchive>,
     stopped: CancellationToken,
 ) -> Result<(), RecorderError> {
-    let mut base =
-        reqwest::Url::parse(url).map_err(|error| RecorderError::InvalidData(error.to_string()))?;
+    let mut base = reqwest::Url::parse(&telemetry.server_url)
+        .map_err(|error| RecorderError::InvalidData(error.to_string()))?;
     match base.scheme() {
         "http" | "https" => {}
         _ => return Err(RecorderError::InvalidData("unsupported server URL".into())),
@@ -45,7 +45,17 @@ pub(super) async fn subscribe(
     let events_path = format!("{}/events", base.path().trim_end_matches('/'));
     base.set_path(&events_path);
     base.set_query(None);
+    let mut headers = reqwest::header::HeaderMap::new();
+    if !telemetry.expected_controller_arms.is_empty() {
+        let arms = serde_json::to_vec(&telemetry.expected_controller_arms)?;
+        headers.insert(
+            "x-rua-expected-controller-arms",
+            reqwest::header::HeaderValue::from_bytes(&arms)
+                .map_err(|error| RecorderError::InvalidData(error.to_string()))?,
+        );
+    }
     let client = reqwest::Client::builder()
+        .default_headers(headers)
         .read_timeout(Duration::from_secs(30))
         .build()?;
     subscribe_to_events(&client, &base, archive, stopped).await
@@ -124,7 +134,11 @@ async fn connection(
         .headers()
         .get(RUN_CURSOR_HEADER)
         .and_then(|header| header.to_str().ok())
-        .map(str::to_owned);
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            RecorderError::InvalidData("Missing server instance in X-RUA-Run-Cursor".into())
+        })?
+        .to_owned();
     let mut decoder = ServerSentEventDecoder::default();
     let mut delivered = false;
     let mut end = StreamEnd::Closed;
@@ -153,10 +167,7 @@ async fn connection(
                 "server" => Delivery::Event,
                 "run" => {
                     if let Some(sequence) = record_run(&event.data, archive)? {
-                        cursors.run = Some(match &run_instance {
-                            Some(instance) => format!("{instance}:{sequence}"),
-                            None => sequence.to_string(),
-                        });
+                        cursors.run = Some(format!("{run_instance}:{sequence}"));
                     }
                     backoff.reset();
                     continue;
@@ -170,7 +181,7 @@ async fn connection(
             {
                 record_gap(archive, "Server event history has a gap", Some(after), None)?;
             }
-            if let Some(run_baseline) = delivery.record(&event.data, archive)? {
+            if let Some(run_baseline) = delivery.record(&event.data, &run_instance, archive)? {
                 // WHY: The initial snapshot supplies the run position before any live records arrive.
                 cursors.run.get_or_insert(run_baseline);
             }
@@ -226,11 +237,17 @@ impl Delivery {
     fn record(
         self,
         data: &str,
+        run_instance: &str,
         archive: Option<&RecordingArchive>,
     ) -> Result<Option<String>, RecorderError> {
         match self {
             Self::Snapshot => {
                 let snapshot: ServerEventSnapshot<IncomingMessage> = serde_json::from_str(data)?;
+                if snapshot.server_instance_id != run_instance {
+                    return Err(RecorderError::InvalidData(
+                        "Event snapshot belongs to another server".into(),
+                    ));
+                }
                 if let Some(archive) = archive {
                     for message in snapshot.items {
                         record_message(message, archive, self)?;
@@ -312,7 +329,7 @@ fn record_message(
         } => {
             archive.json("/server/recording_errors", &serde_json::json!({"source": "run", "detail": "Run telemetry resume gap", "oldest_retained": oldest_retained, "newest": newest}), unix_nanoseconds())?;
         }
-        _ => {}
+        ServerMessage::JobRunState { job_run: None } => {}
     }
     Ok(())
 }
@@ -639,13 +656,16 @@ mod tests {
                 None,
             ),
             (
-                "id:\nevent: server\ndata: {\"kind\":\"hello\",\"arms\":[]}\n\n",
+                "id:\nevent: server\ndata: {\"kind\":\"job_run_state\",\"job_run\":null}\n\n",
                 None,
                 Some(StreamEnd::Closed),
             ),
         ] {
             let body = format!("{snapshot}{next_event}");
-            let router = Router::new().route("/events", get(move || async move { body }));
+            let router = Router::new().route(
+                "/events",
+                get(move || async move { ([(RUN_CURSOR_HEADER, "server")], body) }),
+            );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let url = reqwest::Url::parse(&format!("http://{}/events", listener.local_addr()?))?;
             let server = tokio::spawn(async move { axum::serve(listener, router).await });

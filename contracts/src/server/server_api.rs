@@ -113,11 +113,9 @@ pub enum RobotCommand {
 
 /// Identifies one server process for retry and event-cursor fencing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ServerInstance {
     pub id: String,
-    /// Supports awaiting command outcomes with a state event sequence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supports_operation_completion: Option<bool>,
 }
 
 /// A position in one server process's retained event stream.

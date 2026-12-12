@@ -4,21 +4,26 @@
 
 import type * as z from "zod";
 import type {
+  CommandAnswerSchemaType,
   CommandOutcomeSchemaType,
   CompiledJobSchemaType,
   ControlCommandSchemaType,
-  clientMessageSchema,
   ExecutionFailureSchemaType,
   ExecutionTraceSchemaType,
   JobContinuationSchemaType,
   JobRunSchemaType,
+  jobSchema,
   LiveRunSchemaType,
+  moveArmsCommandSchema,
+  PreviewAnswerSchemaType,
+  previewPoseSchema,
   RobotStateSchemaType,
+  robotCommandSchema,
   ServerMessageSchemaType,
+  traceContextSchema,
+  traceSpanSchema,
 } from "./generated/api-schemas.js";
 
-/** What the viewer sends: fields with defaults may be left out. */
-export type ClientMessage = z.input<typeof clientMessageSchema>;
 export type ServerMessage = ServerMessageSchemaType;
 export type RobotState = RobotStateSchemaType;
 export type ArmState = RobotState["arms"][number];
@@ -26,16 +31,10 @@ export type LiveRun = LiveRunSchemaType;
 export type Interlock = ArmState["interlocks"][number];
 
 export type ControlCommand = ControlCommandSchemaType;
-export type RobotCommand = Extract<
-  ClientMessage,
-  { kind: "command" }
->["command"];
-export type MoveArmsCommand = Extract<
-  ClientMessage,
-  { kind: "move_arms" }
->["command"];
-export type PreviewPose = Extract<ClientMessage, { kind: "preview" }>["pose"];
-export type Job = Extract<ClientMessage, { kind: "start_job" }>["job"];
+export type RobotCommand = z.input<typeof robotCommandSchema>;
+export type MoveArmsCommand = z.input<typeof moveArmsCommandSchema>;
+export type PreviewPose = z.input<typeof previewPoseSchema>;
+export type Job = z.input<typeof jobSchema>;
 export type JobStep = Job["steps"][number];
 export type ArmCommand = JobStep["arms"][string];
 export type CompiledJob = CompiledJobSchemaType;
@@ -44,10 +43,7 @@ export type JobContinuation = JobContinuationSchemaType;
 export type ExecutionTrace = ExecutionTraceSchemaType;
 export type PoseOrientation = NonNullable<PreviewPose["orientation"]>;
 
-export type CommandAnswer = Extract<
-  ServerMessage,
-  { kind: "command_answer" }
->["answer"];
+export type CommandAnswer = CommandAnswerSchemaType;
 type Refusal = Extract<CommandAnswer, { status: "refused" }>;
 type Records = JobRun["steps"][number];
 
@@ -57,10 +53,7 @@ export type JobOutcome = { records: Records } & (
   | { kind: "stopped" | "uncertain"; failure: ExecutionFailureSchemaType }
 );
 
-export type PreviewAnswer = Extract<
-  ServerMessage,
-  { kind: "preview_answer" }
->["answer"];
+export type PreviewAnswer = PreviewAnswerSchemaType;
 export type PoseProjection = Extract<
   PreviewAnswer,
   { status: "projected" }
@@ -69,9 +62,8 @@ export type PoseProjection = Extract<
 export type CommandRecord = NonNullable<ArmState["last_command"]>;
 
 /** The caller's W3C trace context, which parents a command's span on the server. */
-export type TraceContext = NonNullable<
-  Extract<ClientMessage, { kind: "command" }>["trace_context"]
->;
+export type TraceContext = z.input<typeof traceContextSchema>;
+export type TraceSpan = z.input<typeof traceSpanSchema>;
 
 /** The public outcome of a terminal command, including an interrupted controller. */
 export function commandResult(record: CommandRecord | null | undefined):

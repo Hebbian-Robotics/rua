@@ -87,7 +87,7 @@ export function HistoryJob({
   });
 
   const saved = job.data;
-  const taskId = saved?.submission?.trace_context?.task_id;
+  const taskId = saved?.submission.trace_context?.task_id;
   return (
     <section aria-label="Job run details">
       {job.isPending && <p role="status">Loading job run…</p>}
@@ -101,19 +101,17 @@ export function HistoryJob({
               : (saved.run?.phase.state ?? "submitted")}
           </p>
           {saved.rejection && <p>{saved.rejection}</p>}
-          {saved.submission?.operator && (
+          {saved.submission.operator && (
             <p>
               {saved.submission.operator.holder} ·{" "}
               {saved.submission.operator.label}
             </p>
           )}
-          {saved.submission?.purpose && (
-            <p>Job purpose · {saved.submission.purpose}</p>
-          )}
-          {saved.submission?.demonstration_label && (
+          <p>Job purpose · {saved.submission.purpose}</p>
+          {saved.submission.demonstration_label && (
             <p>Demonstration · {saved.submission.demonstration_label}</p>
           )}
-          {!taskId && saved.submission?.operator?.holder !== "manual" && (
+          {!taskId && saved.submission.operator?.holder !== "manual" && (
             <p>No agent task was linked to this job run.</p>
           )}
           {onTask && taskId && (
@@ -130,9 +128,7 @@ export function HistoryJob({
               </a>
             </p>
           ))}
-          {saved.submission && (
-            <Payload label="Job submission" value={saved.submission} />
-          )}
+          <Payload label="Job submission" value={saved.submission} />
           {saved.compilation && (
             <Payload label="Compiled job" value={saved.compilation} />
           )}

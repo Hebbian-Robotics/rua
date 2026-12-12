@@ -256,7 +256,7 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
     let server = Server::start(temporary.path(), None).await?;
     let first = server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
-    let bench = format!("{}/groups/bench", server.root);
+    let bench = format!("{}/v1/controllers/bench", server.root);
     let bench_instance: Value = server
         .http
         .get(format!("{bench}/instance"))
@@ -643,7 +643,21 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
     let desired = response.json::<Value>().await?;
     assert_eq!(desired["revision"], 1);
     assert!(desired.get("verified_revision").is_none());
-    for hidden in ["groups/pair/configuration", "v1/controllers"] {
+    server
+        .http
+        .get(format!("{}/health", server.root))
+        .send()
+        .await?
+        .error_for_status()?;
+    for hidden in [
+        "instance",
+        "state",
+        "groups/pair/configuration",
+        "groups/pair/state",
+        "groups/pair/instance",
+        "v1/arms",
+        "v1/controllers",
+    ] {
         assert_eq!(
             server
                 .http
@@ -805,12 +819,7 @@ async fn early_manifest(
     // INVARIANT: Establish one TLS connection and send one RPC before the
     // server can finish mounting history. No request retry hides a refusal.
     let mut controller = ControllerLinkClient::new(channel);
-    let request = authenticated_request(
-        ConfigurationRequest {
-            manifest_only: true,
-        },
-        credential,
-    )?;
+    let request = authenticated_request(ConfigurationRequest {}, credential)?;
     let mut first = Box::pin(controller.get_configuration(request));
     if let Ok(response) = timeout(Duration::from_millis(150), &mut first).await {
         anyhow::bail!(
@@ -859,8 +868,10 @@ async fn an_aborted_installation_never_gives_a_waiting_controller_its_manifest()
 
 #[tokio::test]
 async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifest() -> Result<()> {
-    use hebbian_rua_controller_cloud::{connect_controller, fetch_controller_manifest};
-    use hebbian_rua_core::controller_transport::ControllerInstanceId;
+    use hebbian_rua_controller::controller_transport::ControllerInstanceId;
+    use hebbian_rua_controller_cloud::{
+        CONFIGURATION_LIMIT, connect_controller, fetch_controller_manifest,
+    };
 
     let temporary = tempfile::tempdir()?;
     let other = tempfile::tempdir()?;
@@ -875,7 +886,8 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
     )
     .await?;
     let endpoint = controller_endpoint(address)?;
-    let manifest = fetch_controller_manifest(endpoint.clone(), &credential).await?;
+    let manifest =
+        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
     let writer = Server::configured(other.path(), &authority, None, false).await?;
     let mut single = writer
         .ready(&["left", "right"])
@@ -899,7 +911,7 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
         rejected.downcast::<tonic::Status>()?.code(),
         tonic::Code::Unavailable
     );
-    let rejected = fetch_controller_manifest(endpoint, &credential)
+    let rejected = fetch_controller_manifest(endpoint, &credential, CONFIGURATION_LIMIT)
         .await
         .unwrap_err();
     assert_eq!(

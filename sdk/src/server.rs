@@ -810,7 +810,6 @@ impl RuaClient {
         }
         let instance = ServerInstance {
             id: server_instance_id.to_owned(),
-            supports_operation_completion: None,
         };
         let completion = loop {
             if let Some(completion) =

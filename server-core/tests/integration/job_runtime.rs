@@ -7,11 +7,11 @@ use hebbian_contracts::{
     ArmCommand, ArmMode, CommandAnswer, CommandSubmissionRequest, ControlCommand, Job, JobProgram,
     JobRunPhase, JobStep, MoveGoal, SubmitJobRunRequest,
 };
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::control_loop::ArmSetup;
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::NoPhysicsStandIn;
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::control_loop::ArmSetup;
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::NoPhysicsStandIn;
 use hebbian_rua_core::runtime::{CommandError, JobCompilation, JobError, JobRuntime};
 use uuid::Uuid;
 

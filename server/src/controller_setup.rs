@@ -1,9 +1,18 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::Context;
-use hebbian_rua_core::config::ControllerConfig;
+use anyhow::{Context, bail, ensure};
+use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
+use hebbian_rua_controller_cloud::{
+    CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
+    wire::{AssignedArm, ControllerModel},
+};
+use hebbian_rua_so101::discovery::{ControllerMatch, ControllerSerial, discover};
+use hebbian_rua_so101::setup::default_arm_config_directory;
+use prost::Message;
+use std::fmt::Write as _;
+use std::io::{Read, Write};
 
 pub(crate) const DEFAULT_STAND_IN_LAG_SECONDS: f64 = 0.05;
 
@@ -19,29 +28,39 @@ pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
         .with_context(|| format!("Cannot read the config {}", path.display()))?;
     let mut config: ControllerConfigInput = serde_json::from_str(&text)
         .with_context(|| format!("Invalid config {}", path.display()))?;
-    if let Some(feetech) = &mut config.feetech
-        && let Some(expected) = feetech.port.strip_prefix(USB_REFERENCE)
+    if config
+        .backend
+        .as_ref()
+        .is_some_and(|backend| backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME)
     {
-        feetech.port = assigned_port(Some(expected), None)?;
+        hebbian_rua_so101::config::resolve_port(&mut config, |port| {
+            match port.strip_prefix(USB_REFERENCE) {
+                Some(expected) => assigned_port(Some(expected), None),
+                None => Ok(port.to_owned()),
+            }
+        })?;
     }
     ControllerConfig::try_from(config).with_context(|| format!("Invalid config {}", path.display()))
 }
 
-use std::path::PathBuf;
+#[derive(Clone)]
+pub(crate) struct ConfiguredArm {
+    pub name: hebbian_rua_server::profile::ArmName,
+    pub config: ControllerConfig,
+    pub config_path: PathBuf,
+}
 
-use anyhow::{bail, ensure};
-use hebbian_rua_controller_cloud::{
-    CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
-    wire::{AssignedArm, ControllerModel},
-};
-use hebbian_rua_core::config::{ControllerConfigInput, FeetechConfig};
-use hebbian_rua_core::so101::discovery::{
-    ControllerMatch, ControllerSerial, default_arm_config_directory, discover,
-};
-use hebbian_rua_server::controller_bootstrap::model_digest;
-use prost::Message;
-use std::fmt::Write as _;
-use std::io::{Read, Write};
+pub(crate) fn load_arms(arms: &[(String, PathBuf)]) -> anyhow::Result<Vec<ConfiguredArm>> {
+    arms.iter()
+        .map(|(name, path)| {
+            Ok(ConfiguredArm {
+                name: name.parse()?,
+                config: load_config(path).with_context(|| format!("Arm {name}"))?,
+                config_path: path.clone(),
+            })
+        })
+        .collect()
+}
 
 pub(crate) struct DownloadedArms {
     pub arms: Vec<(String, PathBuf)>,
@@ -57,10 +76,14 @@ pub(crate) fn download_arms(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let mut configuration = runtime
-        .block_on(fetch_controller_manifest(endpoint.clone(), credential))
+    let configuration = runtime
+        .block_on(fetch_controller_manifest(
+            endpoint.clone(),
+            credential,
+            CONFIGURATION_LIMIT,
+        ))
         .context("Cannot fetch the assigned controller configuration")?;
-    hebbian_rua_core::profile::validate_arm_names(
+    hebbian_rua_server::profile::validate_arm_names(
         configuration.arms.iter().map(|arm| arm.name.as_str()),
     )?;
     ensure!(
@@ -78,33 +101,19 @@ pub(crate) fn download_arms(
             || directory.path().join("models"),
             |cache| cache.join("rua/controller-models"),
         );
-    for arm in &mut configuration.arms {
-        if !arm.assets.is_empty() {
-            // WHY: Older servers return the inline configuration regardless of the manifest flag.
-            continue;
-        }
-        let digest: [u8; 32] = arm
-            .model_digest
-            .as_slice()
-            .try_into()
-            .context("Invalid assigned controller model digest")?;
-        arm.assets = runtime
-            .block_on(cached_controller_model(
-                endpoint,
-                credential,
-                &cache_directory,
-                digest,
-            ))?
-            .assets;
-    }
     let arms = configuration
         .arms
         .into_iter()
         .map(|arm| {
-            let name = arm.name.clone();
-            let path = install_arm(arm, directory.path(), wait_for_usb)
-                .with_context(|| format!("Cannot set up assigned arm {name}"))?;
-            Ok((name, path))
+            let model = runtime.block_on(cached_controller_model(
+                endpoint,
+                credential,
+                &cache_directory,
+                arm.expected_model_digest()?,
+            ))?;
+            let path = install_arm(&arm, model, directory.path(), wait_for_usb)
+                .with_context(|| format!("Cannot set up assigned arm {}", arm.name))?;
+            Ok((arm.name, path))
         })
         .collect::<anyhow::Result<_>>()?;
     Ok(DownloadedArms {
@@ -144,13 +153,9 @@ async fn cached_controller_model(
         return Ok(model);
     }
 
-    let model = fetch_controller_model(endpoint.clone(), credential, &digest)
+    let model = fetch_controller_model(endpoint.clone(), credential, &digest, CONFIGURATION_LIMIT)
         .await
         .context("Cannot download the assigned controller model")?;
-    ensure!(
-        model_digest(&model.assets) == digest,
-        "Downloaded controller model does not match its digest"
-    );
     let mut temporary = tempfile::NamedTempFile::new_in(cache)?;
     temporary.write_all(&model.encode_to_vec())?;
     temporary.persist(model_file)?;
@@ -171,19 +176,20 @@ fn read_cached_model(path: &Path, digest: &[u8; 32]) -> anyhow::Result<Option<Co
     }
     Ok(ControllerModel::decode(bytes.as_slice())
         .ok()
-        .filter(|model| &model_digest(&model.assets) == digest))
+        .filter(|model| &model.digest() == digest))
 }
 
 fn install_arm(
-    arm: AssignedArm,
+    arm: &AssignedArm,
+    model: ControllerModel,
     directory: &Path,
     wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<PathBuf> {
     let directory = directory.join(&arm.name);
-    let usb_serial = arm.usb_serial.clone();
-    let mut input = hebbian_rua_controller_cloud::assets::install_assets(arm, &directory)?;
-    input.trace_directory = hebbian_rua_core::config::default_trace_directory();
-    resolve_usb(&mut input, usb_serial.as_deref(), wait_for_usb)?;
+    let mut input =
+        hebbian_rua_controller_cloud::assets::install_assets(&arm.config_json, model, &directory)?;
+    input.trace_directory = hebbian_rua_controller::config::default_trace_directory();
+    resolve_usb(&mut input, arm.usb_serial.as_deref(), wait_for_usb)?;
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;
     Ok(config_path)
@@ -194,16 +200,12 @@ fn resolve_usb(
     expected: Option<&str>,
     wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<()> {
-    if let Some(backend) = &mut input.backend {
+    if let Some(backend) = &input.backend {
         ensure!(
-            backend.name == "feetech",
+            backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME,
             "Automatic setup supports Feetech hardware; supply --arm for this backend"
         );
-        let mut config: FeetechConfig = serde_json::from_value(backend.settings.clone())?;
-        config.port = assigned_port(expected, wait_for_usb)?;
-        backend.settings = serde_json::to_value(config)?;
-    } else if let Some(config) = &mut input.feetech {
-        config.port = assigned_port(expected, wait_for_usb)?;
+        hebbian_rua_so101::config::resolve_port(input, |_| assigned_port(expected, wait_for_usb))?;
     }
     Ok(())
 }
@@ -282,14 +284,14 @@ fn select_usb_port<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_rua_core::{
-        profile::{JointLimitSource, controller_config_input, load_robot_profile},
-        so101::discovery::UsbController,
+    use hebbian_rua_controller_cloud::assets::mesh_paths;
+    use hebbian_rua_controller_cloud::wire::ModelAsset;
+    use hebbian_rua_server::profile::{
+        JointLimitSource, controller_config_input, load_robot_profile,
     };
-    use hebbian_rua_server::controller_bootstrap::mesh_paths;
-    use hebbian_rua_server::controller_grpc::wire::ModelAsset;
+    use hebbian_rua_so101::discovery::UsbController;
 
-    fn bundle() -> anyhow::Result<AssignedArm> {
+    fn bundle() -> anyhow::Result<(AssignedArm, ControllerModel)> {
         let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
         let mut config =
@@ -308,23 +310,24 @@ mod tests {
             });
         }
         config.urdf = "model.urdf".into();
-        Ok(AssignedArm {
-            name: "arm".into(),
-            config_json: serde_json::to_vec(&config)?,
-            usb_serial: None,
-            model_digest: Vec::new(),
-            assets,
-        })
+        let model = ControllerModel { assets };
+        Ok((
+            AssignedArm {
+                name: "arm".into(),
+                config_json: serde_json::to_vec(&config)?,
+                usb_serial: None,
+                model_digest: model.digest().to_vec(),
+            },
+            model,
+        ))
     }
 
     #[test]
     fn model_cache_rejects_corrupt_content() -> anyhow::Result<()> {
         let cache = tempfile::tempdir()?;
         let model_file = cache.path().join("model.pb");
-        let model = ControllerModel {
-            assets: bundle()?.assets,
-        };
-        let digest = model_digest(&model.assets);
+        let (arm, model) = bundle()?;
+        let digest = arm.expected_model_digest()?;
         assert!(read_cached_model(&model_file, &digest)?.is_none());
         std::fs::write(&model_file, model.encode_to_vec())?;
         assert_eq!(read_cached_model(&model_file, &digest)?, Some(model));
@@ -336,7 +339,8 @@ mod tests {
     #[test]
     fn the_downloaded_model_loads_from_its_local_directory() -> anyhow::Result<()> {
         let destination = tempfile::tempdir()?;
-        let config = load_config(&install_arm(bundle()?, destination.path(), None)?)?;
+        let (arm, model) = bundle()?;
+        let config = load_config(&install_arm(&arm, model, destination.path(), None)?)?;
         let urdf = destination.path().join("arm/assets/model.urdf");
         assert_eq!(Path::new(&config.urdf), urdf);
         let model = urdf_rs::read_file(&urdf)?;
@@ -349,7 +353,7 @@ mod tests {
     #[test]
     fn policy_path_points_to_the_downloaded_file() -> anyhow::Result<()> {
         let destination = tempfile::tempdir()?;
-        let mut assigned = bundle()?;
+        let (mut assigned, mut model) = bundle()?;
         let mut config: serde_json::Value = serde_json::from_slice(&assigned.config_json)?;
         config["policy"] = serde_json::json!({
             "kind": "so101_pose_v1",
@@ -365,11 +369,11 @@ mod tests {
         });
         assigned.config_json = serde_json::to_vec(&config)?;
         let content = b"policy bytes";
-        assigned.assets.push(ModelAsset {
+        model.assets.push(ModelAsset {
             path: "policy.onnx".into(),
             content: content.as_slice().into(),
         });
-        let installed = install_arm(assigned, destination.path(), None)?;
+        let installed = install_arm(&assigned, model, destination.path(), None)?;
         let local: ControllerConfigInput = serde_json::from_slice(&std::fs::read(installed)?)?;
         let policy = local
             .policy
@@ -384,17 +388,17 @@ mod tests {
 
     #[test]
     fn missing_and_duplicate_assets_prevent_setup() -> anyhow::Result<()> {
-        let valid = bundle()?;
+        let (arm, valid) = bundle()?;
         let mut missing = valid.clone();
         missing.assets.truncate(1);
         let mut duplicate = valid;
         duplicate.assets.push(duplicate.assets[0].clone());
-        for (assigned, error_message) in [
+        for (model, error_message) in [
             (missing, "Assigned arm is missing a URDF mesh"),
             (duplicate, "Duplicate controller asset"),
         ] {
             let destination = tempfile::tempdir()?;
-            let result = install_arm(assigned, destination.path(), None);
+            let result = install_arm(&arm, model, destination.path(), None);
             assert_eq!(
                 result.err().as_ref().map(ToString::to_string).as_deref(),
                 Some(error_message)

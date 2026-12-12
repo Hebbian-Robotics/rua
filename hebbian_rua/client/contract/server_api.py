@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
+from enum import IntEnum, StrEnum
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
@@ -291,38 +291,6 @@ class Checkpoint(BaseModel):
     measured_joints: list[StrictFloat]
 
 
-type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
-
-
-class CancelJobRun(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    job_run_id: str
-    kind: Literal["cancel_job_run"] = "cancel_job_run"
-    request_id: str | None = None
-
-
-type ResumeAfterAdditionalProperty = Annotated[int, Field(ge=0)]
-
-
-class ClientHello(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["hello"] = "hello"
-    resume_after: dict[str, ResumeAfterAdditionalProperty] = {}
-    run_after: Annotated[
-        int | None,
-        Field(
-            description="The last run sequence number seen; without one, the run telemetry\nstream starts at its newest record.",
-            ge=0,
-        ),
-    ] = None
-
-
 class CommandOutcome(StrEnum):
     completed = "completed"
     stopped = "stopped"
@@ -376,6 +344,10 @@ class JointLimit(RootModel[list[StrictFloat]]):
         frozen=True,
     )
     root: Annotated[list[StrictFloat], Field(max_length=2, min_length=2)]
+
+
+class CompilationSchemaVersion(IntEnum):
+    integer_7 = 7
 
 
 class CompiledSingleArmOp4(BaseModel):
@@ -738,7 +710,7 @@ class JawYawRange(BaseModel):
     )
     from_radians: Annotated[StrictFloat, Field(ge=0.0, le=6.283185307179586)]
     reachable: bool
-    reason: str | None
+    reason: str | None = None
     to_radians: Annotated[StrictFloat, Field(ge=0.0, le=6.283185307179586)]
 
 
@@ -1269,14 +1241,17 @@ class CaptureCamera(RootModel[str]):
     ]
 
 
+type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
+
+
 class RecordedJobRequest2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: bool = False
+    await_first_admission: bool
     capture_cameras: list[CaptureCamera] | None = None
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     required_cameras: list[RequiredCamera] | None = None
     compilation_id: str
     continuation: JobContinuation | None = None
@@ -1570,31 +1545,6 @@ class ServerInstance(BaseModel):
         frozen=True,
     )
     id: str
-    supports_operation_completion: Annotated[
-        bool | None,
-        Field(
-            description="Supports awaiting command outcomes with a state event sequence."
-        ),
-    ] = None
-
-
-class JobAccepted(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    job_run_id: str
-    kind: Literal["job_accepted"] = "job_accepted"
-    request_id: str | None
-
-
-class ServerHello(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arms: list[str]
-    kind: Literal["hello"] = "hello"
 
 
 class RunResync(BaseModel):
@@ -1605,16 +1555,6 @@ class RunResync(BaseModel):
     kind: Literal["run_resync"] = "run_resync"
     newest: Annotated[int, Field(ge=0)]
     oldest_retained: Annotated[int, Field(ge=0)]
-
-
-class Refused(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    detail: str
-    kind: Literal["refused"] = "refused"
-    request_id: str | None
 
 
 class SharedCameraAccess(BaseModel):
@@ -2169,7 +2109,7 @@ class ProjectedPose(BaseModel):
             description="From the requested orientation; none when the solver chose it.",
             ge=0.0,
         ),
-    ]
+    ] = None
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
     position_error_meters: Annotated[StrictFloat, Field(ge=0.0)]
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
@@ -2187,7 +2127,7 @@ class ProjectedPoseOutcome(BaseModel):
         Field(
             description="Why the target was not met; none when it was met within tolerance."
         ),
-    ]
+    ] = None
     within_tolerance: Annotated[
         bool,
         Field(
@@ -2268,6 +2208,36 @@ class MoveToPoseCommand(BaseModel):
         Field(description="A tool orientation as a client gives it."),
     ]
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+
+
+class RobotCommand(
+    RootModel[
+        EnableCommand
+        | ApproveRecoveryCommand
+        | DisableCommand
+        | StopCommand
+        | ClearFaultCommand
+        | RehomeCommand
+        | MoveToJointsCommand
+        | MoveToPoseCommand
+        | ServerSetGripperCommand
+    ]
+):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        EnableCommand
+        | ApproveRecoveryCommand
+        | DisableCommand
+        | StopCommand
+        | ClearFaultCommand
+        | RehomeCommand
+        | MoveToJointsCommand
+        | MoveToPoseCommand
+        | ServerSetGripperCommand,
+        Field(description="A command for one arm."),
+    ]
 
 
 class RoomAccess(BaseModel):
@@ -2386,61 +2356,6 @@ class AgentHistoryPage(BaseModel):
         str | None,
         Field(description="Pass this cursor as the next page's after value."),
     ] = None
-
-
-class ControllerArmCommand(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm: str
-    command: Annotated[
-        EnableCommand
-        | ApproveRecoveryCommand
-        | DisableCommand
-        | StopCommand
-        | ClearFaultCommand
-        | RehomeCommand
-        | MoveToJointsCommand
-        | MoveToPoseCommand
-        | ServerSetGripperCommand,
-        Field(description="A command for one arm."),
-    ]
-    expected_revision: Annotated[
-        int | None,
-        Field(
-            description="Refuse the command as `stale_revision` if the arm's revision moved on.",
-            ge=0,
-        ),
-    ] = None
-    kind: Literal["command"] = "command"
-    request_id: str | None = None
-    trace_context: Annotated[
-        TraceContext | None,
-        Field(
-            description="The caller's trace context; the command's record carries it."
-        ),
-    ] = None
-
-
-class Preview(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm: str
-    kind: Literal["preview"] = "preview"
-    pose: PreviewPose
-    request_id: str | None = None
-
-
-class RunSpansMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["run_spans"] = "run_spans"
-    spans: list[TraceSpan]
 
 
 class FinishedCommand(BaseModel):
@@ -2742,7 +2657,7 @@ class PoseProjection(BaseModel):
         Field(
             description="None for a position-only target the solver chose the orientation for."
         ),
-    ]
+    ] = None
 
 
 class PreviewProjected(BaseModel):
@@ -2760,19 +2675,6 @@ class RunSpansRequest(BaseModel):
         frozen=True,
     )
     spans: list[TraceSpan]
-
-
-class PreviewAnswerMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    answer: Annotated[
-        PreviewProjected | PreviewRefused,
-        Field(description="How a preview was answered."),
-    ]
-    kind: Literal["preview_answer"] = "preview_answer"
-    request_id: str | None
 
 
 class RunEventRecord(BaseModel):
@@ -2914,40 +2816,6 @@ class ArmState(BaseModel):
     ]
 
 
-class MoveArms(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    command: MoveArmsCommand
-    expected_revisions: Annotated[
-        dict[str, ExpectedRevisionsAdditionalProperty],
-        Field(
-            description="Per arm: refuse the move as `stale_revision` if that arm's revision\nmoved on."
-        ),
-    ] = {}
-    kind: Literal["move_arms"] = "move_arms"
-    request_id: str | None = None
-    trace_context: Annotated[
-        TraceContext | None,
-        Field(description="The caller's trace context; each arm's record carries it."),
-    ] = None
-
-
-class RunEventMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    event: Annotated[
-        Any | RunStartedEvent | PlanUpdateEvent | NotesUpdateEvent | UsageUpdateEvent,
-        Field(
-            description="An event a model loop reports: one the server acts on, or any other kept\nas it came."
-        ),
-    ]
-    kind: Literal["run_event"] = "run_event"
-
-
 class CommandAccepted(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2955,6 +2823,18 @@ class CommandAccepted(BaseModel):
     )
     records: list[ArmRecord]
     status: Literal["accepted"] = "accepted"
+
+
+class CommandAnswer(RootModel[CommandAccepted | CommandRefused]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        CommandAccepted | CommandRefused,
+        Field(
+            description="How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved."
+        ),
+    ]
 
 
 class CompiledGroupArmMove(BaseModel):
@@ -3154,21 +3034,6 @@ class RobotState(BaseModel):
         SurfaceGuardConfig | None,
         Field(description="None when the profile turns the table guard off."),
     ]
-
-
-class CommandAnswerMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    answer: Annotated[
-        CommandAccepted | CommandRefused,
-        Field(
-            description="How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved."
-        ),
-    ]
-    kind: Literal["command_answer"] = "command_answer"
-    request_id: str | None
 
 
 class StateMessage(BaseModel):
@@ -3398,9 +3263,9 @@ class RecordedJobRequest1(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: bool = False
+    await_first_admission: bool
     capture_cameras: list[CaptureCamera] | None = None
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     required_cameras: list[RequiredCamera] | None = None
     job: Job
     kind: Literal["source"] = "source"
@@ -3411,9 +3276,9 @@ class RecordedJobRequest3(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: bool = False
+    await_first_admission: bool
     capture_cameras: list[CaptureCamera] | None = None
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     required_cameras: list[RequiredCamera] | None = None
     kind: Literal["continue"] = "continue"
     prior_job_run_id: str
@@ -3447,47 +3312,6 @@ class SubmitJobRunRequest(BaseModel):
     trace_context: JobTraceContext | None = None
 
 
-class StartJob(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
-    job: Job
-    kind: Literal["start_job"] = "start_job"
-    request_id: str | None = None
-
-
-class ClientMessage(
-    RootModel[
-        StartJob
-        | CancelJobRun
-        | ClientHello
-        | ControllerArmCommand
-        | MoveArms
-        | Preview
-        | RunEventMessage
-        | RunSpansMessage
-    ]
-):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        StartJob
-        | CancelJobRun
-        | ClientHello
-        | ControllerArmCommand
-        | MoveArms
-        | Preview
-        | RunEventMessage
-        | RunSpansMessage,
-        Field(
-            description="Shared client request models used by SDK command and telemetry helpers."
-        ),
-    ]
-
-
 class CompiledJob(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3497,7 +3321,9 @@ class CompiledJob(BaseModel):
     compiled: CompiledJobPlan
     compiler_version: str
     diagnostics: list[CompilationDiagnostic]
-    schema_version: Annotated[int, Field(ge=0)]
+    schema_version: Annotated[
+        CompilationSchemaVersion, Field(title="CompilationSchemaVersion")
+    ]
     server_instance_id: str
     source: Job
     structural_compilation_seconds: StrictFloat
@@ -3511,17 +3337,17 @@ class JobSubmissionRecord(BaseModel):
     )
     demonstration_label: str | None = None
     operator: JobOperator | None = None
-    purpose: str | None = None
+    purpose: str
     request: Annotated[
         RecordedJobRequest1 | RecordedJobRequest2 | RecordedJobRequest3,
         Field(description="Submission fields retained in job history."),
     ]
     request_fingerprint: Annotated[
-        str | None,
+        str,
         Field(
             description="Digest of the canonical submission for replay across server restarts."
         ),
-    ] = None
+    ]
     trace_context: JobTraceContext | None = None
 
 
@@ -3555,7 +3381,7 @@ class ExecutionTrace(BaseModel):
     run: JobRun | None = None
     run_id: str
     server_instance_id: str
-    submission: JobSubmissionRecord | None = None
+    submission: JobSubmissionRecord
     submitted_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
 
 
@@ -3629,36 +3455,26 @@ class ArmFrame(BaseModel):
 
 class ServerMessage(
     RootModel[
-        JobAccepted
-        | ServerHello
-        | ArmFrame
-        | CommandAnswerMessage
-        | PreviewAnswerMessage
+        ArmFrame
         | StateMessage
         | JobRunState
         | RunEventRecord
         | RunSpanRecord
         | RunResync
         | RunMessage
-        | Refused
     ]
 ):
     model_config = ConfigDict(
         frozen=True,
     )
     root: Annotated[
-        JobAccepted
-        | ServerHello
-        | ArmFrame
-        | CommandAnswerMessage
-        | PreviewAnswerMessage
+        ArmFrame
         | StateMessage
         | JobRunState
         | RunEventRecord
         | RunSpanRecord
         | RunResync
-        | RunMessage
-        | Refused,
+        | RunMessage,
         Field(description="Server event and result models shared with SDKs."),
     ]
 

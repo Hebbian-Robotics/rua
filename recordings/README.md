@@ -16,8 +16,9 @@ The archive stores H.264 video as `foxglove.CompressedVideo` on
 `sensor_msgs/msg/JointState` on `/arms/<arm>/joint_states`. The
 [archive writer](../livekit-cameras/src/recorder/archive.rs) owns the encodings.
 
-For recordings made before the job API migration, convert the legacy topic
-namespace before opening them with the current viewer.
+Every finalized recording includes a `/recording/status` message with the
+outcome `complete` or `incomplete`. The viewer requires this message when
+opening a finalized file.
 
 Use `/server/job_runs` for job run IDs, steps, and outcomes,
 `/server/command_records` for admitted commands and streamed target updates,

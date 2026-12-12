@@ -64,9 +64,9 @@ fn server_without_arms_reports_unavailable() {
         |_, _| Ok(axum::Router::new()),
     )
     .unwrap();
-    server.attach_arms(
+    server.job_runtime().attach_arms(
         std::collections::BTreeMap::new(),
-        Arc::new(hebbian_rua_core::motion_authority::MotionAuthority::new()),
+        Arc::new(hebbian_rua_controller::motion_authority::MotionAuthority::new()),
     );
     assert_eq!(get(server.local_address(), "/state").0, 503);
     assert_eq!(get(server.local_address(), "/events").0, 503);
@@ -159,10 +159,9 @@ fn scopes_on_the_same_listener_have_independent_instances_and_traces() {
     let (listener, ()) = HttpListener::start("127.0.0.1:0", |runtime, _| {
         let scope = |trace_directory| {
             HttpScope::new(
-                runtime,
+                hebbian_rua_core::runtime::JobRuntime::new(runtime, Arc::default()),
                 vec![trace_directory],
                 Arc::new(DiscardTelemetry),
-                Arc::default(),
             )
             .routes()
         };

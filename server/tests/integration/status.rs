@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_link::Link;
-use hebbian_rua_core::motion_authority::MotionAuthority;
-use hebbian_rua_core::plant::NoPhysicsStandIn;
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::Link;
+use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::plant::NoPhysicsStandIn;
 use hebbian_rua_core::server_api::HttpServer;
 use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::run_telemetry::LiveRunStore;
@@ -98,11 +98,13 @@ fn check_status(
     ))?;
     let authority = Arc::new(MotionAuthority::new());
     let (link, endpoint) = Link::new(&config, Arc::clone(&authority))?;
-    server.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
+    server
+        .job_runtime()
+        .attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
     let shutdown = Arc::new(AtomicBool::new(false));
     let controller_shutdown = shutdown.clone();
     let controller = std::thread::spawn(move || {
-        hebbian_rua_core::control_loop::run(
+        hebbian_rua_controller::control_loop::run(
             &mut NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02),
             &mut Some(endpoint),
             &config,

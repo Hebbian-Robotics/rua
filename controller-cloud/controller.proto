@@ -54,8 +54,7 @@ message Feedback {
 }
 
 message ConfigurationRequest {
-  // WHY: Older clients omit this field and receive the inline model.
-  bool manifest_only = 1;
+  reserved 1;
 }
 
 message ControllerConfiguration {
@@ -67,7 +66,7 @@ message AssignedArm {
   string name = 1;
   bytes config_json = 2;
   optional string usb_serial = 3;
-  repeated ModelAsset assets = 4;
+  reserved 4;
   bytes model_digest = 5;
 }
 

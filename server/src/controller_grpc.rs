@@ -1,11 +1,9 @@
+use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use hebbian_rua_controller_cloud::wait_for_close;
+use hebbian_rua_controller_cloud::wire;
 use hebbian_rua_controller_cloud::{
     GrpcConnection, HANDSHAKE_TIMEOUT, STREAM_BUFFER, authenticated_request,
 };
-pub use hebbian_rua_controller_cloud::{
-    connect_controller, fetch_controller_configuration, redeem_controller_pairing_code, wire,
-};
-use hebbian_rua_core::controller_transport::ControllerInstanceId;
 use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 use std::sync::Arc;
 use std::time::Duration;
@@ -187,9 +185,9 @@ impl ControllerLink for ControllerIngress {
         self.authenticate(request.metadata())?;
         self.require_assignment().await?;
         match &self.assignment {
-            ControllerAssignment::Provisioned(configuration) => Ok(Response::new(
-                configuration.bundle(request.into_inner().manifest_only),
-            )),
+            ControllerAssignment::Provisioned(configuration) => {
+                Ok(Response::new(configuration.manifest.clone()))
+            }
             ControllerAssignment::LocalLaunch { .. } => Err(Status::failed_precondition(
                 "This listener does not provision controllers",
             )),
@@ -403,7 +401,10 @@ async fn ship_arm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_rua_core::controller_transport::ControllerConnection;
+    use hebbian_rua_controller::controller_transport::ControllerConnection;
+    use hebbian_rua_controller_cloud::{
+        CONFIGURATION_LIMIT, connect_controller, fetch_controller_manifest, fetch_controller_model,
+    };
     use tokio_stream::wrappers::TcpListenerStream;
     use tonic::transport::{Endpoint, Server};
     use wire::controller_link_server::ControllerLinkServer;
@@ -412,9 +413,7 @@ mod tests {
         arm: &str,
         directory: &std::path::Path,
     ) -> anyhow::Result<PublishedConfiguration> {
-        use hebbian_rua_core::profile::{
-            JointLimitSource, controller_config_input, load_robot_profile,
-        };
+        use crate::profile::{JointLimitSource, controller_config_input, load_robot_profile};
         let profiles = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
         let config = controller_config_input(&profile, arm, JointLimitSource::Urdf, directory)?;
@@ -480,7 +479,9 @@ mod tests {
         arm: &str,
         configuration_id: uuid::Uuid,
     ) -> anyhow::Result<()> {
-        let refusal = fetch_controller_configuration(endpoint.clone(), "other credential").await;
+        let refusal =
+            fetch_controller_manifest(endpoint.clone(), "other credential", CONFIGURATION_LIMIT)
+                .await;
         assert_eq!(
             refusal
                 .err()
@@ -488,39 +489,29 @@ mod tests {
                 .map(|status| status.code()),
             Some(tonic::Code::Unauthenticated),
         );
-        let assigned = fetch_controller_configuration(endpoint.clone(), credential).await?;
+        let assigned =
+            fetch_controller_manifest(endpoint.clone(), credential, CONFIGURATION_LIMIT).await?;
         assert_eq!(assigned.configuration_id, configuration_id.as_bytes());
         assert_eq!(assigned.arms.len(), 1);
         assert_eq!(assigned.arms[0].name, arm);
-        let packaged: hebbian_rua_core::config::ControllerConfigInput =
+        let packaged: hebbian_rua_controller::config::ControllerConfigInput =
             serde_json::from_slice(&assigned.arms[0].config_json)?;
         assert_eq!(packaged.urdf, "model.urdf");
-        let manifest =
-            hebbian_rua_controller_cloud::fetch_controller_manifest(endpoint.clone(), credential)
+        let digest = assigned.arms[0].expected_model_digest()?;
+        let model =
+            fetch_controller_model(endpoint.clone(), credential, &digest, CONFIGURATION_LIMIT)
                 .await?;
-        assert_eq!(manifest.configuration_id, assigned.configuration_id);
-        assert_eq!(manifest.arms[0].config_json, assigned.arms[0].config_json);
-        assert_eq!(manifest.arms[0].assets.len(), 0);
-        let digest: [u8; 32] = manifest.arms[0].model_digest.as_slice().try_into()?;
-        let model = hebbian_rua_controller_cloud::fetch_controller_model(
-            endpoint.clone(),
-            credential,
-            &digest,
-        )
-        .await?;
-        assert_eq!(model.assets, assigned.arms[0].assets);
-        let refused = hebbian_rua_controller_cloud::fetch_controller_model(
-            endpoint.clone(),
-            credential,
-            &[0; 32],
-        )
-        .await
-        .unwrap_err();
+        assert_eq!(model.digest(), digest);
+        let refused =
+            fetch_controller_model(endpoint.clone(), credential, &[0; 32], CONFIGURATION_LIMIT)
+                .await
+                .unwrap_err();
         assert_eq!(refused.downcast::<Status>()?.code(), tonic::Code::NotFound);
-        let refused = hebbian_rua_controller_cloud::fetch_controller_model(
+        let refused = fetch_controller_model(
             endpoint.clone(),
             "other credential",
             &digest,
+            CONFIGURATION_LIMIT,
         )
         .await
         .unwrap_err();
@@ -529,7 +520,7 @@ mod tests {
             tonic::Code::Unauthenticated
         );
 
-        assert!(assigned.arms[0].assets.iter().any(|asset| {
+        assert!(model.assets.iter().any(|asset| {
             std::path::Path::new(&asset.path)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("stl"))
@@ -669,10 +660,12 @@ mod tests {
             Err(recordings::Error::NotFound)
         ));
         let scope = hebbian_rua_core::server_api::HttpScope::new(
-            &tokio::runtime::Handle::current(),
+            hebbian_rua_core::runtime::JobRuntime::new(
+                &tokio::runtime::Handle::current(),
+                Arc::default(),
+            ),
             vec![],
             Arc::new(crate::run_telemetry::LiveRunStore::default()),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
         scope.attach_trace_archive(archive);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -838,7 +831,7 @@ mod tests {
     #[tokio::test]
     async fn portable_controller_serves_feedback_and_commands_over_grpc() -> anyhow::Result<()> {
         use hebbian_contracts::{ArmMode, Command, Event};
-        use hebbian_rua_core::{
+        use hebbian_rua_controller::{
             config::ControllerConfig,
             controller_session::run_arm_session,
             controller_transport::{

@@ -1,19 +1,23 @@
 use std::path::Path;
 
 use anyhow::{Context, ensure};
-use hebbian_rua_core::config::ControllerConfig;
-use hebbian_rua_core::control_loop::TrajectoryTracking;
-use hebbian_rua_core::guard::GuardOutcome;
-use hebbian_rua_core::plant::{NoPhysicsStandIn, ObservationOnlyPlant, ObservationSource, Plant};
-use hebbian_rua_core::sim_plant::SocketPlant;
-use hebbian_rua_core::so101::driver::{
-    FEETECH_BACKEND_NAME, HardwarePlant, hardware_bus_timing, open_hardware_plant,
-    run_hardware_guard, validate_hardware_config,
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_loop::TrajectoryTracking;
+use hebbian_rua_controller::guard::GuardOutcome;
+use hebbian_rua_controller::plant::{
+    NoPhysicsStandIn, ObservationOnlyPlant, ObservationSource, Plant,
+};
+use hebbian_rua_simulator::{SocketPlant, fixed_feedback};
+use hebbian_rua_so101::FEETECH_BACKEND_NAME;
+use hebbian_rua_so101::driver::{
+    HardwarePlant, hardware_bus_timing, open_hardware_plant, run_hardware_guard,
+    validate_hardware_config,
 };
 
 use crate::timing::bus_timing_json;
 
-mod fixed_feedback;
+mod setup;
+pub(crate) use setup::{ControllerArm, HardwareGroup, PlantOptions, PlantStartup, ReadyArms};
 
 pub(crate) trait ControllerPlant: Plant {
     fn bus_timing(&self) -> Option<serde_json::Value> {
@@ -41,15 +45,15 @@ enum BackendPlant {
     ObservationOnly { open: OpenObservationSource },
 }
 
-pub(crate) struct Backend {
+struct Backend {
     name: &'static str,
     validate: fn(&ControllerConfig) -> anyhow::Result<()>,
-    pub trajectory_tracking: TrajectoryTracking,
+    trajectory_tracking: TrajectoryTracking,
     plant: BackendPlant,
 }
 
 impl Backend {
-    pub(crate) fn open(
+    fn open(
         &self,
         config: &ControllerConfig,
         path: &Path,
@@ -69,7 +73,7 @@ impl Backend {
         }
     }
 
-    pub(crate) fn is_powered(&self) -> bool {
+    fn is_powered(&self) -> bool {
         matches!(self.plant, BackendPlant::Powered { .. })
     }
 }
@@ -94,15 +98,11 @@ const BACKENDS: &[Backend] = &[
     },
 ];
 
-pub(crate) fn backend_for(config: &ControllerConfig) -> anyhow::Result<Option<&'static Backend>> {
-    let Some(name) = config
-        .backend
-        .as_ref()
-        .map(|backend| backend.name.as_str())
-        .or_else(|| config.feetech.as_ref().map(|_| FEETECH_BACKEND_NAME))
-    else {
+fn backend_for(config: &ControllerConfig) -> anyhow::Result<Option<&'static Backend>> {
+    let Some(selection) = &config.backend else {
         return Ok(None);
     };
+    let name = selection.name.as_str();
     let backend = BACKENDS
         .iter()
         .find(|backend| backend.name == name)
@@ -115,6 +115,10 @@ pub(crate) fn backend_for(config: &ControllerConfig) -> anyhow::Result<Option<&'
     }
     (backend.validate)(config).with_context(|| format!("Invalid settings for backend {name:?}"))?;
     Ok(Some(backend))
+}
+
+pub(crate) fn validate_backend(config: &ControllerConfig) -> anyhow::Result<()> {
+    backend_for(config).map(|_| ())
 }
 
 pub(crate) fn run_guard(

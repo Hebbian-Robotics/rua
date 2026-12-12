@@ -27,6 +27,16 @@ profile or environment changes. A graceful shutdown can attempt to return to
 the recorded rest pose before releasing torque. See
 [failure handling](control-invariants.md#failure-responses).
 
+Update the server, controller (including firmware), media service, viewer and
+SDKs together. Generate per-arm JSON again from your profiles. The server
+identifies a configuration by its contents, so a change in the generated
+fields can change compilation IDs. Recompile saved job sources before use.
+
+RUA does not migrate saved files. History reads require the current submission
+and job formats, and [finalized recordings](recording.md) require a
+`/recording/status` message. Keep the matching software available if you
+need to inspect data written in other formats.
+
 ### Run the controller on the arm's computer
 
 The controller initiates an outbound connection to the remote listener.
@@ -76,9 +86,10 @@ The [server route table](../server-schema/src/lib.rs) owns those descriptions.
   keepalives while idle. [Event replay](../server-core/src/runtime/events.rs).
 - Run telemetry travels on the same HTTP stream as SSE events named `run`.
   Omit `X-RUA-Run-Cursor` or use `latest` to begin with the current run
-  snapshot. Use `<server-instance>:<sequence>` to resume after a delivered
-  run record. The response returns the current server instance in this
-  header. An expired run cursor or a server restart
+  snapshot. An initial numeric sequence starts replay within the current
+  instance. Use `<server-instance>:<sequence>` to resume after a delivered
+  run record. Forward the response header to clients so they can verify the
+  server instance against the snapshot. An expired run cursor or a server restart
   produces `run_resync` and a fresh run snapshot while state replay uses
   its own cursor.
 - Request [observations](../server-schema/src/lib.rs) to read arm state and camera
@@ -146,9 +157,9 @@ When a caller waits for a command to finish, the SDKs use
 endpoint returns the terminal command records and the event sequence of a state
 that reflects the result. If the controller lost feedback, the state reports
 that loss. The SDKs wait for that event sequence to reach their state cache
-while connected. A server advertises this capability via `GET /instance`.
-The SDK rejects a completion-waiting command before submission if the server
-needs an upgrade. Admission-only submissions still return as soon as admitted.
+while connected. The SDK reads `GET /instance` before submission to bind
+the operation and its completion to the same server. Admission-only
+submissions return as soon as admitted.
 Cancel by job ID. The server temporarily retains early cancellation requests
 in memory to handle a cancellation that arrives before submission.
 
@@ -165,7 +176,7 @@ selection. [Model output](model-output.md) describes the data shown to models.
 
 Preview checks one or more independent Cartesian targets against the current
 arm configuration. Results stay in input order. See the [tool catalog](../schemas/robot-tools.json)
-for model-facing inputs and the [planner](../server-core/src/planning/mod.rs) for
+for model-facing inputs and the [planner](../controller/src/planning/mod.rs) for
 IK and path checks.
 
 Before planning, the server waits briefly for current arm feedback. It refuses
@@ -222,8 +233,8 @@ endpoint returns the terminal record or `null` while the job remains active.
 On a server with job history, the acceptance record is durable before the
 server acknowledges it. Retry with the original request payload and request
 ID to recover the accepted job ID. Reusing the ID with a different payload
-returns HTTP 409. Older records without a request fingerprint remain readable
-by ID and reject resubmission. If the server restarts before committing
+returns HTTP 409. A stored submission requires a purpose and a request
+fingerprint. If the server restarts before committing
 acceptance, an identical retry reports the recorded interruption with HTTP
 409. Inspect the trace for that ID to confirm that dispatch never began
 before submitting again with a fresh ID.

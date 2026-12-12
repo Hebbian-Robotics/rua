@@ -17,7 +17,7 @@ import {
   type SpanProcessor,
   TracerProvider,
 } from "@opentelemetry/sdk-trace";
-import type { ClientMessage, RuaClient, TraceContext } from "hebbian-rua";
+import type { RuaClient, TraceContext, TraceSpan } from "hebbian-rua";
 import { RuaConnectionError } from "hebbian-rua";
 
 export const KIND_ATTRIBUTE = "hebbian.kind";
@@ -25,9 +25,7 @@ export const KIND_ATTRIBUTE = "hebbian.kind";
 const asyncContext = new AsyncLocalStorageContextManager().enable();
 if (!context.setGlobalContextManager(asyncContext)) asyncContext.disable();
 
-export type WireSpan = Required<
-  Extract<ClientMessage, { kind: "run_spans" }>["spans"][number]
->;
+export type WireSpan = Required<TraceSpan>;
 
 const wireStatusCodes = {
   [SpanStatusCode.UNSET]: "STATUS_CODE_UNSET",

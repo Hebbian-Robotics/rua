@@ -53,8 +53,8 @@ test("tool input units match the server contract", () => {
     },
   );
   expect(parsed).toMatchObject({
-    kind: "message",
-    message: { kind: "move_arms", command: fixture.server_command },
+    kind: "move_arms",
+    command: fixture.server_command,
   });
 });
 
@@ -79,7 +79,7 @@ test("optional group moves and gripper commands cannot target unselected arms", 
         { id: "selected", name, arguments: args("right") },
         context,
       ),
-    ).toMatchObject({ kind: "message" });
+    ).toMatchObject({ kind: name });
     expect(
       parseRobotToolCall(
         { id: "excluded", name, arguments: args("spare") },
@@ -139,27 +139,25 @@ test("timed sequences convert angles and retain waypoint and goal seconds", () =
     },
   );
   expect(parsed).toMatchObject({
-    kind: "message",
-    message: {
-      kind: "start_job",
-      job: {
-        steps: [
-          {
-            arms: {
-              follower: {
-                waypoints: [
-                  {
-                    at: { kind: "joints", joints: [Math.PI / 4, 0, 0] },
-                    at_seconds: 1.25,
-                  },
-                ],
-                goal: { kind: "joints", joints: [Math.PI / 2, 0, 0] },
-                at_seconds: 2.5,
-              },
+    kind: "run_job",
+    purpose: "Check the commanded motion",
+    job: {
+      steps: [
+        {
+          arms: {
+            follower: {
+              waypoints: [
+                {
+                  at: { kind: "joints", joints: [Math.PI / 4, 0, 0] },
+                  at_seconds: 1.25,
+                },
+              ],
+              goal: { kind: "joints", joints: [Math.PI / 2, 0, 0] },
+              at_seconds: 2.5,
             },
           },
-        ],
-      },
+        },
+      ],
     },
   });
 });

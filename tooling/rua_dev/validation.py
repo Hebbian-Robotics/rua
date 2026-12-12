@@ -25,38 +25,45 @@ def prepare_server() -> None:
     os.environ["HEBBIAN_RUA_SERVER"] = str(build_server())
 
 
-def check_runtime_dependencies() -> None:
-    # WHY: Workspace metadata enables HTTP through other consumers of the core.
-    # Cargo tree resolves the production dependencies of just the selected build.
-    libraries = subprocess.check_output(
+def check_minimal_dependencies(package: str, forbidden: set[str]) -> None:
+    # WHY: A workspace build unifies host and HTTP features across consumers.
+    # Resolve the production dependencies of each minimal build separately.
+    dependencies = subprocess.check_output(
         [
             "cargo",
             "tree",
             "--locked",
             "--package",
-            "hebbian-rua-core",
+            package,
             "--no-default-features",
-            "--features",
-            "host",
             "--edges",
             "normal",
             "--prefix",
             "none",
             "--format",
-            "{lib}",
+            "{p}",
         ],
         text=True,
     )
-    unexpected = {"axum", "recordings"}.intersection(libraries.splitlines())
+    unexpected = forbidden.intersection(
+        line.split(maxsplit=1)[0] for line in dependencies.splitlines()
+    )
     if unexpected:
         raise SystemExit(
-            "Job runtime depends on HTTP services through "
+            f"{package} without default features depends on "
             + ", ".join(sorted(unexpected))
         )
 
 
 def check_rust_architecture() -> None:
-    check_runtime_dependencies()
+    hardware = {"hebbian-rua-so101", "hebbian-so101", "rustypot", "serialport"}
+    host = {"ort", "tokio", "serialport"}
+    check_minimal_dependencies(
+        "hebbian-rua-core", hardware | {"hebbian-rua-simulator", "axum", "recordings"}
+    )
+    check_minimal_dependencies("hebbian-rua-controller", host | hardware)
+    check_minimal_dependencies("hebbian-rua-simulator", host | hardware)
+    check_minimal_dependencies("hebbian-rua-so101", host)
     subprocess.run(
         [
             "cargo",
@@ -82,7 +89,10 @@ def check_rust_architecture() -> None:
     )
     manifests = [
         ("compiler/Cargo.toml", "compiler"),
+        ("controller/Cargo.toml", "controller"),
         ("controller-cloud/Cargo.toml", "controller"),
+        ("adapters/so101/Cargo.toml", "adapter"),
+        ("adapters/simulator/Cargo.toml", "adapter"),
         ("server-core/Cargo.toml", "server"),
         ("server/Cargo.toml", "server"),
         *(

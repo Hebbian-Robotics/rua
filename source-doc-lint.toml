@@ -35,7 +35,7 @@ directories = [
     "hebbian_rua/simulator",
     "typescript-client",
     "sdk",
-    "server-core/src/plant.rs",
+    "controller/src/plant.rs",
     "contracts",
     "cli/src/commands",
     "server/src/commands",

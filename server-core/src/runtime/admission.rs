@@ -117,8 +117,8 @@ impl AdmissionOwner {
         &self,
         progress: ExecutionProgress,
         checkpoint: JobRun,
-        motion_authority: Arc<crate::motion_authority::MotionAuthority>,
-        reservation: Arc<[crate::motion_authority::GenerationTicket]>,
+        motion_authority: Arc<hebbian_rua_controller::motion_authority::MotionAuthority>,
+        reservation: Arc<[hebbian_rua_controller::motion_authority::GenerationTicket]>,
     ) -> Result<(), AdmissionClosed> {
         self.decide(move |state| {
             if progress.subscribe().borrow().phase.is_active() {
@@ -183,9 +183,7 @@ impl AdmissionOwner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_contracts::{
-        Job, JobProgram, JobRunPhase, JobSubmissionRecord, RecordedJobRequest,
-    };
+    use hebbian_contracts::{Job, JobProgram, JobRunPhase};
 
     #[tokio::test]
     async fn continuation_finds_a_parent_evicted_from_the_live_registry() {
@@ -212,22 +210,9 @@ mod tests {
                 .reserve(
                     OperationId::parse(&parent_id).unwrap(),
                     server.instance_id.clone(),
-                    JobSubmissionRecord {
-                        request_fingerprint: None,
-                        purpose: Some("Parent job".into()),
-                        request: RecordedJobRequest {
-                            program: JobProgram::Source {
-                                job: Job { steps: vec![] }
-                            },
-                            expected_revisions: std::collections::BTreeMap::new(),
-                            await_first_admission: false,
-                            capture_cameras: vec![],
-                            required_cameras: vec![],
-                        },
-                        operator: None,
-                        demonstration_label: None,
-                        trace_context: None,
-                    },
+                    crate::runtime::history::test_submission(JobProgram::Source {
+                        job: Job { steps: vec![] },
+                    }),
                 )
                 .await
                 .unwrap()
