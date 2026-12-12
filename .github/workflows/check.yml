@@ -167,6 +167,7 @@ jobs:
         with:
           install-python-sdk: 'false'
           install-media-tools: ${{ needs.changes.outputs.rust_full }}
+          install-ffmpeg: ${{ needs.changes.outputs.rust_full }}
       - name: Install Cargo dependency checkers
         if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust == 'true'
         run: |
@@ -190,18 +191,6 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust == 'true'
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
         if: needs.changes.outputs.rust_full == 'true'
-      - name: Install FFmpeg for recorder encoding tests
-        if: needs.changes.outputs.rust_full == 'true'
-        run: |
-          if ! command -v ffmpeg >/dev/null; then
-            case "$RUNNER_OS" in
-              Linux) sudo apt-get install -y --no-install-recommends ffmpeg ;;
-              macOS)
-                brew update
-                brew install ffmpeg
-                ;;
-            esac
-          fi
       - run: cargo test --locked --workspace --all-features
         if: needs.changes.outputs.rust_full == 'true'
         env:

@@ -19,6 +19,20 @@ runs:
       if: inputs.namespace-cache == 'true' && env.RUA_REUSE_CHECK_INPUTS == 'true'
       shell: bash
       run: echo "RUSTUP_HOME=$HOME/.cache/rua-rustup" >> "$GITHUB_ENV"
+    # WHY: Namespace's Rust mode runs Cargo to locate target before mounting paths.
+    - name: Mount the toolchain before Cargo runs
+      if: inputs.namespace-cache == 'true' && env.RUA_REUSE_CHECK_INPUTS == 'true'
+      uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+      with:
+        path: ${{ env.RUSTUP_HOME }}
+    - name: Load the pinned Rust toolchain
+      shell: bash
+      run: |
+        cargo --version
+        # WHY: License tests invoke Cargo in temporary projects outside the checkout.
+        if [[ "${RUSTUP_HOME:-}" == "$HOME/.cache/rua-rustup" ]]; then
+          rustup default "$(rustup show active-toolchain | cut -d ' ' -f 1)"
+        fi
     - name: Attach the Rust and uv cache volume
       if: inputs.namespace-cache == 'true'
       uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
@@ -26,7 +40,6 @@ runs:
         cache: |
           rust
           uv
-        path: ${{ env.RUA_REUSE_CHECK_INPUTS == 'true' && env.RUSTUP_HOME || '' }}
     - name: Reuse unchanged Cargo inputs from the target volume
       if: inputs.namespace-cache == 'true' && env.RUA_REUSE_CHECK_INPUTS == 'true'
       shell: bash
@@ -37,14 +50,6 @@ runs:
       run: |
         if ! command -v ld.mold >/dev/null; then
           bash .github/scripts/install_mold.sh
-        fi
-    - name: Load the pinned Rust toolchain
-      shell: bash
-      run: |
-        cargo --version
-        # WHY: License tests invoke Cargo in temporary projects outside the checkout.
-        if [[ "${RUSTUP_HOME:-}" == "$HOME/.cache/rua-rustup" ]]; then
-          rustup default "$(rustup show active-toolchain | cut -d ' ' -f 1)"
         fi
     - name: Sync the Python environment
       shell: bash

@@ -10,6 +10,9 @@ inputs:
   install-media-tools:
     description: Install the native tools needed to build the media companion
     default: 'true'
+  install-ffmpeg:
+    description: Install FFmpeg and ffprobe for recorder tests
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -22,6 +25,7 @@ runs:
       if: runner.os == 'Linux'
       shell: bash
       env:
+        INSTALL_FFMPEG: ${{ inputs.install-ffmpeg }}
         INSTALL_MEDIA_TOOLS: ${{ inputs.install-media-tools }}
       run: |
         packages=(mold protobuf-compiler)
@@ -34,18 +38,27 @@ runs:
             echo 'CXX=clang++-21'
           } >> "$GITHUB_ENV"
         fi
+        if [[ "$INSTALL_FFMPEG" == true ]] && ! command -v ffmpeg >/dev/null; then
+          packages+=(ffmpeg)
+        fi
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends "${packages[@]}"
     - name: Install macOS build tools
       if: runner.os == 'macOS'
       shell: bash
       env:
+        INSTALL_FFMPEG: ${{ inputs.install-ffmpeg }}
         INSTALL_MEDIA_TOOLS: ${{ inputs.install-media-tools }}
       run: |
-        brew install protobuf
+        packages=(protobuf)
         if [[ "$INSTALL_MEDIA_TOOLS" == true ]]; then
-          brew install pkg-config
+          packages+=(pkg-config)
         fi
+        if [[ "$INSTALL_FFMPEG" == true ]] && ! command -v ffmpeg >/dev/null; then
+          brew update
+          packages+=(ffmpeg)
+        fi
+        brew install "${packages[@]}"
         {
           echo 'CC=clang'
           echo 'CXX=clang++'
