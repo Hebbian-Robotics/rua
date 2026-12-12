@@ -747,7 +747,7 @@ impl OperatorApi {
                 "Controller updates require an independently managed controller",
             ));
         }
-        // A remote controller waiting for initial motor feedback has no
+        // WHY: A remote controller waiting for initial motor feedback has no
         // running trajectory to settle. Actual writes still validate hardware.
         if allow_disconnected
             && scope == MaintenanceScope::Configuration
@@ -862,7 +862,7 @@ async fn require_idle_feedback(
                 "Waiting for fresh feedback from {name}"
             )));
         };
-        // A live controller can report that its servo bus is disconnected.
+        // WHY: A live controller can report that its servo bus is disconnected.
         // That state permits an idle rollout, while configuration writes and
         // a holding controller handoff still require their usual evidence.
         if allow_disconnected
