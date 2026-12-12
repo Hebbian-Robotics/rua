@@ -101,8 +101,9 @@ cat "$HOME/.config/rua-demo/change.json"
 Check the server, group, expected revision, changed fields and confirmations.
 The example uses stand-ins, so it can switch directly. For physical hardware,
 finish jobs and recordings, release control, support the arms and disable
-them. While both still report feedback, first plan and apply a configuration
-with `parked` set to true and the existing bindings intact. Verify that
+them. With the existing bindings intact, first plan and apply a configuration
+with `parked` set to true. The controller can be waiting for feedback or the
+servo supplies can already be off. Verify that
 revision and confirm the devices are released before disconnecting them.
 
 After removing the old device from the working area, measure any changed
