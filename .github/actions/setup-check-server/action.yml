@@ -13,6 +13,11 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Cache system package downloads, including FFmpeg
+      if: inputs.namespace-cache == 'true' && env.RUA_REUSE_CHECK_INPUTS == 'true'
+      uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+      with:
+        cache: ${{ runner.os == 'Linux' && 'apt' || 'brew' }}
     - name: Install Linux build tools
       if: runner.os == 'Linux'
       shell: bash

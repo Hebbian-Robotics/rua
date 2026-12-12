@@ -45,6 +45,12 @@ The [Check workflow](../.github/workflows/check.yml) and
 Changes limited to the Rust SDK or Python bindings run focused Rust checks on
 both CI platforms. See `uv run rua-dev validate --help` for local lanes.
 
+On Linux and macOS, Check keeps a [snapshot of Cargo inputs](../.github/scripts/restore_cargo_inputs.py)
+with each cached target directory. Pushes and pull requests reuse timestamps
+for unchanged crates so Cargo can reuse their builds. To investigate a suspected
+stale build, run Check manually on the same ref. Manual and scheduled runs
+keep fresh checkout timestamps while retaining the dependency cache.
+
 The server and full lanes build the server once and run Python server tests
 with four workers. The full lane includes TypeScript integration tests and
 requires `pnpm install --frozen-lockfile`. To run server tests directly, build
