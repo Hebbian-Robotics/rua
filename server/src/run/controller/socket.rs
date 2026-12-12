@@ -1,27 +1,26 @@
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::net::Shutdown;
+use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use hebbian_rua_controller::controller_transport::{
     ControllerConnection, ControllerInstanceId, ControllerMessage, MotorRuntimeId,
 };
-use hebbian_rua_controller_cloud::{CONFIGURATION_LIMIT, wire};
-use prost::Message;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use hebbian_rua_controller_cloud::{GrpcConnection, HANDSHAKE_TIMEOUT, wire};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{Request, Response, Status, Streaming};
+use wire::{ControllerFrame, MotorInput, motor_input::Message};
 
 use super::Session;
 use crate::controller_setup::validate_assignment;
 
-// INVARIANT: Change this when the local handshake, controller frames or their semantics diverge.
-pub(crate) const MOTOR_PROTOCOL: u32 = 1;
-const FRAME_LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) use hebbian_rua_controller_cloud::motor::MOTOR_PROTOCOL;
 
 pub(super) fn socket_path(directory: &Path) -> anyhow::Result<PathBuf> {
     let metadata = directory
@@ -38,19 +37,17 @@ pub(super) fn socket_path(directory: &Path) -> anyhow::Result<PathBuf> {
 
 // WHY: The worker authenticates to the server first. Neither credentials nor client-supplied
 // filesystem paths cross this socket. Models are content addressed and checked again on load.
-#[derive(Clone, PartialEq, prost::Message)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Assignment {
-    #[prost(message, required, tag = "1")]
     pub configuration: wire::ControllerConfiguration,
-    #[prost(bytes = "vec", tag = "2")]
-    pub enrollment: Vec<u8>,
+    pub enrollment: [u8; 32],
 }
 
 impl Assignment {
     pub fn trace_root(&self, directory: &Path) -> PathBuf {
         use sha2::{Digest, Sha256};
         let mut key = Sha256::new();
-        key.update(&self.enrollment);
+        key.update(self.enrollment);
         key.update(&self.configuration.configuration_id);
         directory
             .join("traces")
@@ -74,171 +71,90 @@ impl Assignment {
     }
 }
 
-#[derive(Clone, PartialEq, prost::Message)]
-pub(super) struct Hello {
-    #[prost(uint32, tag = "1")]
-    pub protocol: u32,
-    #[prost(bytes = "vec", tag = "2")]
-    pub instance: Vec<u8>,
-    #[prost(message, required, tag = "3")]
-    pub assignment: Assignment,
+pub(super) type Accepted = (Assignment, Session<MotorSocket>);
+
+#[derive(Clone)]
+pub(super) struct MotorService {
+    pub accepted: SyncSender<Accepted>,
+    pub runtime_id: MotorRuntimeId,
+    pub lock: Arc<File>,
+    pub admission: Arc<Semaphore>,
 }
 
-#[derive(Clone, PartialEq, prost::Message)]
-pub(super) struct Input {
-    #[prost(oneof = "Request", tags = "1, 2")]
-    pub request: Option<Request>,
-}
+#[tonic::async_trait]
+impl wire::motor_runtime_server::MotorRuntime for MotorService {
+    type AttachStream = ReceiverStream<Result<ControllerFrame, Status>>;
 
-#[derive(Clone, PartialEq, prost::Oneof)]
-pub(super) enum Request {
-    #[prost(message, tag = "1")]
-    Server(wire::ServerFrame),
-    #[prost(message, tag = "2")]
-    Detach(()),
-}
-
-fn length(size: u32, limit: usize) -> io::Result<usize> {
-    let size = size as usize;
-    if size == 0 || size > limit {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Invalid motor frame size",
-        ));
-    }
-    Ok(size)
-}
-
-fn encode(message: &impl Message, limit: usize) -> io::Result<Vec<u8>> {
-    let size = u32::try_from(message.encoded_len()).map_err(io::Error::other)?;
-    let mut bytes = Vec::with_capacity(4 + length(size, limit)?);
-    bytes.extend_from_slice(&size.to_be_bytes());
-    message.encode(&mut bytes)?;
-    Ok(bytes)
-}
-
-struct HandshakeReader<'a> {
-    stream: &'a mut UnixStream,
-    deadline: Instant,
-}
-
-impl Read for HandshakeReader<'_> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
+    async fn attach(
+        &self,
+        request: Request<Streaming<MotorInput>>,
+    ) -> Result<Response<Self::AttachStream>, Status> {
+        let mut incoming = request.into_inner();
+        let first = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming.message())
+            .await
+            .map_err(|_| Status::deadline_exceeded("Motor handshake timed out"))??;
+        let Some(Message::Hello(hello)) = first.and_then(|input| input.message) else {
+            return Err(Status::invalid_argument("Expected motor handshake"));
+        };
+        if hello.protocol != MOTOR_PROTOCOL {
+            return Err(Status::failed_precondition(
+                "Incompatible motor runtime protocol",
+            ));
         }
-        self.stream.set_read_timeout(Some(remaining))?;
-        self.stream.read(bytes)
+        let instance = ControllerInstanceId(
+            hello
+                .instance
+                .try_into()
+                .map_err(|_| Status::invalid_argument("Invalid controller instance"))?,
+        );
+        let configuration = hello
+            .configuration
+            .ok_or_else(|| Status::invalid_argument("Missing assignment"))?;
+        validate_assignment(&configuration)
+            .map_err(|_| Status::invalid_argument("Invalid assignment"))?;
+        let assignment = Assignment {
+            configuration,
+            enrollment: hello
+                .enrollment
+                .try_into()
+                .map_err(|_| Status::invalid_argument("Invalid enrollment"))?,
+        };
+        let permit = Arc::clone(&self.admission)
+            .try_acquire_owned()
+            .map_err(|_| Status::already_exists("Controller already attached"))?;
+        let (connection, stream) = GrpcConnection::accept(incoming, instance);
+        let activation = Arc::new(AtomicBool::new(false));
+        let socket = MotorSocket {
+            connection,
+            motor_runtime_id: self.runtime_id,
+            lock: Arc::clone(&self.lock),
+            activation: Arc::clone(&activation),
+            deadline: None,
+            _permit: Some(permit),
+        };
+        self.accepted
+            .try_send((
+                assignment,
+                Session {
+                    instance,
+                    socket,
+                    activation: Some(activation),
+                },
+            ))
+            .map_err(|_| Status::unavailable("Motor runtime unavailable"))?;
+        Ok(Response::new(stream))
     }
-}
-
-fn read_frame<T: Message + Default>(stream: &mut impl Read, limit: usize) -> io::Result<T> {
-    let mut header = [0; 4];
-    stream.read_exact(&mut header)?;
-    let mut bytes = vec![0; length(u32::from_be_bytes(header), limit)?];
-    stream.read_exact(&mut bytes)?;
-    Ok(T::decode(bytes.as_slice())?)
-}
-
-pub(super) async fn read_feedback(
-    stream: &mut (impl AsyncReadExt + Unpin),
-) -> io::Result<wire::ControllerFrame> {
-    let mut bytes = vec![0; length(stream.read_u32().await?, FRAME_LIMIT)?];
-    stream.read_exact(&mut bytes).await?;
-    Ok(wire::ControllerFrame::decode(bytes.as_slice())?)
-}
-
-pub(super) async fn send_hello(
-    stream: &mut tokio::net::UnixStream,
-    hello: &Hello,
-) -> io::Result<()> {
-    stream.write_all(&encode(hello, CONFIGURATION_LIMIT)?).await
-}
-
-pub(super) async fn send_request(
-    stream: &mut (impl AsyncWriteExt + Unpin),
-    request: Request,
-) -> io::Result<()> {
-    let input = Input {
-        request: Some(request),
-    };
-    stream.write_all(&encode(&input, FRAME_LIMIT)?).await
 }
 
 pub(super) struct MotorSocket {
-    stream: UnixStream,
+    connection: GrpcConnection<MotorInput, ControllerFrame>,
     motor_runtime_id: MotorRuntimeId,
-    instance: ControllerInstanceId,
     activation: Arc<AtomicBool>,
-    deadline: Option<Instant>,
+    pub deadline: Option<Instant>,
     lock: Arc<File>,
-}
-
-pub(super) fn handshake(
-    mut stream: UnixStream,
-    motor_runtime_id: MotorRuntimeId,
-    lock: Arc<File>,
-    deadline: Option<Instant>,
-    timeout: Duration,
-) -> anyhow::Result<(Assignment, Session<MotorSocket>)> {
-    // CONSTRAINT: Accepted sockets can inherit the listener's nonblocking mode on macOS.
-    stream.set_nonblocking(false)?;
-    let mut reader = HandshakeReader {
-        stream: &mut stream,
-        deadline: Instant::now() + timeout,
-    };
-    let hello: Hello = read_frame(&mut reader, CONFIGURATION_LIMIT)?;
-    stream.set_read_timeout(None)?;
-    ensure!(
-        hello.protocol == MOTOR_PROTOCOL,
-        "Incompatible motor runtime protocol"
-    );
-    ensure!(
-        hello.assignment.enrollment.len() == 32,
-        "Invalid controller enrollment"
-    );
-    validate_assignment(&hello.assignment.configuration)?;
-    let instance = ControllerInstanceId(*uuid::Uuid::from_slice(&hello.instance)?.as_bytes());
-    let activation = Arc::new(AtomicBool::new(false));
-    let socket = MotorSocket {
-        stream,
-        motor_runtime_id,
-        instance,
-        activation: Arc::clone(&activation),
-        deadline,
-        lock,
-    };
-    Ok((
-        hello.assignment,
-        Session {
-            instance,
-            socket,
-            activation: Some(activation),
-        },
-    ))
-}
-
-#[derive(Debug)]
-pub(super) struct ControllerUpdate;
-
-impl std::fmt::Display for ControllerUpdate {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Controller requested an update")
-    }
-}
-impl std::error::Error for ControllerUpdate {}
-
-impl MotorSocket {
-    fn check_instance(&self, instance: ControllerInstanceId) -> io::Result<()> {
-        if instance != self.instance {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Wrong controller instance",
-            ));
-        }
-        Ok(())
-    }
+    // INVARIANT: Only the serving session owns admission. Its stop handle can
+    // outlive the session while the motor loop waits for a replacement.
+    _permit: Option<OwnedSemaphorePermit>,
 }
 
 impl ControllerConnection for MotorSocket {
@@ -251,32 +167,22 @@ impl ControllerConnection for MotorSocket {
         instance: ControllerInstanceId,
         message: &ControllerMessage,
     ) -> io::Result<()> {
-        self.check_instance(instance)?;
-        let frame = wire::ControllerFrame::try_from(message)?;
-        self.stream.write_all(&encode(&frame, FRAME_LIMIT)?)
+        self.connection.send_message(instance, message)
     }
 
     fn receive_message(&mut self, instance: ControllerInstanceId) -> io::Result<ControllerMessage> {
-        self.check_instance(instance)?;
         if !self.activation.load(Ordering::Acquire) {
-            let input: Input = if let Some(deadline) = self.deadline {
-                let mut reader = HandshakeReader {
-                    stream: &mut self.stream,
-                    deadline,
-                };
-                let frame = read_frame(&mut reader, FRAME_LIMIT)?;
-                self.stream.set_read_timeout(None)?;
-                if Instant::now() >= deadline {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                frame
-            } else {
-                read_frame(&mut self.stream, FRAME_LIMIT)?
-            };
-            let Some(Request::Server(frame)) = input.request else {
+            let input = self
+                .connection
+                .receive_frame_until(instance, self.deadline)?;
+            if self.deadline.is_some_and(|end| Instant::now() >= end) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            // INVARIANT: Only an activated worker may request a planned detach.
+            if !matches!(input.message, Some(Message::Server(_))) {
                 return Err(io::ErrorKind::BrokenPipe.into());
-            };
-            match ControllerMessage::try_from(frame)? {
+            }
+            match ControllerMessage::try_from(input)? {
                 ControllerMessage::Shutdown => return Ok(ControllerMessage::Shutdown),
                 ControllerMessage::Activated(attachment) => {
                     // INVARIANT: A deployment must obtain this server-issued receipt
@@ -292,24 +198,14 @@ impl ControllerConnection for MotorSocket {
                 _ => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
-        let input: Input = read_frame(&mut self.stream, FRAME_LIMIT)?;
-        match input.request {
-            Some(Request::Server(frame)) => frame.try_into(),
-            Some(Request::Detach(())) => {
-                Err(io::Error::new(io::ErrorKind::BrokenPipe, ControllerUpdate))
-            }
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Unexpected motor runtime request",
-            )),
-        }
+        self.connection.receive_message(instance)
     }
 
     fn duplicate(&self) -> io::Result<Self> {
         Ok(Self {
-            stream: self.stream.try_clone()?,
+            connection: self.connection.duplicate()?,
+            _permit: None,
             motor_runtime_id: self.motor_runtime_id,
-            instance: self.instance,
             activation: Arc::clone(&self.activation),
             deadline: self.deadline,
             lock: Arc::clone(&self.lock),
@@ -317,10 +213,10 @@ impl ControllerConnection for MotorSocket {
     }
 
     fn set_controller_write_timeout(&self, timeout: Duration) -> io::Result<()> {
-        self.stream.set_write_timeout(Some(timeout))
+        self.connection.set_controller_write_timeout(timeout)
     }
 
     fn close(&self) -> io::Result<()> {
-        self.stream.shutdown(Shutdown::Both)
+        self.connection.close()
     }
 }

@@ -13,7 +13,7 @@ use hebbian_rua_controller::controller_transport::{
     ControllerConnection, ControllerEvent, ControllerInstanceId, ControllerMessage,
 };
 use hebbian_rua_controller::plant::{CommunicationFailure, Plant};
-use hebbian_rua_controller_cloud::{connect_controller, wire};
+use hebbian_rua_controller_cloud::{connect_controller, motor::ControllerUpdate, wire};
 use hebbian_rua_server::controller_process::{
     ENROLLED_CONTROLLER_RETRY, supervise_enrolled_controller,
 };
@@ -195,7 +195,7 @@ impl Recovery {
         let planned = self == Self::ReplaceController
             && error
                 .get_ref()
-                .and_then(|cause| cause.downcast_ref::<socket::ControllerUpdate>())
+                .and_then(|cause| cause.downcast_ref::<ControllerUpdate>())
                 .is_some()
             && arms.values().all(|arm| {
                 matches!(
