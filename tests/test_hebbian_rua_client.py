@@ -16,6 +16,9 @@ from hebbian_rua.client.contract.server_api import (
     ControlAction,
     FinishedCommand,
     IkFailure,
+    JobJointsGoal,
+    JobMove,
+    JobRunCompleted,
     KnownCommandOutcome,
     PathLimited,
     PendingCommand,
@@ -60,14 +63,14 @@ def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
                 assert state.mode == ArmMode.holding
                 joints = list(state.measured_joints)
                 joints[0] += 0.02
-                moved = await client.arm(ARM).move_to_joints(joints)
-                assert moved.completed, moved
-                assert isinstance(moved.record, CommandRecord)
-                assert moved.record.phase.kind == "finished"
-                assert (
-                    moved.record.phase.completion.outcome
-                    is KnownCommandOutcome.completed
+                moved = await arm.run_job(
+                    [JobMove(goal=JobJointsGoal(joints=joints))],
+                    purpose="Verify joint motion",
                 )
+                assert isinstance(moved.phase, JobRunCompleted), moved
+                record = moved.steps[0][0].record
+                assert record.phase.kind == "finished"
+                assert record.phase.completion.outcome is KnownCommandOutcome.completed
                 assert (await arm.stop()).completed
 
         asyncio.run(exercise())

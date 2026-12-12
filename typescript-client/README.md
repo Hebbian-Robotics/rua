@@ -120,8 +120,7 @@ A custom transformation can change an `run_job` capability's `scope` to
 together, including their grippers; steps run sequentially.
 
 To replace the default mapping, return a selection from
-`allRobotToolCapabilities()`, including standalone `move_arms`,
-`set_arm_gripper` or `rehome` when wanted. To restore the job preset,
+`allRobotToolCapabilities()`, including standalone `rehome` when wanted. To restore the job preset,
 return `defaultRobotToolMapping(allRobotToolCapabilities())` from the mapping.
 Individual SDK methods are unchanged. Model arguments
 use millimeters and degrees; server SDK arguments use meters and radians.

@@ -1,10 +1,17 @@
 from typing import Annotated
+from uuid import uuid4
 
 from cyclopts import App, Parameter
 
 from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.server_api import (
     ArmMode,
+    JobGripper,
+    JobMove,
+    JobPoseGoal,
+    JobRunCompleted,
+    PosePreviewCandidate,
+    PreviewPose,
     PreviewRefused,
     ProjectedPoseOutcome,
     QuaternionOrientation,
@@ -46,10 +53,14 @@ async def main(
             if not enabled.completed:
                 raise SystemExit(f"Could not enable the arm: {enabled}")
         target = WorldPositionMeters([0.18, 0.0, 0.16])
-        preview = await arm.preview_pose(target)  # let the solver choose an orientation
-        if isinstance(preview, PreviewRefused):
-            raise SystemExit(f"Preview refused: {preview.reason}: {preview.detail}")
-        match preview.outcome:
+        batch = await arm.preview_poses(
+            [PosePreviewCandidate(id=str(uuid4()), pose=PreviewPose(position=target))]
+        )
+        [candidate] = batch.results
+        answer = candidate.answer
+        if isinstance(answer, PreviewRefused):
+            raise SystemExit(f"Preview refused: {answer.reason}: {answer.detail}")
+        match answer.projection.outcome:
             case ProjectedPoseOutcome(pose=pose, within_tolerance=True):
                 orientation = QuaternionOrientation(quaternion=pose.quaternion)
             case ProjectedPoseOutcome(reason=reason):
@@ -57,13 +68,22 @@ async def main(
             case UnavailableProjection(reason=reason):
                 raise SystemExit(f"Preview is unavailable: {reason}")
         speed = JointSpeedRadiansPerSecond(0.25)
-        result = await arm.move_to_pose(target, orientation, max_joint_speed=speed)
-        print(result.outcome, result.detail)  # "completed", or why not
-        if not result.completed:
-            raise SystemExit("Move did not complete")
-        if result.was_limited:
-            raise SystemExit("The planned move was limited before the target")
-        print((await arm.set_gripper(1.0)).outcome)  # 0 is closed, 1 is open
+        result = await arm.run_job(
+            [
+                JobMove(
+                    goal=JobPoseGoal(position=target, orientation=orientation),
+                    max_joint_speed=speed,
+                )
+            ],
+            purpose="Move to the previewed pose",
+        )
+        if not isinstance(result.phase, JobRunCompleted):
+            raise SystemExit(f"Move job did not complete: {result.phase}")
+        result = await arm.run_job(
+            [JobGripper(gripper_opening=1.0)], purpose="Open the gripper"
+        )
+        if not isinstance(result.phase, JobRunCompleted):
+            raise SystemExit(f"Gripper job did not complete: {result.phase}")
         print((await arm.state()).tool)  # where the tool actually is
 
     return None

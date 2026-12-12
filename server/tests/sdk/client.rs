@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hebbian_rua::contracts::{
-    ArmCommand, CommandOutcome, CompilationOutcome, ExecutionFailure, GripperResult, Job,
-    JobRunPhase, JobStep, MoveGoal, PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate,
-    PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent, TraceContext,
+    ArmCommand, CommandOutcome, CommandRecord, CompilationOutcome, ExecutionFailure, GripperResult,
+    Job, JobRun, JobRunPhase, JobStep, MoveGoal, PoseOrientation, PosePreviewBatchRequest,
+    PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent,
+    TraceContext,
 };
 use hebbian_rua::{
     CommandOptions, ConnectOptions, Error, HistoryTool, RobotToolCall, RobotToolOutcome,
@@ -18,6 +19,29 @@ use serde_json::json;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 use super::simulated_server::{ARM, REST, SimulatedServer};
+
+async fn run_motion_step(client: &RuaClient, step: JobStep) -> hebbian_rua::Result<JobRun> {
+    client
+        .run_job(Job { steps: vec![step] }, "Verify a motion step".into())
+        .await
+}
+
+fn completed_step_record(mut run: JobRun) -> Result<CommandRecord, Box<dyn std::error::Error>> {
+    if run.phase != JobRunPhase::Completed {
+        return Err(format!("expected a completed step, got {:?}", run.phase).into());
+    }
+    Ok(run.steps.remove(0).remove(0).record)
+}
+
+fn gripper_step(arm: &str, opening: f64) -> JobStep {
+    JobStep::single(
+        arm,
+        ArmCommand::Gripper {
+            gripper_opening: opening,
+            max_joint_speed: None,
+        },
+    )
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
@@ -233,7 +257,13 @@ async fn a_joint_move_completes_and_the_arm_rests_at_the_target() -> TestResult 
     let client = server.connect().await?;
 
     within(client.enable(ARM)).await??;
-    let record = within(client.move_to_joints(ARM, vec![0.3, -0.4, 0.6, 0.1, 0.0], None)).await??;
+    let record = completed_step_record(
+        within(run_motion_step(
+            &client,
+            joint_sequence_step(vec![0.3, -0.4, 0.6, 0.1, 0.0], None),
+        ))
+        .await??,
+    )?;
     assert_eq!(record.outcome(), Some(CommandOutcome::Completed));
 
     let state = within(client.state()).await??;
@@ -249,33 +279,45 @@ async fn refused_commands_surface_their_reason() -> TestResult {
     let server = TestServer::start().await?;
     let holder = server.connect().await?;
 
-    let Err(Error::Refused { reason, detail }) =
-        within(holder.move_to_joints(ARM, vec![0.1, -0.5, 0.5, 0.0, 0.0], None)).await?
-    else {
-        return Err("a move before enable must be refused".into());
-    };
-    assert_eq!(reason, RejectionReason::NotEnabled);
-    assert!(detail.contains("enable"), "{detail}");
+    let unenabled = within(run_motion_step(
+        &holder,
+        joint_sequence_step(vec![0.1, -0.5, 0.5, 0.0, 0.0], None),
+    ))
+    .await??;
+    assert!(matches!(unenabled.phase, JobRunPhase::Stopped {
+        failure: ExecutionFailure::Preparation { reason: RejectionReason::NotEnabled, detail, .. }
+            | ExecutionFailure::Admission { reason: RejectionReason::NotEnabled, detail, .. }
+    } if detail.contains("enable")));
 
     within(holder.enable(ARM)).await??;
-    let Err(Error::Refused { reason, .. }) =
-        within(holder.move_to_joints(ARM, vec![0.1], None)).await?
-    else {
-        return Err("the wrong joint count must be refused".into());
-    };
-    assert_eq!(reason, RejectionReason::InvalidTarget);
+    let invalid_target = within(run_motion_step(
+        &holder,
+        joint_sequence_step(vec![0.1], None),
+    ))
+    .await?;
+    assert!(matches!(
+        invalid_target,
+        Err(Error::Http { status: 422, .. })
+    ));
     drop(holder);
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stopped_move_is_an_incomplete_error() -> TestResult {
+async fn a_stopped_move_is_recorded_in_the_job() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
 
     let stopper = server.connect().await?;
-    let moving = client.move_to_joints(ARM, vec![1.0, -0.5, 0.5, 0.0, 0.0], Some(0.05.try_into()?));
+    let mut step = joint_sequence_step(vec![1.0, -0.5, 0.5, 0.0, 0.0], None);
+    if let Some(ArmCommand::Move {
+        max_joint_speed, ..
+    }) = step.arms.get_mut(ARM)
+    {
+        *max_joint_speed = Some(0.05);
+    }
+    let moving = run_motion_step(&client, step);
     let stopping = async {
         loop {
             let state = stopper.state().await?;
@@ -288,10 +330,12 @@ async fn a_stopped_move_is_an_incomplete_error() -> TestResult {
     };
     let (moved, stop_sent) = Box::pin(within(async { tokio::join!(moving, stopping) })).await?;
     stop_sent?;
-    let Err(Error::Incomplete { outcome, .. }) = moved else {
-        return Err("the move must end incomplete".into());
-    };
-    assert_eq!(outcome, CommandOutcome::Stopped);
+    let moved = moved?;
+    assert!(matches!(moved.phase, JobRunPhase::Stopped { .. }));
+    assert_eq!(
+        moved.steps[0][0].record.outcome(),
+        Some(CommandOutcome::Stopped)
+    );
     drop((client, stopper));
     Ok(())
 }
@@ -434,7 +478,13 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     let saved_home = client.state().await?.arms.remove(0).measured_joints;
-    within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
+    completed_step_record(
+        within(run_motion_step(
+            &client,
+            joint_sequence_step(vec![0.2, -0.5, 0.5, 0.0, 0.0], None),
+        ))
+        .await??,
+    )?;
     let rehomed = within(client.run_job(
         Job {
             steps: vec![JobStep::single(ARM, ArmCommand::Rehome)],
@@ -503,7 +553,9 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     assert_eq!(stopped.steps[0][0].arm, prefix_arm);
     assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
     within(client.enable(ARM)).await??;
-    within(client.set_gripper(prefix_arm, 0.75.try_into()?, None)).await??;
+    completed_step_record(
+        within(run_motion_step(&client, gripper_step(prefix_arm, 0.75))).await??,
+    )?;
 
     let invalid_revision = within(client.continue_job_execution(
         &stopped.id,
@@ -780,23 +832,29 @@ async fn a_preview_answers_without_moving_the_arm() -> TestResult {
         orientation: None,
     };
     let (valid_preview, unknown_arm_preview) = tokio::join!(
-        client.preview_pose(ARM, reachable.clone()),
-        client.preview_pose("unknown", reachable.clone()),
+        client.preview_pose_candidates(ARM, vec![(None, reachable.clone())]),
+        client.preview_pose_candidates("unknown", vec![(None, reachable.clone())]),
     );
     assert!(valid_preview.is_ok());
-    assert!(matches!(unknown_arm_preview, Err(Error::Refused { .. })));
+    assert!(matches!(
+        unknown_arm_preview?[0].answer,
+        PreviewAnswer::Refused { .. }
+    ));
 
     assert_http_pose_preview_batch(&client, reachable).await?;
 
-    within(client.preview_pose(
+    within(client.preview_pose_candidates(
         ARM,
-        PreviewPose {
-            max_joint_speed: None,
-            max_joint_acceleration: None,
-            max_joint_jerk: None,
-            position: [50.0, 50.0, 50.0],
-            orientation: None,
-        },
+        vec![(
+            None,
+            PreviewPose {
+                max_joint_speed: None,
+                max_joint_acceleration: None,
+                max_joint_jerk: None,
+                position: [50.0, 50.0, 50.0],
+                orientation: None,
+            },
+        )],
     ))
     .await??;
     let after = within(client.state()).await??.arms.remove(0);
@@ -821,62 +879,65 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
         max_joint_acceleration: Some(0.7),
         max_joint_jerk: Some(2.0),
     };
-    let preview = within(client.preview_pose(ARM, requested.clone())).await??;
+    let preview =
+        within(client.preview_pose_candidates(ARM, vec![(None, requested.clone())])).await??;
+    let PreviewAnswer::Projected { projection } = &preview[0].answer else {
+        return Err("expected a projected pose".into());
+    };
     let expected = EffectiveMotionLimits {
         max_joint_speed: 0.4,
         max_joint_acceleration: 0.7,
         max_joint_jerk: 2.0,
     };
-    assert_eq!(preview.effective_motion_limits, Some(expected));
+    assert_eq!(projection.effective_motion_limits, Some(expected));
 
     let mut target = arm.measured_joints.clone();
     target[0] += 0.05;
     let invalid = client
-        .preview_pose(
+        .preview_pose_candidates(
             ARM,
-            PreviewPose {
-                max_joint_jerk: Some(1e6),
-                ..requested
-            },
+            vec![(
+                None,
+                PreviewPose {
+                    max_joint_jerk: Some(1e6),
+                    ..requested
+                },
+            )],
         )
-        .await;
+        .await?;
     assert!(matches!(
-        invalid,
-        Err(Error::Refused {
+        invalid[0].answer,
+        PreviewAnswer::Refused {
             reason: RejectionReason::InvalidTarget,
             ..
-        })
+        }
     ));
-    let rejected = client
-        .move_to_joints_with(
+    let capped_step = |max_joint_jerk| {
+        JobStep::single(
             ARM,
-            target.clone(),
-            requested.max_joint_speed,
-            CommandOptions {
-                max_joint_jerk: Some(1e6),
-                ..CommandOptions::default()
+            ArmCommand::Move {
+                goal: MoveGoal::Joints {
+                    joints: target.clone(),
+                },
+                max_joint_speed: requested.max_joint_speed.map(f64::from),
+                max_joint_acceleration: requested.max_joint_acceleration,
+                max_joint_jerk,
+                at_seconds: None,
+                waypoints: Vec::new(),
+                gripper_opening: None,
             },
         )
-        .await;
-    assert!(matches!(
-        rejected,
-        Err(Error::Refused {
-            reason: RejectionReason::InvalidTarget,
-            ..
-        })
-    ));
+    };
+    let rejected = run_motion_step(&client, capped_step(Some(1e6))).await;
+    assert!(matches!(rejected, Err(Error::Http { status: 422, .. })));
 
-    let record = within(client.move_to_joints_with(
-        ARM,
-        target,
-        requested.max_joint_speed,
-        CommandOptions {
-            max_joint_acceleration: requested.max_joint_acceleration,
-            max_joint_jerk: requested.max_joint_jerk,
-            ..CommandOptions::default()
-        },
-    ))
-    .await??;
+    let record = completed_step_record(
+        within(run_motion_step(
+            &client,
+            capped_step(requested.max_joint_jerk),
+        ))
+        .await??,
+    )?;
     let RecordedCommand::Move {
         effective_motion_limits,
         ..
@@ -1049,24 +1110,38 @@ async fn commands_carry_a_trace_context_and_an_expected_revision() -> TestResult
     .await??;
     assert_eq!(record.trace_context, Some(trace_context));
 
-    let expecting = |revision| CommandOptions {
-        max_joint_acceleration: None,
-        max_joint_jerk: None,
-        expected_revisions: BTreeMap::from([(ARM.to_owned(), revision)]),
-        ..CommandOptions::default()
+    let submit_at = |revision| {
+        client.start_job_execution_with(
+            Job {
+                steps: vec![joint_sequence_step(REST.to_vec(), None)],
+            },
+            "Verify the planning revision".into(),
+            hebbian_rua::JobSubmissionOptions {
+                expected_revisions: BTreeMap::from([(ARM.to_owned(), revision)]),
+                ..Default::default()
+            },
+        )
     };
     let current = within(client.state()).await??.arms[0].revision;
-    let stale =
-        within(client.move_to_joints_with(ARM, REST.to_vec(), None, expecting(current + 1)))
-            .await?;
+    let stale = within(submit_at(current + 1)).await??;
+    let stopped = within(stale.wait()).await??;
     assert!(matches!(
-        stale,
-        Err(Error::Refused {
-            reason: RejectionReason::StaleRevision,
-            ..
-        })
+        stopped.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::Admission {
+                reason: RejectionReason::StaleRevision,
+                ..
+            } | ExecutionFailure::Preparation {
+                reason: RejectionReason::StaleRevision,
+                ..
+            }
+        }
     ));
-    within(client.move_to_joints_with(ARM, REST.to_vec(), None, expecting(current))).await??;
+    let execution = within(submit_at(current)).await??;
+    assert_eq!(
+        within(execution.wait()).await??.phase,
+        JobRunPhase::Completed
+    );
     Ok(())
 }
 
@@ -1260,27 +1335,18 @@ async fn assert_model_tool_batches(tools: &RobotTools) -> TestResult {
     let completed = within(tools.execute_calls(
         vec![
             call(
-                "set_arm_gripper",
-                json!({"arm": ARM, "opening": 0.4, "max_joint_speed_degrees_per_second": 999.0_f64.to_degrees()}),
+                "run_job",
+                json!({"purpose":"Check jaw motion","steps":[{"gripper_opening":0.4}]}),
             ),
-            call("observe_robot", json!({"wait_seconds": 0})),
+            call("observe_robot", json!({"wait_seconds":0})),
         ],
         CommandOptions::default(),
     ))
     .await?;
-    let RobotToolOutcome::Returned(gripper) = &completed[0].outcome else {
-        return Err("gripper batch operation did not complete".into());
-    };
-    assert_eq!(gripper["phase"]["completion"]["outcome"], "completed");
-    assert_eq!(gripper["phase"]["completion"]["gripper"]["kind"], "reached");
-    let profile_speed = tools.context().await?.server["max_joint_speed_degrees_per_second"]
-        .as_f64()
-        .ok_or("missing speed")?;
-    let expected_speed = (profile_speed * 10.0).round() / 10.0;
-    assert_eq!(
-        completed[0].model_data()["joint_speed_degrees_per_second"],
-        expected_speed
-    );
+    assert!(matches!(
+        completed[0].outcome,
+        RobotToolOutcome::Returned(_)
+    ));
     assert!(matches!(
         completed[1].outcome,
         RobotToolOutcome::Returned(_)
@@ -1318,13 +1384,13 @@ async fn assert_constrained_tool_move(tools: &RobotTools, client: &RuaClient) ->
         .clone()
         .ok_or("missing tool pose")?;
     let limited = within(tools.execute(
-        RobotToolCall { id: "limited".into(), name: "move_arms".into(), arguments: json!({"goals": { (ARM): {"position_mm": examples["limited_position_millimeters"], "orientation": {"quaternion": tool_pose.quaternion}}}}) },
+        RobotToolCall { id: "limited".into(), name: "run_job".into(), arguments: json!({"purpose":"Check motion limits","steps":[{"goal":{"position_mm":examples["limited_position_millimeters"],"orientation":{"quaternion":tool_pose.quaternion}}}]}) },
         CommandOptions::default(),
     )).await??;
     let RobotToolOutcome::Incomplete(limited) = limited.outcome else {
         return Err("constrained move was not reported as incomplete".into());
     };
-    assert_eq!(limited["status"], "limited");
+    assert_eq!(limited["phase"]["state"], "stopped");
     Ok(())
 }
 
@@ -1396,8 +1462,8 @@ async fn assert_model_pose_previews(client: &RuaClient, tools: &RobotTools) -> T
         absent_arm
             .definitions()
             .iter()
-            .any(|definition| definition.name == "set_arm_gripper"
-                && definition.description != "Custom gripper description")
+            .any(|definition| definition.name == "rehome"
+                && definition.description != "Custom rehome description")
     );
     Ok(())
 }
@@ -1418,17 +1484,12 @@ async fn assert_specialized_model_tools(tools: &RobotTools) -> TestResult {
             .collect::<Vec<_>>(),
         ["observe_robot", "stop", "preview_pose", "run_job"],
     );
-    assert!(
-        tools
-            .definitions()
-            .iter()
-            .any(|tool| tool.name == "set_arm_gripper")
-    );
+    assert!(tools.definitions().iter().any(|tool| tool.name == "rehome"));
     assert!(
         !specialized
             .definitions()
             .iter()
-            .any(|tool| tool.name == "set_arm_gripper")
+            .any(|tool| tool.name == "rehome")
     );
     let sequence_schema = specialized
         .definitions()
@@ -1468,15 +1529,14 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
                 .collect(),
         )
         .with_descriptions(BTreeMap::from([(
-            "set_arm_gripper".into(),
-            "Custom gripper description".into(),
+            "rehome".into(),
+            "Custom rehome description".into(),
         )]));
     assert_specialized_model_tools(&tools).await?;
     let context = tools.context().await?;
     assert!(context.conventions["orientation"].is_string());
     assert!(tools.definitions().iter().any(|definition| {
-        definition.name == "set_arm_gripper"
-            && definition.description == "Custom gripper description"
+        definition.name == "rehome" && definition.description == "Custom rehome description"
     }));
     let call = |name: &str, arguments| RobotToolCall {
         id: "call-1".into(),
@@ -1487,7 +1547,7 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
     assert_model_pose_previews(&client, &tools).await?;
     let invalid_gripper = tools
         .execute(
-            call("set_arm_gripper", json!({"arm": ARM, "opening": "half"})),
+            call("rehome", json!({"arm": ARM, "opening": "half"})),
             CommandOptions::default(),
         )
         .await?;
@@ -1632,17 +1692,34 @@ async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> T
         .arms
         .remove(0)
         .measured_joints;
-    within(client.move_to_joints(ARM, vec![0.2, -0.5, 0.5, 0.0, 0.0], None)).await??;
+    completed_step_record(
+        within(run_motion_step(
+            &client,
+            joint_sequence_step(vec![0.2, -0.5, 0.5, 0.0, 0.0], None),
+        ))
+        .await??,
+    )?;
     *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::OpeningAt(0.0));
 
-    let record = within(client.rehome(ARM)).await??;
+    let record = completed_step_record(
+        within(run_motion_step(
+            &client,
+            JobStep::single(ARM, ArmCommand::Rehome),
+        ))
+        .await??,
+    )?;
     assert!(
         record
             .detail()
             .is_some_and(|detail| detail.contains("release stopped short"))
     );
 
-    let arm = within(client.state()).await??.arms.remove(0);
+    let arm = within(
+        client.wait_for_state(|state| state.arms[0].mode == hebbian_contracts::ArmMode::Holding),
+    )
+    .await??
+    .arms
+    .remove(0);
     assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
     assert!(
         arm.measured_joints
@@ -1658,20 +1735,28 @@ async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> T
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
-    within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
+    completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
     *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::ClosingAt(0.3));
 
-    let error = within(client.rehome(ARM))
-        .await?
-        .expect_err("the saved jaw opening is blocked");
-    assert!(matches!(
-        error,
-        Error::Incomplete { outcome: CommandOutcome::Failed, detail: Some(detail), record }
-            if detail.contains("Saved gripper opening was not reached")
-                && matches!(record.phase, hebbian_contracts::CommandPhase::Finished { .. })
-    ));
-
-    let arm = within(client.state()).await??.arms.remove(0);
+    let stopped = within(run_motion_step(
+        &client,
+        JobStep::single(ARM, ArmCommand::Rehome),
+    ))
+    .await??;
+    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
+    let record = &stopped.steps[0][0].record;
+    assert_eq!(record.outcome(), Some(CommandOutcome::Failed));
+    assert!(
+        record
+            .detail()
+            .is_some_and(|detail| detail.contains("Saved gripper opening was not reached"))
+    );
+    let arm = within(
+        client.wait_for_state(|state| state.arms[0].mode == hebbian_contracts::ArmMode::Holding),
+    )
+    .await??
+    .arms
+    .remove(0);
     assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
     assert!(arm.gripper_opening.is_some_and(|opening| opening > 0.02));
     Ok(())
@@ -1682,17 +1767,27 @@ async fn rehome_reports_failure_when_the_saved_gripper_opening_is_clamped() -> T
     let server = TestServer::start_with_media(&[ARM], -0.1, None, None).await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
-    within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
+    completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
 
-    let error = within(client.rehome(ARM))
-        .await?
-        .expect_err("the saved opening is outside the calibrated range");
-    assert!(matches!(
-        error,
-        Error::Incomplete { outcome: CommandOutcome::Failed, detail: Some(detail), .. }
-            if detail.contains("Saved gripper opening was not reached")
-    ));
-    let arm = within(client.state()).await??.arms.remove(0);
+    let stopped = within(run_motion_step(
+        &client,
+        JobStep::single(ARM, ArmCommand::Rehome),
+    ))
+    .await??;
+    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
+    let record = &stopped.steps[0][0].record;
+    assert_eq!(record.outcome(), Some(CommandOutcome::Failed));
+    assert!(
+        record
+            .detail()
+            .is_some_and(|detail| detail.contains("Saved gripper opening was not reached"))
+    );
+    let arm = within(
+        client.wait_for_state(|state| state.arms[0].mode == hebbian_contracts::ArmMode::Holding),
+    )
+    .await??
+    .arms
+    .remove(0);
     assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
     assert!(
         arm.gripper_opening
@@ -1708,7 +1803,8 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
 
-    let opened = within(client.set_gripper(ARM, 0.5.try_into()?, None)).await??;
+    let opened =
+        completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
     if !matches!(
         opened.phase,
         hebbian_contracts::CommandPhase::Finished {
@@ -1721,7 +1817,8 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
     ) {
         return Err(format!("opening should arrive: {:?}", opened.phase).into());
     }
-    let closed = within(client.set_gripper(ARM, 0.0.try_into()?, None)).await??;
+    let closed =
+        completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.0))).await??)?;
     let hebbian_contracts::CommandPhase::Finished { completion, .. } = closed.phase else {
         return Err("the close did not finish".into());
     };

@@ -163,8 +163,8 @@ profile ceiling. Pose previews and completed move records report
 `effective_motion_limits`. The acceleration and jerk overrides apply to planned
 single-arm moves.
 
-Run `rua move-joints --help`, `rua move-pose --help` or `rua preview-pose --help`
-for the CLI flags in degrees or radians. In the viewer, open **Settings →
+Run `rua job run --help` or `rua preview-pose --help`
+for the supported CLI inputs in degrees or radians. In the viewer, open **Settings →
 Advanced motion limits**. The browser saves these caps for planned IK moves
 and the agent runs it starts. Leave a field blank to use the arm profile.
 

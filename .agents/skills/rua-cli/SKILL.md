@@ -18,25 +18,21 @@ The CLI version should match the server. See the
 
 ## Choosing a command
 
-- `rua preview-pose <arm>` can answer a feasibility question without
-  moving. If orientation is omitted, the solver chooses it.
-  `rua preview-poses` can compare independent targets. A point preview covers the endpoint only.
-  Grouped moves check modeled clearance among participating arms. Camera views can help assess
-  clearance from workspace objects.
-- `rua move-pose` takes a world position and orientation. `rua move-joints`
-  takes joint angles. `rua move-arms` can move named arms together. If one
-  arm stops during a grouped move, the others stop too.
-- `rua gripper <arm> <opening>` ranges from 0 (closed) to 1 (fully open).
-  Contact can stop closing without establishing a secure grasp.
+- `rua preview-pose <file|->` takes an `arm` and a `poses` array with one
+  or more independent candidates. It checks endpoint feasibility without moving.
+  If orientation is omitted, the solver chooses it. Compare candidates in one call.
+  See `rua preview-pose --help` for the JSON format and unit options.
 - `rua job run <file|-> --purpose "…"` runs [job steps](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#timed-jobs)
-  in order. A move passes through waypoints and settles at its goal. A required stop is a goal
-  in a separate step. A waypoint's `gripper_opening` starts
-  at that crossing.
+  in order. Use one step for arms that move together, and separate steps for
+  goals where an arm must settle. Waypoints are intermediate poses along a
+  move. A waypoint's `gripper_opening` starts at that crossing. A separate
+  gripper step can wait for the jaw before the next move. Contact can stop the
+  jaw without establishing a secure grasp.
 - `rua observation --camera <name>` can provide fresh arm feedback and a
-  camera image when the next action depends on the scene or when checking
-  what changed after a move. Image directions depend on camera pose.
-- `rua stop <arm>` interrupts motion and holds position. `rua rehome <arm>`
-  opens the gripper before returning to the pose and opening saved at enable.
+  camera image when the next action depends on the scene or when checking what
+  changed after a move. Open the saved JPEG in the agent harness to inspect
+  it. Image directions depend on camera pose.
+- `rua stop <arm>` interrupts motion and holds position.
 
 `rua --help` lists commands. `rua <command> --help` and
 `rua <command> <subcommand> --help` show the installed version's arguments,

@@ -1,5 +1,4 @@
 import asyncio
-import math
 from collections.abc import Generator
 from pathlib import Path
 
@@ -7,12 +6,13 @@ import pytest
 from pydantic import ValidationError
 
 from hebbian_rua.client.contract.server_api import (
-    CommandRefused,
     CompiledJob,
     Job,
     JobCompiled,
+    JobGripper,
     JobJointsGoal,
     JobMove,
+    JobRunCompleted,
     JobStep,
     PosePreviewCandidate,
     PreviewPose,
@@ -45,7 +45,11 @@ def test_model_can_return_to_the_enable_time_pose(server: RunningServer) -> None
             assert original is not None
             displaced = list(original)
             displaced[0] += 0.15
-            assert (await client.arm(ARM).move_to_joints(displaced)).completed
+            moved = await client.arm(ARM).run_job(
+                [JobMove(goal=JobJointsGoal(joints=displaced))],
+                purpose="Displace the arm for rehome",
+            )
+            assert isinstance(moved.phase, JobRunCompleted)
             tools = RobotTools(
                 client,
                 ARM,
@@ -142,11 +146,14 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
     async def exercise() -> None:
         async with RuaClient(server.server) as client:
             arm = client.arm(ARM)
-            direct = await arm.set_gripper(0.005, max_joint_speed=0.04)
-            assert direct.completed
-            assert not isinstance(direct.record, CommandRefused)
-            assert direct.record.command.kind == "gripper"
-            assert direct.record.command.joint_speed == pytest.approx(0.04)
+            direct = await arm.run_job(
+                [JobGripper(gripper_opening=0.005, max_joint_speed=0.04)],
+                purpose="Verify the standalone gripper step",
+            )
+            assert isinstance(direct.phase, JobRunCompleted)
+            record = direct.steps[0][0].record
+            assert record.command.kind == "gripper"
+            assert record.command.joint_speed == pytest.approx(0.04)
             joints = (await client.arm(ARM).state()).measured_joints
             combined = await arm.run_job(
                 [
@@ -189,41 +196,5 @@ def test_preview_preserves_the_python_candidates_id(server: RunningServer) -> No
                 ]
             )
             assert previews.results[0].id == candidate_id
-
-    asyncio.run(asyncio.wait_for(exercise(), timeout=30))
-
-
-@pytest.mark.server
-def test_python_gripper_tool_exposes_server_and_model_speed(
-    server: RunningServer,
-) -> None:
-    async def exercise() -> None:
-        async with (
-            RuaClient(server.server) as client,
-        ):
-            tools = RobotTools(
-                client,
-                ARM,
-                configuration=RobotToolConfiguration(tools=("set_arm_gripper",)),
-            )
-            result = await tools.execute_one(
-                RobotToolCall(
-                    "gripper",
-                    "set_arm_gripper",
-                    {
-                        "arm": ARM,
-                        "opening": 0.5,
-                        "max_joint_speed_degrees_per_second": math.degrees(999),
-                    },
-                )
-            )
-            assert not result.is_error, result.text
-            assert isinstance(result.data, dict)
-            profile_speed = (await client.state()).max_joint_speed
-            assert result.data["command"]["joint_speed"] == pytest.approx(profile_speed)
-            assert isinstance(result.model_data, dict)
-            assert result.model_data["joint_speed_degrees_per_second"] == pytest.approx(
-                round(math.degrees(profile_speed), 1)
-            )
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=30))

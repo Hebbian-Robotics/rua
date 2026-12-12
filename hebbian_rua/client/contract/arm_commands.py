@@ -7,10 +7,8 @@ from hebbian_rua.client.contract.server_api import (
     ClearFaultControl,
     DisableControl,
     EnableControl,
-    GraspOrientation,
     MoveToJointsCommand,
     MoveToPoseCommand,
-    QuaternionOrientation,
     RehomeCommand,
     ServerSetGripperCommand,
     StopControl,
@@ -75,90 +73,4 @@ class ArmPowerCommands:
         """Acknowledge a fault; the arm is already disabled."""
         return await self._run_command(
             ClearFaultControl(), expected_revision=expected_revision
-        )
-
-
-class ArmMotionCommands:
-    """Motion helpers that submit one-step jobs; a subclass supplies `_run_command`."""
-
-    async def _run_command(
-        self,
-        command: "RobotCommand",
-        *,
-        expected_revision: int | None = None,
-    ) -> "CommandResult":
-        raise NotImplementedError
-
-    async def rehome(self, *, expected_revision: int | None = None) -> "CommandResult":
-        """Return to the joint pose and gripper opening saved when the arm was enabled."""
-        return await self._run_command(
-            RehomeCommand(), expected_revision=expected_revision
-        )
-
-    async def move_to_joints(
-        self,
-        joints: list[float],
-        *,
-        max_joint_acceleration: float | None = None,
-        max_joint_jerk: float | None = None,
-        max_joint_speed: float | None = None,
-        expected_revision: int | None = None,
-    ) -> "CommandResult":
-        """Move to joint angles, one per joint in the state's order.
-
-        `max_joint_acceleration`: Joint acceleration cap in rad/s²; defaults to the arm profile.
-        `max_joint_jerk`: Joint jerk cap in rad/s³; defaults to the arm profile.
-        `max_joint_speed`: Peak joint speed in rad/s; clamped to the profile's maximum.
-        """
-        return await self._run_command(
-            MoveToJointsCommand(
-                joints=joints,
-                max_joint_acceleration=max_joint_acceleration,
-                max_joint_jerk=max_joint_jerk,
-                max_joint_speed=max_joint_speed,
-            ),
-            expected_revision=expected_revision,
-        )
-
-    async def move_to_pose(
-        self,
-        position: list[float],
-        orientation: GraspOrientation | QuaternionOrientation,
-        *,
-        max_joint_acceleration: float | None = None,
-        max_joint_jerk: float | None = None,
-        max_joint_speed: float | None = None,
-        expected_revision: int | None = None,
-    ) -> "CommandResult":
-        """Move the tool to a world position and orientation.
-
-        `max_joint_acceleration`: Joint acceleration cap in rad/s²; defaults to the arm profile.
-        `max_joint_jerk`: Joint jerk cap in rad/s³; defaults to the arm profile.
-        """
-        return await self._run_command(
-            MoveToPoseCommand(
-                position=position,
-                orientation=orientation,
-                max_joint_acceleration=max_joint_acceleration,
-                max_joint_jerk=max_joint_jerk,
-                max_joint_speed=max_joint_speed,
-            ),
-            expected_revision=expected_revision,
-        )
-
-    async def set_gripper(
-        self,
-        opening: float,
-        *,
-        max_joint_speed: float | None = None,
-        expected_revision: int | None = None,
-    ) -> "CommandResult":
-        """Open or close the gripper, 0 closed to 1 open, whether the arm is holding
-        or moving. It completes on arrival or on contact.
-
-        `max_joint_speed`: Peak gripper speed in rad/s; uses the arm default and maximum.
-        """
-        return await self._run_command(
-            ServerSetGripperCommand(opening=opening, max_joint_speed=max_joint_speed),
-            expected_revision=expected_revision,
         )

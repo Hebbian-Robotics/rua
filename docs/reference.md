@@ -82,8 +82,7 @@ as ordinary disconnects.
 ### Robot capabilities
 
 `GET /robot` lists arms, motion types, grippers and cameras without waiting
-for feedback. A null camera inventory means lookup failed. Agents can use
-the optional `describe_robot` tool.
+for feedback. A null camera inventory means lookup failed. CLI agents can use `rua describe`.
 
 Use `POST /observations` for current state, arm revisions and images. Each
 required camera must return an image. Set `wait` with an arm and a deadline

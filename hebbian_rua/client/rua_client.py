@@ -15,7 +15,6 @@ from pydantic import TypeAdapter
 
 from hebbian_rua.bindings import _native
 from hebbian_rua.client.contract.arm_commands import (
-    ArmMotionCommands,
     ArmPowerCommands,
 )
 from hebbian_rua.client.contract.server_api import (
@@ -32,7 +31,6 @@ from hebbian_rua.client.contract.server_api import (
     CompiledJob,
     ControllerDescriptor,
     ExecutionTrace,
-    GraspOrientation,
     HistoryMatches,
     HistoryQuery,
     Job,
@@ -52,11 +50,6 @@ from hebbian_rua.client.contract.server_api import (
     PosePreviewBatchRequest,
     PosePreviewBatchResponse,
     PosePreviewCandidate,
-    PoseProjection,
-    PreviewPose,
-    PreviewProjected,
-    PreviewRefused,
-    QuaternionOrientation,
     RecordingStatus,
     RejectionReason,
     RobotDescription,
@@ -136,7 +129,7 @@ async def _command_result(result: Awaitable[object]) -> CommandResult:
     return CommandResult(CommandRecord.model_validate(record))
 
 
-class Arm(ArmPowerCommands, ArmMotionCommands):
+class Arm(ArmPowerCommands):
     """Observations, jobs, power and stop controls for one server arm."""
 
     def __init__(
@@ -167,26 +160,6 @@ class Arm(ArmPowerCommands, ArmMotionCommands):
             self._client._native.run_command(
                 self.name, command.model_dump(mode="json"), options
             )
-        )
-
-    async def preview_pose(
-        self,
-        position: list[float],
-        orientation: GraspOrientation | QuaternionOrientation | None = None,
-        *,
-        max_joint_speed: float | None = None,
-        max_joint_acceleration: float | None = None,
-        max_joint_jerk: float | None = None,
-    ) -> PoseProjection | PreviewRefused:
-        return await self._client.preview_pose(
-            self.name,
-            PreviewPose(
-                position=position,
-                orientation=orientation,
-                max_joint_speed=max_joint_speed,
-                max_joint_acceleration=max_joint_acceleration,
-                max_joint_jerk=max_joint_jerk,
-            ),
         )
 
     async def preview_poses(
@@ -229,31 +202,6 @@ class Arm(ArmPowerCommands, ArmMotionCommands):
             if expected_revision is not None
             else None,
             required_cameras=self._required_cameras,
-        )
-
-    async def move_to_pose(
-        self,
-        position: list[float],
-        orientation: GraspOrientation | QuaternionOrientation | None = None,
-        *,
-        max_joint_speed: float | None = None,
-        max_joint_acceleration: float | None = None,
-        max_joint_jerk: float | None = None,
-        expected_revision: int | None = None,
-    ) -> CommandResult:
-        """As the generated command, but `None` keeps the tool's current orientation."""
-        if orientation is None:
-            tool = (await self.state()).tool
-            if tool is None:
-                raise ValueError(f"{self.name} has no pose yet; is it enabled?")
-            orientation = QuaternionOrientation(quaternion=tool.quaternion)
-        return await super().move_to_pose(
-            position,
-            orientation,
-            max_joint_speed=max_joint_speed,
-            max_joint_acceleration=max_joint_acceleration,
-            max_joint_jerk=max_joint_jerk,
-            expected_revision=expected_revision,
         )
 
 
@@ -445,19 +393,6 @@ class RuaClient:
             )
         except (ConnectionError, _native.HttpError) as error:
             log.warning("Run telemetry unavailable: %s", error)
-
-    async def preview_pose(
-        self, arm: str, pose: PreviewPose
-    ) -> PoseProjection | PreviewRefused:
-        response = await self.preview_poses(
-            arm, [PosePreviewCandidate(id=str(uuid.uuid4()), pose=pose)]
-        )
-        [result] = response.results
-        match result.answer:
-            case PreviewProjected(projection=projection):
-                return projection
-            case PreviewRefused() as refusal:
-                return refusal
 
     async def preview_poses(
         self, arm: str, poses: list[PosePreviewCandidate]

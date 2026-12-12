@@ -10,7 +10,14 @@ from cyclopts import App, Parameter
 from openai import AsyncOpenAI
 
 from hebbian_rua import RobotTools, RuaClient
-from hebbian_rua.client.contract.server_api import ArmMode
+from hebbian_rua.client.contract.server_api import (
+    ArmMode,
+    JobJointsGoal,
+    JobMove,
+    JobRehome,
+    JobRun,
+    JobRunCompleted,
+)
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.openai import OpenAIRobotTools
 from hebbian_rua.client.rua_client import Arm
@@ -127,8 +134,22 @@ async def gesture(moving: Arm, answer: str) -> None:
             pose = list(PRESENT_JOINTS)
             pose[joint] += offset
             poses.append(pose)
-    for pose in [*poses, PRESENT_JOINTS]:
-        await expect(moving.move_to_joints(pose, max_joint_speed=GESTURE_SPEED))
+    poses.append(PRESENT_JOINTS)
+    await expect_job(
+        moving.run_job(
+            [
+                JobMove(goal=JobJointsGoal(joints=pose), max_joint_speed=GESTURE_SPEED)
+                for pose in poses
+            ],
+            purpose="Gesture the answer",
+        )
+    )
+
+
+async def expect_job(job: Awaitable[JobRun]) -> None:
+    result = await job
+    if not isinstance(result.phase, JobRunCompleted):
+        raise SystemExit(f"Job {result.id} did not complete: {result.phase}")
 
 
 async def expect(command: Awaitable[CommandResult]) -> None:
@@ -158,7 +179,7 @@ async def ask(
         if answer:
             await gesture(arm, answer)
     finally:
-        await expect(arm.rehome())
+        await expect_job(arm.run_job([JobRehome()], purpose="Return the arm to rest"))
         await expect(arm.disable())  # the rest pose is supported by the table
 
 

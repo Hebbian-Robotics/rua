@@ -85,38 +85,6 @@ def scalar_type(schema: dict) -> str:
     return declared
 
 
-def fixed_length(schema: dict) -> int | None:
-    if schema.get("minItems") is not None and schema.get("minItems") == schema.get(
-        "maxItems"
-    ):
-        return schema["minItems"]
-    return None
-
-
-def rust_named_type(schema: dict) -> str | None:
-    if "$ref" in schema:
-        return reference_name(schema)
-    title = schema.get("title")
-    if title in ("GripperOpening", "JointSpeed"):
-        return title
-    return None
-
-
-def rust_type(schema: dict, definitions: dict) -> str:
-    if named_type := rust_named_type(schema):
-        return named_type
-    kind = scalar_type(schema)
-    if kind == "number":
-        return "f64"
-    if kind == "string":
-        return "String"
-    if kind == "array":
-        item = rust_type(schema["items"], definitions)
-        length = fixed_length(schema)
-        return f"[{item}; {length}]" if length else f"Vec<{item}>"
-    raise ValueError(f"unsupported schema {schema}")
-
-
 def python_type(schema: dict, definitions: dict) -> str:
     if "$ref" in schema:
         alternatives = definitions[reference_name(schema)]["oneOf"]
@@ -129,14 +97,6 @@ def python_type(schema: dict, definitions: dict) -> str:
     if kind == "array":
         return f"list[{python_type(schema['items'], definitions)}]"
     raise ValueError(f"unsupported schema {schema}")
-
-
-def python_names(schema: dict, definitions: dict) -> set[str]:
-    if "$ref" in schema:
-        return {alt["title"] for alt in definitions[reference_name(schema)]["oneOf"]}
-    if scalar_type(schema) == "array":
-        return python_names(schema["items"], definitions)
-    return set()
 
 
 def snake_to_camel(name: str) -> str:
@@ -153,92 +113,42 @@ def doc_lines(variant: Variant) -> list[str]:
     return lines
 
 
-def generate_rust(variants: list[Variant], definitions: dict) -> str:
-    reference_types = sorted(
-        {
-            named_type
-            for variant in variants
-            for field in variant.fields
-            for schema in (field.schema, field.schema.get("items", {}))
-            if (named_type := rust_named_type(schema)) is not None
-        }
-    )
+def generate_rust(controls: list[Variant]) -> str:
     lines = [
         f"// {HEADER}",
-        f"use hebbian_contracts::{{CommandRecord, ControlCommand, RobotCommand, {', '.join(reference_types)}}};",
+        "use hebbian_contracts::{CommandRecord, ControlCommand};",
         "",
         "use crate::{CommandOptions, Result, RuaClient};",
         "",
+        "impl RuaClient {",
     ]
-    lines.append("impl RuaClient {")
-    lines.extend(rust_methods(variants, definitions, "self"))
-    lines += ["}", ""]
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def rust_methods(
-    variants: list[Variant], definitions: dict, receiver: str
-) -> list[str]:
-    lines: list[str] = []
-    for variant in variants:
-        parameters = ["&self", "arm: &str"]
-        assignments = []
-        command_fields = []
-        for field in variant.fields:
-            if field.name in TRAJECTORY_OPTIONS:
-                command_fields.append(f"{field.name}: options.{field.name}")
-                continue
-            command_fields.append(field.name)
-            inner = rust_type(field.schema, definitions)
-            parameters.append(
-                f"{field.name}: {inner if field.required else f'Option<{inner}>'}"
-            )
-            assignments.append(field.name)
-        command_type = "RobotCommand" if variant.is_motion else "ControlCommand"
-        run_method = "run_server_command" if variant.is_motion else "run_with"
-        if assignments:
-            body = f"{command_type}::{variant.pascal_name} {{ {', '.join(command_fields)} }}"
-        else:
-            body = f"{command_type}::{variant.pascal_name}"
-        docs = [f"    /// {line}".rstrip() for line in doc_lines(variant)]
-        lines.extend(docs)
-        lines += [
+    for control in controls:
+        if control.fields:
+            raise ValueError(f"Control command {control.kind} has unsupported fields")
+        documentation = [
+            *[f"    /// {line}".rstrip() for line in doc_lines(control)],
             "    ///",
             "    /// # Errors",
-            "    /// As [`RuaClient::run_server_command`].",
+            "    /// As [`RuaClient::run_control`].",
         ]
-        lines.append(
-            f"    pub async fn {variant.kind}({', '.join(parameters)}) -> Result<CommandRecord> {{"
-        )
-        arguments = ", ".join(["arm", *assignments, "CommandOptions::default()"])
         lines += [
-            f"        self.{variant.kind}_with({arguments}).await",
+            *documentation,
+            f"    pub async fn {control.kind}(&self, arm: &str) -> Result<CommandRecord> {{",
+            f"        self.{control.kind}_with(arm, CommandOptions::default()).await",
+            "    }",
+            "",
+            *documentation,
+            f"    pub async fn {control.kind}_with(&self, arm: &str, options: CommandOptions) -> Result<CommandRecord> {{",
+            f"        self.run_control(arm, ControlCommand::{control.pascal_name}, options).await",
             "    }",
             "",
         ]
-        lines.extend(docs)
-        lines += [
-            "    ///",
-            "    /// # Errors",
-            "    /// As [`RuaClient::run_server_command`].",
-        ]
-        lines.append(
-            f"    pub async fn {variant.kind}_with({', '.join([*parameters, 'options: CommandOptions'])}) -> Result<CommandRecord> {{"
-        )
-        lines += [
-            f"        {receiver}.{run_method}(arm, {body}, options).await",
-            "    }",
-            "",
-        ]
-    lines.pop()
-    return lines
+    lines[-1] = "}"
+    return "\n".join(lines) + "\n"
 
 
 def generate_python(variants: list[Variant], definitions: dict) -> str:
     imported = {variant.title for variant in variants}
-    for variant in variants:
-        for field in variant.fields:
-            imported |= python_names(field.schema, definitions)
     lines = [
         f'"""{HEADER}"""',
         "",
@@ -253,36 +163,24 @@ def generate_python(variants: list[Variant], definitions: dict) -> str:
         "",
         "type RobotCommand = " + " | ".join(variant.title for variant in variants),
     ]
-    for class_name, is_motion, summary in (
-        (
-            "ArmPowerCommands",
-            False,
-            "Power, fault recovery and stop",
-        ),
-        (
-            "ArmMotionCommands",
-            True,
-            "Motion helpers that submit one-step jobs",
-        ),
-    ):
-        lines += [
-            "",
-            "",
-            f"class {class_name}:",
-            f'    """{summary}; a subclass supplies `_run_command`."""',
-            "",
-            "    async def _run_command(",
-            "        self,",
-            '        command: "RobotCommand",',
-            "        *,",
-            "        expected_revision: int | None = None,",
-            '    ) -> "CommandResult":',
-            "        raise NotImplementedError",
-            "",
-        ]
-        for variant in variants:
-            if variant.is_motion == is_motion:
-                lines.extend(python_method(variant, definitions))
+    lines += [
+        "",
+        "",
+        "class ArmPowerCommands:",
+        '    """Power, fault recovery and stop; a subclass supplies `_run_command`."""',
+        "",
+        "    async def _run_command(",
+        "        self,",
+        '        command: "RobotCommand",',
+        "        *,",
+        "        expected_revision: int | None = None,",
+        '    ) -> "CommandResult":',
+        "        raise NotImplementedError",
+        "",
+    ]
+    for variant in variants:
+        if not variant.is_motion:
+            lines.extend(python_method(variant, definitions))
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -392,12 +290,11 @@ def typescript_method(variant: Variant) -> list[str]:
 
 def generate(schema: dict, targets: frozenset[SdkTarget]) -> None:
     definitions = load_definitions(schema)
-    variants = load_variants(
-        definitions, "ControlCommand", motion=False
-    ) + load_variants(definitions, "RobotCommand", motion=True)
+    controls = load_variants(definitions, "ControlCommand", motion=False)
+    variants = controls + load_variants(definitions, "RobotCommand", motion=True)
     if SdkTarget.RUST in targets:
         RUST_PATH.parent.mkdir(parents=True, exist_ok=True)
-        RUST_PATH.write_text(generate_rust(variants, definitions))
+        RUST_PATH.write_text(generate_rust(controls))
     if SdkTarget.PYTHON in targets:
         PYTHON_PATH.write_text(generate_python(variants, definitions))
     if SdkTarget.TYPESCRIPT in targets:

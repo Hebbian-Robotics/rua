@@ -9,9 +9,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use clap::{ArgGroup, Args, Parser, Subcommand};
-use hebbian_rua::contracts::{Approach, NamedApproach, PoseOrientation, PreviewPose};
-use hebbian_rua::{AngleUnit, DEFAULT_SERVER, LengthUnit};
+use clap::{Args, Parser, Subcommand};
+use hebbian_rua::DEFAULT_SERVER;
 
 /// A minimal `Job`, shown in `job run --help`; a unit test parses it so the
 /// help cannot drift from the contract.
@@ -117,81 +116,13 @@ pub enum Command {
     ///
     /// Example: rua clear-fault arm
     ClearFault { arm: String },
-    /// Return to the pose the arm was enabled at.
+    /// Preview independent pose candidates for one arm without moving it.
     ///
-    /// Example: rua rehome arm
-    Rehome {
-        arm: String,
-        #[command(flatten)]
-        submission: JobSubmissionArgs,
-    },
-    /// Move to joint angles in the state's joint_names order.
+    /// Read a JSON object from a file or stdin. Use millimeters and degrees by
+    /// default, or pass --input-native for meters and radians.
     ///
-    /// Example: rua move-joints arm --joints-degrees 17,-23,34,6,0 --speed-degrees-per-second 30
-    MoveJoints {
-        arm: String,
-        #[command(flatten)]
-        joints: JointArgs,
-        #[command(flatten)]
-        trajectory: TrajectoryArgs,
-        #[command(flatten)]
-        submission: JobSubmissionArgs,
-    },
-    /// Move the tool to a position in the world frame. Without an orientation option the tool
-    /// keeps the orientation it has now.
-    ///
-    /// Example: rua move-pose arm --position-mm 200,0,100 --approach down --jaw-yaw-degrees 0
-    #[command(group(ArgGroup::new("position").required(true).args(["position_mm", "position_m"])))]
-    MovePose {
-        arm: String,
-        #[command(flatten)]
-        pose: PoseArgs,
-        #[command(flatten)]
-        trajectory: TrajectoryArgs,
-        #[command(flatten)]
-        submission: JobSubmissionArgs,
-    },
-    /// Move several arms together: they start and arrive together. Every target is planned first;
-    /// one rejection means no arm moves, and if one arm stops the others stop too. Takes a JSON
-    /// motion request in SDK model units from a file, or `-` for stdin.
-    ///
-    /// Example: echo '{"goals":{"left":{"position_mm":[200,150,80],"orientation":{"quaternion":[0,0,0,1]}}},"max_joint_speed_degrees_per_second":30}' | rua move-arms -
-    MoveArms {
-        #[command(flatten)]
-        input: MotionFileArgs,
-        #[command(flatten)]
-        submission: JobSubmissionArgs,
-    },
-    /// Open or close the gripper: 0 closed, 1 fully open. It stops on an object and keeps
-    /// squeezing at the profile's force cap; the outcome says whether it arrived or stopped short.
-    ///
-    /// Example: rua gripper arm 0.5
-    Gripper {
-        arm: String,
-        /// 0 closed to 1 open.
-        opening: f64,
-        #[command(flatten)]
-        submission: JobSubmissionArgs,
-    },
-    /// Where an arm would take the tool toward a pose; nothing moves. Without an orientation
-    /// option the solver chooses the orientation.
-    ///
-    /// Example: rua preview-pose arm --position-mm 200,0,100 --approach forward --jaw-yaw-degrees 90
-    #[command(group(ArgGroup::new("position").required(true).args(["position_mm", "position_m"])))]
+    /// Example: echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
     PreviewPose {
-        arm: String,
-        #[command(flatten)]
-        pose: PoseArgs,
-        #[command(flatten)]
-        trajectory: TrajectoryArgs,
-    },
-    /// Where an arm would take the tool toward each of several independent poses; nothing
-    /// moves. Takes a JSON array of {"label"?, "position_mm": [x, y, z], "orientation"?} from a
-    /// file or `-`, and prints one projection or refusal per pose in the same order.
-    ///
-    /// Example: echo '[{"position_mm":[200,0,100],"orientation":{"approach":[0,0,-1],"jaw_yaw_degrees":90}}]' | rua preview-poses arm -
-    PreviewPoses {
-        arm: String,
         #[command(flatten)]
         input: MotionFileArgs,
     },
@@ -245,129 +176,6 @@ pub struct MotionFileArgs {
     pub input_native: bool,
 }
 
-/// A target pose. Orientation is one of `--quaternion` or `--approach` with `--jaw-yaw-degrees`.
-#[derive(Debug, Args)]
-#[group(skip)]
-pub struct PoseArgs {
-    /// Tool position in millimetres.
-    #[arg(long, value_parser = parse_vector::<3>, allow_hyphen_values = true, value_name = "X,Y,Z")]
-    position_mm: Option<[f64; 3]>,
-    /// Tool position in metres.
-    #[arg(long, value_parser = parse_vector::<3>, allow_hyphen_values = true, value_name = "X,Y,Z")]
-    position_m: Option<[f64; 3]>,
-    /// Tool orientation as a quaternion.
-    #[arg(long, value_parser = parse_vector::<4>, allow_hyphen_values = true, value_name = "X,Y,Z,W", conflicts_with = "approach")]
-    quaternion: Option<[f64; 4]>,
-    /// The direction the jaws point: `down` (world -Z), `forward` (world +X) or a world vector X,Y,Z.
-    #[arg(long, value_parser = parse_approach, requires = "jaw_yaw_degrees", allow_hyphen_values = true)]
-    approach: Option<Approach>,
-    /// The jaw yaw about the approach, in degrees.
-    #[arg(long, requires = "approach", allow_hyphen_values = true)]
-    jaw_yaw_degrees: Option<f64>,
-}
-
-/// Joint angle inputs normalized to the server's radians.
-#[derive(Debug, Args)]
-#[group(required = true, multiple = false)]
-pub struct JointArgs {
-    /// Comma-separated degrees in the state's joint_names order.
-    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
-    joints_degrees: Option<Vec<f64>>,
-    /// Comma-separated radians in the state's joint_names order.
-    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
-    joints_radians: Option<Vec<f64>>,
-}
-
-impl JointArgs {
-    pub fn into_radians(self) -> Vec<f64> {
-        self.joints_radians.unwrap_or_else(|| {
-            AngleUnit::Degrees.joint_radians(self.joints_degrees.unwrap_or_default())
-        })
-    }
-}
-
-/// Explicit joint-rate units, converted to radians at the CLI boundary.
-#[derive(Debug, Args)]
-#[group(skip)]
-pub struct TrajectoryArgs {
-    /// Peak joint speed in degrees per second; the server clamps it.
-    #[arg(long, conflicts_with = "speed_radians_per_second")]
-    speed_degrees_per_second: Option<f64>,
-    /// Peak joint speed in radians per second; the server clamps it.
-    #[arg(long)]
-    speed_radians_per_second: Option<f64>,
-    /// Joint acceleration cap in degrees per second squared.
-    #[arg(long, conflicts_with = "acceleration_radians_per_second_squared")]
-    acceleration_degrees_per_second_squared: Option<f64>,
-    /// Joint acceleration cap in radians per second squared.
-    #[arg(long)]
-    acceleration_radians_per_second_squared: Option<f64>,
-    /// Joint jerk cap in degrees per second cubed.
-    #[arg(long, conflicts_with = "jerk_radians_per_second_cubed")]
-    jerk_degrees_per_second_cubed: Option<f64>,
-    /// Joint jerk cap in radians per second cubed.
-    #[arg(long)]
-    jerk_radians_per_second_cubed: Option<f64>,
-}
-
-impl TrajectoryArgs {
-    pub fn speed_radians(&self) -> Option<f64> {
-        self.speed_radians_per_second.or_else(|| {
-            self.speed_degrees_per_second
-                .map(|value| AngleUnit::Degrees.to_radians(value))
-        })
-    }
-
-    pub fn acceleration_radians(&self) -> Option<f64> {
-        self.acceleration_radians_per_second_squared.or_else(|| {
-            self.acceleration_degrees_per_second_squared
-                .map(|value| AngleUnit::Degrees.to_radians(value))
-        })
-    }
-
-    pub fn jerk_radians(&self) -> Option<f64> {
-        self.jerk_radians_per_second_cubed.or_else(|| {
-            self.jerk_degrees_per_second_cubed
-                .map(|value| AngleUnit::Degrees.to_radians(value))
-        })
-    }
-}
-
-impl PoseArgs {
-    #[expect(
-        clippy::expect_used,
-        reason = "the pose subcommands require exactly one position"
-    )]
-    pub fn position_metres(&self) -> [f64; 3] {
-        self.position_m
-            .or_else(|| {
-                self.position_mm
-                    .map(|position| LengthUnit::Millimetres.position_metres(position))
-            })
-            .expect("clap requires a position")
-    }
-
-    pub fn orientation(&self) -> Option<PoseOrientation> {
-        if let Some(quaternion) = self.quaternion {
-            return Some(PoseOrientation::Quaternion { quaternion });
-        }
-        Some(PoseOrientation::Grasp {
-            approach: self.approach?,
-            jaw_yaw_radians: AngleUnit::Degrees.to_radians(self.jaw_yaw_degrees?),
-        })
-    }
-
-    pub fn preview(&self) -> PreviewPose {
-        PreviewPose {
-            position: self.position_metres(),
-            orientation: self.orientation(),
-            max_joint_speed: None,
-            max_joint_acceleration: None,
-            max_joint_jerk: None,
-        }
-    }
-}
-
 /// `ARM=REVISION`, a revision read from `state`.
 fn parse_expected_revision(text: &str) -> Result<(String, u64), String> {
     let (arm, revision) = text
@@ -384,27 +192,6 @@ fn parse_expected_revision(text: &str) -> Result<(String, u64), String> {
     Ok((arm.to_owned(), revision))
 }
 
-/// Exactly `N` comma-separated numbers.
-fn parse_vector<const N: usize>(text: &str) -> Result<[f64; N], String> {
-    let parts: Vec<f64> = text
-        .split(',')
-        .map(|part| {
-            part.trim()
-                .parse::<f64>()
-                .map_err(|error| error.to_string())
-        })
-        .collect::<Result<_, _>>()?;
-    <[f64; N]>::try_from(parts)
-        .map_err(|parts| format!("expected {N} numbers, got {}", parts.len()))
-}
-
-fn parse_approach(text: &str) -> Result<Approach, String> {
-    match text {
-        "down" => Ok(Approach::Named(NamedApproach::Down)),
-        "forward" => Ok(Approach::Named(NamedApproach::Forward)),
-        vector => parse_vector::<3>(vector).map(Approach::Direction),
-    }
-}
 #[derive(Debug, clap::Args)]
 pub struct JobSubmissionArgs {
     /// Return the accepted job ID without waiting for completion.
@@ -424,7 +211,8 @@ pub enum JobCommand {
         job_request_example!(),
         "\nA pose goal is {\"position_mm\": [x, y, z], \"orientation\": ...}, \
          where orientation is {\"quaternion\": [x, y, z, w]} or \
-         {\"approach\": [x, y, z], \"jaw_yaw_degrees\": d}.\nFor a timed single-arm move, set at_seconds beside each waypoint's at and the \
+         {\"approach\": [x, y, z], \"jaw_yaw_degrees\": d}.\n         Use {\"kind\": \"rehome\"} as an arm's action to return it to its saved rest state.\n\
+         For a timed single-arm move, set at_seconds beside each waypoint's at and the \
          step's goal. Times are in seconds from the start of the step and must increase."
     ))]
     Run {
@@ -552,145 +340,13 @@ mod tests {
     }
 
     #[test]
-    fn move_pose_takes_negative_numbers_and_a_quaternion() {
-        let cli = parse(&[
-            "move-pose",
-            "left",
-            "--position-m",
-            "0.2,-0.15,0.08",
-            "--quaternion",
-            "0,0,0,1",
-        ])
-        .expect("parses");
-        let Command::MovePose { pose, .. } = cli.command else {
+    fn pose_preview_reads_a_batch_from_stdin() {
+        let cli = parse(&["preview-pose", "-"]).expect("preview accepts stdin");
+        let Command::PreviewPose { input } = cli.command else {
             panic!("wrong command");
         };
-        assert_eq!(pose.position_metres(), [0.2, -0.15, 0.08]);
-        assert_eq!(
-            pose.orientation(),
-            Some(PoseOrientation::Quaternion {
-                quaternion: [0.0, 0.0, 0.0, 1.0]
-            })
-        );
-    }
-
-    #[test]
-    fn an_approach_needs_a_jaw_yaw_and_excludes_a_quaternion() {
-        assert!(
-            parse(&[
-                "preview-pose",
-                "a",
-                "--position-m",
-                "0,0,0",
-                "--approach",
-                "down"
-            ])
-            .is_err()
-        );
-        assert!(
-            parse(&[
-                "preview-pose",
-                "a",
-                "--position-m",
-                "0,0,0",
-                "--approach",
-                "down",
-                "--jaw-yaw-degrees",
-                "0",
-                "--quaternion",
-                "0,0,0,1"
-            ])
-            .is_err()
-        );
-        let cli = parse(&[
-            "preview-pose",
-            "a",
-            "--position-m",
-            "0,0,0",
-            "--approach",
-            "0,-1,0",
-            "--jaw-yaw-degrees",
-            "-45",
-        ])
-        .expect("parses");
-        let Command::PreviewPose { pose, .. } = cli.command else {
-            panic!("wrong command");
-        };
-        assert_eq!(
-            pose.orientation(),
-            Some(PoseOrientation::Grasp {
-                approach: Approach::Direction([0.0, -1.0, 0.0]),
-                jaw_yaw_radians: -std::f64::consts::FRAC_PI_4
-            })
-        );
-    }
-
-    #[test]
-    fn motion_flags_require_explicit_and_unambiguous_units() {
-        for arguments in [
-            &["move-pose", "arm", "--position", "0.2,0,0.1"][..],
-            &["move-pose", "arm", "--position-mm", "200,0"],
-            &[
-                "move-pose",
-                "arm",
-                "--position-mm",
-                "200,0,100",
-                "--position-m",
-                "0.2,0,0.1",
-            ],
-            &["move-joints", "arm", "--joints", "0,0,0"],
-            &[
-                "move-joints",
-                "arm",
-                "--joints-degrees",
-                "0,0,0",
-                "--joints-radians",
-                "0,0,0",
-            ],
-            &[
-                "preview-pose",
-                "arm",
-                "--position-mm",
-                "200,0,100",
-                "--speed-degrees-per-second",
-                "30",
-                "--speed-radians-per-second",
-                "0.5",
-            ],
-        ] {
-            assert!(parse(arguments).is_err(), "{arguments:?}");
-        }
-    }
-
-    #[test]
-    fn a_millimetre_preview_converts_position_and_joint_caps() {
-        let cli = parse(&[
-            "preview-pose",
-            "arm",
-            "--position-mm",
-            "200,-150,80",
-            "--speed-degrees-per-second",
-            "30",
-            "--acceleration-degrees-per-second-squared",
-            "90",
-            "--jerk-degrees-per-second-cubed",
-            "180",
-        ])
-        .expect("the model-facing flags parse");
-        let Command::PreviewPose {
-            pose, trajectory, ..
-        } = cli.command
-        else {
-            panic!("wrong command");
-        };
-        assert_eq!(pose.preview().position, [0.2, -0.15, 0.08]);
-        let speed = trajectory.speed_radians().expect("requested speed");
-        assert!((speed - std::f64::consts::FRAC_PI_6).abs() < 1e-12);
-        assert_eq!(
-            trajectory.acceleration_radians(),
-            Some(std::f64::consts::FRAC_PI_2)
-        );
-        assert_eq!(trajectory.jerk_radians(), Some(std::f64::consts::PI));
+        assert_eq!(input.path, std::path::Path::new("-"));
+        assert!(!input.input_native);
     }
 
     #[test]
@@ -716,28 +372,6 @@ mod tests {
         assert!(parse(&["--expected-revision", "follower=-1", "state"]).is_err());
         assert!(parse(&["--expected-revision", "=3", "state"]).is_err());
         assert!(parse(&["--expected-revision", "   =3", "state"]).is_err());
-    }
-
-    #[test]
-    fn joints_and_gripper_parse() {
-        let cli = parse(&[
-            "move-joints",
-            "a",
-            "--joints-radians",
-            "0.1,-0.2,0.3",
-            "--speed-radians-per-second",
-            "0.5",
-        ])
-        .expect("parses");
-        let Command::MoveJoints {
-            joints, trajectory, ..
-        } = cli.command
-        else {
-            panic!("wrong command");
-        };
-        assert_eq!(joints.into_radians(), [0.1, -0.2, 0.3]);
-        assert_eq!(trajectory.speed_radians(), Some(0.5));
-        assert!(parse(&["gripper", "a", "0.5"]).is_ok());
     }
 
     #[test]

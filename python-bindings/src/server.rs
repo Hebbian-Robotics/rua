@@ -415,7 +415,7 @@ impl NativeRuaClient {
         let command = depythonize(command)?;
         let options = depythonize(options)?;
         self.operation(py, move |server| async move {
-            server.run_server_command(&arm, command, options).await
+            server.run_control(&arm, command, options).await
         })
     }
     fn observation_cursor(&self) -> PyResult<(u64, u64)> {

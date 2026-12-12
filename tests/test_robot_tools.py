@@ -92,8 +92,6 @@ def robot() -> Iterator[RobotTools]:
             tools=(
                 "run_job",
                 "preview_pose",
-                "move_arms",
-                "set_arm_gripper",
                 "rehome",
                 "stop",
                 "observe_robot",
@@ -121,8 +119,11 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
                 ),
                 RobotToolCall(
                     "invalid-opening",
-                    "set_arm_gripper",
-                    {"arm": ARM, "opening": "half"},
+                    "run_job",
+                    {
+                        "purpose": "Check jaw motion",
+                        "steps": [{"gripper_opening": "half"}],
+                    },
                 ),
             ]
         )
@@ -130,7 +131,7 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
     assert all(result.is_error for result in results)
     assert "fly" in results[0].text
     assert "orientation" in results[1].text
-    assert "opening" in results[2].text
+    assert "half" in results[2].text
     ambiguous_units = asyncio.run(
         robot.execute(
             [
@@ -141,13 +142,19 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
                 ),
                 RobotToolCall(
                     "old-joints",
-                    "move_arms",
-                    {"goals": {"arm": {"joints": [0, 0, 0, 0, 0]}}},
+                    "run_job",
+                    {
+                        "purpose": "Check joints",
+                        "steps": [{"goal": {"joints": [0, 0, 0, 0, 0]}}],
+                    },
                 ),
                 RobotToolCall(
                     "old-speed",
-                    "set_arm_gripper",
-                    {"arm": "arm", "opening": 0.5, "max_joint_speed": 1},
+                    "run_job",
+                    {
+                        "purpose": "Check jaw speed",
+                        "steps": [{"gripper_opening": 0.5, "max_joint_speed": 1}],
+                    },
                 ),
             ]
         )
@@ -165,14 +172,14 @@ def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) 
     customized = RobotTools(
         robot.server,
         ARM,
-        descriptions={"set_arm_gripper": "Close the inspection gripper"},
+        descriptions={"rehome": "Return to the inspection pose"},
         configuration=robot.configuration,
     )
     assert {tool.name: tool.description for tool in customized.tools} == {
         **{tool.name: tool.description for tool in robot.tools},
-        "set_arm_gripper": "Close the inspection gripper",
+        "rehome": "Return to the inspection pose",
     }
-    assert "Close the inspection gripper" not in {
+    assert "Return to the inspection pose" not in {
         tool.description for tool in robot.tools
     }
 
@@ -366,19 +373,6 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [
-        (
-            "move_arms",
-            {"goals": {"arm": {"joints_degrees": [True, 0, 0, 0, 0]}}},
-        ),
-        (
-            "set_arm_gripper",
-            {
-                "arm": "arm",
-                "opening": 0.5,
-                "max_joint_speed_degrees_per_second": True,
-            },
-        ),
-        ("set_arm_gripper", {"arm": "arm", "opening": True}),
         (
             "run_job",
             {"purpose": "Check gripper motion", "steps": [{"gripper_opening": True}]},

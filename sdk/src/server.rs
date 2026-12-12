@@ -12,10 +12,9 @@ use std::time::Duration;
 use backon::{ConstantBuilder, Retryable as _};
 use hebbian_contracts::{
     ArmCommand, ArmRecord, CommandAnswer, CommandOutcome, CommandRecord, CommandSubmissionRequest,
-    ControlCommand, Job, JobContinuation, JobProgram, JobRun, JobStep, MoveArmsCommand, MoveGoal,
-    PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate, PoseProjection, PreviewAnswer,
-    PreviewPose, RejectionReason, RobotCommand, RobotState, RunEvent, ServerInstance,
-    SubmitJobRunRequest, TraceContext, TraceSpan, Waypoint,
+    ControlCommand, Job, JobContinuation, JobProgram, JobRun, JobStep, PoseOrientation,
+    PosePreviewBatchRequest, PosePreviewCandidate, PreviewPose, RejectionReason, RobotState,
+    RunEvent, ServerInstance, SubmitJobRunRequest, TraceContext, TraceSpan,
 };
 use tokio::sync::{Mutex, broadcast, watch};
 
@@ -154,24 +153,12 @@ impl JobRunHandle {
     ///
     /// # Errors
     /// Returns a refusal or an incomplete outcome.
-    pub async fn wait_for_command(&self) -> Result<CommandRecord> {
+    async fn wait_for_command(&self) -> Result<CommandRecord> {
         let records = self.wait_for_motion_records().await?;
         let [entry]: [ArmRecord; 1] = records
             .try_into()
             .map_err(|_| Error::Connection("expected one arm record".into()))?;
         completed(entry.record)
-    }
-
-    /// Wait for a coordinated motion and return its command records.
-    ///
-    /// # Errors
-    /// Returns a refusal or an incomplete outcome.
-    pub async fn wait_for_commands(&self) -> Result<Vec<CommandRecord>> {
-        self.wait_for_motion_records()
-            .await?
-            .into_iter()
-            .map(|entry| completed(entry.record))
-            .collect()
     }
 
     async fn wait_for_motion_records(&self) -> Result<Vec<ArmRecord>> {
@@ -837,7 +824,7 @@ impl RuaClient {
     ///
     /// # Errors
     /// Returns a server refusal or an incomplete outcome.
-    pub(crate) async fn run_with(
+    pub async fn run_control(
         &self,
         arm: &str,
         command: ControlCommand,
@@ -851,159 +838,15 @@ impl RuaClient {
         completed(finished.record)
     }
 
-    /// Execute an arm control or submit a one-step motion job.
-    ///
-    /// # Errors
-    /// Returns a server refusal or an incomplete outcome.
-    pub async fn run_server_command(
+    pub(crate) async fn run_rehome_step(
         &self,
         arm: &str,
-        command: RobotCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        match command {
-            RobotCommand::Enable => self.run_with(arm, ControlCommand::Enable, options).await,
-            RobotCommand::Disable => self.run_with(arm, ControlCommand::Disable, options).await,
-            RobotCommand::Stop => self.run_with(arm, ControlCommand::Stop, options).await,
-            RobotCommand::ClearFault => {
-                self.run_with(arm, ControlCommand::ClearFault, options)
-                    .await
-            }
-            RobotCommand::ApproveRecovery => {
-                self.run_with(arm, ControlCommand::ApproveRecovery, options)
-                    .await
-            }
-            motion => {
-                self.start_motion_command(arm, motion, options)
-                    .await?
-                    .wait_for_command()
-                    .await
-            }
-        }
-    }
-
-    /// Submit one arm motion as a job and return its accepted run handle.
-    ///
-    /// # Errors
-    /// Returns a submission error or refuses immediate control commands.
-    pub async fn start_motion_command(
-        &self,
-        arm: &str,
-        command: RobotCommand,
-        options: CommandOptions,
-    ) -> Result<JobRunHandle> {
-        let action = match command {
-            RobotCommand::Enable
-            | RobotCommand::Disable
-            | RobotCommand::Stop
-            | RobotCommand::ClearFault
-            | RobotCommand::ApproveRecovery => {
-                return Err(Error::Refused {
-                    reason: RejectionReason::InvalidTarget,
-                    detail: "Immediate controls cannot be submitted as motion jobs".into(),
-                });
-            }
-            RobotCommand::Rehome => ArmCommand::Rehome,
-            RobotCommand::MoveToJoints {
-                joints,
-                max_joint_speed,
-                max_joint_acceleration,
-                max_joint_jerk,
-            } => planned_job_move(
-                MoveGoal::Joints { joints },
-                max_joint_speed.map(f64::from),
-                max_joint_acceleration,
-                max_joint_jerk,
-            ),
-            RobotCommand::MoveToPose {
-                position,
-                orientation,
-                max_joint_speed,
-                max_joint_acceleration,
-                max_joint_jerk,
-            } => planned_job_move(
-                MoveGoal::Pose {
-                    position,
-                    orientation,
-                },
-                max_joint_speed.map(f64::from),
-                max_joint_acceleration,
-                max_joint_jerk,
-            ),
-            RobotCommand::SetGripper {
-                opening,
-                max_joint_speed,
-            } => ArmCommand::Gripper {
-                gripper_opening: opening.into(),
-                max_joint_speed: max_joint_speed.map(f64::from),
-            },
-        };
-        self.start_motion_step(JobStep::single(arm, action), options)
-            .await
-    }
-
-    /// Run a coordinated move as one job step.
-    ///
-    /// # Errors
-    /// Returns a server refusal or an incomplete outcome.
-    pub async fn run_arm_group(
-        &self,
-        command: MoveArmsCommand,
-        options: CommandOptions,
-    ) -> Result<Vec<CommandRecord>> {
-        self.start_arm_group(command, options)
+        self.start_motion_step(JobStep::single(arm, ArmCommand::Rehome), options)
             .await?
-            .wait_for_commands()
+            .wait_for_command()
             .await
-    }
-
-    pub(crate) async fn run_arm_group_records(
-        &self,
-        command: MoveArmsCommand,
-        options: CommandOptions,
-    ) -> Result<Vec<ArmRecord>> {
-        self.start_arm_group(command, options)
-            .await?
-            .wait_for_motion_records()
-            .await
-    }
-
-    /// Submit a coordinated move and return its accepted run handle.
-    ///
-    /// # Errors
-    /// Returns an error if the server cannot confirm submission.
-    pub async fn start_arm_group(
-        &self,
-        command: MoveArmsCommand,
-        options: CommandOptions,
-    ) -> Result<JobRunHandle> {
-        let max_joint_speed = command.max_joint_speed.map(f64::from);
-        let arms = command
-            .goals
-            .into_iter()
-            .map(|(arm, waypoint)| {
-                let goal = match waypoint {
-                    Waypoint::Joints { joints } => MoveGoal::Joints { joints },
-                    Waypoint::Pose {
-                        position,
-                        orientation,
-                    } => MoveGoal::Pose {
-                        position,
-                        orientation,
-                    },
-                };
-                (
-                    arm,
-                    planned_job_move(
-                        goal,
-                        max_joint_speed,
-                        options.max_joint_acceleration,
-                        options.max_joint_jerk,
-                    ),
-                )
-            })
-            .collect();
-        self.start_motion_step(JobStep { arms }, options).await
     }
 
     async fn start_motion_step(
@@ -1154,22 +997,6 @@ impl RuaClient {
         Ok(record)
     }
 
-    /// Where an arm would take the tool toward a pose; nothing moves.
-    ///
-    /// # Errors
-    /// [`Error::Refused`] when no joints reach the pose.
-    pub async fn preview_pose(&self, arm: &str, pose: PreviewPose) -> Result<PoseProjection> {
-        let results = self
-            .preview_pose_candidates(arm, vec![(None, pose)])
-            .await?;
-        let [result] = <[_; 1]>::try_from(results)
-            .map_err(|_| Error::Connection("Unexpected preview result count".into()))?;
-        match result.answer {
-            PreviewAnswer::Projected { projection } => Ok(*projection),
-            PreviewAnswer::Refused { reason, detail } => Err(Error::Refused { reason, detail }),
-        }
-    }
-
     /// Where an arm would take the tool toward each of several independent poses, in input
     /// order; nothing moves. Each answer is a projection or a refusal, never an error for the
     /// whole batch. Candidate ids are generated here.
@@ -1307,23 +1134,6 @@ async fn retry_operation_request<Reply, RequestFuture: Future<Output = Result<Re
                 && tokio::time::Instant::now() + retry_delay < deadline
         })
         .await
-}
-
-fn planned_job_move(
-    goal: MoveGoal,
-    max_joint_speed: Option<f64>,
-    max_joint_acceleration: Option<f64>,
-    max_joint_jerk: Option<f64>,
-) -> ArmCommand {
-    ArmCommand::Move {
-        goal,
-        waypoints: Vec::new(),
-        at_seconds: None,
-        gripper_opening: None,
-        max_joint_speed,
-        max_joint_acceleration,
-        max_joint_jerk,
-    }
 }
 
 fn completed(record: CommandRecord) -> Result<CommandRecord> {

@@ -521,7 +521,13 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
             max_joint_acceleration: None,
             max_joint_jerk: None,
         };
-        client.preview_pose("right", pose.clone()).await?;
+        let preview = client
+            .preview_pose_candidates("right", vec![(None, pose.clone())])
+            .await?;
+        assert!(matches!(
+            preview[0].answer,
+            hebbian_contracts::PreviewAnswer::Projected { .. }
+        ));
         let missing = http
             .get(format!("{address}/controllers/missing"))
             .send()
@@ -573,12 +579,14 @@ async fn verify_preview_refuses_disconnected_arm(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let preview = client.preview_pose(arm, pose).await;
+    let preview = client
+        .preview_pose_candidates(arm, vec![(None, pose)])
+        .await?;
     assert!(
-        matches!(&preview, Err(hebbian_rua::Error::Refused {
+        matches!(&preview[0].answer, hebbian_contracts::PreviewAnswer::Refused {
             reason: hebbian_contracts::RejectionReason::ArmBusy,
             detail,
-        }) if detail == "No fresh feedback from the arm"),
+        } if detail == "No fresh feedback from the arm"),
         "offline arm preview returned {preview:?}"
     );
     Ok(())
@@ -839,6 +847,49 @@ async fn run_grouped_test_simulator(
     }))
 }
 
+async fn verify_observation_only_job_refusal(
+    client: &hebbian_rua::RuaClient,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_contracts::{ArmCommand, ExecutionFailure, Job, JobRunPhase, JobStep, MoveGoal};
+    let motion = client
+        .run_job(
+            Job {
+                steps: vec![JobStep::single(
+                    "arm",
+                    ArmCommand::Move {
+                        goal: MoveGoal::Joints {
+                            joints: vec![0.2, -0.4, 0.5, 0.0, 0.0],
+                        },
+                        at_seconds: None,
+                        gripper_opening: None,
+                        max_joint_speed: None,
+                        max_joint_acceleration: None,
+                        max_joint_jerk: None,
+                        waypoints: Vec::new(),
+                    },
+                )],
+            },
+            "Verify observation-only operation".into(),
+        )
+        .await?;
+    assert!(
+        matches!(
+            motion.phase,
+            JobRunPhase::Stopped {
+                failure: ExecutionFailure::Preparation {
+                    reason: hebbian_contracts::RejectionReason::NotEnabled,
+                    ..
+                } | ExecutionFailure::Admission {
+                    reason: hebbian_contracts::RejectionReason::NotEnabled,
+                    ..
+                }
+            }
+        ),
+        "{motion:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -891,19 +942,7 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
             refusal.to_string().contains("observation-only"),
             "{refusal}"
         );
-        let motion = client
-            .move_to_joints("arm", vec![0.2, -0.4, 0.5, 0.0, 0.0], None)
-            .await;
-        assert!(
-            matches!(
-                motion,
-                Err(hebbian_rua::Error::Refused {
-                    reason: hebbian_contracts::RejectionReason::NotEnabled,
-                    ..
-                })
-            ),
-            "{motion:?}"
-        );
+        verify_observation_only_job_refusal(&client).await?;
         let state = client.get_state().await?;
         let arm = &state.arms[0];
         assert_eq!(arm.mode, ArmMode::Disabled);

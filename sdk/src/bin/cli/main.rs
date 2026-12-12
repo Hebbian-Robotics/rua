@@ -16,18 +16,16 @@ use std::process::ExitCode;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::{CommandFactory, FromArgMatches};
 use hebbian_rua::contracts::{
-    CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, JointSpeed, MoveArmsCommand,
-    ObservationAnswer, ObservationFrame, ObservationRequest, PhoneInviteRequest, PreviewPose,
-    RobotCommand, SnapshotName,
+    CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, ObservationAnswer, ObservationFrame,
+    ObservationRequest, PhoneInviteRequest, PosePreviewBatchResponse, PreviewPose, SnapshotName,
 };
 use hebbian_rua::{CommandOptions, ConnectOptions, Error, JobRunHandle, RuaClient};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use commands::{
-    CameraCommand, Cli, Command, CompilationCommand, DebugCommand, JobCommand, JointArgs,
-    MotionFileArgs, PoseArgs, RecordCommand, TracesCommand, TrajectoryArgs,
-    duplicate_expected_revision,
+    CameraCommand, Cli, Command, CompilationCommand, DebugCommand, JobCommand, MotionFileArgs,
+    RecordCommand, TracesCommand, duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
 
@@ -210,60 +208,17 @@ async fn dispatch(
         Command::Disable { arm } => json_value(&server.disable_with(&arm, options()).await?),
         Command::Stop { arm } => json_value(&server.stop(&arm).await?),
         Command::ClearFault { arm } => json_value(&server.clear_fault_with(&arm, options()).await?),
-        Command::Rehome { arm, submission } => {
-            let handle = server
-                .start_motion_command(&arm, RobotCommand::Rehome, options())
-                .await?;
-            motion_result(handle, submission.no_wait).await
-        }
-        Command::MoveJoints {
-            arm,
-            joints,
-            trajectory,
-            submission,
-        } => {
-            move_joints(
-                server,
-                session,
-                &arm,
-                joints,
-                trajectory,
-                submission.no_wait,
-            )
-            .await
-        }
-        Command::MovePose {
-            arm,
-            pose,
-            trajectory,
-            submission,
-        } => move_pose(server, session, &arm, pose, trajectory, submission.no_wait).await,
-        Command::MoveArms { input, submission } => {
-            move_arms(server, session, &input, submission.no_wait).await
-        }
-        Command::Gripper {
-            arm,
-            opening,
-            submission,
-        } => move_gripper(server, &arm, opening, options(), submission.no_wait).await,
-        Command::PreviewPose {
-            arm,
-            pose,
-            trajectory,
-        } => {
-            let mut preview = pose.preview();
-            preview.max_joint_speed = requested_speed(trajectory.speed_radians())?;
-            preview.max_joint_acceleration = trajectory.acceleration_radians();
-            preview.max_joint_jerk = trajectory.jerk_radians();
-            json_value(&server.preview_pose(&arm, preview).await?)
-        }
-        Command::PreviewPoses { arm, input } => {
-            let candidates: Vec<PreviewCandidateInput> = read_json(&input)?;
-            let candidates = candidates
+        Command::PreviewPose { input } => {
+            let request: PreviewBatchInput = read_json(&input)?;
+            let candidates = request
+                .poses
                 .into_iter()
                 .map(|candidate| (candidate.label, candidate.pose))
                 .collect();
-            json_value(&server.preview_pose_candidates(&arm, candidates).await?)
+            let results = server
+                .preview_pose_candidates(&request.arm, candidates)
+                .await?;
+            json_value(&PosePreviewBatchResponse { results })
         }
         Command::Job(command) => job(server, session, command).await,
         Command::Debug(DebugCommand::Record(command)) => record(server, command).await,
@@ -275,87 +230,6 @@ async fn dispatch(
     }
 }
 
-async fn move_joints(
-    server: &RuaClient,
-    session: &Session,
-    arm: &str,
-    joints: JointArgs,
-    trajectory: TrajectoryArgs,
-    no_wait: bool,
-) -> Result<Value, Failure> {
-    let options = motion_options(session, &trajectory);
-    let command = RobotCommand::MoveToJoints {
-        joints: joints.into_radians(),
-        max_joint_speed: requested_speed(trajectory.speed_radians())?,
-        max_joint_acceleration: options.max_joint_acceleration,
-        max_joint_jerk: options.max_joint_jerk,
-    };
-    let handle = server.start_motion_command(arm, command, options).await?;
-    motion_result(handle, no_wait).await
-}
-
-async fn move_pose(
-    server: &RuaClient,
-    session: &Session,
-    arm: &str,
-    pose: PoseArgs,
-    trajectory: TrajectoryArgs,
-    no_wait: bool,
-) -> Result<Value, Failure> {
-    let options = motion_options(session, &trajectory);
-    let orientation = match pose.orientation() {
-        Some(orientation) => orientation,
-        None => server.current_orientation(arm).await?,
-    };
-    let command = RobotCommand::MoveToPose {
-        position: pose.position_metres(),
-        orientation,
-        max_joint_speed: requested_speed(trajectory.speed_radians())?,
-        max_joint_acceleration: options.max_joint_acceleration,
-        max_joint_jerk: options.max_joint_jerk,
-    };
-    let handle = server.start_motion_command(arm, command, options).await?;
-    motion_result(handle, no_wait).await
-}
-
-async fn move_arms(
-    server: &RuaClient,
-    session: &Session,
-    input: &MotionFileArgs,
-    no_wait: bool,
-) -> Result<Value, Failure> {
-    let command: MoveArmsCommand = read_json(input)?;
-    let handle = server
-        .start_arm_group(command, session.options.clone())
-        .await?;
-    if no_wait {
-        return Ok(job_identity(&handle));
-    }
-    json_value(
-        &handle
-            .wait_for_commands()
-            .await
-            .map_err(|error| job_wait_failure(&handle, error))?,
-    )
-}
-
-async fn move_gripper(
-    server: &RuaClient,
-    arm: &str,
-    opening: f64,
-    options: CommandOptions,
-    no_wait: bool,
-) -> Result<Value, Failure> {
-    let opening = hebbian_rua::contracts::GripperOpening::try_from(opening)
-        .map_err(|error| Failure::Usage(error.to_string()))?;
-    let command = RobotCommand::SetGripper {
-        opening,
-        max_joint_speed: None,
-    };
-    let handle = server.start_motion_command(arm, command, options).await?;
-    motion_result(handle, no_wait).await
-}
-
 fn job_identity(handle: &JobRunHandle) -> Value {
     json!({"job_run_id": handle.id()})
 }
@@ -365,18 +239,6 @@ fn job_wait_failure(handle: &JobRunHandle, error: Error) -> Failure {
         job_run_id: handle.id().to_owned(),
         error,
     }
-}
-
-async fn motion_result(handle: JobRunHandle, no_wait: bool) -> Result<Value, Failure> {
-    if no_wait {
-        return Ok(job_identity(&handle));
-    }
-    json_value(
-        &handle
-            .wait_for_command()
-            .await
-            .map_err(|error| job_wait_failure(&handle, error))?,
-    )
 }
 
 async fn capture_observation(
@@ -495,26 +357,18 @@ fn compilation_outcome(outcome: CompilationOutcome) -> Result<Value, Failure> {
     }
 }
 
-fn requested_speed(speed: Option<f64>) -> Result<Option<JointSpeed>, Failure> {
-    speed
-        .map(JointSpeed::new)
-        .transpose()
-        .map_err(|error| Failure::Usage(error.to_string()))
-}
-
-fn motion_options(session: &Session, trajectory: &TrajectoryArgs) -> CommandOptions {
-    CommandOptions {
-        max_joint_acceleration: trajectory.acceleration_radians(),
-        max_joint_jerk: trajectory.jerk_radians(),
-        ..session.options.clone()
-    }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewBatchInput {
+    arm: String,
+    poses: Vec<PreviewCandidateInput>,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PreviewCandidateInput {
     #[serde(default)]
     label: Option<String>,
-    #[serde(flatten)]
     pose: PreviewPose,
 }
 

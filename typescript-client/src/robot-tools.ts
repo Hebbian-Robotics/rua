@@ -35,7 +35,6 @@ import {
   type ArmState,
   type CommandAnswer,
   type CommandRecord,
-  commandPlan,
   commandResult,
   commandWasLimited,
   type Job,
@@ -145,20 +144,9 @@ function toolCommandResult(
   const status =
     modelOutcomes.status_priority.findLast((target) => targets.has(target)) ??
     "partial";
-  const payloads = records;
-  const payload =
-    call.name === "move_arms"
-      ? {
-          group_id: commandPlan(records[0])?.group_id,
-          status,
-          commands: payloads,
-        }
-      : payloads.length === 1
-        ? payloads[0]
-        : payloads;
   return result(
     call,
-    payload,
+    records.length === 1 ? records[0] : records,
     status === "reached" ? "returned" : "incomplete",
     {
       interruption: toolInterruption(
@@ -575,11 +563,6 @@ function createRobotToolsCore(
           });
         }),
       )
-      .with({ kind: "describe_robot" }, (item) =>
-        fromPromise(async () =>
-          result(item.call, await connection.describeRobot()),
-        ),
-      )
       .with({ kind: "observe_robot" }, (item) =>
         Effect.gen(function* () {
           yield* Effect.sleep(item.wait * 1000);
@@ -630,29 +613,6 @@ function createRobotToolsCore(
           ),
         ).pipe(Effect.map((run) => motionStepResult(item.call, run))),
       )
-      .with({ kind: "move_arms" }, ({ call, command }) =>
-        fromPromise((signal) =>
-          runMotionStep(
-            {
-              arms: Object.fromEntries(
-                Object.entries(command.goals).map(([arm, goal]) => [
-                  arm,
-                  {
-                    kind: "move" as const,
-                    goal,
-                    gripper_opening: null,
-                    max_joint_speed: command.max_joint_speed ?? null,
-                  },
-                ]),
-              ),
-            },
-            revisions,
-            "Move the selected arms together.",
-            signal,
-            jobTrace,
-          ),
-        ).pipe(Effect.map((run) => motionStepResult(call, run))),
-      )
       .with({ kind: "stop" }, ({ arm, call }) =>
         fromPromise((signal) =>
           connection
@@ -660,17 +620,6 @@ function createRobotToolsCore(
             .stop()
             .then((answer) => toolCommandResult(call, answer)),
         ),
-      )
-      .with({ kind: "set_arm_gripper" }, ({ arm, action, call }) =>
-        fromPromise((signal) =>
-          runMotionStep(
-            { arms: { [arm]: action } },
-            revisions,
-            "Set the gripper opening.",
-            signal,
-            jobTrace,
-          ),
-        ).pipe(Effect.map((run) => motionStepResult(call, run))),
       )
       .with({ kind: "run_job" }, ({ call, job, purpose }) =>
         Effect.gen(function* () {
