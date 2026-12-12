@@ -105,7 +105,7 @@ test("xhigh reasoning effort is opt-in and refused where the model lacks it", ()
   ).toThrow("xhigh is not supported by gemini-4-carbon");
 });
 
-test("provider and model are required even with environment defaults", () => {
+test("OpenAI defaults to Astra, and other providers require a model", () => {
   const environment = {
     OPENAI_API_KEY: "test-key",
     OPENAI_MODEL: "gpt-example",
@@ -113,7 +113,10 @@ test("provider and model are required even with environment defaults", () => {
   expect(() =>
     parseRun(["--model", "gpt-example", "Wave"], environment),
   ).toThrow("--provider");
-  expect(() => parseRun(["--provider", "openai", "Wave"], environment)).toThrow(
+  expect(
+    parseRun(["--provider", "openai", "Wave"], environment).config.model,
+  ).toBe("gpt-6.3-astra");
+  expect(() => parseRun(["--provider", "gemini", "Wave"], environment)).toThrow(
     "--model",
   );
   expect(() =>
@@ -191,4 +194,12 @@ test("bad input is refused with a message", () => {
 test("-h and --help ask for the usage instead of requiring arguments", () => {
   expect(parseCommandLine(["--help"], {})).toBe("help");
   expect(parseCommandLine(["-h"], {})).toBe("help");
+});
+
+test("persistent reasoning is available for GPT-6.3 Astra", () => {
+  const args = ["--provider", "openai", "--reasoning-effort", "persistent"];
+  expect(parseRun([...args, "Wave"]).config.reasoningEffort).toBe("persistent");
+  expect(() => parseRun([...args, "--model", "gpt-6.2-astra", "Wave"])).toThrow(
+    "Persistent reasoning requires",
+  );
 });

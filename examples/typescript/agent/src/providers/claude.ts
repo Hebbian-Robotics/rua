@@ -85,6 +85,8 @@ export class ClaudeConversation implements ModelConversation {
             }
           : false,
       });
+    if (settings.reasoningEffort === "persistent")
+      throw new Error("Persistent reasoning requires OpenAI");
     this.thread = anthropic.beta.messages.thread({
       model: settings.model,
       max_tokens: ANTHROPIC_MAX_OUTPUT_TOKENS,

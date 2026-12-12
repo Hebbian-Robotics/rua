@@ -9,6 +9,7 @@ import { type LoopConfig, requirePositiveModelTurnLimit } from "./loop.js";
 import { cameraNames } from "./observation.js";
 import {
   DEFAULT_INFERENCE_MODE,
+  DEFAULT_OPENAI_MODEL,
   DEFAULT_REASONING_EFFORT,
   INFERENCE_MODES,
   type InferenceMode,
@@ -43,14 +44,17 @@ function createCommand(): Command {
         .choices(PROVIDERS)
         .makeOptionMandatory(),
     )
-    .requiredOption("--model <id>", "Model ID.")
+    .option(
+      "--model <id>",
+      `Model ID. OpenAI defaults to ${DEFAULT_OPENAI_MODEL}.`,
+    )
     .option("--max-turns <count>", "Maximum number of model turns.", (value) =>
       requirePositiveModelTurnLimit(Number(value)),
     )
     .addOption(
       new Option(
         "--reasoning-effort <level>",
-        "Most Gemini models refuse xhigh.",
+        "Persistent reasoning requires GPT-6.3 Astra. Most Gemini models refuse xhigh.",
       )
         .choices(REASONING_EFFORTS)
         .default(DEFAULT_REASONING_EFFORT),
@@ -72,7 +76,7 @@ interface CommandOptions {
   camera?: string;
   optionalCamera?: string;
   provider: Provider;
-  model: string;
+  model?: string;
   maxTurns?: number;
   reasoningEffort: ReasoningEffort;
   inferenceMode: InferenceMode;
@@ -116,7 +120,9 @@ export function parseCommandLine(
   if (required.some((name) => optional.includes(name)))
     throw new Error("Camera names must be unique");
   const { provider } = values;
-  const model = values.model.trim();
+  const model =
+    values.model?.trim() ??
+    (provider === "openai" ? DEFAULT_OPENAI_MODEL : undefined);
   if (!model) throw new Error("Pass a nonempty model ID with --model");
   const { maxTurns: maxModelTurns, reasoningEffort, inferenceMode } = values;
   const settingsProblem =

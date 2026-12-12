@@ -28,9 +28,15 @@ Confirm that the arm is holding before starting. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter @hebbian/agent start --provider openai --model gpt-6.2-astra \
+pnpm --filter @hebbian/agent start --provider openai \
   --max-turns 3 -- "Describe the robot state. Keep the arm still."
 ```
+
+OpenAI defaults to GPT-6.3 Astra. Pass `--model` to select another model.
+Use `--reasoning-effort persistent` to opt in on GPT-6.3 Astra, or select
+**Persistent** under **Run options** in the viewer. The agent
+polls OpenAI in background mode and includes the hosted clock on each turn.
+The deadline is 24 hours and includes time spent waiting on robot tools.
 
 Run `pnpm --filter @hebbian/agent start --help` for arm, server, provider,
 model, camera, and recording options.

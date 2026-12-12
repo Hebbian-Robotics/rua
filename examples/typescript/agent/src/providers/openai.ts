@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { RobotToolResult } from "hebbian-rua";
 import OpenAI from "openai";
 import type {
@@ -123,6 +124,7 @@ export class OpenAIConversation implements ModelConversation {
   }
 
   async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
+    const { reasoningEffort } = this.settings;
     const request: ResponseCreateParamsNonStreaming = {
       model: this.settings.model,
       // CONSTRAINT: Instructions do not carry over a previous_response_id chain.
@@ -136,20 +138,62 @@ export class OpenAIConversation implements ModelConversation {
       store: true,
       context_management: [{ type: "compaction" }],
       prompt_cache_key: this.promptCacheKey,
-      reasoning: { effort: this.settings.reasoningEffort, summary: "auto" },
+      ...(reasoningEffort === "persistent"
+        ? {}
+        : { reasoning: { effort: reasoningEffort, summary: "auto" } }),
       // CONSTRAINT: Standard omits the field, leaving the project's default tier.
       ...(this.settings.inferenceMode === "fast" ||
       this.settings.inferenceMode === "ultrafast"
         ? { service_tier: this.settings.inferenceMode }
         : {}),
     };
-    const response = await this.client.responses.create(request, { signal });
+    const persistentRequest =
+      reasoningEffort === "persistent"
+        ? {
+            ...request,
+            background: true,
+            tools: [...this.tools, { type: "clock" }],
+            reasoning: {
+              summary: "auto",
+              experimental: { persistent: { deadline: "24h" } },
+            },
+          }
+        : null;
+    // CONSTRAINT: The pinned SDK does not yet type the beta clock and deadline fields.
+    let response =
+      persistentRequest === null
+        ? await this.client.responses.create(request, { signal })
+        : await this.client.post<Response>("/responses", {
+            body: persistentRequest,
+            signal,
+          });
+    try {
+      while (
+        response.status === "queued" ||
+        response.status === "in_progress"
+      ) {
+        await delay(1000, undefined, { signal });
+        response = await this.client.responses.retrieve(response.id, {
+          signal,
+        });
+      }
+    } finally {
+      if (response.status === "queued" || response.status === "in_progress")
+        await this.client.responses
+          .cancel(response.id, { timeout: 5000, maxRetries: 0 })
+          .catch(() => undefined);
+    }
+    signal?.throwIfAborted();
     const turn = openaiTurn(response);
     this.previousResponseId = response.id;
     this.pendingInput = [];
     return {
       ...turn,
-      exchange: { responseId: response.id, input: request, output: response },
+      exchange: {
+        responseId: response.id,
+        input: persistentRequest ?? request,
+        output: response,
+      },
     };
   }
 

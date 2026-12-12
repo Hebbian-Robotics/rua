@@ -99,7 +99,7 @@ command_line = App(help=CLI_HELP, version_flags=())
 async def main(
     *,
     camera: Annotated[str, Parameter(help="Name of the server's wrist camera.")],
-    model: Annotated[str, Parameter(help="OpenAI model ID.")] = "gpt-6.2-astra",
+    model: Annotated[str, Parameter(help="OpenAI model ID.")] = "gpt-6.3-astra",
 ) -> None:
     load_environment()
     async with RuaClient() as server, AsyncOpenAI() as client:

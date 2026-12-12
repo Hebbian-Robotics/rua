@@ -127,11 +127,12 @@ def test_python_agent_records_a_task_with_an_unknown_arm(
     ("model_options", "expected_error"),
     [
         (["--model", "gpt-6.2-astra"], "--provider"),
-        (["--provider", "openai"], "--model"),
+        (["--provider", "gemini"], "--model"),
+        (["--provider", "openai"], "Set OPENAI_API_KEY"),
         (["--provider", "openai", "--model", "gpt-6.2-astra"], "Set OPENAI_API_KEY"),
     ],
 )
-def test_agent_cli_requires_explicit_model_selection_and_credentials(
+def test_agent_cli_validates_model_selection_and_credentials(
     tmp_path: Path, model_options: list[str], expected_error: str
 ) -> None:
     quickstart = (

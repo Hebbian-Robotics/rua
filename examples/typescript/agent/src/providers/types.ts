@@ -9,7 +9,14 @@ import type {
 export const PROVIDERS = ["openai", "gemini", "anthropic"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
-export const REASONING_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export const DEFAULT_OPENAI_MODEL = "gpt-6.3-astra";
+export const REASONING_EFFORTS = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "persistent",
+] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "high";
 
@@ -23,6 +30,10 @@ export function unsupportedReasoningEffort(
   model: string,
   effort: ReasoningEffort,
 ): string | null {
+  if (effort === "persistent")
+    return provider === "openai" && model === DEFAULT_OPENAI_MODEL
+      ? null
+      : `Persistent reasoning requires ${DEFAULT_OPENAI_MODEL} on OpenAI`;
   if (
     provider !== "gemini" ||
     effort !== "xhigh" ||
