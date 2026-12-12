@@ -3,7 +3,6 @@ import { z } from "zod";
 import {
   armCommandSchema,
   jobSchema,
-  moveArmsCommandSchema,
   posePreviewBatchRequestSchema,
   posePreviewCandidateSchema,
 } from "./generated/api-schemas.js";
@@ -24,17 +23,6 @@ type ParsedRobotToolCall =
       readonly call: RobotToolCall;
       readonly job: z.infer<typeof jobSchema>;
       readonly purpose: string;
-    }
-  | {
-      readonly kind: "move_arms";
-      readonly call: RobotToolCall;
-      readonly command: z.infer<typeof moveArmsCommandSchema>;
-    }
-  | {
-      readonly kind: "set_arm_gripper";
-      readonly call: RobotToolCall;
-      readonly arm: string;
-      readonly action: z.infer<typeof armCommandSchema>;
     }
   | {
       readonly kind: "stop";
@@ -61,7 +49,6 @@ type ParsedRobotToolCall =
       readonly call: RobotToolCall;
       readonly arm: string;
     }
-  | { readonly kind: "describe_robot"; readonly call: RobotToolCall }
   | {
       readonly kind: "invalid";
       readonly call: RobotToolCall;
@@ -73,13 +60,6 @@ const observeArguments = z
   .object({
     wait_seconds: z.number().min(0).max(10).default(0),
     source: z.enum(["current", "last_job_run"]).default("current"),
-  })
-  .strict();
-const gripperArguments = z
-  .object({
-    arm: z.string(),
-    opening: z.number(),
-    max_joint_speed: z.number().nullish(),
   })
   .strict();
 const runJobArguments = z
@@ -169,20 +149,13 @@ function targetedArms(call: ParsedRobotToolCall): string[] {
     .with(
       { kind: "preview" },
       { kind: "rehome" },
-      { kind: "set_arm_gripper" },
       { kind: "stop" },
       ({ arm }) => [arm],
     )
-    .with({ kind: "move_arms" }, ({ command }) => Object.keys(command.goals))
     .with({ kind: "run_job" }, ({ job }) =>
       job.steps.flatMap(({ arms }) => Object.keys(arms)),
     )
-    .with(
-      { kind: "observe_robot" },
-      { kind: "describe_robot" },
-      { kind: "invalid" },
-      () => [],
-    )
+    .with({ kind: "observe_robot" }, { kind: "invalid" }, () => [])
     .exhaustive();
 }
 
@@ -294,30 +267,6 @@ export function parseRobotToolCall(
           ),
         };
       })
-      .with("move_arms", () => {
-        const command = moveArmsCommandSchema.parse({
-          ...args,
-          goals:
-            typeof args["goals"] === "object" && args["goals"] !== null
-              ? Object.fromEntries(
-                  Object.entries(args["goals"]).map(([name, target]) => [
-                    name,
-                    addMovementKind(target),
-                  ]),
-                )
-              : args["goals"],
-        });
-        return { kind: "move_arms", call, command };
-      })
-      .with("set_arm_gripper", () => {
-        const input = gripperArguments.parse(args);
-        const action = armCommandSchema.parse({
-          kind: "gripper",
-          gripper_opening: input.opening,
-          max_joint_speed: input.max_joint_speed ?? null,
-        });
-        return { kind: "set_arm_gripper", call, arm: input.arm, action };
-      })
       .with("stop", () => {
         const arm = toolArm(args, context);
         if (context.jobScope.kind === "single") stopArguments.parse(args);
@@ -327,10 +276,6 @@ export function parseRobotToolCall(
       .with("rehome", () => {
         stopArguments.parse(args);
         return { kind: "rehome", call, arm: context.arm };
-      })
-      .with("describe_robot", () => {
-        stopArguments.parse(args);
-        return { kind: "describe_robot", call };
       })
       .with("observe_robot", () => {
         const input = observeArguments.parse(args);

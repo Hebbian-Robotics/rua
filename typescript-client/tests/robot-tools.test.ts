@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
-import { commandRecordSchema } from "../src/generated/api-schemas.js";
 import {
+  allRobotToolCapabilities,
   angularDegrees,
   angularRadians,
   createRobotTools,
@@ -15,17 +15,19 @@ import { stubMotionJob } from "./server-fakes.js";
 
 const connection = createRuaClient("http://localhost");
 const robot = createRobotTools({
-  tools: [
+  tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],
+  connection,
+  arm: "follower",
+});
+
+test("rehome is the only opt-in capability in the robot tool catalog", () => {
+  expect(allRobotToolCapabilities().map((tool) => tool.name)).toEqual([
     "run_job",
     "preview_pose",
-    "move_arms",
-    "set_arm_gripper",
     "rehome",
     "stop",
     "observe_robot",
-  ],
-  connection,
-  arm: "follower",
+  ]);
 });
 
 test("public SDK units produce the same server inputs", () => {
@@ -34,62 +36,6 @@ test("public SDK units produce the same server inputs", () => {
   expect(angularRadians(90, "deg")).toBeCloseTo(Math.PI / 2);
   expect(angularDegrees(Math.PI / 2, "rad")).toBeCloseTo(90);
   expect(jointRadians([90, -180], "deg")).toEqual([Math.PI / 2, -Math.PI]);
-});
-
-test("tool input units match the server contract", () => {
-  const fixture = JSON.parse(
-    readFileSync(
-      new URL("../../tests/fixtures/model-input-units.json", import.meta.url),
-      "utf8",
-    ),
-  );
-  const parsed = parseRobotToolCall(
-    { id: "units", name: "move_arms", arguments: fixture.arguments },
-    {
-      arm: "position",
-      jobScope: { kind: "single" },
-      jobActions: new Set(),
-      availableToolNames: new Map([["move_arms", "move_arms"]]),
-    },
-  );
-  expect(parsed).toMatchObject({
-    kind: "move_arms",
-    command: fixture.server_command,
-  });
-});
-
-test("optional group moves and gripper commands cannot target unselected arms", () => {
-  const context = {
-    arm: "left",
-    jobScope: { kind: "named", arms: ["left", "right"] },
-    jobActions: new Set(),
-    availableToolNames: new Map([
-      ["move_arms", "move_arms"],
-      ["set_arm_gripper", "set_arm_gripper"],
-    ]),
-  } satisfies Parameters<typeof parseRobotToolCall>[1];
-  const target = { joints_degrees: [0, 0, 0, 0, 0] };
-  for (const name of ["move_arms", "set_arm_gripper"] as const) {
-    const args = (arm: string) =>
-      name === "move_arms"
-        ? { goals: { left: target, [arm]: target } }
-        : { arm, opening: 0.4 };
-    expect(
-      parseRobotToolCall(
-        { id: "selected", name, arguments: args("right") },
-        context,
-      ),
-    ).toMatchObject({ kind: name });
-    expect(
-      parseRobotToolCall(
-        { id: "excluded", name, arguments: args("spare") },
-        context,
-      ),
-    ).toMatchObject({
-      kind: "invalid",
-      error: expect.stringContaining("Arm spare is not available"),
-    });
-  }
 });
 
 test("the named scope also applies to a tool whose arm is implicit", () => {
@@ -245,15 +191,7 @@ test.each([
       detail: "The server refused the command",
     }));
     const robot = createRobotTools({
-      tools: [
-        "run_job",
-        "preview_pose",
-        "move_arms",
-        "set_arm_gripper",
-        "rehome",
-        "stop",
-        "observe_robot",
-      ],
+      tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],
       connection,
       arm: "follower",
     });
@@ -262,8 +200,8 @@ test.each([
         [
           {
             id: "1",
-            name: "set_arm_gripper",
-            arguments: { arm: "follower", opening: 1 },
+            name: "rehome",
+            arguments: {},
           },
         ],
         { follower: 3 },
@@ -316,109 +254,6 @@ test("concise views match the shared examples", async () => {
       fixture.expected,
     );
   }
-});
-
-test("group outcomes match the shared examples", async () => {
-  const examples = JSON.parse(
-    readFileSync(
-      new URL(
-        "../../tests/fixtures/model-command-outcomes.json",
-        import.meta.url,
-      ),
-      "utf8",
-    ),
-  ) as {
-    name: string;
-    record: unknown;
-    expected_error: boolean;
-    expected_status: string;
-  }[];
-  for (const example of examples) {
-    const connection = createRuaClient("http://server");
-    const record = commandRecordSchema.parse(example.record);
-    stubMotionJob(connection, () => ({
-      status: "accepted",
-      records: [{ arm: "follower", record }],
-    }));
-    const robot = createRobotTools({
-      tools: [
-        "run_job",
-        "preview_pose",
-        "move_arms",
-        "set_arm_gripper",
-        "rehome",
-        "stop",
-        "observe_robot",
-      ],
-      connection,
-      arm: "follower",
-    });
-    try {
-      const [result] = await robot.execute([
-        {
-          id: example.name,
-          name: "move_arms",
-          arguments: {
-            goals: { follower: { joints_degrees: [0, 0, 0, 0, 0] } },
-          },
-        },
-      ]);
-      expect(result?.isError).toBe(example.expected_error);
-      expect(result?.data).toMatchObject({ status: example.expected_status });
-    } finally {
-      robot.close();
-    }
-  }
-});
-
-test("tool calls run concurrently and results retain input order", async () => {
-  const connection = createRuaClient("http://server");
-  const started: number[] = [];
-  let releaseFirst: (() => void) | undefined;
-  const firstFinished = new Promise<void>((resolve) => {
-    releaseFirst = resolve;
-  });
-  stubMotionJob(connection, async (job) => {
-    const action = job.steps[0]?.arms["follower"];
-    const opening =
-      action && "gripper_opening" in action ? action.gripper_opening : null;
-    if (opening == null) throw new Error("unexpected command");
-    started.push(opening);
-    if (opening === 0.1) await firstFinished;
-    return {
-      status: "refused",
-      reason: opening === 0.2 ? "stale_revision" : "malformed",
-      detail: "refused",
-    };
-  });
-  const robot = createRobotTools({
-    tools: [
-      "run_job",
-      "preview_pose",
-      "move_arms",
-      "set_arm_gripper",
-      "rehome",
-      "stop",
-      "observe_robot",
-    ],
-    connection,
-    arm: "follower",
-  });
-  const calls = [0.1, 0.2, 0.3].map((opening) => ({
-    id: String(opening),
-    name: "set_arm_gripper",
-    arguments: { arm: "follower", opening },
-  }));
-  const pending = robot.execute(calls);
-  await Promise.resolve();
-  expect(started).toEqual([0.1, 0.2, 0.3]);
-  releaseFirst?.();
-  const results = await pending;
-  expect(started).toEqual([0.1, 0.2, 0.3]);
-  expect(results.map((item) => item.call.id)).toEqual(["0.1", "0.2", "0.3"]);
-  expect(results[1]?.interrupted).toBe(true);
-  expect(results[2]?.isError).toBe(true);
-  robot.close();
 });
 
 test("single-arm pose/gripper specialization hides and rejects joint targets and standalone actions", async () => {

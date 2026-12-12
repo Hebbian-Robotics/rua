@@ -59,7 +59,7 @@ def openai_response(*, incomplete: bool = False) -> Response:
                 {
                     "type": "function_call",
                     "call_id": "invalid",
-                    "name": "set_arm_gripper",
+                    "name": "run_job",
                     "arguments": "{",
                 },
             ],
@@ -97,7 +97,7 @@ def anthropic_response(*, incomplete: bool = False) -> Message:
                 {
                     "type": "tool_use",
                     "id": "invalid",
-                    "name": "set_arm_gripper",
+                    "name": "run_job",
                     "input": {},
                 },
             ],
@@ -123,7 +123,7 @@ def gemini_response(
             ),
             call("first", "observe_robot"),
             call(second_id, "observe_robot"),
-            call("invalid", "set_arm_gripper"),
+            call("invalid", "run_job"),
         ],
     )
     reason = types.FinishReason.MAX_TOKENS if incomplete else types.FinishReason.STOP
@@ -155,7 +155,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                 client,
                 "follower",
                 configuration=RobotToolConfiguration(
-                    tools=("observe_robot", "set_arm_gripper")
+                    tools=("observe_robot", "run_job")
                 ),
             ).with_output_formatter(custom_formatter)
             match provider:

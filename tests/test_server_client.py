@@ -1,5 +1,4 @@
 import asyncio
-import math
 from collections.abc import Generator
 from pathlib import Path
 
@@ -197,41 +196,5 @@ def test_preview_preserves_the_python_candidates_id(server: RunningServer) -> No
                 ]
             )
             assert previews.results[0].id == candidate_id
-
-    asyncio.run(asyncio.wait_for(exercise(), timeout=30))
-
-
-@pytest.mark.server
-def test_python_gripper_tool_exposes_server_and_model_speed(
-    server: RunningServer,
-) -> None:
-    async def exercise() -> None:
-        async with (
-            RuaClient(server.server) as client,
-        ):
-            tools = RobotTools(
-                client,
-                ARM,
-                configuration=RobotToolConfiguration(tools=("set_arm_gripper",)),
-            )
-            result = await tools.execute_one(
-                RobotToolCall(
-                    "gripper",
-                    "set_arm_gripper",
-                    {
-                        "arm": ARM,
-                        "opening": 0.5,
-                        "max_joint_speed_degrees_per_second": math.degrees(999),
-                    },
-                )
-            )
-            assert not result.is_error, result.text
-            assert isinstance(result.data, dict)
-            profile_speed = (await client.state()).max_joint_speed
-            assert result.data["command"]["joint_speed"] == pytest.approx(profile_speed)
-            assert isinstance(result.model_data, dict)
-            assert result.model_data["joint_speed_degrees_per_second"] == pytest.approx(
-                round(math.degrees(profile_speed), 1)
-            )
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=30))

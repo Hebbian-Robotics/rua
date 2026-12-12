@@ -25,15 +25,7 @@ assert.ok(server);
 const connection = createRuaClient(server);
 await connection.waitUntilConnected();
 const robot = createRobotTools({
-  tools: [
-    "run_job",
-    "preview_pose",
-    "move_arms",
-    "set_arm_gripper",
-    "rehome",
-    "stop",
-    "observe_robot",
-  ],
+  tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],
   connection,
   arm: "arm",
 });
@@ -104,8 +96,8 @@ try {
     [
       {
         id: "stale-revision",
-        name: "set_arm_gripper",
-        arguments: { arm: "arm", opening: 0.5 },
+        name: "rehome",
+        arguments: {},
       },
     ],
     { arm: enabled.revision + 1 },
@@ -201,17 +193,23 @@ try {
   const [gripper] = await robot.execute([
     {
       id: "gripper",
-      name: "set_arm_gripper",
+      name: "run_job",
       arguments: {
-        arm: "arm",
-        opening: examples.partial_gripper_opening,
-        max_joint_speed_degrees_per_second:
-          examples.requested_speed_degrees_per_second,
+        purpose: "Verify jaw motion",
+        steps: [
+          {
+            gripper_opening: examples.partial_gripper_opening,
+            max_joint_speed_degrees_per_second:
+              examples.requested_speed_degrees_per_second,
+          },
+        ],
       },
     },
   ]);
   assert.equal(gripper?.isError, false);
-  const gripperRecord = commandRecordSchema.parse(gripper?.data);
+  const gripperRecord = commandRecordSchema.parse(
+    gripper?.jobOutcome?.records[0]?.record,
+  );
   assert.equal(gripperRecord.command.kind, "gripper");
   assert.equal(gripperRecord.phase.kind, "finished");
   assert.equal(
@@ -309,61 +307,6 @@ try {
   )?.gripper_opening;
   assert.ok(rehomedOpening != null);
   assert.ok(Math.abs(rehomedOpening - savedOpening) < 0.02);
-  const [refused] = await robot.execute([
-    {
-      id: "unknown-arm",
-      name: "set_arm_gripper",
-      arguments: { arm: "unknown", opening: 0.5 },
-    },
-  ]);
-  assert.equal(refused?.isError, true);
-  assert.ok(refused?.text.toLowerCase().includes("unknown"));
-  const joints = (await connection.state()).arms.find(
-    (arm) => arm.arm === "arm",
-  )?.measured_joints;
-  assert.ok(joints);
-  const [group] = await robot.execute([
-    {
-      id: "group",
-      name: "move_arms",
-      arguments: {
-        goals: {
-          arm: {
-            joints_degrees: joints.map((joint) => (joint * 180) / Math.PI),
-          },
-        },
-      },
-    },
-  ]);
-  assert.equal(group?.isError, false);
-  const measuredJoints = (await connection.state()).arms.find(
-    (arm) => arm.arm === "arm",
-  )?.measured_joints;
-  assert.ok(measuredJoints);
-  joints.forEach((joint, index) => {
-    assert.ok(Math.abs((measuredJoints[index] ?? Infinity) - joint) < 0.02);
-  });
-  const currentPose = (await connection.state()).arms.find(
-    (item) => item.arm === "arm",
-  )?.tool;
-  assert.ok(currentPose);
-  const [limited] = await robot.execute([
-    {
-      id: "limited",
-      name: "move_arms",
-      arguments: {
-        goals: {
-          arm: {
-            position_mm: examples.limited_position_millimeters,
-            orientation: { quaternion: currentPose.quaternion },
-          },
-        },
-      },
-    },
-  ]);
-  assert.ok(limited);
-  assert.equal(limited.isError, true);
-  assert.equal((limited.data as { status: string }).status, "limited");
 } finally {
   robot.close();
   connection.close();

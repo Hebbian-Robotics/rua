@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     ArmCommand, DEGREES_PER_RADIAN, JobStep, METRES_PER_MILLIMETRE, MILLIMETRES_PER_METRE,
-    MoveArmsCommand, PreviewPose, RADIANS_PER_DEGREE, RobotCommand,
+    PreviewPose, RADIANS_PER_DEGREE,
 };
 use std::collections::BTreeSet;
 
@@ -118,12 +118,9 @@ pub struct StopArguments {}
 pub enum RobotToolOperation {
     StartJob,
     Preview,
-    MoveArms,
-    SetGripper,
     Rehome,
     Stop,
     Observe,
-    DescribeRobot,
 }
 
 #[must_use]
@@ -141,12 +138,9 @@ pub fn default_robot_tool_operations() -> BTreeSet<RobotToolOperation> {
 pub enum RobotToolCapability {
     Job(JobToolConfiguration),
     PreviewPose,
-    MoveArms,
-    SetArmGripper,
     Rehome,
     Stop,
     Observe,
-    DescribeRobot,
 }
 
 impl RobotToolCapability {
@@ -155,12 +149,9 @@ impl RobotToolCapability {
         match self {
             Self::Job(_) => RobotToolOperation::StartJob,
             Self::PreviewPose => RobotToolOperation::Preview,
-            Self::MoveArms => RobotToolOperation::MoveArms,
-            Self::SetArmGripper => RobotToolOperation::SetGripper,
             Self::Rehome => RobotToolOperation::Rehome,
             Self::Stop => RobotToolOperation::Stop,
             Self::Observe => RobotToolOperation::Observe,
-            Self::DescribeRobot => RobotToolOperation::DescribeRobot,
         }
     }
 
@@ -180,12 +171,9 @@ pub fn all_robot_tool_capabilities() -> Vec<RobotToolCapability> {
     vec![
         RobotToolCapability::Job(JobToolConfiguration::default()),
         RobotToolCapability::PreviewPose,
-        RobotToolCapability::MoveArms,
-        RobotToolCapability::SetArmGripper,
         RobotToolCapability::Rehome,
         RobotToolCapability::Stop,
         RobotToolCapability::Observe,
-        RobotToolCapability::DescribeRobot,
     ]
 }
 
@@ -576,36 +564,6 @@ fn adapt(value: &mut Value) {
     }
 }
 
-fn schema_variant<'a>(schema: &'a Value, keyword: &str, title: &str) -> Result<&'a Value, String> {
-    schema[keyword]
-        .as_array()
-        .and_then(|variants| variants.iter().find(|variant| variant["title"] == title))
-        .ok_or_else(|| format!("Missing {title} in generated {keyword} schema"))
-}
-
-fn gripper_arguments_schema() -> Result<Value, String> {
-    #[derive(Serialize, Deserialize)]
-    struct CommandArguments {
-        properties: serde_json::Map<String, Value>,
-        required: Vec<String>,
-        #[serde(flatten)]
-        keywords: serde_json::Map<String, Value>,
-    }
-
-    let command = model_arguments::<RobotCommand>();
-    let variant = schema_variant(&command, "oneOf", "ServerSetGripperCommand")?;
-    let mut arguments: CommandArguments = serde_json::from_value(variant.clone())
-        .map_err(|error| format!("Invalid gripper command schema: {error}"))?;
-    arguments.keywords.remove("title");
-    arguments.properties.remove("kind");
-    arguments
-        .properties
-        .insert("arm".into(), json!({"type": "string"}));
-    arguments.required.retain(|name| name != "kind");
-    arguments.required.push("arm".into());
-    Ok(json!(arguments))
-}
-
 /// The explicit set of robot capabilities exposed to model frameworks.
 ///
 /// # Panics
@@ -651,12 +609,9 @@ impl RobotToolCapability {
         match self {
             Self::Job(_) => "run_job",
             Self::PreviewPose => "preview_pose",
-            Self::MoveArms => "move_arms",
-            Self::SetArmGripper => "set_arm_gripper",
             Self::Rehome => "rehome",
             Self::Stop => "stop",
             Self::Observe => "observe_robot",
-            Self::DescribeRobot => "describe_robot",
         }
     }
 
@@ -674,14 +629,6 @@ impl RobotToolCapability {
                 "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the job path or clearance from workspace objects.".into(),
                 model_arguments::<PreviewPoseArguments>(),
             ),
-            Self::MoveArms => (
-                "Move named arms together. Pose goals use a world position and orientation; joint goals use degrees. If one arm fails during motion, the others stop. Grouped moves check modeled inter-arm clearance, not workspace objects.".into(),
-                model_arguments::<MoveArmsCommand>(),
-            ),
-            Self::SetArmGripper => (
-                "Set a named arm's gripper opening from 0 (closed) to 1 (fully open). Contact may stop closing but does not confirm a grasp.".into(),
-                gripper_arguments_schema()?,
-            ),
             Self::Rehome => (
                 "Open the gripper at its current position, then return this arm to the joint pose and gripper opening recorded when it was enabled.".into(),
                 model_arguments::<StopArguments>(),
@@ -693,10 +640,6 @@ impl RobotToolCapability {
             Self::Observe => (
                 "Observe without moving. source=current (default) gets fresh state and camera images; source=last_job_run retrieves sampled images from the latest job to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.".into(),
                 model_arguments::<ObserveArguments>(),
-            ),
-            Self::DescribeRobot => (
-                "Read configured arms, available motion types, grippers, and cameras without moving the robot.".into(),
-                model_arguments::<StopArguments>(),
             ),
         };
         Ok(RobotToolDefinition {

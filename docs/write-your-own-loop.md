@@ -260,7 +260,7 @@ robot = RobotTools(server, "arm").map_tools(
 - For multiple arms, set the job scope to `NamedArmJob(("left", "right"))`,
   `{ kind: "named", arms: ["left", "right"] }` in TypeScript or `JobScope` in
   Rust. Each step's `arms` map is [planned together](control-model.md#jobs).
-- To add standalone move, gripper or rehome tools, select from
+- To add the standalone rehome tool, select from
   `all_robot_tool_capabilities()` (`allRobotToolCapabilities()` in TypeScript).
   The catalog leaves direct SDK methods available. Model speeds use degrees
   per second and are capped by the profile. SDK calls use SI units.

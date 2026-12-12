@@ -11,11 +11,8 @@ from hebbian_rua.client.llm.types import RobotToolSpec
 
 JobAction = Literal["pose", "joints", "gripper"]
 RobotToolName = Literal[
-    "describe_robot",
     "run_job",
     "preview_pose",
-    "move_arms",
-    "set_arm_gripper",
     "rehome",
     "stop",
     "observe_robot",
@@ -64,12 +61,9 @@ class RobotToolConfiguration:
 
 StandaloneToolName = Literal[
     "preview_pose",
-    "move_arms",
-    "set_arm_gripper",
     "rehome",
     "stop",
     "observe_robot",
-    "describe_robot",
 ]
 
 

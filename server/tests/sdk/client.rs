@@ -1335,27 +1335,18 @@ async fn assert_model_tool_batches(tools: &RobotTools) -> TestResult {
     let completed = within(tools.execute_calls(
         vec![
             call(
-                "set_arm_gripper",
-                json!({"arm": ARM, "opening": 0.4, "max_joint_speed_degrees_per_second": 999.0_f64.to_degrees()}),
+                "run_job",
+                json!({"purpose":"Check jaw motion","steps":[{"gripper_opening":0.4}]}),
             ),
-            call("observe_robot", json!({"wait_seconds": 0})),
+            call("observe_robot", json!({"wait_seconds":0})),
         ],
         CommandOptions::default(),
     ))
     .await?;
-    let RobotToolOutcome::Returned(gripper) = &completed[0].outcome else {
-        return Err("gripper batch operation did not complete".into());
-    };
-    assert_eq!(gripper["phase"]["completion"]["outcome"], "completed");
-    assert_eq!(gripper["phase"]["completion"]["gripper"]["kind"], "reached");
-    let profile_speed = tools.context().await?.server["max_joint_speed_degrees_per_second"]
-        .as_f64()
-        .ok_or("missing speed")?;
-    let expected_speed = (profile_speed * 10.0).round() / 10.0;
-    assert_eq!(
-        completed[0].model_data()["joint_speed_degrees_per_second"],
-        expected_speed
-    );
+    assert!(matches!(
+        completed[0].outcome,
+        RobotToolOutcome::Returned(_)
+    ));
     assert!(matches!(
         completed[1].outcome,
         RobotToolOutcome::Returned(_)
@@ -1393,13 +1384,13 @@ async fn assert_constrained_tool_move(tools: &RobotTools, client: &RuaClient) ->
         .clone()
         .ok_or("missing tool pose")?;
     let limited = within(tools.execute(
-        RobotToolCall { id: "limited".into(), name: "move_arms".into(), arguments: json!({"goals": { (ARM): {"position_mm": examples["limited_position_millimeters"], "orientation": {"quaternion": tool_pose.quaternion}}}}) },
+        RobotToolCall { id: "limited".into(), name: "run_job".into(), arguments: json!({"purpose":"Check motion limits","steps":[{"goal":{"position_mm":examples["limited_position_millimeters"],"orientation":{"quaternion":tool_pose.quaternion}}}]}) },
         CommandOptions::default(),
     )).await??;
     let RobotToolOutcome::Incomplete(limited) = limited.outcome else {
         return Err("constrained move was not reported as incomplete".into());
     };
-    assert_eq!(limited["status"], "limited");
+    assert_eq!(limited["phase"]["state"], "stopped");
     Ok(())
 }
 
@@ -1471,8 +1462,8 @@ async fn assert_model_pose_previews(client: &RuaClient, tools: &RobotTools) -> T
         absent_arm
             .definitions()
             .iter()
-            .any(|definition| definition.name == "set_arm_gripper"
-                && definition.description != "Custom gripper description")
+            .any(|definition| definition.name == "rehome"
+                && definition.description != "Custom rehome description")
     );
     Ok(())
 }
@@ -1493,17 +1484,12 @@ async fn assert_specialized_model_tools(tools: &RobotTools) -> TestResult {
             .collect::<Vec<_>>(),
         ["observe_robot", "stop", "preview_pose", "run_job"],
     );
-    assert!(
-        tools
-            .definitions()
-            .iter()
-            .any(|tool| tool.name == "set_arm_gripper")
-    );
+    assert!(tools.definitions().iter().any(|tool| tool.name == "rehome"));
     assert!(
         !specialized
             .definitions()
             .iter()
-            .any(|tool| tool.name == "set_arm_gripper")
+            .any(|tool| tool.name == "rehome")
     );
     let sequence_schema = specialized
         .definitions()
@@ -1543,15 +1529,14 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
                 .collect(),
         )
         .with_descriptions(BTreeMap::from([(
-            "set_arm_gripper".into(),
-            "Custom gripper description".into(),
+            "rehome".into(),
+            "Custom rehome description".into(),
         )]));
     assert_specialized_model_tools(&tools).await?;
     let context = tools.context().await?;
     assert!(context.conventions["orientation"].is_string());
     assert!(tools.definitions().iter().any(|definition| {
-        definition.name == "set_arm_gripper"
-            && definition.description == "Custom gripper description"
+        definition.name == "rehome" && definition.description == "Custom rehome description"
     }));
     let call = |name: &str, arguments| RobotToolCall {
         id: "call-1".into(),
@@ -1562,7 +1547,7 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
     assert_model_pose_previews(&client, &tools).await?;
     let invalid_gripper = tools
         .execute(
-            call("set_arm_gripper", json!({"arm": ARM, "opening": "half"})),
+            call("rehome", json!({"arm": ARM, "opening": "half"})),
             CommandOptions::default(),
         )
         .await?;

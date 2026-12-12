@@ -7,9 +7,8 @@ use std::sync::Arc;
 
 use hebbian_contracts::{
     ArmRecord, CommandOutcome, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
-    ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments, RobotCommand,
-    RobotToolDefinition, RobotToolOperation, StopArguments, parse_job_tool_arguments,
-    robot_tool_context,
+    ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments, RobotToolDefinition,
+    RobotToolOperation, StopArguments, parse_job_tool_arguments, robot_tool_context,
 };
 use serde_json::Value;
 
@@ -300,43 +299,6 @@ impl RobotTools {
                     )
                     .await?,
             },
-            ToolOperation::MoveArms { command, .. } => {
-                match self
-                    .server
-                    .run_arm_group_records(command, options.clone())
-                    .await
-                {
-                    Ok(records) => {
-                        return Ok(RobotToolResult {
-                            job_images: None,
-                            cameras: std::collections::BTreeMap::new(),
-                            call_id: call.id,
-                            outcome: command_records_outcome(&records, true)?,
-                        });
-                    }
-                    Err(Error::Refused { reason, detail }) => {
-                        ToolOperationAnswer::Refused { reason, detail }
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            ToolOperation::SetGripper {
-                arm,
-                opening,
-                max_joint_speed,
-            } => {
-                let outcome = self
-                    .run_single_command(
-                        &arm,
-                        RobotCommand::SetGripper {
-                            opening,
-                            max_joint_speed,
-                        },
-                        options,
-                    )
-                    .await?;
-                return Ok(RobotToolResult::new(call.id, outcome));
-            }
             ToolOperation::Job { job, purpose } => {
                 let outcome = self.run_job(&call.id, job, purpose, options).await?;
                 return Ok(RobotToolResult::new(call.id, outcome));
@@ -354,14 +316,6 @@ impl RobotTools {
                 wait_seconds,
             } => {
                 return self.observe_tool(call.id, source, wait_seconds).await;
-            }
-            ToolOperation::DescribeRobot => {
-                let data = serde_json::to_value(server.describe_robot().await?)
-                    .map_err(|error| Error::Connection(error.to_string()))?;
-                return Ok(RobotToolResult::new(
-                    call.id,
-                    RobotToolOutcome::Returned(data),
-                ));
             }
         };
         let outcome = self.operation_outcome(answer).await?;
@@ -588,24 +542,7 @@ impl RobotTools {
     }
 
     async fn rehome(&self, arm: &str, options: CommandOptions) -> crate::Result<RobotToolOutcome> {
-        single_command_outcome(
-            arm,
-            self.server
-                .run_server_command(arm, RobotCommand::Rehome, options)
-                .await,
-        )
-    }
-
-    async fn run_single_command(
-        &self,
-        arm: &str,
-        command: RobotCommand,
-        options: CommandOptions,
-    ) -> crate::Result<RobotToolOutcome> {
-        single_command_outcome(
-            arm,
-            self.server.run_server_command(arm, command, options).await,
-        )
+        single_command_outcome(arm, self.server.run_rehome_step(arm, options).await)
     }
 
     /// Execute model calls concurrently and return results in input order.
@@ -647,10 +584,6 @@ impl RobotTools {
             .find(|capability| capability.name() == name)
             .ok_or_else(|| format!("Tool {name} is not available"))?;
         Ok(match capability {
-            RobotToolCapability::DescribeRobot => {
-                let _: StopArguments = parse(arguments)?;
-                ToolOperation::DescribeRobot
-            }
             RobotToolCapability::PreviewPose => ToolOperation::PosePreviews {
                 poses: parse::<PreviewPoseArguments>(arguments)?
                     .poses
@@ -658,32 +591,6 @@ impl RobotTools {
                     .map(|candidate| candidate.pose)
                     .collect(),
             },
-            RobotToolCapability::MoveArms => ToolOperation::MoveArms {
-                command: parse(arguments)?,
-            },
-            RobotToolCapability::SetArmGripper => {
-                let mut fields = arguments.as_object().cloned().ok_or("expected an object")?;
-                let Some(Value::String(arm)) = fields.remove("arm") else {
-                    return Err("arm must be a string".into());
-                };
-                if fields.contains_key("kind") {
-                    return Err("kind is supplied by the tool name".into());
-                }
-                fields.insert("kind".into(), Value::String("set_gripper".into()));
-                let RobotCommand::SetGripper {
-                    opening,
-                    max_joint_speed,
-                } = parse(Value::Object(fields))
-                    .map_err(|error| format!("Invalid gripper opening or speed: {error}"))?
-                else {
-                    return Err("expected a gripper command".into());
-                };
-                ToolOperation::SetGripper {
-                    arm,
-                    opening,
-                    max_joint_speed,
-                }
-            }
             RobotToolCapability::Job(configuration) => {
                 let arguments = parse_job_tool_arguments(arguments, configuration, &self.arm)?;
                 ToolOperation::Job {
