@@ -151,12 +151,72 @@ new revision even when its controller bundle is identical to an earlier one.
 
 The [Rust SDK](../sdk/src/configuration.rs) exposes `ConfigurationClient` for
 operators. Pass the server origin, exact group and operator token separately.
-Use `reserve` and `release` around multi-step host changes. Reservations
-expire automatically. Repeating a configuration change never replays a
-motion command.
+Use `reserve` and `release` around multi-step host changes. Before changing
+services, use `status_in_maintenance` with that reservation. A status request
+with `X-Rua-Maintenance` returns HTTP 409 if the reservation has expired or
+been replaced. An ordinary status read remains available for diagnostics.
+Repeating a configuration change never replays a motion command.
 
 The [OpenAPI contract](../schemas/openapi.json) describes the management
 routes under `/v1/controllers/{controller_id}/configuration`. GET returns a
 strong ETag for the desired revision. Use it in `If-Match` on mutations.
 A stale edit yields HTTP 412. Feedback, verification and camera updates do
 not change the desired ETag. Participant credentials cannot edit the group.
+
+## Use a PostgreSQL configuration authority
+
+A self-hosted file store needs only the operator bearer above. For several
+servers sharing an authority, provision each group in PostgreSQL first.
+Set `RUA_CONFIGURATION_DATABASE_URL` and `RUA_CONFIGURATION_NAMESPACE`
+on the server and omit `--configuration-directory`. Keep
+`RUA_MANAGEMENT_TOKEN` private to the management origin and its gateway.
+Remote database connections require verified TLS.
+
+The recommended operator entry point is an authenticated gateway. It
+authenticates the signed-in operator and supplies a short-lived proof for
+each apply and verify request. If the gateway exposes the API under
+`/v1/fleet`, use the gateway's bearer credential and prefix for every
+step, including plan and apply.
+
+```sh
+RUA_MANAGEMENT_TOKEN="$OPERATOR_SESSION" target/debug/rua configuration \
+  --server "$GATEWAY_ORIGIN" --api-prefix v1/fleet --group pair status
+```
+
+The Rust equivalent is
+`ConfigurationClient::with_prefix(origin, &["v1", "fleet"], group, session)`.
+An approved plan is tied to its origin, prefix and group. Credentials stay
+out of the plan.
+
+A direct PostgreSQL integration needs a trusted issuer. Give the CLI its
+one-use proof through `RUA_CONFIGURATION_OPERATOR_PROOF` for the single
+apply or verify invocation, or call `client.with_operator_proof(&proof)?`
+in Rust. The client sends `X-Rua-Operator-Proof` only on those writes.
+Use a fresh proof for the next operation or retry. A caller-supplied
+operator name grants no authority. Missing or invalid authorization for
+a database write returns HTTP 403.
+
+### Database contract
+
+Provide these functions in the `rua_configuration` schema. All return a
+JSONB [configuration revision](../contracts/src/configuration.rs).
+
+| Function | Arguments, in order |
+| --- | --- |
+| `read_group` | namespace text, group text |
+| `commit_group` | namespace text, group text, expected revision bigint, target jsonb, `p_proof` text |
+| `verify_group` | namespace text, group text, expected revision bigint, `p_proof` text |
+
+The server passes the credential by the argument name `p_proof`. Restrict
+the runtime role to its namespace and grant execution of these
+functions without direct table writes. The database must authenticate and
+consume the proof in the same transaction as the write. Bind it to the
+authenticated operator, group, operation and expected revision. Recheck
+current access, reject expired or replayed proofs and derive the audit
+identity from the verified grant. Never use the proof itself as the author.
+
+Compare revisions under a lock. Keep the revision unchanged for an identical
+target and advance it once for a new target. Verification records the exact
+current revision and configuration. Report access denial as SQLSTATE
+`42501`, a stale revision as `40001`, an invalid binding as `22023` and an
+occupied device as `23505`.

@@ -115,6 +115,7 @@ impl ChildProcessGroup {
 pub(crate) fn remove_operator_credentials(command: &mut std::process::Command) {
     command
         .env_remove("RUA_MANAGEMENT_TOKEN")
+        .env_remove("RUA_CONFIGURATION_OPERATOR_PROOF")
         .env_remove("RUA_CONFIGURATION_DATABASE_URL");
 }
 

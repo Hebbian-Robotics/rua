@@ -20,6 +20,9 @@ pub(super) struct Configuration {
     /// Exact controller name in the server setup.
     #[arg(long)]
     group: String,
+    /// Management API path before /controllers, e.g. v1 or v1/fleet for a gateway.
+    #[arg(long, default_value = "v1")]
+    api_prefix: String,
     #[command(subcommand)]
     action: Action,
 }
@@ -56,6 +59,7 @@ enum Action {
 struct Proposal {
     version: u8,
     origin: String,
+    api_prefix: String,
     group: String,
     change: ConfigurationPlan,
 }
@@ -87,7 +91,18 @@ async fn execute(configuration: Configuration, server: &str) -> Result<Value, Fa
         .map_err(|_| Failure::Usage("Set RUA_MANAGEMENT_TOKEN for this server".into()))?;
     let origin = hebbian_rua::hosted::parse_origin(server)?.to_string();
     let group = configuration.group;
-    let client = ConfigurationClient::new(&origin, &group, &token)?;
+    let api_prefix = configuration.api_prefix;
+    let segments = api_prefix.split('/').collect::<Vec<_>>();
+    let client = ConfigurationClient::with_prefix(&origin, &segments, &group, &token)?;
+    let client = match std::env::var("RUA_CONFIGURATION_OPERATOR_PROOF") {
+        Ok(proof) => client.with_operator_proof(&proof)?,
+        Err(std::env::VarError::NotPresent) => client,
+        Err(_) => {
+            return Err(Failure::Usage(
+                "Invalid RUA_CONFIGURATION_OPERATOR_PROOF".into(),
+            ));
+        }
+    };
     match configuration.action {
         Action::Show => json_value(&client.read().await?.configuration),
         Action::Status => json_value(&client.status().await?),
@@ -113,6 +128,7 @@ async fn execute(configuration: Configuration, server: &str) -> Result<Value, Fa
             json_value(&Proposal {
                 version: 1,
                 origin,
+                api_prefix,
                 group,
                 change,
             })
@@ -123,9 +139,13 @@ async fn execute(configuration: Configuration, server: &str) -> Result<Value, Fa
             confirm_cameras,
         } => {
             let proposal = read_file::<Proposal>(&plan)?;
-            if proposal.version != 1 || proposal.origin != origin || proposal.group != group {
+            if proposal.version != 1
+                || proposal.origin != origin
+                || proposal.api_prefix != api_prefix
+                || proposal.group != group
+            {
                 return Err(Failure::Usage(
-                    "Plan version, server or group does not match".into(),
+                    "Plan version, server, API prefix or group does not match".into(),
                 ));
             }
             let confirmations = Confirmations {

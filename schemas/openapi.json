@@ -7162,9 +7162,15 @@
     },
     "securitySchemes": {
       "management": {
-        "description": "Server management credential scoped to authorized operators.",
+        "description": "Operator bearer credential. Sufficient for local storage or an authenticated gateway.",
         "scheme": "bearer",
         "type": "http"
+      },
+      "operatorProof": {
+        "description": "Required alongside the bearer at a PostgreSQL origin for apply and verify. The authority validates this single-use proof for the operator, group, operation and revision.",
+        "in": "header",
+        "name": "X-Rua-Operator-Proof",
+        "type": "apiKey"
       }
     }
   },
@@ -9789,7 +9795,7 @@
             }
           },
           {
-            "description": "Reservation owner token, required throughout reserved maintenance.",
+            "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
             "in": "header",
             "name": "X-Rua-Maintenance",
             "required": false,
@@ -9878,6 +9884,10 @@
         "security": [
           {
             "management": []
+          },
+          {
+            "management": [],
+            "operatorProof": []
           }
         ],
         "summary": "Commit an approved configuration to an idle group. Read status before retrying.",
@@ -9908,7 +9918,7 @@
             }
           },
           {
-            "description": "Reservation owner token, required throughout reserved maintenance.",
+            "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
             "in": "header",
             "name": "X-Rua-Maintenance",
             "required": true,
@@ -10043,6 +10053,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
+            "in": "header",
+            "name": "X-Rua-Maintenance",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -10118,7 +10138,7 @@
             }
           },
           {
-            "description": "Reservation owner token, required throughout reserved maintenance.",
+            "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation.",
             "in": "header",
             "name": "X-Rua-Maintenance",
             "required": false,
@@ -10171,6 +10191,10 @@
         "security": [
           {
             "management": []
+          },
+          {
+            "management": [],
+            "operatorProof": []
           }
         ],
         "summary": "Advance the baseline if the approved revision has fresh independent evidence.",

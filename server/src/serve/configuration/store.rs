@@ -17,6 +17,8 @@ pub(crate) enum ConfigurationDenial {
     Stale,
 }
 
+impl std::error::Error for ConfigurationDenial {}
+
 impl std::fmt::Display for ConfigurationDenial {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
@@ -134,7 +136,7 @@ impl Store {
         group: &str,
         expected: u64,
         target: &GroupConfiguration,
-        actor: Option<&str>,
+        operator_proof: Option<&str>,
     ) -> Result<ConfigurationRevision> {
         target.validate().map_err(anyhow::Error::msg)?;
         match self {
@@ -153,7 +155,7 @@ impl Store {
                 Action::Commit {
                     expected,
                     target,
-                    actor: actor.context("A configuration change requires an operator")?,
+                    operator_proof: operator_proof.ok_or(ConfigurationDenial::Forbidden)?,
                 },
             ),
         }
@@ -163,7 +165,7 @@ impl Store {
         &self,
         group: &str,
         expected: u64,
-        actor: Option<&str>,
+        operator_proof: Option<&str>,
     ) -> Result<ConfigurationRevision> {
         match self {
             Self::Local(directory) => self.update_local(directory, group, expected, |stored| {
@@ -175,7 +177,7 @@ impl Store {
                 group,
                 Action::Verify {
                     expected,
-                    actor: actor.context("Verification requires an operator")?,
+                    operator_proof: operator_proof.ok_or(ConfigurationDenial::Forbidden)?,
                 },
             ),
         }
@@ -194,8 +196,11 @@ impl Store {
             current.revision == expected,
             "Configuration changed. Refresh the plan."
         );
+        let previous = current.clone();
         change(&mut current)?;
-        write_revision(directory, group, &current)?;
+        if current != previous {
+            write_revision(directory, group, &current)?;
+        }
         Ok(current)
     }
 }
@@ -233,11 +238,11 @@ enum Action<'a> {
     Commit {
         expected: u64,
         target: &'a GroupConfiguration,
-        actor: &'a str,
+        operator_proof: &'a str,
     },
     Verify {
         expected: u64,
-        actor: &'a str,
+        operator_proof: &'a str,
     },
 }
 
@@ -284,8 +289,13 @@ impl PostgresStore {
     fn execute(&self, group: &str, action: Action<'_>) -> Result<ConfigurationRevision> {
         let statement = match action {
             Action::Read => "SELECT rua_configuration.read_group($1, $2)",
-            Action::Commit { .. } => "SELECT rua_configuration.commit_group($1, $2, $3, $4, $5)",
-            Action::Verify { .. } => "SELECT rua_configuration.verify_group($1, $2, $3, $4)",
+            // INVARIANT: Never pass a proof to a function expecting an operator name.
+            Action::Commit { .. } => {
+                "SELECT rua_configuration.commit_group($1, $2, $3, $4, p_proof => $5)"
+            }
+            Action::Verify { .. } => {
+                "SELECT rua_configuration.verify_group($1, $2, $3, p_proof => $4)"
+            }
         };
         let query = query_scalar::<_, Option<serde_json::Value>>(statement)
             .bind(&self.namespace)
@@ -295,12 +305,15 @@ impl PostgresStore {
             Action::Commit {
                 expected,
                 target,
-                actor,
+                operator_proof,
             } => query
                 .bind(i64::try_from(expected)?)
                 .bind(serde_json::to_value(target)?)
-                .bind(actor),
-            Action::Verify { expected, actor } => query.bind(i64::try_from(expected)?).bind(actor),
+                .bind(operator_proof),
+            Action::Verify {
+                expected,
+                operator_proof,
+            } => query.bind(i64::try_from(expected)?).bind(operator_proof),
         };
         let value = self
             .runtime

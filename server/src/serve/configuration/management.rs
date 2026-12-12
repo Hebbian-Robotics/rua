@@ -252,19 +252,20 @@ impl Management for GroupManager {
         group: &str,
         expected: u64,
         configuration: &GroupConfiguration,
-        actor: Option<&str>,
+        operator_proof: Option<&str>,
     ) -> Result<ConfigurationRevision> {
         ensure!(self.groups.contains_key(group), "Unprovisioned controller");
-        self.store.commit(group, expected, configuration, actor)
+        self.store
+            .commit(group, expected, configuration, operator_proof)
     }
 
     fn verify(
         &self,
         group: &str,
         expected: u64,
-        actor: Option<&str>,
+        operator_proof: Option<&str>,
     ) -> Result<ConfigurationRevision> {
         ensure!(self.groups.contains_key(group), "Unprovisioned controller");
-        self.store.verify(group, expected, actor)
+        self.store.verify(group, expected, operator_proof)
     }
 }

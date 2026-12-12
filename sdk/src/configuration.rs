@@ -24,6 +24,7 @@ pub struct Confirmations {
 pub struct ConfigurationClient {
     http: Client,
     endpoint: Url,
+    operator_proof: Option<header::HeaderValue>,
 }
 
 fn invalid(detail: impl Into<String>) -> Error {
@@ -94,7 +95,35 @@ impl ConfigurationClient {
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .build()?;
-        Ok(Self { http, endpoint })
+        Ok(Self {
+            http,
+            endpoint,
+            operator_proof: None,
+        })
+    }
+
+    /// Use a short-lived proof when writing directly to a PostgreSQL-backed origin.
+    /// Obtain a new proof for each apply or verify. An authenticated gateway can
+    /// supply this on behalf of the caller instead.
+    ///
+    /// # Errors
+    /// Rejects empty proofs and characters that cannot be sent in a header.
+    pub fn with_operator_proof(mut self, proof: &str) -> Result<Self> {
+        if proof.is_empty() || !proof.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(invalid("Invalid operator proof"));
+        }
+        let mut value =
+            header::HeaderValue::from_str(proof).map_err(|_| invalid("Invalid operator proof"))?;
+        value.set_sensitive(true);
+        self.operator_proof = Some(value);
+        Ok(self)
+    }
+
+    fn authorize_write(&self, request: RequestBuilder) -> RequestBuilder {
+        match &self.operator_proof {
+            Some(proof) => request.header("X-Rua-Operator-Proof", proof),
+            None => request,
+        }
     }
 
     fn mutation(
@@ -105,10 +134,17 @@ impl ConfigurationClient {
         reservation: Option<&MaintenanceReservation>,
     ) -> Result<RequestBuilder> {
         let url = transport::endpoint(self.endpoint.as_str(), suffix)?;
-        let mut request = self
+        let request = self
             .http
             .request(method, url)
             .header(header::IF_MATCH, format!("\"{revision}\""));
+        Self::with_reservation(request, reservation)
+    }
+
+    fn with_reservation(
+        mut request: RequestBuilder,
+        reservation: Option<&MaintenanceReservation>,
+    ) -> Result<RequestBuilder> {
         if let Some(reservation) = reservation {
             let mut id = header::HeaderValue::from_str(&reservation.id)
                 .map_err(|_| invalid("Invalid reservation"))?;
@@ -131,11 +167,26 @@ impl ConfigurationClient {
     /// # Errors
     /// Returns the server refusal or network error.
     pub async fn status(&self) -> Result<ConfigurationStatus> {
-        json(
-            self.http
-                .get(transport::endpoint(self.endpoint.as_str(), &["status"])?),
-        )
-        .await
+        self.check_status(None).await
+    }
+
+    /// Require the same reservation before acting on a maintenance observation.
+    ///
+    /// # Errors
+    /// Returns a conflict after expiry or release, or a server or network error.
+    pub async fn status_in_maintenance(
+        &self,
+        reservation: &MaintenanceReservation,
+    ) -> Result<ConfigurationStatus> {
+        self.check_status(Some(reservation)).await
+    }
+
+    async fn check_status(
+        &self,
+        reservation: Option<&MaintenanceReservation>,
+    ) -> Result<ConfigurationStatus> {
+        let url = transport::endpoint(self.endpoint.as_str(), &["status"])?;
+        json(Self::with_reservation(self.http.get(url), reservation)?).await
     }
 
     /// Compute an edit from a fresh revision. Planning never reserves a group.
@@ -181,7 +232,7 @@ impl ConfigurationClient {
         confirmed: Confirmations,
         reservation: Option<&MaintenanceReservation>,
     ) -> Result<DesiredConfiguration> {
-        let status = self.status().await?;
+        let status = self.check_status(reservation).await?;
         plan.validate_against(&status)
             .map_err(|body| Error::Http { status: 412, body })?;
         if plan.confirm_layout && !confirmed.layout {
@@ -201,7 +252,7 @@ impl ConfigurationClient {
         if confirmed.cameras {
             request = request.header("X-Rua-Confirm-Cameras", "true");
         }
-        let result: DesiredConfiguration = json(request).await?;
+        let result: DesiredConfiguration = json(self.authorize_write(request)).await?;
         if result.revision != plan.target_revision().map_err(invalid)?
             || result.configuration != plan.target
         {
@@ -221,6 +272,7 @@ impl ConfigurationClient {
         revision: u64,
         reservation: Option<&MaintenanceReservation>,
     ) -> Result<ConfigurationRevision> {
-        json(self.mutation(Method::POST, &["verify"], revision, reservation)?).await
+        let request = self.mutation(Method::POST, &["verify"], revision, reservation)?;
+        json(self.authorize_write(request)).await
     }
 }

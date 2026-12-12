@@ -606,8 +606,16 @@ fn routes() -> Vec<Route> {
 }
 
 fn management_contract(operation: &mut Value, responses: &mut Value, method: &str) {
-    operation["security"] = json!([{"management": []}]);
+    operation["security"] = if matches!(
+        operation["operationId"].as_str(),
+        Some("apply_group_configuration" | "verify_group_configuration")
+    ) {
+        json!([{"management": []}, {"management": [], "operatorProof": []}])
+    } else {
+        json!([{"management": []}])
+    };
     let reserve = operation["operationId"] == "reserve_group_maintenance";
+    let status = operation["operationId"] == "get_group_configuration_status";
     if let Some(parameters) = operation["parameters"].as_array_mut() {
         if method != "get" {
             parameters.push(json!({
@@ -616,11 +624,11 @@ fn management_contract(operation: &mut Value, responses: &mut Value, method: &st
                 "description": "Strong entity tag for the reviewed configuration revision."
             }));
         }
-        if method != "get" && !reserve {
+        if status || (method != "get" && !reserve) {
             parameters.push(json!({
                 "name": "X-Rua-Maintenance", "in": "header", "required": method == "delete",
                 "schema": {"type": "string", "format": "uuid"},
-                "description": "Reservation owner token, required throughout reserved maintenance."
+                "description": "Owner token, required for writes during maintenance. On status reads, reject an expired or replaced reservation."
             }));
         }
         if method == "put" {
@@ -739,7 +747,13 @@ pub fn openapi_json(server_version: &str) -> String {
         "paths": paths,
         "components": {
             "schemas": Value::Object(schemas),
-            "securitySchemes": {"management": {"type": "http", "scheme": "bearer", "description": "Server management credential scoped to authorized operators."}},
+            "securitySchemes": {
+                "management": {"type": "http", "scheme": "bearer", "description": "Operator bearer credential. Sufficient for local storage or an authenticated gateway."},
+                "operatorProof": {
+                    "type": "apiKey", "in": "header", "name": "X-Rua-Operator-Proof",
+                    "description": "Required alongside the bearer at a PostgreSQL origin for apply and verify. The authority validates this single-use proof for the operator, group, operation and revision."
+                }
+            },
         },
     });
     #[expect(
