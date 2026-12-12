@@ -360,7 +360,7 @@ async fn execute_submission(
         .clone()
         .and_then(|context| context.trace);
     let prepared = prepare_submission(Arc::clone(&server_state), request).await?;
-    let camera_checks = super::job_service::RunCameraChecks::new(
+    let camera_checks = super::required_cameras::RequiredCameras::monitor(
         required_cameras,
         server_state.camera_inventory.get().cloned(),
     )

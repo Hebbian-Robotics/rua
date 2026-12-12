@@ -14,6 +14,7 @@ mod job_http;
 mod job_images;
 mod job_service;
 mod model_assets;
+mod required_cameras;
 mod runtime;
 mod state;
 mod submissions;

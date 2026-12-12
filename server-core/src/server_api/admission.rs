@@ -5,7 +5,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
     events::EventJournal,
-    executions::ExecutionRegistry,
+    executions::{ActiveExecution, ExecutionProgress, ExecutionRegistry},
     submissions::{OperationId, Operations, TerminalMotion},
 };
 
@@ -16,17 +16,21 @@ pub(super) struct AdmissionState {
 }
 
 impl AdmissionState {
-    pub(super) fn start_job(
+    pub(super) fn resolve_prior_run(&self, prior: JobRun) -> JobRun {
+        self.executions.lookup(&prior.id).unwrap_or(prior)
+    }
+
+    pub(super) fn register_job(
         &mut self,
-        owner: AdmissionOwner,
-        links: &std::collections::BTreeMap<String, crate::control_link::LinkHandle>,
-        start: super::runtime::JobStart,
-    ) -> Result<super::runtime::StartedJob, super::executions::ExecutionRefusal> {
-        let operation_id = start.operation_id;
-        let started = super::runtime::run_compiled_job(owner, &mut self.executions, links, start)?;
-        self.operations.track_job(operation_id, &started.progress);
-        self.publish_execution(started.progress.subscribe().borrow().clone());
-        Ok(started)
+        operation_id: OperationId,
+        record: JobRun,
+    ) -> ExecutionProgress {
+        let active = ActiveExecution::new(record.clone());
+        let progress = active.progress();
+        self.executions.install(active);
+        self.operations.track_job(operation_id, &progress);
+        self.publish_execution(record);
+        progress
     }
 
     fn publish_execution(&self, record: JobRun) {
@@ -93,7 +97,7 @@ impl AdmissionOwner {
 
     pub(super) async fn begin_stopping(
         &self,
-        progress: super::executions::ExecutionProgress,
+        progress: ExecutionProgress,
         step: usize,
     ) -> Result<Option<JobRun>, AdmissionClosed> {
         self.decide(move |state| {
@@ -111,7 +115,7 @@ impl AdmissionOwner {
 
     pub(super) async fn finalize_run(
         &self,
-        progress: super::executions::ExecutionProgress,
+        progress: ExecutionProgress,
         checkpoint: JobRun,
         motion_authority: Arc<crate::motion_authority::MotionAuthority>,
         reservation: Arc<[crate::motion_authority::GenerationTicket]>,
@@ -128,7 +132,7 @@ impl AdmissionOwner {
 
     pub(super) async fn publish_run_checkpoint(
         &self,
-        progress: super::executions::ExecutionProgress,
+        progress: ExecutionProgress,
         checkpoint: JobRun,
     ) -> Result<(), AdmissionClosed> {
         self.decide(move |state| {
@@ -238,7 +242,6 @@ mod tests {
         server
             .admission
             .decide(move |state| {
-                use super::super::executions::ActiveExecution;
                 state
                     .executions
                     .install(ActiveExecution::new(retained_parent.clone()));

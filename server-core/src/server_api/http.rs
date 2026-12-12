@@ -26,7 +26,8 @@ use crate::control_link::LinkHandle;
 
 use super::admission::AdmissionClosed;
 use super::command_service::{self, SubmissionFailure};
-use super::http_state::{CameraInventorySource, ServerHttpState, SnapshotSubscription};
+use super::http_state::{ServerHttpState, SnapshotSubscription};
+use super::required_cameras::CameraInventorySource;
 use super::submissions::{OperationId, TerminalMotion};
 use super::{SHUTTING_DOWN, parse_operation_id};
 
