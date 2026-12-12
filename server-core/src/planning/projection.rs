@@ -153,7 +153,7 @@ impl Planner {
         finish(outcome, described, ranges)
     }
 
-    // INVARIANT: The ghost rehearses the same controller and goal as live motion. IK supplies yaw bounds and an orientation only when the goal leaves it free.
+    // INVARIANT: The ghost rehearses the same controller and goal as live motion.
     pub fn project_by_policy(
         &self,
         joints: &[f64],
@@ -178,21 +178,18 @@ impl Planner {
         // WHY: A requested orientation is the goal as given; only a free one needs the
         // solver to pick it. The jaw yaw ranges are then read where the policy
         // ends, which is the pose the ghost shows.
-        let (goal, solved_joints) = match requested {
-            Some(rotation) => (rotation, None),
+        let goal = match requested {
+            Some(rotation) => rotation,
             None => match self.solve_toward(joints, position, None) {
-                ProjectionOutcome::Unavailable { .. } => (self.tool_rotation(joints), None),
-                ProjectionOutcome::Projected { pose, .. } => {
-                    (from_xyzw(pose.quaternion), Some(pose.joints))
-                }
+                ProjectionOutcome::Unavailable { .. } => self.tool_rotation(joints),
+                ProjectionOutcome::Projected { pose, .. } => from_xyzw(pose.quaternion),
             },
         };
         let described = Some(self.described(&goal));
         let (outcome, ranges) = match rehearse(position, xyzw(&goal)) {
             Err(reason) => (ProjectionOutcome::Unavailable { reason }, Vec::new()),
             Ok(rehearsal) => {
-                let ranges =
-                    self.jaw_yaw_ranges(solved_joints.as_ref().unwrap_or(&rehearsal.joints));
+                let ranges = self.jaw_yaw_ranges(&rehearsal.joints);
                 (policy_outcome(rehearsal, position, self.jaw_axis), ranges)
             }
         };

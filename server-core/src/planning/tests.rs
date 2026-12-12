@@ -532,8 +532,15 @@ fn the_policy_is_given_the_goal_a_move_would_send() {
     assert!((requested.jaw_yaw_radians - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
     assert_ne!(ghost.jaw_yaw_ranges.len(), 0);
 
+    let mut starting_joints = OVER_THE_TABLE;
+    starting_joints[0] = 0.6;
+    let (free_position, _) = pose_at(&planner, &starting_joints);
+    assert_ne!(
+        planner.jaw_yaw_ranges(&starting_joints),
+        planner.jaw_yaw_ranges(&OVER_THE_TABLE)
+    );
     let mut chosen = Vec::new();
-    let free = planner.project_by_policy(&OVER_THE_TABLE, [0.2, 0.0, 0.15], None, |p, q| {
+    let free = planner.project_by_policy(&starting_joints, free_position, None, |p, q| {
         chosen.push((p, q));
         Ok(rehearsal(PreviewOutcome::Settled, None))
     });
@@ -541,7 +548,7 @@ fn the_policy_is_given_the_goal_a_move_would_send() {
         panic!("rehearsed {} times", chosen.len());
     };
     assert!(close(&free.requested.unwrap().quaternion, quaternion));
-    assert_ne!(free.jaw_yaw_ranges.len(), 0);
+    assert_eq!(free.jaw_yaw_ranges, planner.jaw_yaw_ranges(&OVER_THE_TABLE));
 }
 
 const NOMINAL: [f64; 5] = [0.0, -1.0, 1.0, 0.5, 0.0];
