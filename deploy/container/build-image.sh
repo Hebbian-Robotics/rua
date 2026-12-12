@@ -42,4 +42,5 @@ PYTHON
 fi
 
 time docker build --platform "$platform" --label "org.opencontainers.image.revision=$source_revision" \
+    --build-arg "RUA_DEPLOYMENT_REVISION=$source_revision" \
     --file "$container_directory/Dockerfile" --tag "$image" "$image_context"

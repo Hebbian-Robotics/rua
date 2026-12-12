@@ -3090,6 +3090,20 @@ export const serverMessageSchema = z
 export type ServerMessageSchemaType = z.infer<typeof serverMessageSchema>;
 
 /**
+ * Identifies the server release and its source commit, when available.
+ */
+export const serverVersionSchema = z
+  .object({
+    commit: z.string().nullish(),
+    version: z.string(),
+  })
+  .describe(
+    "Identifies the server release and its source commit, when available.",
+  );
+
+export type ServerVersionSchemaType = z.infer<typeof serverVersionSchema>;
+
+/**
  * Submit a source or retained program under the current server instance.
  */
 export const submitJobRunRequestSchema = z

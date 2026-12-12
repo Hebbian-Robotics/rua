@@ -46,6 +46,11 @@ Published CLI binaries print the package version and full source commit with
 `rua --version`. Custom builds can set `RUA_BUILD_COMMIT` to the full checkout
 SHA when compiling. Builds without that variable display `(local build)`.
 
+The server's `GET /version` endpoint returns the package version and commit.
+Deployments that reuse compiled binaries can set `RUA_DEPLOYMENT_REVISION` to
+the deployed image's source commit. Otherwise the endpoint uses the build-time
+`RUA_BUILD_COMMIT` value, or returns `null` for the commit when it is unavailable.
+
 ## Configure Trusted Publishing
 
 Register a GitHub Actions trusted publisher for each package. Use GitHub owner

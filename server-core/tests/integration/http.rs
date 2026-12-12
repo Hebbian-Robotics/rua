@@ -70,6 +70,17 @@ fn server_without_arms_reports_unavailable() {
     );
     assert_eq!(get(server.local_address(), "/state").0, 503);
     assert_eq!(get(server.local_address(), "/events").0, 503);
+    let (status, body) = get(server.local_address(), "/version");
+    assert_eq!(status, 200);
+    let version: hebbian_contracts::ServerVersion = serde_json::from_slice(&body).unwrap();
+    assert_eq!(version.version, env!("CARGO_PKG_VERSION"));
+    let deployment_revision = std::env::var("RUA_DEPLOYMENT_REVISION").unwrap_or_default();
+    let expected_commit = if deployment_revision.is_empty() {
+        option_env!("RUA_BUILD_COMMIT")
+    } else {
+        Some(deployment_revision.as_str())
+    };
+    assert_eq!(version.commit.as_deref(), expected_commit);
     server.close();
 }
 

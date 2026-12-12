@@ -222,7 +222,23 @@ async fn reject_while_shutting_down(
 }
 
 pub fn health_routes() -> Router {
-    Router::new().route("/health", get(|| async { Json(Health { status: "ok" }) }))
+    Router::new()
+        .route("/health", get(|| async { Json(Health { status: "ok" }) }))
+        .route("/version", get(server_version))
+}
+
+async fn server_version() -> impl IntoResponse {
+    let commit = std::env::var("RUA_DEPLOYMENT_REVISION")
+        .ok()
+        .filter(|revision| !revision.is_empty())
+        .or_else(|| option_env!("RUA_BUILD_COMMIT").map(str::to_owned));
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(hebbian_contracts::ServerVersion {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            commit,
+        }),
+    )
 }
 
 fn router(server_state: Arc<ServerHttpState>) -> Router {

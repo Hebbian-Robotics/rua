@@ -11,6 +11,9 @@ COPY --link robots/ /opt/rua/robots/
 COPY --link --chmod=755 hebbian-rua-server /opt/rua/bin/hebbian-rua-server
 COPY --link --chmod=755 hebbian-rua-media /opt/rua/bin/hebbian-rua-media
 
+ARG RUA_DEPLOYMENT_REVISION
+ENV RUA_DEPLOYMENT_REVISION=$RUA_DEPLOYMENT_REVISION
+
 WORKDIR /var/lib/rua
 USER 1000:1000
 ENTRYPOINT ["/opt/rua/bin/hebbian-rua-server", "serve", "--profile-directory", "/opt/rua/robots"]

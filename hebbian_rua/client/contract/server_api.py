@@ -1557,6 +1557,15 @@ class RunResync(BaseModel):
     oldest_retained: Annotated[int, Field(ge=0)]
 
 
+class ServerVersion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    commit: str | None = None
+    version: str
+
+
 class SharedCameraAccess(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

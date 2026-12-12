@@ -118,6 +118,13 @@ pub struct ServerInstance {
     pub id: String,
 }
 
+/// Identifies the server release and its source commit, when available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerVersion {
+    pub version: String,
+    pub commit: Option<String>,
+}
+
 /// A position in one server process's retained event stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
