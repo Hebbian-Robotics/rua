@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hebbian_contracts::MAX_LIVE_FEEDBACK_AGE;
 use hebbian_contracts::{
-    ArmMode, ConfigurationPlan, ConfigurationRevision, ConfigurationStatus, ControllerStatus,
+    ConfigurationPlan, ConfigurationRevision, ConfigurationStatus, ControllerStatus,
     DesiredConfiguration, GroupConfiguration, MaintenanceReservation,
 };
 use hebbian_rua_server::controller_supervisor::ControllerSupervisor;
@@ -432,7 +432,7 @@ async fn reserve_for(
                 "Apply the active configuration before updating the controller",
             ));
         }
-        let _attachment = api.reserve_idle(current.as_ref(), scope, true)?;
+        let _attachment = api.reserve_idle(current.as_ref(), scope)?;
         if scope == MaintenanceScope::ControllerUpdate {
             // ROBOT-SAFETY: A controller's self-reported runtime ID is diagnostic only. The
             // operator separately reads the live host's receipt for this exact session.
@@ -568,7 +568,7 @@ impl OperatorApi {
         })?;
         let current = self.reserve()?;
         let active = current.as_ref();
-        let _attachment = self.reserve_idle(active, MaintenanceScope::Configuration, false)?;
+        let _attachment = self.reserve_idle(active, MaintenanceScope::Configuration)?;
         self.group
             .maintenance
             .check_configuration(conditions.maintenance)?;
@@ -697,7 +697,6 @@ impl OperatorApi {
         &self,
         active: Option<&Installed>,
         scope: MaintenanceScope,
-        allow_disconnected: bool,
     ) -> Result<Option<OwnedSemaphorePermit>> {
         let Some(installed) = active else {
             return Ok(None);
@@ -727,9 +726,7 @@ impl OperatorApi {
         }
         // WHY: A remote controller waiting for initial motor feedback has no
         // running trajectory to settle. Actual writes still validate hardware.
-        if allow_disconnected
-            && scope == MaintenanceScope::Configuration
-            && attachment.is_some()
+        if scope == MaintenanceScope::Configuration
             && matches!(supervisor.status(), ControllerStatus::Starting { .. })
         {
             return Ok(attachment);
@@ -741,12 +738,9 @@ impl OperatorApi {
                 .is_some_and(|applied| applied.configuration.parked)
                 && !supervisor.awaiting_initial_connection())
         {
-            self.group.runtime.block_on(require_idle_feedback(
-                installed,
-                supervisor,
-                scope,
-                allow_disconnected,
-            ))?;
+            self.group
+                .runtime
+                .block_on(require_idle_feedback(installed, supervisor, scope))?;
         }
         Ok(attachment)
     }
@@ -819,7 +813,6 @@ async fn require_idle_feedback(
     installed: &Installed,
     supervisor: &ControllerSupervisor,
     scope: MaintenanceScope,
-    allow_disconnected: bool,
 ) -> Result<()> {
     if !matches!(supervisor.status(), ControllerStatus::Online) {
         return Err(Problem::blocked(
@@ -840,14 +833,12 @@ async fn require_idle_feedback(
                 "Waiting for fresh feedback from {name}"
             )));
         };
-        // WHY: A live controller can report that its servo bus is disconnected.
-        // That state permits an idle rollout, while configuration writes and
-        // a holding controller handoff still require their usual evidence.
-        if allow_disconnected
-            && scope == MaintenanceScope::Configuration
+        // WHY: A disconnected servo bus is an idle state for configuration.
+        if scope == MaintenanceScope::Configuration
             && view.active_record.is_none()
             && view.sample.as_ref().is_some_and(|sample| {
-                sample.mode == ArmMode::Disconnected && sample.active_command.is_none()
+                sample.mode == hebbian_contracts::ArmMode::Disconnected
+                    && sample.active_command.is_none()
             })
         {
             continue;

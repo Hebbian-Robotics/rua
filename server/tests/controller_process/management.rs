@@ -925,6 +925,37 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
 }
 
 #[tokio::test]
+async fn a_controller_waiting_for_feedback_can_be_reconfigured() -> Result<()> {
+    use hebbian_rua_controller::controller_transport::ControllerInstanceId;
+    use hebbian_rua_controller_cloud::{
+        CONFIGURATION_LIMIT, connect_controller, fetch_controller_manifest,
+    };
+
+    let temporary = tempfile::tempdir()?;
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let server = Server::start(temporary.path(), Some((address, &credential))).await?;
+    let endpoint = controller_endpoint(address)?;
+    let manifest =
+        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let _connection = connect_controller(
+        endpoint,
+        &credential,
+        ControllerInstanceId([4; 16]),
+        manifest.arms.into_iter().map(|arm| arm.name).collect(),
+        Uuid::from_slice(&manifest.configuration_id)?,
+    )
+    .await?;
+    let mut configuration = server.group.status().await?.desired.configuration;
+    configuration.arms.remove("right");
+    let plan = server.group.plan(configuration).await?;
+    let applied = server.group.apply(&plan, CONFIRMED, None).await?;
+    assert_eq!(applied.revision, 2);
+    assert_eq!(server.group.status().await?.applied_revision, Some(2));
+    Ok(())
+}
+
+#[tokio::test]
 async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoint() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
