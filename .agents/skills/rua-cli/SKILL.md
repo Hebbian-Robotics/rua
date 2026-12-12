@@ -16,25 +16,44 @@ Use a CLI version matching the server. Follow the
 At session start, run `rua state` for robot context, including arm names and
 current state. Use `rua describe` for geometry, frames, and cameras.
 
-## Commands
+## Choosing a command
 
-- `rua job run <file|-> --purpose "…"` runs a sequence of pose, joint, or
-  gripper steps from [job JSON](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#timed-jobs).
-- `rua preview-pose <arm>` reports the modeled result of a target pose
-  without moving. If orientation is omitted, the solver chooses it.
-- `rua observation` captures arm feedback, revisions, and selected camera
-  images. Motion commands accept `--expected-revision ARM=REVISION` to reject
-  motion if the arm revision has changed since capture.
-- `rua stop <arm>` interrupts active motion and holds the arm.
+Use Cartesian targets and gripper actions for the SO-101. The CLI defaults
+to millimetres and degrees. In the standard SO-101 world frame, +X is
+forward, +Y is left when facing +X, and +Z is up. Camera image directions
+depend on camera pose.
 
-`rua --help` lists other commands. `rua <command> --help` shows the installed
-version's arguments, flags, and defaults, including for subcommands.
+- Use `rua preview-pose <arm>` to answer a feasibility question without
+  moving. Omit orientation to let the solver choose it. Use `rua preview-poses`
+  to compare independent targets. A point preview covers the endpoint only.
+- Use `rua move-pose` for a world position and orientation, `rua move-joints`
+  for joint angles, or `rua move-arms` to move named arms together. If one
+  arm stops during a grouped move, the others stop too.
+- `rua gripper <arm> <opening>` ranges from 0 (closed) to 1 (fully open).
+  Contact can stop closing without establishing a secure grasp.
+- `rua job run <file|-> --purpose "…"` runs [job steps](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#timed-jobs)
+  in order. A move passes through waypoints and settles at its goal. Use a
+  separate step for a required stop. A waypoint's `gripper_opening` starts
+  at that crossing.
+- Use `rua observation --camera <name>` for fresh arm feedback and a camera
+  image when the next action depends on the scene.
+- `rua stop <arm>` interrupts motion and holds position. `rua rehome <arm>`
+  opens the gripper before returning to the pose and opening saved at enable.
 
-## Operating precautions
+Use `rua --help` to discover commands and `rua <command> --help` for the
+installed version's arguments, flags, and defaults.
 
-Check the fault cause before clearing it. Inspect and support the arm before approving
-recovery or removing torque.
+## Interpreting motion results
 
-Check physical clearance before motion, including workspace objects and other
-arms. Camera image directions depend on camera pose. Check the achieved pose
-after motion and confirm a grasp before depending on it.
+A refusal, incomplete move, or limited goal ends the job. Earlier steps
+may already have run.
+
+- A refusal means the command was rejected.
+- A completed move with `goal_status` set to `limited` reached an adjusted
+  target. When present, `pose_limited.advice` describes the shortfall,
+  where the arm went, and a reachable alternative.
+- A `stopped_short` move settled outside tolerance. The completion detail
+  shows the remaining error. The error alone cannot tell you why it stopped.
+
+Use the outcome and observations to decide whether to revise the target,
+continue from the achieved state, or finish.
