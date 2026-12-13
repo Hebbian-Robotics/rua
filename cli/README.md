@@ -30,37 +30,32 @@ as described below.
 For an assigned arm, continue with [cloud sign-in](../docs/cloud-quickstart.md#connect-with-the-cli)
 after installing.
 
-### Standalone CLI on Linux and macOS
+### Linux and macOS
 
-The standalone archive contains the RUA client for Linux amd64, Linux ARM64, and Apple Silicon.
-Install the CLI:
+The installer supports Linux amd64, Linux ARM64, and macOS on Apple Silicon.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh | sh
 ```
 
-Build the [server and controller from source](../docs/install-from-source.md) to host your own robot. Rerun the installer to update the standalone CLI.
-The installer verifies the archive and puts the command in
-`~/.local/bin` by default.
+The installer verifies the archive and puts `rua` in `~/.local/bin` by default.
 
 Run `rua update --check` to check for updates or
 `rua update` to update immediately. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
 skip automatic checks.
 
-### Native Windows client
+### Windows
 
-On native Windows x64, download `rua-client-windows-amd64.zip` from the
-[GitHub download page](https://github.com/Hebbian-Robotics/rua/releases/latest).
+On Windows x64, download `rua-client-windows-amd64.zip` from the
+[latest GitHub release](https://github.com/Hebbian-Robotics/rua/releases/latest).
 In PowerShell, run:
 
 ```powershell
 Expand-Archive -Path .\rua-client-windows-amd64.zip -DestinationPath .\rua-client
-.\rua-client\rua.exe --server http://192.168.1.10:8792 state
+.\rua-client\rua.exe --help
 ```
 
-Replace the example address with your server URL. Add the extracted folder
-to your Windows PATH to run `rua` from any directory. See
-[Windows with WSL2](../docs/windows-wsl.md) for running the server.
+Add the extracted folder to your Windows PATH to run `rua` from any directory.
 
 ### Other installation methods
 
@@ -77,6 +72,9 @@ command. Choose the command that fits how you want to use it.
 | Run the CLI directly from a RUA checkout | `cargo run --locked -p hebbian-rua --bin rua -- --help` |
 
 ### Run against a local server
+
+Build the [server and controller from source](../docs/install-from-source.md)
+to host your own robot. On Windows, use [WSL2](../docs/windows-wsl.md) to run the server.
 
 ```sh
 rua --help
