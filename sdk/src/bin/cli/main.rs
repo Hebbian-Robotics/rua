@@ -197,7 +197,7 @@ async fn select_special_command_server(
 }
 
 fn read_bearer_token() -> Result<Option<String>, Error> {
-    std::env::var_os("HEBBIAN_RUA_BEARER_TOKEN")
+    std::env::var_os("RUA_API_TOKEN")
         .map(|token| {
             token
                 .into_string()

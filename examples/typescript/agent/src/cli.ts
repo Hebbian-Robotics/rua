@@ -166,7 +166,7 @@ async function main(): Promise<number> {
   }
   const { config, server } = commandLine;
   const apiKey = apiKeyFromEnvironment(config.provider, process.env);
-  const bearerToken = process.env["HEBBIAN_RUA_BEARER_TOKEN"];
+  const bearerToken = process.env["RUA_API_TOKEN"];
   const cancellation = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const)
     process.once(signal, () => {

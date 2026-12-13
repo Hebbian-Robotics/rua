@@ -39,13 +39,9 @@ describe("cloud viewer startup", () => {
   test("connects to the sole assigned arm and reuses its origin for credentials", async () => {
     const connection = await connect([firstController]);
     expect(connection.serverUrl).toBe(`${apiOrigin}/v1/controllers/solo`);
-    expect(JSON.parse(connection.credentialCommand)).toEqual([
-      executable,
-      "auth",
-      "token",
-      "--api-url",
-      apiOrigin,
-    ]);
+    expect(connection.credentialCommand).toBe(
+      JSON.stringify([executable, "auth", "token", "--api-url", apiOrigin]),
+    );
   });
 
   test("connects to the controller for an explicitly selected arm", async () => {

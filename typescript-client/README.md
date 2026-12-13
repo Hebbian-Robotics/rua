@@ -182,7 +182,7 @@ Requests carrying the token reject redirects.
 import { createRuaClient, createRuaHttpClient } from "hebbian-rua";
 
 const serverUrl = "https://rua.example.com";
-const bearerToken = process.env.HEBBIAN_RUA_BEARER_TOKEN;
+const bearerToken = process.env.RUA_API_TOKEN;
 const auth = bearerToken === undefined ? {} : { bearerToken };
 const connection = createRuaClient(serverUrl, auth);
 const cameras = createRuaHttpClient({ serverUrl, ...auth });

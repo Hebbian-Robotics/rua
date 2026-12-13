@@ -62,7 +62,7 @@ options. See [Write your own loop](../../docs/write-your-own-loop.md) and
 
 For RUA Cloud, follow the [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent)
 to set `HEBBIAN_RUA_SERVER_URL` to your controller URL and export a fresh
-`HEBBIAN_RUA_BEARER_TOKEN` from `rua auth token`. The example passes the
+`RUA_API_TOKEN` from `rua auth token`. The example passes the
 exported token to the SDK for the run. For another authenticated gateway,
 use its HTTPS URL and the credential supplied by its administrator.
 

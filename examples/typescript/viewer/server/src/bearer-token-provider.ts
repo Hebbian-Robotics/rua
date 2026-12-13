@@ -3,11 +3,21 @@ import { promisify } from "node:util";
 import { z } from "zod";
 
 const command = z.tuple([z.string().min(1)]).rest(z.string());
+const bearerTokenValue = z.string().regex(/^[A-Za-z0-9._~+/-]+=*$/);
 const accessToken = z.object({
-  access_token: z.string().regex(/^[A-Za-z0-9._~+/-]+=*$/),
+  access_token: bearerTokenValue,
   expires_at: z.int().positive(),
 });
 const run = promisify(execFile);
+
+export function staticBearerTokenProvider(
+  token: string,
+): () => Promise<string> {
+  const parsed = bearerTokenValue.safeParse(token);
+  if (!parsed.success)
+    throw new Error("RUA_API_TOKEN must contain a valid bearer token.");
+  return () => Promise.resolve(parsed.data);
+}
 
 export function createBearerTokenProvider(
   commandJson: string,
