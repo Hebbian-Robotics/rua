@@ -74,8 +74,7 @@ On Linux (amd64 or ARM64) and Apple Silicon macOS:
 curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh | sh
 ```
 
-See the [CLI installation guide](cli/README.md#install-and-run-the-cli) for
-Windows and other installation methods. For an assigned arm, follow the
+See the [CLI installation guide](cli/README.md#install-and-run-the-cli) for other installation methods. For an assigned arm, follow the
 [RUA Cloud Quickstart](docs/cloud-quickstart.md) to sign in and connect.
 
 ## How it works
