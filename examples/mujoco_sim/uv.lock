@@ -70,7 +70,7 @@ wheels = [
 
 [[package]]
 name = "hebbian-rua"
-version = "0.2.1"
+version = "0.2.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
@@ -78,9 +78,9 @@ dependencies = [
     { name = "python-dotenv" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/75/1c/b6975060eef8e7303f7314303db0bd4a1775f51fc3a0045df5a26a196dd6/hebbian_rua-0.2.1-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:3a6dfb181e8271fe559a9a5c29008d4199faa8cbb0700b3c4b56d8c941dbde15", size = 7624059, upload-time = "2026-12-13T03:20:47.815Z" },
-    { url = "https://files.pythonhosted.org/packages/20/f5/162014552fc0ce2c209a1b280ea364ecb14d7258c992a79464e51a5582f5/hebbian_rua-0.2.1-cp312-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:fe1b0b04331f89784ccad16b67145096ce80e39133f75beda0e272bc089ca677", size = 7981432, upload-time = "2026-12-13T03:20:51.336Z" },
-    { url = "https://files.pythonhosted.org/packages/17/95/5b9d10c00d5d83463abf8c0de3a96a247e87552dd32b02cbd21f0030f672/hebbian_rua-0.2.1-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:b049b52be946b684561b2aabdbb719dd0d71ed338c86c55e993eac13e39fa224", size = 8553252, upload-time = "2026-12-13T03:20:53.029Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/a4/ea5ce04b7987597c923e5e49a8c2a80016d53e0f3aca2b6989036b70d71f/hebbian_rua-0.2.2-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:189a4c39bb56bbf760cdc90b16b29c6c41686ace439f53d4ce8cdbc75d5a88e4", size = 7664800, upload-time = "2026-12-13T08:20:47.089Z" },
+    { url = "https://files.pythonhosted.org/packages/81/84/76fc2765434474b8317eb510a4f439dd400a24971090272e99e2c04a8fb3/hebbian_rua-0.2.2-cp312-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:deb57cbacc5a8694c4d31cf62e778edd81b3b6138be3216dad1904eb16f6200e", size = 8022349, upload-time = "2026-12-13T08:20:49.496Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/7a/fd6efd2ea7948299b6826a67d51f3e5bae1d2dca88361698607a302973a9/hebbian_rua-0.2.2-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:e188c203f915f24e0da99fa1d4b791466026fc238d3694a677a61f7101f508f5", size = 8598371, upload-time = "2026-12-13T08:20:51.481Z" },
 ]
 
 [[package]]
@@ -556,7 +556,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "cyclopts", specifier = ">=5.3.2" },
-    { name = "hebbian-rua", specifier = "==0.2.1" },
+    { name = "hebbian-rua", specifier = "==0.2.2" },
     { name = "mujoco", specifier = ">=3.17.0" },
     { name = "numpy", specifier = ">=2" },
     { name = "pillow", specifier = ">=12.3.0" },
