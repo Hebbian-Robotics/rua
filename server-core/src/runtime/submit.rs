@@ -149,45 +149,51 @@ async fn run_submission(
     authorization: Option<JobAuthorization>,
     completion: SubmissionCompletion<String, JobError>,
 ) {
-    let monitor = authorization
-        .map(|authorization| monitor_authorization(authorization, cancellation.clone()));
-    let result = execute_recorded_submission(
-        Arc::clone(&runtime),
-        id,
-        &request,
-        cancellation.clone(),
-        generations,
-    )
-    .await;
-    let job_id = result.as_ref().ok().cloned();
-    completion.publish(result);
-    if let Some(monitor) = monitor {
+    let shared_job = authorization.is_some();
+    let work_cancellation = cancellation.clone();
+    let work = async move {
+        let result = execute_recorded_submission(
+            Arc::clone(&runtime),
+            id,
+            &request,
+            work_cancellation.clone(),
+            generations,
+        )
+        .await;
+        let job_id = result.as_ref().ok().filter(|_| shared_job).cloned();
+        completion.publish(result);
         if let Some(job_id) = job_id {
             while let Ok(None) = runtime
                 .wait_job_run_completion(&job_id, Duration::from_secs(60))
                 .await
             {}
-            cancellation.send_replace(true);
+            work_cancellation.send_replace(true);
         }
-        monitor.abort();
+    };
+    let Some(authorization) = authorization else {
+        work.await;
+        return;
+    };
+    tokio::pin!(work);
+    tokio::select! {
+        () = &mut work => {}
+        () = monitor_authorization(authorization, cancellation) => work.await,
     }
 }
 
-fn monitor_authorization(
+async fn monitor_authorization(
     authorization: JobAuthorization,
     cancellation: tokio::sync::watch::Sender<bool>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            interval.tick().await;
-            if !(authorization.0)().await {
-                cancellation.send_replace(true);
-                return;
-            }
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if !(authorization.0)().await {
+            cancellation.send_replace(true);
+            return;
         }
-    })
+    }
 }
 
 async fn execute_recorded_submission(
