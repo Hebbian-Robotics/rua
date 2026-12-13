@@ -11,19 +11,10 @@ for `rua configuration` and the separate operator credential.
 
 ## Agent skill
 
-Codex discovers the [`rua-cli` skill](../.agents/skills/rua-cli/SKILL.md) when
-you open the RUA checkout as a local project. To use it from another project,
-install it there:
-
-```sh
-npx skills add Hebbian-Robotics/rua --skill rua-cli
-```
-
-Choose the agent and installation scope when prompted. Add `--global` to install
-for your user instead of the current project. To refresh an installed skill,
-run `npx skills update rua-cli` (add `--global` for a global installation).
-The skill provides operating guidance. Install the RUA CLI separately
-as described below.
+The [`rua-cli` skill](../.agents/skills/rua-cli/SKILL.md) guides coding agents
+through operating a connected arm. It comes with the
+[RUA skills](../README.md#install-the-rua-skills). Install the CLI below to run
+the commands.
 
 ## Install and run the CLI
 
