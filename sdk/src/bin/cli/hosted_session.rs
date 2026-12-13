@@ -260,8 +260,10 @@ pub(super) async fn resolve_workspace_account(
         && origin.scheme() == "http"
         && crate::read_bearer_token()?.is_none()
     {
-        let session = saved_bearer(session_directory()?, Some(&origin), false).await?;
-        return Ok((origin, session.map(|session| session.access_token)));
+        let session = saved_bearer(session_directory()?, Some(&origin), true).await?;
+        return Ok(session.map_or((origin, None), |session| {
+            (session.origin, Some(session.access_token))
+        }));
     }
     let (origin, bearer) = resolve_account(api_origin).await?;
     Ok((origin, Some(bearer)))

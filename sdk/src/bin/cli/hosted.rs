@@ -453,6 +453,9 @@ async fn workspace_request(
     }
     let response = request.send().await.map_err(Error::from)?;
     let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED && bearer.is_none() {
+        return Err(Error::Connection("Run rua auth login to use this RUA API".into()).into());
+    }
     if !status.is_success() {
         let detail = response.json::<Value>().await.ok().and_then(|body| {
             body.get("detail")
