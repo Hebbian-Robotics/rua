@@ -73,10 +73,22 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
             | ArmsCommand::Robots { api_url, .. }
             | ArmsCommand::Alias { api_url, .. } => api_url.as_deref(),
         };
-        let (origin, bearer) = hosted_session::resolve_account(api_url).await?;
+        let (origin, bearer) = if matches!(arguments.command, ArmsCommand::List { .. }) {
+            hosted_session::resolve_workspace_account(api_url).await?
+        } else {
+            let (origin, bearer) = hosted_session::resolve_account(api_url).await?;
+            (origin, Some(bearer))
+        };
+        let Some(bearer) = bearer else {
+            let response =
+                workspace_request(&origin, None, &["v1", "arm-assignments"], None).await?;
+            let assignments: hebbian_rua::contracts::WorkspaceArmAssignments =
+                response.json().await.map_err(Error::from)?;
+            return json_value(&assignments.arms);
+        };
         match arguments.command {
             ArmsCommand::Robots { workspace, .. } => {
-                let workspace = resolve_workspace(&origin, &bearer, &workspace).await?;
+                let workspace = resolve_workspace(&origin, Some(&bearer), &workspace).await?;
                 robot_api(origin, &bearer, workspace, None).await
             }
             ArmsCommand::Alias {
@@ -85,7 +97,7 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
                 alias,
                 ..
             } => {
-                let workspace = resolve_workspace(&origin, &bearer, &workspace).await?;
+                let workspace = resolve_workspace(&origin, Some(&bearer), &workspace).await?;
                 robot_api(origin, &bearer, workspace, Some((robot, alias))).await
             }
             ArmsCommand::List { .. } => {
@@ -294,20 +306,40 @@ pub(super) fn arms_command() -> clap::Command {
 }
 
 #[derive(Parser)]
-#[command(name = "workspaces", about = "Find your hosted workspaces")]
+#[command(name = "workspaces", about = "Inspect and manage workspaces")]
 struct HostedWorkspaces {
+    /// API origin of the target Rua instance.
+    #[arg(long, global = true, env = "RUA_API_URL")]
+    api_url: Option<String>,
     #[command(subcommand)]
     command: WorkspacesCommand,
 }
 
 #[derive(Subcommand)]
 enum WorkspacesCommand {
-    /// List workspaces available to the signed-in account.
-    List {
-        /// Override the saved hosted API origin.
-        #[arg(long, env = "RUA_API_URL")]
-        api_url: Option<String>,
+    /// List available workspaces.
+    List,
+    /// Create a workspace.
+    Create { name: String },
+    /// Assign an arm to a workspace by name or ID.
+    AssignArm { workspace: String, arm_id: String },
+    /// Invite an email on an instance that supports email invitations.
+    Invite { workspace: String, email: String },
+    /// Grant workspace access to an identity provider subject.
+    SetMember {
+        workspace: String,
+        subject: String,
+        role: MemberRole,
     },
+    /// Remove an identity provider subject's membership.
+    RemoveMember { workspace: String, subject: String },
+}
+
+#[derive(Clone, ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MemberRole {
+    Admin,
+    Member,
 }
 
 pub(super) fn workspaces_command() -> clap::Command {
@@ -317,13 +349,58 @@ pub(super) fn workspaces_command() -> clap::Command {
 pub(super) async fn run_workspaces_matches(matches: &clap::ArgMatches) -> ExitCode {
     let arguments =
         HostedWorkspaces::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
-    let result = async {
-        let WorkspacesCommand::List { api_url } = arguments.command;
-        let (origin, bearer) = hosted_session::resolve_account(api_url.as_deref()).await?;
-        json_value(&list_workspaces(&origin, &bearer).await?)
+    print_result(run_workspace_command(arguments).await)
+}
+
+async fn run_workspace_command(arguments: HostedWorkspaces) -> Result<Value, Failure> {
+    let (origin, bearer) =
+        hosted_session::resolve_workspace_account(arguments.api_url.as_deref()).await?;
+    let bearer = bearer.as_deref();
+    let (workspace, endpoint, payload) = match arguments.command {
+        WorkspacesCommand::List => return json_value(&list_workspaces(&origin, bearer).await?),
+        WorkspacesCommand::Create { name } => (
+            None,
+            None,
+            json!(hebbian_rua::contracts::CreateWorkspaceRequest { name }),
+        ),
+        WorkspacesCommand::AssignArm { workspace, arm_id } => (
+            Some(workspace),
+            Some("arms"),
+            json!(hebbian_rua::contracts::AssignWorkspaceArmRequest { arm_id }),
+        ),
+        WorkspacesCommand::Invite { workspace, email } => (
+            Some(workspace),
+            Some("email-invites"),
+            json!({ "email": email }),
+        ),
+        WorkspacesCommand::SetMember {
+            workspace,
+            subject,
+            role,
+        } => (
+            Some(workspace),
+            Some("members"),
+            json!({ "subject": subject, "role": role }),
+        ),
+        WorkspacesCommand::RemoveMember { workspace, subject } => (
+            Some(workspace),
+            Some("members"),
+            json!({ "subject": subject, "role": "remove" }),
+        ),
+    };
+    let mut segments = vec!["v1", "workspaces"];
+    let workspace_id;
+    if let (Some(workspace), Some(endpoint)) = (workspace, endpoint) {
+        workspace_id = resolve_workspace(&origin, bearer, &workspace)
+            .await?
+            .to_string();
+        segments.extend([workspace_id.as_str(), endpoint]);
     }
-    .await;
-    print_result(result)
+    let response = workspace_request(&origin, bearer, &segments, Some(payload)).await?;
+    if response.status() == reqwest::StatusCode::NO_CONTENT {
+        return Ok(json!({}));
+    }
+    Ok(response.json().await.map_err(Error::from)?)
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -343,35 +420,57 @@ struct Workspace {
     name: String,
 }
 
-async fn list_workspaces(origin: &reqwest::Url, bearer: &str) -> Result<WorkspaceList, Failure> {
+async fn list_workspaces(
+    origin: &reqwest::Url,
+    bearer: Option<&str>,
+) -> Result<WorkspaceList, Failure> {
+    let response = workspace_request(origin, bearer, &["v1", "workspaces"], None).await?;
+    Ok(response.json().await.map_err(Error::from)?)
+}
+
+async fn workspace_request(
+    origin: &reqwest::Url,
+    bearer: Option<&str>,
+    segments: &[&str],
+    body: Option<Value>,
+) -> Result<reqwest::Response, Failure> {
     let mut url = origin.clone();
     url.path_segments_mut()
         .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?
         .pop_if_empty()
-        .extend(["v1", "workspaces"]);
-    let response = reqwest::Client::builder()
+        .extend(segments);
+    let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(Policy::none())
         .build()
-        .map_err(Error::from)?
-        .get(url)
-        .bearer_auth(bearer)
-        .send()
-        .await
         .map_err(Error::from)?;
-    if !response.status().is_success() {
+    let mut request = match body {
+        Some(body) => client.post(url).json(&body),
+        None => client.get(url),
+    };
+    if let Some(bearer) = bearer {
+        request = request.bearer_auth(bearer);
+    }
+    let response = request.send().await.map_err(Error::from)?;
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.json::<Value>().await.ok().and_then(|body| {
+            body.get("detail")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
         return Err(Error::Http {
-            status: response.status().as_u16(),
-            body: "Unable to list workspaces".into(),
+            status: status.as_u16(),
+            body: detail.unwrap_or_else(|| "Workspace request failed".into()),
         }
         .into());
     }
-    Ok(response.json().await.map_err(Error::from)?)
+    Ok(response)
 }
 
 async fn resolve_workspace(
     origin: &reqwest::Url,
-    bearer: &str,
+    bearer: Option<&str>,
     selection: &str,
 ) -> Result<Uuid, Failure> {
     if let Ok(id) = Uuid::parse_str(selection) {
@@ -445,7 +544,7 @@ pub(super) async fn resolve_robot(
         .or(configured_api.as_ref())
         .map(reqwest::Url::as_str);
     let (mut origin, bearer) = hosted_session::resolve_account(requested_origin).await?;
-    let workspace = resolve_workspace(&origin, &bearer, workspace).await?;
+    let workspace = resolve_workspace(&origin, Some(&bearer), workspace).await?;
     origin
         .path_segments_mut()
         .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?

@@ -89,11 +89,26 @@ On a loopback server, open <http://127.0.0.1:8792/workspaces> to see workspace
 and arm assignments. Use the address printed by your server if you chose a
 different port. Use the API for workspace and assignment changes.
 
-For API clients, `GET /v1/workspaces` lists workspaces and
-`GET /v1/arm-assignments` lists configured arms with their current workspace.
-Arms appear in **Default** until moved. Create a workspace with
-`POST /v1/workspaces` and a JSON `name`, then move an arm with
-`POST /v1/workspaces/{workspace_id}/arms` and a JSON `arm_id`.
+Arms appear in **Default** until assigned elsewhere. To organize them from
+the CLI, select your local API origin:
+
+```sh
+export RUA_API_URL=http://127.0.0.1:8792
+rua workspaces list
+rua arms list
+rua workspaces create "Tidy"
+rua workspaces assign-arm "Tidy" "$ARM_ID"
+```
+
+A signed-in workspace administrator can change access with
+`rua workspaces set-member <workspace> <subject> <role>` and
+`rua workspaces remove-member <workspace> <subject>`. The subject is the
+account ID issued by the identity provider. Instances supporting email
+invitations also accept `rua workspaces invite <workspace> <email>`.
+
+API clients can use `GET /v1/workspaces`, `GET /v1/arm-assignments`,
+`POST /v1/workspaces` with a JSON `name`, and
+`POST /v1/workspaces/{workspace_id}/arms` with a JSON `arm_id`.
 
 The database lives at `~/.local/share/rua/workspaces.sqlite3` by default.
 Rua honors `XDG_DATA_HOME` and accepts `RUA_WORKSPACE_DATABASE` for a specific
