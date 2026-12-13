@@ -475,6 +475,22 @@ async fn create_account_token(
     workspaces_url: &str,
 ) -> anyhow::Result<String> {
     let token_page = format!("{page}/api-tokens");
+    let invalid = client
+        .post(&token_page)
+        .header("Cookie", session)
+        .header("Origin", PUBLIC_ORIGIN)
+        .form(&[("label", "   "), ("scope", "read")])
+        .send()
+        .await?;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        invalid.headers()["content-type"]
+            .to_str()?
+            .starts_with("text/html")
+    );
+    let invalid_page = invalid.text().await?;
+    assert!(invalid_page.contains("Enter a token name of 1 to 80 characters"));
+    assert!(invalid_page.contains("Create API token"));
     let issued = client
         .post(&token_page)
         .header("Cookie", session)
