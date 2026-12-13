@@ -80,14 +80,19 @@ Windows and version pinning. For an assigned arm, follow the
 
 ## How it works
 
-To [sort defective nuts][sorting-demo],
-the agent picks a target from the camera feed and submits a **typed job** to
-reach for it and close the gripper. It can then inspect the grasp before
-asking the arm to lift.
+RUA separates robot control into three levels. The agent plans the task,
+the runtime executes jobs, and the motor controller moves the arm. The agent
+uses camera feeds and job outcomes to decide what to do next.
+
+### Example: Sorting defective nuts
 
 [![Watch the sorting demo. System 2 plans the task, System 1 executes jobs, and System 0 controls motion. Camera feeds and task progress return to the planner.](docs/images/rua-control.svg)][sorting-demo]
 
 [sorting-demo]: https://hebbianrobotics.com/videos/nut-sorting-16x.mp4
+
+The agent identifies a defective nut in the camera feed and submits a
+**typed job** to reach for it and close the gripper. It can then inspect
+the grasp before asking the arm to lift.
 
 The compiler checks the job and produces an **immutable compiled job**.
 The runtime checks each step against live robot feedback, and the controller
