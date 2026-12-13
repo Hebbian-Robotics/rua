@@ -76,8 +76,6 @@ command. Choose the command that fits how you want to use it.
 | Build and install the CLI from a RUA checkout | `cargo install --locked --path sdk` |
 | Run the CLI directly from a RUA checkout | `cargo run --locked -p hebbian-rua --bin rua -- --help` |
 
-Run the checkout commands from the repository root.
-
 ### Run against a local server
 
 ```sh
