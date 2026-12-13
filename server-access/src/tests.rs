@@ -205,6 +205,12 @@ fn shared_viewer_grants_bind_revocation_to_short_lived_room_subscribers()
         Some("key".into()),
         Some("secret".into()),
     ])?;
+    let cloud_https = Credentials::from_values([
+        Some("https://project.livekit.cloud".into()),
+        Some("key".into()),
+        Some("secret".into()),
+    ])?;
+    assert!(cloud_https.supports_viewer_revocation());
     assert!(cloud.supports_viewer_revocation());
     assert!(!credentials()?.supports_viewer_revocation());
     for room in ["controller", "shared-camera"] {
