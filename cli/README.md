@@ -36,9 +36,7 @@ The standalone archive contains the RUA client for Linux amd64, Linux ARM64, and
 Install a release that provides standalone archives:
 
 ```sh
-curl -fsSLo rua-install.sh https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh
-sh rua-install.sh
-rua --help
+curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh | sh
 ```
 
 Build the [server and controller from source](../docs/install-from-source.md) to host your own robot. Rerun the installer to update the standalone CLI.
@@ -70,6 +68,24 @@ Replace the example address with your server URL. Add the extracted folder
 to your Windows PATH to run `rua` from any directory. See
 [Windows with WSL2](../docs/windows-wsl.md) for running the server.
 
+### Other installation methods
+
+The [Python wheel](../hebbian_rua/client/README.md#install) bundles the `rua`
+command. Choose the command that fits how you want to use it.
+
+| What you want to do | Command |
+| --- | --- |
+| Run the bundled CLI in a uv project that depends on `hebbian-rua` | `uv run rua --help` |
+| Install the CLI as a standalone uv tool | `uv tool install hebbian-rua` |
+| Run the CLI once with uv, outside a project | `uvx --from hebbian-rua rua --help` |
+| Build and install the published CLI with Cargo | `cargo install hebbian-rua --locked` |
+| Build and install the CLI from a RUA checkout | `cargo install --locked --path sdk` |
+| Run the CLI directly from a RUA checkout | `cargo run --locked -p hebbian-rua --bin rua -- --help` |
+
+Run the checkout commands from the repository root. To match a specific server
+release, use `hebbian-rua==VERSION` in the uv install or `uvx --from` command, or
+add `--version VERSION` to the published Cargo install command.
+
 ### Run against a local server
 
 ```sh
@@ -78,19 +94,6 @@ rua state
 rua enable arm
 echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
 ```
-
-### Other installation methods
-
-The [Python wheel](../hebbian_rua/client/README.md#install) includes the client.
-In a uv project, run `uv run rua`.
-
-Install the CLI from crates.io with `cargo install hebbian-rua --version VERSION`,
-using the server’s release version.
-
-Without a project, pin the server’s version with `uvx --from hebbian-rua==VERSION rua state`.
-From a source checkout, `cargo run --locked -p hebbian-rua --bin rua -- state` builds and runs
-the current source, and `cargo install --locked --path sdk` installs it. The
-examples below omit the `uv run` prefix.
 
 ## Connection and input conventions
 

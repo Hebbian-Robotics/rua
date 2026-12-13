@@ -12,7 +12,7 @@ calibration, continue to installation.
 
 ## 1. Install RUA
 
-[Check out a release](install-from-source.md#check-out-a-release) and
+[Clone the repository](install-from-source.md#clone-the-repository) and
 [prepare the checkout](install-from-source.md#prepare-the-checkout).
 Build the [media companion](install-from-source.md#build-the-media-companion)
 and [viewer](install-from-source.md#build-the-viewer) from that same checkout.
