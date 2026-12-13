@@ -241,6 +241,17 @@ async fn verify_workspace_dashboard(
         .send()
         .await?;
     assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
+    let invalid_name = client
+        .post(&dashboard_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Origin", root)
+        .body("name=+")
+        .send()
+        .await?;
+    assert_eq!(invalid_name.status(), StatusCode::BAD_REQUEST);
+    let page = invalid_name.text().await?;
+    assert!(page.contains("Enter a workspace name of 1 to 80 characters."));
+    assert!(page.contains("role=\"alert\""));
     let created_from_dashboard = client
         .post(&dashboard_url)
         .header("Content-Type", "application/x-www-form-urlencoded")
@@ -265,7 +276,7 @@ async fn verify_workspace_dashboard(
         .text()
         .await?;
     assert!(page.contains("<h2>&lt;script&gt;</h2>"));
-    assert!(page.contains("<h2>Lab</h2><ul><li class=\"arm\">"));
+    assert!(page.contains("<h2>Lab</h2><ul role=\"list\"><li class=\"arm\">"));
     Ok(())
 }
 
