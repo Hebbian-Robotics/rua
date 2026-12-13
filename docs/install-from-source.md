@@ -158,7 +158,9 @@ accounts see only their assigned workspaces and arms.
 To enable browser sign-in at `/workspaces`, add `browser_client_id` to the
 configuration and set `RUA_WORKSPACE_BROWSER_SECRET` to that client's
 secret. Register the HTTPS callback `/workspaces/callback` on your public
-Rua origin. Use a confidential client that supports `client_secret_post`,
+Rua origin. If a reverse proxy serves the browser pages on a separate
+hostname, set `browser_url` to that HTTPS origin and register the callback
+there. Serve all `/workspaces` routes on that origin. Use a confidential client that supports `client_secret_post`,
 S256 PKCE, issuer identification in the authorization response, and an
 authorization endpoint on the issuer origin. The browser client must receive
 tokens for the same configured API audience. Keep cookies and query strings
