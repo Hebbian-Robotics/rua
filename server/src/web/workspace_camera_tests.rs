@@ -1,0 +1,85 @@
+use super::*;
+
+#[derive(prost::Message)]
+struct RemoveParticipantRequest {
+    #[prost(string, tag = "1")]
+    room: String,
+    #[prost(string, tag = "2")]
+    identity: String,
+    #[prost(int64, tag = "3")]
+    revoke_token_ts: i64,
+}
+
+#[tokio::test]
+async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let credentials = Credentials::from_values([
+        Some(format!("http://{}", listener.local_addr()?)),
+        Some("fixture-key".into()),
+        Some("fixture-secret".into()),
+    ])?;
+    let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let routes = Router::new().route(
+        "/twirp/livekit.RoomService/RemoveParticipant",
+        post(move |body: axum::body::Bytes| {
+            let sender = sender.clone();
+            async move {
+                let _ = sender.send(body);
+                Vec::<u8>::new()
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let first_check = Arc::new(tokio::sync::Notify::new());
+    let authorization = SessionAuthorization::new({
+        let allowed = Arc::clone(&allowed);
+        let first_check = Arc::clone(&first_check);
+        move || {
+            first_check.notify_one();
+            std::future::ready(allowed.load(std::sync::atomic::Ordering::Acquire))
+        }
+    });
+    let capacity = Arc::new(tokio::sync::Semaphore::new(2));
+    let viewer = SharedCameraSession::new(
+        authorization,
+        [
+            capacity.clone().try_acquire_owned()?,
+            capacity.clone().try_acquire_owned()?,
+        ],
+    );
+    let identity = "workspace-viewer-fixture";
+    let rooms = BTreeSet::from(["test-controller".to_owned(), "test-shared".to_owned()]);
+    let watcher = tokio::spawn(watch_shared_viewer(
+        credentials,
+        viewer,
+        rooms.clone(),
+        identity.into(),
+    ));
+    tokio::time::timeout(Duration::from_secs(3), first_check.notified()).await?;
+    assert!(received.try_recv().is_err());
+    let revoked_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    allowed.store(false, std::sync::atomic::Ordering::Release);
+    let mut requests = Vec::new();
+    for _ in 0..rooms.len() {
+        let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await?
+            .context("LiveKit did not receive viewer removal")?;
+        let removal: RemoveParticipantRequest = prost::Message::decode(body)?;
+        assert_eq!(removal.identity, identity);
+        let cutoff = u128::try_from(removal.revoke_token_ts)?;
+        assert!(cutoff >= revoked_at.as_millis());
+        assert!(
+            cutoff
+                <= std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_millis()
+        );
+        requests.push(removal.room);
+    }
+    assert_eq!(requests.into_iter().collect::<BTreeSet<_>>(), rooms);
+    tokio::time::timeout(Duration::from_secs(5), watcher).await??;
+    assert_eq!(capacity.available_permits(), 2);
+    server.abort();
+    Ok(())
+}
