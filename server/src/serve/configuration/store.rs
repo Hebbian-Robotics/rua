@@ -209,7 +209,17 @@ fn file(directory: &Path, group: &str) -> PathBuf {
     directory.join(format!("{group}.json"))
 }
 
-fn lock_group(directory: &Path, group: &str) -> Result<File> {
+struct GroupLock(File);
+
+impl Drop for GroupLock {
+    fn drop(&mut self) {
+        // WHY: A concurrent fork can briefly inherit the descriptor before exec.
+        // Release the lock when this writer exits even if that copy is still open.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_group(directory: &Path, group: &str) -> Result<GroupLock> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -220,7 +230,7 @@ fn lock_group(directory: &Path, group: &str) -> Result<File> {
         .open(directory.join(format!(".{group}.lock")))?;
     lock.try_lock()
         .context("Another writer is updating this configuration")?;
-    Ok(lock)
+    Ok(GroupLock(lock))
 }
 
 fn write_revision(directory: &Path, group: &str, revision: &ConfigurationRevision) -> Result<()> {
@@ -332,6 +342,21 @@ impl PostgresStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_writer_can_lock_after_previous_writer_leaves_a_duplicate_descriptor() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let writer = lock_group(directory.path(), "pair")?;
+        let inherited_descriptor = writer.0.try_clone()?;
+
+        assert!(lock_group(directory.path(), "pair").is_err());
+        drop(writer);
+        let next_writer = lock_group(directory.path(), "pair")?;
+        drop(inherited_descriptor);
+        drop(next_writer);
+
+        Ok(())
+    }
 
     #[test]
     fn stale_write_does_not_undo_a_commit_after_restart() -> Result<()> {
