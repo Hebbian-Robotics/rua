@@ -37,6 +37,7 @@ def package(wheel: Path, platform_name: str, output: Path) -> Path:
         client.chmod(0o755)
         (root / "bin").mkdir()
         (root / "bin/rua").symlink_to(Path("..") / client.relative_to(root))
+        shutil.copyfile(Path(__file__).with_name("install.sh"), root / "install.sh")
         archive = output / f"rua-{platform_name}.tar.gz"
         with tarfile.open(archive, "w:gz") as bundle:
             for path in sorted(root.iterdir()):

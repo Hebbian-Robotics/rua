@@ -101,24 +101,25 @@ build your own, see [Write your own loop](write-your-own-loop.md).
 
 ## Open the viewer
 
-1. Under **My Arms**, download **Viewer launcher**. It includes the dashboard's
-   public cloud settings.
-2. [Build the viewer](install-from-source.md#build-the-viewer) from a RUA
-   checkout. The launcher starts the viewer using your cloud connection.
-
-3. From the directory with the launcher, start the viewer:
+1. [Connect with the CLI](#connect-with-the-cli) and keep `RUA_API_URL` set to
+   your instance's API origin.
+2. [Get the RUA source](install-from-source.md#prepare-the-checkout) and
+   [build the example viewer](install-from-source.md#build-the-viewer).
+3. From the RUA checkout, start the example with your saved CLI session:
 
    ```sh
-   node ./rua-cloud-viewer.mts --rua-dir /path/to/RUA
+   pnpm start:viewer --api-url "$RUA_API_URL"
    ```
 
-4. Select your arm and open the local URL printed by the launcher. Leave the
-   terminal running. The launcher uses your saved CLI session. Add `--sign-in`
-   if you need to sign in again.
+4. If there is one assigned arm, startup uses its controller automatically.
+   If there are several arms, choose one by ID in the terminal or pass
+   `--arm ARM_ID` to choose its controller. Open the local URL printed by the
+   viewer and leave the terminal running. For a controller with multiple arms,
+   choose the arm you want under **Selected arm** in the viewer.
 
 If your organizer supplies a hosted viewer image, you can skip the source
-build. Download **Viewer setup** under **My Arms**, then run the image from
-the directory containing that file:
+build. Save `/rua-cloud.json` from your dashboard origin as `rua-cloud.json`,
+then run the image from the directory containing that file:
 
 ```sh
 docker run --rm --init --publish 127.0.0.1:8764:8793 \

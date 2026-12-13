@@ -25,6 +25,7 @@ install_root=${RUA_INSTALL_DIR:-"$HOME/.local/share/rua"}
 bin_directory=${RUA_BIN_DIR:-"$HOME/.local/bin"}
 mkdir -p "$install_root" "$bin_directory"
 install_root=$(cd "$install_root" && pwd -P)
+bin_directory=$(cd "$bin_directory" && pwd -P)
 if [ -e "$bin_directory/rua" ] && [ ! -L "$bin_directory/rua" ]; then
     printf 'Move the existing %s before installing RUA.\n' "$bin_directory/rua" >&2
     exit 1
@@ -67,6 +68,7 @@ if [ ! -d "$destination" ]; then
     "$work/bundle/bin/rua" --version
     mv "$work/bundle" "$destination"
 fi
+: > "$destination/.rua-standalone-install"
 ln -sfn "$destination/bin/rua" "$bin_directory/rua"
 printf 'Installed RUA at %s.\n' "$bin_directory/rua"
 case ":$PATH:" in
