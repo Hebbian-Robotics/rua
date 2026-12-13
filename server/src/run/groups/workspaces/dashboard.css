@@ -1,26 +1,41 @@
+/* WHY: Match the example viewer's neutral theme and shadcn-style controls
+ * while keeping this server-rendered dashboard independent of its build. */
 :root {
-  color-scheme: light dark;
-  --canvas: #f2f5fa;
-  --surface: #ffffff;
-  --text: #17243b;
-  --muted: #47576f;
-  --line: #c7d2e2;
-  --accent: #2455bc;
-  --button-ink: #ffffff;
-  font-family: system-ui, sans-serif;
-  color: var(--text);
+  color-scheme: light;
+  --canvas: #f4f3f0;
+  --surface: #fbfaf8;
+  --surface-muted: #f0eeea;
+  --field: #fdfcfb;
+  --ink: #383530;
+  --muted: #59554e;
+  --line: #dedbd5;
+  --input-edge: #85817a;
+  --accent: #625e57;
+  --accent-hover: #56534e;
+  --accent-on: #faf9f7;
+  --accent-soft: #e8e6e1;
+  --focus: #58544c;
+  font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif;
+  color: var(--ink);
   background: var(--canvas);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #141c2b;
-    --surface: #202b3f;
-    --text: #edf2fd;
-    --muted: #becbe1;
-    --line: #465674;
-    --accent: #a8c6ff;
-    --button-ink: #142340;
+    color-scheme: dark;
+    --canvas: #1c1c1c;
+    --surface: #282828;
+    --surface-muted: #343434;
+    --field: #222222;
+    --ink: #dfdfdf;
+    --muted: #b0b0b0;
+    --line: #454545;
+    --input-edge: #7e7e7e;
+    --accent: #c7c7c7;
+    --accent-hover: #d9d9d9;
+    --accent-on: #252525;
+    --accent-soft: #444444;
+    --focus: #bdbdbd;
   }
 }
 
@@ -32,25 +47,53 @@ body {
   margin: 0;
 }
 
-.masthead {
-  padding: 0.85rem max(1.25rem, calc((100% - 58rem) / 2));
+.dashboard-shell {
+  min-height: 100dvh;
+}
+
+.dashboard-navigation {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.375rem 0.625rem;
   background: var(--surface);
-  border-bottom: 1px solid var(--line);
-  font-size: 1.25rem;
-  font-weight: 750;
+  border-block-end: 1px solid var(--line);
+}
+
+.dashboard-brand {
+  padding-inline: 0.5rem;
+  font-weight: 700;
+}
+
+.dashboard-navigation a {
+  display: flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.375rem;
+  background: var(--accent-soft);
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 0.875rem;
+  font-weight: 700;
 }
 
 main {
-  width: min(58rem, calc(100% - 2.5rem));
-  margin: 2.5rem auto;
+  min-width: 0;
+  max-width: 58rem;
+  padding: 1rem;
 }
 
 .heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   justify-content: space-between;
   gap: 1rem;
-  margin-bottom: 1.75rem;
+  margin-block-end: 1rem;
 }
 
 h1,
@@ -60,13 +103,14 @@ h2 {
 }
 
 h1 {
-  font-size: clamp(2rem, 5vw, 2.75rem);
-  letter-spacing: -0.04em;
+  font-size: 1.5rem;
+  font-weight: 650;
 }
 
 .create {
   display: grid;
-  gap: 0.35rem;
+  gap: 0.375rem;
+  font-size: 0.875rem;
 }
 
 .controls {
@@ -78,14 +122,15 @@ h1 {
 input,
 select,
 button {
-  border: 1px solid var(--line);
-  border-radius: 0.35rem;
-  padding: 0.55rem 0.7rem;
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
+  min-height: 2rem;
   min-width: 0;
   max-width: 100%;
+  border: 1px solid var(--input-edge);
+  border-radius: 0.5rem;
+  padding: 0.25rem 0.625rem;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
 }
 
 select {
@@ -93,31 +138,44 @@ select {
 }
 
 button {
+  border-color: var(--line);
+  background: var(--canvas);
   cursor: pointer;
-  font-weight: 650;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+button:hover {
+  background: var(--surface-muted);
 }
 
 .create button {
   background: var(--accent);
-  color: var(--button-ink);
-  border-color: var(--accent);
+  color: var(--accent-on);
+  border-color: transparent;
+}
+
+.create button:hover {
+  background: var(--accent-hover);
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
 section {
-  margin-top: 1rem;
+  margin-block-start: 0.75rem;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 0.65rem;
+  border-radius: 0.75rem;
+  font-size: 0.875rem;
 }
 
 h2 {
-  padding: 0.9rem 1rem;
-  font-size: 1.1rem;
+  padding: 0.75rem 1rem;
+  font-size: 1rem;
+  font-weight: 600;
 }
 
 ul {
@@ -128,12 +186,13 @@ ul {
 
 .arm,
 .empty {
-  padding: 0.85rem 1rem;
-  border-top: 1px solid var(--line);
+  padding: 0.625rem 1rem;
+  border-block-start: 1px solid var(--line);
 }
 
 .arm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
@@ -142,7 +201,7 @@ ul {
 
 .arm span {
   display: block;
-  font-size: 0.9rem;
+  font-size: 0.8rem;
 }
 
 .arm span,
@@ -150,10 +209,33 @@ ul {
   color: var(--muted);
 }
 
-@media (max-width: 40rem) {
-  .heading,
-  .arm {
+@media (min-width: 56rem) {
+  .dashboard-shell {
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 1fr);
+  }
+
+  .dashboard-navigation {
     flex-direction: column;
-    align-items: start;
+    align-items: stretch;
+    align-self: start;
+    min-height: 100dvh;
+    padding: 0.5rem;
+    border-block-end: 0;
+    border-inline-end: 1px solid var(--line);
+  }
+
+  main {
+    width: 100%;
+    padding: 1.5rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .dashboard-navigation a,
+  input,
+  select,
+  button {
+    min-height: 2.75rem;
   }
 }
