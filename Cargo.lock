@@ -424,7 +424,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "camera-capture-protocol"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 dependencies = [
  "clap",
 ]
@@ -432,12 +432,12 @@ dependencies = [
 [[package]]
 name = "camera-frame-store"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 
 [[package]]
 name = "camera-media"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -447,7 +447,7 @@ dependencies = [
 [[package]]
 name = "camera-recording"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 dependencies = [
  "camera-media",
  "chrono",
@@ -458,7 +458,7 @@ dependencies = [
 [[package]]
 name = "cameras"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -1691,7 +1691,7 @@ dependencies = [
 [[package]]
 name = "hebbian-mcap"
 version = "0.1.3"
-source = "git+https://github.com/Hebbian-Robotics/mcap-tools?rev=1c762dccbc25fab4efa505960ed8a4c9dff0c702#1c762dccbc25fab4efa505960ed8a4c9dff0c702"
+source = "git+https://github.com/Hebbian-Robotics/mcap-tools?rev=b83919921703795d0455f89e3b171965635931df#b83919921703795d0455f89e3b171965635931df"
 dependencies = [
  "mcap",
  "prost",
@@ -1906,7 +1906,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
- "toml 1.2.3+spec-1.1.0",
+ "toml",
  "tonic",
  "tower",
  "tracing",
@@ -1944,7 +1944,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=3e4ce029bdf409c6576a863ecb082da4403f6c9e#3e4ce029bdf409c6576a863ecb082da4403f6c9e"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=3818a15dedffd469b4d0b19204f97e39d3a5ba6e#3818a15dedffd469b4d0b19204f97e39d3a5ba6e"
 dependencies = [
  "anyhow",
  "directories-next",
@@ -1953,7 +1953,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
- "toml 0.9.12+spec-1.1.0",
+ "toml",
  "uuid",
 ]
 
@@ -2681,7 +2681,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-frames"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 dependencies = [
  "backon",
  "camera-frame-store",
@@ -2696,7 +2696,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-invite"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
@@ -2707,7 +2707,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-publisher"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -2724,7 +2724,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-recorder"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=ec5fcc9bf09b4636a2585d6d8a2383d34233da93#ec5fcc9bf09b4636a2585d6d8a2383d34233da93"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=a21dea31e908e88af76df6963dfd23fc6d38c1e8#a21dea31e908e88af76df6963dfd23fc6d38c1e8"
 dependencies = [
  "camera-media",
  "camera-recording",
@@ -5710,21 +5710,6 @@ dependencies = [
 
 [[package]]
 name = "toml"
-version = "0.9.12+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
-dependencies = [
- "indexmap",
- "serde_core",
- "serde_spanned",
- "toml_datetime 0.7.5+spec-1.1.0",
- "toml_parser",
- "toml_writer",
- "winnow 0.7.15",
-]
-
-[[package]]
-name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
@@ -5732,19 +5717,10 @@ dependencies = [
  "indexmap",
  "serde_core",
  "serde_spanned",
- "toml_datetime 1.1.3+spec-1.1.0",
+ "toml_datetime",
  "toml_parser",
  "toml_writer",
- "winnow 1.0.5",
-]
-
-[[package]]
-name = "toml_datetime"
-version = "0.7.5+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347"
-dependencies = [
- "serde_core",
+ "winnow",
 ]
 
 [[package]]
@@ -5763,9 +5739,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88497dab46de5bf343ec66b05c251e48c6213f3e9170c70a70a823f7abe886a4"
 dependencies = [
  "indexmap",
- "toml_datetime 1.1.3+spec-1.1.0",
+ "toml_datetime",
  "toml_parser",
- "winnow 1.0.5",
+ "winnow",
 ]
 
 [[package]]
@@ -5774,7 +5750,7 @@ version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
- "winnow 1.0.5",
+ "winnow",
 ]
 
 [[package]]
@@ -6770,12 +6746,6 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
-
-[[package]]
-name = "winnow"
-version = "0.7.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
 
 [[package]]
 name = "winnow"
