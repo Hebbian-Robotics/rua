@@ -457,7 +457,7 @@ wheels = [
 
 [[package]]
 name = "hebbian-rua"
-version = "0.2.2"
+version = "0.2.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "opentelemetry-api" },
@@ -465,9 +465,9 @@ dependencies = [
     { name = "python-dotenv" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ce/a4/ea5ce04b7987597c923e5e49a8c2a80016d53e0f3aca2b6989036b70d71f/hebbian_rua-0.2.2-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:189a4c39bb56bbf760cdc90b16b29c6c41686ace439f53d4ce8cdbc75d5a88e4", size = 7664800, upload-time = "2026-12-13T08:20:47.089Z" },
-    { url = "https://files.pythonhosted.org/packages/81/84/76fc2765434474b8317eb510a4f439dd400a24971090272e99e2c04a8fb3/hebbian_rua-0.2.2-cp312-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:deb57cbacc5a8694c4d31cf62e778edd81b3b6138be3216dad1904eb16f6200e", size = 8022349, upload-time = "2026-12-13T08:20:49.496Z" },
-    { url = "https://files.pythonhosted.org/packages/7c/7a/fd6efd2ea7948299b6826a67d51f3e5bae1d2dca88361698607a302973a9/hebbian_rua-0.2.2-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:e188c203f915f24e0da99fa1d4b791466026fc238d3694a677a61f7101f508f5", size = 8598371, upload-time = "2026-12-13T08:20:51.481Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/1b/5fdf0f1ae292ddeb04d95ff825ef0c947333dde77b140a0726026ca2142c/hebbian_rua-0.2.3-cp312-abi3-macosx_14_0_arm64.whl", hash = "sha256:68e81953922ef64564b387295b675207697fd0b5a592589723c5590e1644d8e8", size = 8589831, upload-time = "2026-12-13T17:47:23.464Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/0f/fb6e7f884b88a3916407347680e39fda78f852609f1758c6400dab86e0fd/hebbian_rua-0.2.3-cp312-abi3-manylinux_2_39_aarch64.whl", hash = "sha256:cc1152a063b5e67d65bdf130b1e6bb68c31e9d7a2b50db384589f36a0c4f8259", size = 8918935, upload-time = "2026-12-13T17:47:25.943Z" },
+    { url = "https://files.pythonhosted.org/packages/93/87/3923de5aa8c5a21a22f7808e176f3e4a3cd3c3903fd543b59223f7b64f10/hebbian_rua-0.2.3-cp312-abi3-manylinux_2_39_x86_64.whl", hash = "sha256:b7e6129e0476e42d0f2878acdbcf85cbef55b68dc993cc004b7bf49fae16dc02", size = 9593684, upload-time = "2026-12-13T17:47:28.844Z" },
 ]
 
 [[package]]
@@ -1015,7 +1015,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=2.8.0" },
     { name = "cyclopts", specifier = ">=5.3.2" },
     { name = "google-genai", specifier = ">=3.1.0" },
-    { name = "hebbian-rua", specifier = "==0.2.2" },
+    { name = "hebbian-rua", specifier = "==0.2.3" },
     { name = "openai", specifier = ">=3.49.0" },
     { name = "opentelemetry-api", specifier = ">=1.39" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.39" },
