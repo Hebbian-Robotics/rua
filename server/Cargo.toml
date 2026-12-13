@@ -2,7 +2,7 @@
 name = "hebbian-rua-server"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 authors = ["Hebbian Robotics"]
 license = "MIT"
 description = "Robot-use server and supervised motor controller, with HTTP, recordings, and LiveKit access."
@@ -18,9 +18,9 @@ path = "src/main.rs"
 hebbian-rua-controller = { path = "../controller", features = ["host"] }
 hebbian-rua-simulator = { path = "../adapters/simulator" }
 hebbian-rua-so101 = { path = "../adapters/so101", features = ["host"] }
-toml = "0.9.12"
+toml = "1.2"
 hebbian-rua-controller-cloud = { path = "../controller-cloud", features = ["server"] }
-base64 = "0.22"
+base64 = "0.23"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
@@ -36,7 +36,7 @@ hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", 
 hebbian-rua-core = { path = "../server-core" }
 hebbian-rua-schema = { path = "../server-schema" }
 recordings = { path = "../recordings" }
-nix = { version = "0.31", features = ["signal", "process", "user"] }
+nix = { version = "0.32", features = ["signal", "process", "user"] }
 which = "8"
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
@@ -51,10 +51,12 @@ tempfile = "3"
 subtle = "2.6"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "process", "fs", "io-util", "macros"] }
 
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
-sha2 = "0.10.9"
-sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
-sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+digest-io = "0.1"
+hex = "0.4.3"
+sha2 = "0.11.3"
+sqlx-core = { version = "0.9.1", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
+sqlx-postgres = { version = "0.9.1", default-features = false, features = ["json"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots"] }
 tower = { version = "0.5", features = ["util"] }
@@ -70,7 +72,7 @@ serialport = { version = "4.10.1", default-features = false }
 tokio = { version = "1.54.1", features = ["test-util"] }
 flate2 = "1"
 mcap = { version = "=0.26.0", default-features = false }
-object_store = { version = "0.14.2", default-features = false }
+object_store = { version = "0.14.3", default-features = false }
 hebbian-rua = { path = "../sdk", default-features = false }
 
 [lints]

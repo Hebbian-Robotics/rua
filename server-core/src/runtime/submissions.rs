@@ -71,7 +71,7 @@ pub(super) fn job_request_fingerprint(request: &SubmitJobRunRequest) -> serde_js
     let mut canonical_request = request.clone();
     canonical_request.server_instance_id.clear();
     let canonical = serde_json::to_vec(&canonical_request)?;
-    Ok(format!("{:x}", Sha256::digest(canonical)))
+    Ok(hex::encode(Sha256::digest(canonical)))
 }
 
 type JobOutcome = Option<RequestOutcome<String, JobError>>;

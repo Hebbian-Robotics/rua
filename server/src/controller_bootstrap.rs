@@ -122,11 +122,11 @@ impl AssetStorage<'_> {
     ) -> anyhow::Result<[u8; 32]> {
         let content = match self {
             Self::Local => {
-                let mut digest = Sha256::new();
+                let mut digest = digest_io::IoWrapper(Sha256::new());
                 let mut file = std::fs::File::open(path)
                     .with_context(|| format!("Cannot open {}", path.display()))?;
                 std::io::copy(&mut file, &mut digest)?;
-                return Ok(digest.finalize().into());
+                return Ok(digest.0.finalize().into());
             }
             Self::Transfer { .. } => self.read(path)?,
         };

@@ -27,7 +27,7 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 backon = { version = "1.6.0", default-features = false, features = ["std"] }
 clap = { version = "4.6.9", features = ["derive", "env"], optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["event-stream", "windows"], optional = true }
-base64 = "0.22"
+base64 = "0.23"
 hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.2.2", path = "../contracts" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
@@ -49,7 +49,7 @@ axum = "0.8.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util", "process"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-nix = { version = "0.31", features = ["term", "poll"] }
+nix = { version = "0.32", features = ["term", "poll"] }
 
 [lints]
 workspace = true

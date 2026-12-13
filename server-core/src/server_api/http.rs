@@ -693,10 +693,9 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
                 .map_or(0.0, |since| since.as_secs_f64());
             let path = entry.path();
             // WHY: The canonical path distinguishes arms and keeps IDs stable across restarts.
-            let id = format!(
-                "{:x}",
-                Sha256::digest(directory.join(name).as_os_str().as_encoded_bytes())
-            );
+            let id = hex::encode(Sha256::digest(
+                directory.join(name).as_os_str().as_encoded_bytes(),
+            ));
             files.push((
                 TraceFile {
                     id,

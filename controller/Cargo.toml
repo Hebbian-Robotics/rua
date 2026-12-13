@@ -25,7 +25,7 @@ hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", 
 anyhow = "1.0.105"
 hdrhistogram = { version = "7.6.0", default-features = false }
 libc = "0.2"
-nix = { optional = true, version = "0.31", features = ["fs", "process", "signal"] }
+nix = { optional = true, version = "0.32", features = ["fs", "process", "signal"] }
 nalgebra = "0.35.0"
 portable-atomic = "1.15.0"
 # The experimental policy loads its ONNX runtime only when selected. Ordinary
@@ -36,7 +36,7 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 # WHY: Motion targets must retain their exact joint-limit values across JSON boundaries.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = { optional = true, version = "0.10.9" }
+sha2 = { optional = true, version = "0.11.3" }
 uuid = { optional = true, version = "1", features = ["v4"] }
 tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
 
