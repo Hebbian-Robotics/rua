@@ -43,7 +43,7 @@ organizer.
    ```
 
 Your saved sign-in is sufficient for interactive use. To list arms with an
-explicit account access token, set `HEBBIAN_RUA_BEARER_TOKEN` and supply the
+explicit account access token, set `RUA_API_TOKEN` and supply the
 API origin to `rua arms list`. Workspace administrators
 can create [arm-scoped API keys](#manage-arm-scoped-api-keys) for automation.
 
@@ -85,9 +85,9 @@ where you will start the agent:
 
 ```sh
 export HEBBIAN_RUA_SERVER_URL="${RUA_API_URL%/}/v1/controllers/CONTROLLER_ID"
-unset HEBBIAN_RUA_BEARER_TOKEN
-HEBBIAN_RUA_BEARER_TOKEN="$(rua auth token --api-url "$RUA_API_URL" | jq -er '.access_token')" &&
-  export HEBBIAN_RUA_BEARER_TOKEN
+unset RUA_API_TOKEN
+RUA_API_TOKEN="$(rua auth token --api-url "$RUA_API_URL" | jq -er '.access_token')" &&
+  export RUA_API_TOKEN
 ```
 
 If token retrieval fails, check that `jq --version` works and that you are

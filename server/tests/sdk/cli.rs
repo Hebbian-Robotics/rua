@@ -729,7 +729,7 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
         let mut command = tokio::process::Command::new(&rua);
         command
             .args(["arms", subcommand, "--api-url", api])
-            .env("HEBBIAN_RUA_BEARER_TOKEN", bearer)
+            .env("RUA_API_TOKEN", bearer)
             .current_dir(install.path())
             .kill_on_drop(true);
         async move {
@@ -863,7 +863,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
         command
             .args(arguments)
             .env("XDG_CONFIG_HOME", install.path().join("rua-config"))
-            .env_remove("HEBBIAN_RUA_BEARER_TOKEN")
+            .env_remove("RUA_API_TOKEN")
             .env_remove("RUA_API_URL")
             .kill_on_drop(true);
         async move {
@@ -923,7 +923,7 @@ async fn installed_key_cli_retains_non_json_http_failure_status() -> TestResult 
                 "--workspace",
                 &workspace,
             ])
-            .env("HEBBIAN_RUA_BEARER_TOKEN", "account-test-token")
+            .env("RUA_API_TOKEN", "account-test-token")
             .kill_on_drop(true)
             .output(),
     )

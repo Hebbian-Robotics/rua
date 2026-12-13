@@ -3,6 +3,26 @@ import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
+const RUA_CLOUD_API_URL = "https://api.hebbianrobotics.com";
+const RUA_CLOUD_ISSUER = "https://mybtjxwounfbatvdperz.supabase.co/auth/v1";
+
+export function defaultApiUrlForToken(token: string): string {
+  const segments = token.split(".");
+  // CONSTRAINT: This claim only routes the credential. Rua Cloud verifies its signature.
+  if (segments.length === 3 && segments[1]) {
+    try {
+      const claims: unknown = JSON.parse(
+        Buffer.from(segments[1], "base64url").toString("utf8"),
+      );
+      if (object(claims)["iss"] === RUA_CLOUD_ISSUER) return RUA_CLOUD_API_URL;
+    } catch {
+      // WHY: Opaque or malformed tokens require an explicit destination.
+    }
+  }
+  throw new Error(
+    "Set --api-url or RUA_API_URL for this token. Only production Rua Cloud account tokens select Rua Cloud automatically.",
+  );
+}
 
 function object(input: unknown): Record<string, unknown> {
   if (typeof input !== "object" || input === null || Array.isArray(input))
@@ -14,28 +34,25 @@ export async function cloudViewerConnection(
   apiUrlInput: string,
   requestedArm: string | undefined,
   environment: NodeJS.ProcessEnv,
+  bearerToken?: () => Promise<string>,
 ) {
   const origin = URL.parse(apiUrlInput);
-  if (origin?.protocol !== "https:" || origin.href !== `${origin.origin}/`)
-    throw new Error("--api-url requires the HTTPS RUA Cloud API origin.");
+  const loopback =
+    origin?.protocol === "http:" &&
+    ["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname);
+  if (
+    !origin ||
+    (origin.protocol !== "https:" && !loopback) ||
+    origin.href !== `${origin.origin}/`
+  )
+    throw new Error(
+      "Controller discovery requires an HTTPS or loopback API origin.",
+    );
   const apiUrl = origin.origin;
   const executable = environment["RUA_EXECUTABLE"] ?? "rua";
-  const cliEnvironment = { ...environment };
-  delete cliEnvironment["HEBBIAN_RUA_BEARER_TOKEN"];
-  const { stdout } = await run(
-    executable,
-    ["arms", "controllers", "--api-url", apiUrl],
-    { env: cliEnvironment, timeout: 20_000 },
-  ).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT")
-      throw new Error(
-        "Install the RUA CLI and put 'rua' on PATH before opening an assigned arm.",
-      );
-    throw new Error(
-      `Could not list assigned controllers at ${apiUrl}. Sign in with 'rua auth login' for this instance and retry.`,
-    );
-  });
-  const response: unknown = JSON.parse(stdout);
+  const response: unknown = bearerToken
+    ? await discoverWithApiToken(apiUrl, bearerToken)
+    : await discoverWithCli(apiUrl, executable, environment);
   if (!Array.isArray(response)) throw new Error("Invalid controller list.");
   const arms = response.flatMap((controller: unknown) => {
     const { id: controllerId, arm_ids: armIds } = object(controller);
@@ -79,12 +96,51 @@ export async function cloudViewerConnection(
 
   return {
     serverUrl: `${apiUrl}/v1/controllers/${arm.controllerId}`,
-    credentialCommand: JSON.stringify([
-      executable,
-      "auth",
-      "token",
-      "--api-url",
-      apiUrl,
-    ]),
+    credentialCommand: bearerToken
+      ? undefined
+      : JSON.stringify([executable, "auth", "token", "--api-url", apiUrl]),
   };
+}
+
+async function discoverWithCli(
+  apiUrl: string,
+  executable: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<unknown> {
+  const cliEnvironment = { ...environment };
+  delete cliEnvironment["RUA_API_TOKEN"];
+  const { stdout } = await run(
+    executable,
+    ["arms", "controllers", "--api-url", apiUrl],
+    { env: cliEnvironment, timeout: 20_000 },
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT")
+      throw new Error(
+        "Install the RUA CLI and put 'rua' on PATH before opening an assigned arm.",
+      );
+    throw new Error(
+      `Could not list assigned controllers at ${apiUrl}. Sign in with 'rua auth login' for this instance and retry.`,
+    );
+  });
+  return JSON.parse(stdout);
+}
+
+async function discoverWithApiToken(
+  apiUrl: string,
+  bearerToken: () => Promise<string>,
+): Promise<unknown> {
+  const response = await fetch(`${apiUrl}/v1/controllers`, {
+    headers: { Authorization: `Bearer ${await bearerToken()}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => {
+    throw new Error(
+      `Could not reach the Rua controller directory at ${apiUrl}.`,
+    );
+  });
+  if (!response.ok)
+    throw new Error(
+      `Could not list assigned controllers at ${apiUrl}. Check that your API token has access to this instance.`,
+    );
+  return response.json();
 }

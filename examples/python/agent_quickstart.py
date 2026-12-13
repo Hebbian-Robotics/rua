@@ -813,7 +813,7 @@ async def main(
             print(f"Trace ID: {span_context.trace_id:032x}", file=sys.stderr)
         async with RuaClient(
             server,
-            bearer_token=os.environ.get("HEBBIAN_RUA_BEARER_TOKEN"),
+            bearer_token=os.environ.get("RUA_API_TOKEN"),
         ) as client:
             try:
                 arm_name = await client.resolve_arm_name(arm)

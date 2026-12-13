@@ -120,7 +120,7 @@ including reconnects. Requests carrying the token reject redirects.
 # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 use hebbian_rua::{ConnectOptions, RuaClient};
 
-let token = std::env::var("HEBBIAN_RUA_BEARER_TOKEN")?;
+let token = std::env::var("RUA_API_TOKEN")?;
 let client = RuaClient::open_with_token(
     ConnectOptions {
         server: "https://rua.example.com".into(),

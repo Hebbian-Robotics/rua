@@ -51,7 +51,7 @@ async fn cli_reports_server_metadata_and_hosted_access() -> Result<(), Box<dyn s
         tokio::task::spawn_blocking(move || {
             Command::new(env!("CARGO_BIN_EXE_rua"))
                 .args(["doctor", "--server", &origin, "--api-url", &origin])
-                .env("HEBBIAN_RUA_BEARER_TOKEN", token)
+                .env("RUA_API_TOKEN", token)
                 .output()
         })
     };
@@ -92,7 +92,7 @@ async fn cli_reports_server_metadata_and_hosted_access() -> Result<(), Box<dyn s
             Command::new(env!("CARGO_BIN_EXE_rua"))
                 .args(arguments)
                 .args(["--server", &origin])
-                .env("HEBBIAN_RUA_BEARER_TOKEN", "test-session")
+                .env("RUA_API_TOKEN", "test-session")
                 .output()
         })
         .await??;
@@ -139,7 +139,7 @@ async fn version_uses_saved_sign_in_for_a_scoped_server() -> Result<(), Box<dyn 
                 "--server",
                 &controller_url,
             ])
-            .env_remove("HEBBIAN_RUA_BEARER_TOKEN")
+            .env_remove("RUA_API_TOKEN")
             .env("XDG_CONFIG_HOME", config.path())
             .output()
     })
@@ -204,7 +204,7 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
     let listing = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_rua"))
             .args(["workspaces", "list", "--api-url", &list_origin])
-            .env("HEBBIAN_RUA_BEARER_TOKEN", "test-session")
+            .env("RUA_API_TOKEN", "test-session")
             .output()
     })
     .await??;
@@ -228,7 +228,7 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
                 "monet",
                 "capabilities",
             ])
-            .env("HEBBIAN_RUA_BEARER_TOKEN", "test-session")
+            .env("RUA_API_TOKEN", "test-session")
             .output()
     })
     .await??;
@@ -256,7 +256,7 @@ fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::er
             "version",
             "--json",
         ])
-        .env_remove("HEBBIAN_RUA_BEARER_TOKEN")
+        .env_remove("RUA_API_TOKEN")
         .env("RUA_API_URL", "https://unreachable.invalid")
         .output()?;
     assert!(
@@ -282,7 +282,7 @@ fn selected_robot_rejects_conflicting_api_and_server_origins()
             "state",
         ])
         .env("RUA_API_URL", "https://staging.example")
-        .env("HEBBIAN_RUA_BEARER_TOKEN", "test-session")
+        .env("RUA_API_TOKEN", "test-session")
         .output()?;
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("different origins"));
