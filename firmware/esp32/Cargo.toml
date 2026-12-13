@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[features]
+xiao-esp32s3 = []
+
 [dependencies]
 hebbian-rua-so101 = { path = "../../adapters/so101", default-features = false }
 anyhow = "1"

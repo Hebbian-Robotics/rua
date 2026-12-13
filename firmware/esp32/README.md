@@ -32,6 +32,14 @@ espflash flash --flash-size 16mb --partition-table partitions.csv --monitor \
   target/xtensa-esp32s3-espidf/release/hebbian-rua-esp32
 ```
 
+For a Seeed Studio XIAO ESP32-S3 with 16 MiB of flash and 8 MiB of octal PSRAM,
+add `--features xiao-esp32s3` to the build command to enable its onboard user
+LED on GPIO21. The LED blinks slowly while waiting for USB setup, blinks
+faster while connecting, and stays solid during the controller session. It
+turns off when the session ends. Check the USB console for startup or
+connection errors. The LED reports the controller connection independently of
+motor torque.
+
 UART1 runs at 1 Mbaud. Use a 3.3 V logic-compatible half-duplex adapter for the
 SO-101 TTL servo bus, with direction control matching ESP-IDF's half-duplex RTS.
 
