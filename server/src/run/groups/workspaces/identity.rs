@@ -76,6 +76,7 @@ struct Configuration {
     supabase_publishable_key: Option<String>,
     operator_subject: String,
     browser_client_id: Option<String>,
+    browser_url: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -299,7 +300,8 @@ impl Provider {
             .transpose()
             .context("Invalid proxy client IP header name")?;
         ensure!(
-            api_url.scheme() != "https" || client_ip_header.is_some(),
+            (api_url.scheme() != "https" && config.browser_url.is_none())
+                || client_ip_header.is_some(),
             "Set client_ip_header to the single client IP field overwritten by your HTTPS proxy"
         );
         provider_url(&config.issuer)?;
@@ -335,8 +337,18 @@ impl Provider {
                 );
                 let secret = std::env::var("RUA_WORKSPACE_BROWSER_SECRET")
                     .context("Set RUA_WORKSPACE_BROWSER_SECRET")?;
-                browser::Browser::new(&api_url, client_id, secret, &scopes, &config.issuer)
-                    .map(Arc::new)
+                let browser_url = config.browser_url.as_deref().map(provider_url).transpose()?;
+                if let Some(url) = &browser_url {
+                    ensure!(url.path() == "/", "Set browser_url to an HTTPS origin without a path");
+                }
+                browser::Browser::new(
+                    browser_url.as_ref().unwrap_or(&api_url),
+                    client_id,
+                    secret,
+                    &scopes,
+                    &config.issuer,
+                )
+                .map(Arc::new)
             })
             .transpose()?;
         let public_profile = match &verifier {

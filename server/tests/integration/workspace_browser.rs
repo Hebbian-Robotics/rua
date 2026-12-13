@@ -16,6 +16,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 
 const PUBLIC_ORIGIN: &str = "https://rua.example";
+const API_ORIGIN: &str = "https://api.rua.example";
 
 #[tokio::test]
 async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow::Result<()> {
@@ -42,7 +43,8 @@ async fn exercise_browser_sign_in(hosted_management: bool) -> anyhow::Result<()>
     std::fs::write(
         &provider_config,
         serde_json::to_vec(&json!({
-            "api_url": PUBLIC_ORIGIN,
+            "api_url": API_ORIGIN,
+            "browser_url": PUBLIC_ORIGIN,
             "issuer": fixture,
             "audience": "rua-api",
             "cli_client_id": "rua-native",
