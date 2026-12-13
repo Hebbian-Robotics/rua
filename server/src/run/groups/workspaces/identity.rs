@@ -463,6 +463,10 @@ async fn authenticate(
             Err(refusal) => return refusal,
         }
     }
+    unauthorized()
+}
+
+fn unauthorized() -> Response {
     let mut response = participant_error(
         StatusCode::UNAUTHORIZED,
         "Sign in to access shared Workspaces",
