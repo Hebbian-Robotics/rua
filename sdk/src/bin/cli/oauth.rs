@@ -359,7 +359,7 @@ async fn wait_for_callback(
         .into_future();
     tokio::pin!(server);
     let outcome = tokio::select! {
-        _ = tokio::time::sleep(CALLBACK_TIMEOUT) => return Err(Error::Timeout("browser sign-in")),
+        () = tokio::time::sleep(CALLBACK_TIMEOUT) => return Err(Error::Timeout("browser sign-in")),
         _ = tokio::signal::ctrl_c() => Callback::Denied,
         result = outcome => result
             .map_err(|_| Error::Connection("RUA sign-in callback stopped".into()))?,
