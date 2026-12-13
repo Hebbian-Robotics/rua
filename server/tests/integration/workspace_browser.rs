@@ -414,7 +414,7 @@ async fn create_account_token(
         .post(&token_page)
         .header("Cookie", session)
         .header("Origin", PUBLIC_ORIGIN)
-        .form(&[("label", "   ")])
+        .form(&[("label", "   "), ("scope", "read")])
         .send()
         .await?;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
