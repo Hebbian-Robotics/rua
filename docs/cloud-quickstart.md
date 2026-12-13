@@ -11,17 +11,18 @@ organizer.
    the Beta Terms when prompted, and verify your email. The CLI sign-in page
    requires an existing account. Accept your workspace invite with the same
    account if your organizer sent one.
-3. Get the API URL, auth URL, and OAuth client ID from your organizer or from
-   **Viewer setup** under **My Arms**. Substitute those values and start sign-in:
+3. Start sign-in and approve CLI access in the browser.
 
    ```sh
-   export RUA_API_URL='API_URL'
-   rua auth login --api-url "$RUA_API_URL" --auth-url 'AUTH_URL' --client-id 'CLIENT_ID'
+   rua auth login
    ```
 
-   Approve CLI access in the browser. You can also set `RUA_AUTH_URL` and
-   `RUA_OAUTH_CLIENT_ID` to supply the auth URL and client ID. Run
-   `rua auth logout` to remove the saved session from this computer.
+   The CLI uses the production API at `https://api.hebbianrobotics.com` by
+   default and prints the API URL it saved. For staging, run
+   `rua auth login --api-url https://rua-cloud-staging.pages.dev`. For a
+   self-hosted gateway, pass its origin with `--api-url`. The origin must
+   serve `/rua-cloud.json` with `apiUrl`, `authUrl`, and `clientId` fields.
+   Run `rua auth logout` to clear the session.
 4. Back in the terminal, find your arm and controller:
 
    ```sh
@@ -29,11 +30,13 @@ organizer.
    rua arms controllers
    ```
 
-5. Use the controller ID from the previous command to check live feedback
-   without moving the arm:
+5. Set `RUA_API_URL` to the API URL printed by sign-in. Use it with the
+   controller ID from the previous command to check live feedback without
+   moving the arm:
 
    ```sh
-   rua --server "$RUA_API_URL/v1/controllers/CONTROLLER_ID" state
+   export RUA_API_URL='API_URL'
+   rua --server "${RUA_API_URL%/}/v1/controllers/CONTROLLER_ID" state
    ```
 
 Your saved sign-in is sufficient for interactive use. To list arms with an
@@ -78,7 +81,7 @@ controller ID you used for the state check. Run these commands in the shell
 where you will start the agent:
 
 ```sh
-export HEBBIAN_RUA_SERVER_URL="$RUA_API_URL/v1/controllers/CONTROLLER_ID"
+export HEBBIAN_RUA_SERVER_URL="${RUA_API_URL%/}/v1/controllers/CONTROLLER_ID"
 unset HEBBIAN_RUA_BEARER_TOKEN
 HEBBIAN_RUA_BEARER_TOKEN="$(rua auth token --api-url "$RUA_API_URL" | jq -er '.access_token')" &&
   export HEBBIAN_RUA_BEARER_TOKEN

@@ -1,6 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hebbian_rua::hosted::parse_origin;
 use hebbian_rua::{Error, Result};
@@ -145,21 +145,55 @@ impl SessionStore {
     }
 }
 
-pub(super) async fn login(api_origin: &str, auth_origin: &str, client_id: Uuid) -> Result<Url> {
-    let api_origin = parse_origin(api_origin)?;
-    let auth_origin = parse_origin(auth_origin)?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudLoginProfile {
+    api_url: HostedOrigin,
+    auth_url: HostedOrigin,
+    client_id: Uuid,
+}
+
+async fn discover_login_profile(origin: &Url) -> Result<CloudLoginProfile> {
+    let mut profile_url = origin.clone();
+    profile_url.set_path("/rua-cloud.json");
+    let profile_error = |error: reqwest::Error| {
+        Error::Connection(format!(
+            "could not load RUA sign-in configuration from {profile_url}: {error}"
+        ))
+    };
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(profile_error)?
+        .get(profile_url.clone())
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(profile_error)?
+        .json()
+        .await
+        .map_err(profile_error)
+}
+
+pub(super) async fn login(api_origin: &str) -> Result<Url> {
+    let CloudLoginProfile {
+        api_url: api_origin,
+        auth_url: auth_origin,
+        client_id,
+    } = discover_login_profile(&parse_origin(api_origin)?).await?;
     let directory = session_directory()?;
-    let tokens = oauth::sign_in(&auth_origin, client_id).await?;
+    let tokens = oauth::sign_in(&auth_origin.0, client_id).await?;
     let expires_at = now()?.saturating_add(tokens.expires_in);
     SessionStore::lock(&directory)?.write(&Session {
-        api_origin: HostedOrigin(api_origin.clone()),
-        auth_origin: HostedOrigin(auth_origin),
+        api_origin: api_origin.clone(),
+        auth_origin,
         client_id,
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
         expires_at,
     })?;
-    Ok(api_origin)
+    Ok(api_origin.0)
 }
 
 pub(super) fn logout() -> Result<()> {
