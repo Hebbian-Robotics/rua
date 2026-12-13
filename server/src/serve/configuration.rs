@@ -738,7 +738,7 @@ fn grouped_media_room(
         MediaRoomKind::SharedCamera => b's',
     }]);
     digest.update(name);
-    format!("rua-{:x}", digest.finalize())
+    format!("rua-{}", hex::encode(digest.finalize()))
 }
 
 fn validate_group_storage_ids(

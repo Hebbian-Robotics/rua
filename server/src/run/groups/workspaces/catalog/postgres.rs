@@ -88,7 +88,7 @@ impl PostgresCatalog {
             scope: super::super::tokens::TokenScope,
             arm: super::super::identity::ArmGrant,
         }
-        let fingerprint = format!("{:x}", Sha256::digest(token.as_bytes()));
+        let fingerprint = hex::encode(Sha256::digest(token.as_bytes()));
         let result = query_scalar::<_, Option<serde_json::Value>>(
             "SELECT rua_workspace_catalog.arm_key($1)",
         )

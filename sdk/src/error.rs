@@ -76,11 +76,11 @@ fn describe_cameras(listed: &[CameraListing]) -> String {
 }
 
 fn describe_last_error(last_error: Option<&str>) -> String {
-    last_error.map_or_else(String::new, |detail| format!("; last error: {detail}"))
+    last_error.map_or_default(|detail| format!("; last error: {detail}"))
 }
 
 fn detail_suffix(detail: Option<&str>) -> String {
-    detail.map_or_else(String::new, |detail| format!(": {detail}"))
+    detail.map_or_default(|detail| format!(": {detail}"))
 }
 
 impl From<reqwest::Error> for Error {

@@ -49,9 +49,7 @@ impl Assignment {
         let mut key = Sha256::new();
         key.update(self.enrollment);
         key.update(&self.configuration.configuration_id);
-        directory
-            .join("traces")
-            .join(format!("{:x}", key.finalize()))
+        directory.join("traces").join(hex::encode(key.finalize()))
     }
 
     pub fn trace_directories(&self, directory: &Path) -> Vec<(String, PathBuf)> {

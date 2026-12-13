@@ -5,7 +5,6 @@
 
 /**
  * @description The world axis jaw yaw zero is projected from.
- * @type string
  */
 export type JawYawReference = "world_x" | "world_y";
 
@@ -13,7 +12,6 @@ export type JawYawReference = "world_x" | "world_y";
  * @description How an orientation compares with the one it was sent toward. Each jaw yaw
  * names its own reference: a change of reference near the switch is not a
  * physical error.
- * @type object
  */
 export type GoalComparison = {
   /**
@@ -21,19 +19,16 @@ export type GoalComparison = {
    * Format: `double`
    * @minimum 0
    * @maximum 3.141592653589793
-   * @type number
    */
   approach_error_radians: number;
   /**
    * @description
    * Format: `double`
    * @minimum 0
-   * @type number
    */
   jaw_yaw_radians: number;
   /**
    * @description The world axis jaw yaw zero is projected from.
-   * @type string
    */
   jaw_yaw_reference: JawYawReference;
   /**
@@ -41,7 +36,6 @@ export type GoalComparison = {
    * Format: `double`
    * @minimum 0
    * @maximum 3.141592653589793
-   * @type number
    */
   orientation_error_radians: number;
 };
@@ -50,7 +44,6 @@ export type GoalComparison = {
  * @description A tool orientation in grasp terms: where the jaws
  * point, how far that is from straight down, and the jaw yaw about it. With a
  * target, also how far the orientation is from it.
- * @type object
  */
 export type OrientationSummary = {
   approach: number[];
@@ -59,12 +52,10 @@ export type OrientationSummary = {
    * @description
    * Format: `double`
    * @minimum 0
-   * @type number
    */
   jaw_yaw_radians: number;
   /**
    * @description The world axis jaw yaw zero is projected from.
-   * @type string
    */
   jaw_yaw_reference: JawYawReference;
   /**
@@ -72,26 +63,22 @@ export type OrientationSummary = {
    * Format: `double`
    * @minimum 0
    * @maximum 3.141592653589793
-   * @type number
    */
   radians_from_down: number;
 };
 
 /**
  * @description Where the arm was, measured, when a command ended.
- * @type object
  */
 export type Achieved = {
   /**
    * @description
    * Format: `double`
    * @minimum 0
-   * @type number
    */
   joint_error_radians: number | null;
   /**
    * @description Each joint's absolute distance from the target joints.
-   * @type array
    */
   joint_errors_radians: number[] | null;
   joints: number[];
@@ -103,33 +90,28 @@ export type Achieved = {
    * @description
    * Format: `double`
    * @minimum 0
-   * @type number
    */
   orientation_error_radians: number | null;
   /**
    * @description The tool pose at `joints`; absent when the controller has no tool link.
-   * @type array
    */
   position: number[] | null;
   /**
    * @description
    * Format: `double`
    * @minimum 0
-   * @type number
    */
   position_error_meters: number | null;
   quaternion: number[] | null;
   /**
    * @description
    * Format: `double`
-   * @type number
    */
   sampled_at: number;
 };
 
 /**
  * @pattern ^[0-9]+$
- * @type string
  */
 export type UnixNanos = string;
 
@@ -146,7 +128,6 @@ export type ArmMode =
 
 /**
  * @description Where the arm stood, as measured, when it settled at the end of a segment.
- * @type object
  */
 export type Checkpoint = {
   destination_position: number[] | null;
@@ -159,19 +140,16 @@ export type EffectiveMotionLimits = {
   /**
    * @description
    * Format: `double`
-   * @type number
    */
   max_joint_acceleration: number;
   /**
    * @description
    * Format: `double`
-   * @type number
    */
   max_joint_jerk: number;
   /**
    * @description
    * Format: `double`
-   * @type number
    */
   max_joint_speed: number;
 };
@@ -180,7 +158,6 @@ export type EffectiveMotionLimits = {
  * @description A move cut short where its straight joint path would first fold the arm into
  * itself or drive it down into the table: the plan's target is the last clear
  * sample before that, not what was asked for.
- * @type object
  */
 export type PathLimited = {
   reason: string;
@@ -198,13 +175,11 @@ export type IkFailure =
 /**
  * @description A pose move whose target no joints reach exactly, run to the closest pose the
  * solver found instead: the plan's target is that pose, not what was asked for.
- * @type object
  */
 export type PoseLimited = {
   /**
    * @description The shortfall and the closest pose's tool position in millimetres, then what
    * would be reachable exactly instead, in the terms a pose takes.
-   * @type string
    */
   advice: string;
   /**
@@ -212,7 +187,6 @@ export type PoseLimited = {
    *
    * Format: `double`
    * @minimum 0
-   * @type number
    */
   orientation_shortfall_radians: number;
   /**
@@ -220,7 +194,6 @@ export type PoseLimited = {
    *
    * Format: `double`
    * @minimum 0
-   * @type number
    */
   position_shortfall_meters: number;
   /**
@@ -232,14 +205,12 @@ export type PoseLimited = {
    *
    * Format: `uint`
    * @minimum 0
-   * @type integer
    */
   waypoint: number;
 };
 
 /**
  * @description The target pose or streamed goal in the server world frame.
- * @type object
  */
 export type CommandPose = {
   position: number[];
@@ -248,7 +219,6 @@ export type CommandPose = {
 
 /**
  * @description State-changing commands with no position target.
- * @type string
  */
 export type ControlAction =
   | "enable"
@@ -274,7 +244,6 @@ export type RecordedCommand =
       /**
        * @description
        * Format: `double`
-       * @type number
        */
       joint_speed: number;
       kind: "move";
@@ -284,7 +253,6 @@ export type RecordedCommand =
   | {
       /**
        * @description The target pose or streamed goal in the server world frame.
-       * @type object
        */
       goal_pose: CommandPose;
       kind: "policy_reach";
@@ -294,7 +262,6 @@ export type RecordedCommand =
       /**
        * @description
        * Format: `double`
-       * @type number
        */
       joint_speed: number;
       kind: "joint_stream";
@@ -302,7 +269,6 @@ export type RecordedCommand =
   | {
       /**
        * @description The target pose or streamed goal in the server world frame.
-       * @type object
        */
       goal_pose: CommandPose;
       kind: "pose_stream";
@@ -311,26 +277,22 @@ export type RecordedCommand =
       /**
        * @description
        * Format: `double`
-       * @type number
        */
       joint_speed: number;
       kind: "gripper";
       /**
        * @description The motion or joint stream that owns this jaw command, if any.
-       * @type string
        */
       stream_command_id: string | null;
       /**
        * @description
        * Format: `double`
-       * @type number
        */
       target_angle_radians: number;
     }
   | {
       /**
        * @description State-changing commands with no position target.
-       * @type string
        */
       action: ControlAction;
       kind: "control";
@@ -338,7 +300,6 @@ export type RecordedCommand =
 
 /**
  * @description The command was stopped or failed before it started.
- * @type string
  */
 export type NotStartedOutcome = "stopped" | "failed";
 
@@ -352,7 +313,6 @@ export type GripperResult =
       /**
        * @description
        * Format: `double`
-       * @type number
        */
       measured_angle_radians: number;
     }
@@ -361,20 +321,17 @@ export type GripperResult =
       /**
        * @description
        * Format: `double`
-       * @type number
        */
       measured_angle_radians: number;
       /**
        * @description
        * Format: `double`
-       * @type number
        */
       target_angle_radians: number;
     };
 
 /**
  * @description A command outcome established by the controller.
- * @type string
  */
 export type KnownCommandOutcome =
   | "completed"
@@ -388,13 +345,11 @@ export type KnownCommandOutcome =
 
 /**
  * @description The outcome and timestamp for a command with a known end.
- * @type object
  */
 export type CommandCompletion = {
   detail: string | null;
   /**
    * @pattern ^[0-9]+$
-   * @type string
    */
   finished_unix_nano: UnixNanos;
   /**
@@ -403,7 +358,6 @@ export type CommandCompletion = {
   gripper: GripperResult | null;
   /**
    * @description A command outcome established by the controller.
-   * @type string
    */
   outcome: KnownCommandOutcome;
 };
@@ -419,13 +373,11 @@ export type CommandPhase =
       detail: string | null;
       /**
        * @pattern ^[0-9]+$
-       * @type string
        */
       finished_unix_nano: UnixNanos;
       kind: "not_started";
       /**
        * @description The command was stopped or failed before it started.
-       * @type string
        */
       outcome: NotStartedOutcome;
     }
@@ -433,7 +385,6 @@ export type CommandPhase =
       achieved: Achieved | null;
       /**
        * @description The outcome and timestamp for a command with a known end.
-       * @type object
        */
       completion: CommandCompletion;
       kind: "finished";
@@ -442,7 +393,6 @@ export type CommandPhase =
       detail: string | null;
       /**
        * @pattern ^[0-9]+$
-       * @type string
        */
       finished_unix_nano: UnixNanos;
       kind: "outcome_unknown";
@@ -451,12 +401,10 @@ export type CommandPhase =
 /**
  * @description The caller's W3C trace context for a command, so a recorder can make the
  * command's span a child of the caller's span.
- * @type object
  */
 export type TraceContext = {
   /**
    * @description `00-<trace id>-<parent span id>-<flags>`.
-   * @type string
    */
   traceparent: string;
   tracestate?: string | null;
@@ -464,12 +412,10 @@ export type TraceContext = {
 
 /**
  * @description One command, from acceptance to its end.
- * @type object
  */
 export type CommandRecord = {
   /**
    * @pattern ^[0-9]+$
-   * @type string
    */
   accepted_unix_nano: UnixNanos;
   checkpoints: Checkpoint[];
@@ -479,12 +425,10 @@ export type CommandRecord = {
   command: RecordedCommand;
   /**
    * @description Server identifier for one accepted command and its subsequent records.
-   * @type string
    */
   command_id: string;
   /**
    * @description A readable description, including the originating operation's name.
-   * @type string
    */
   label: string;
   /**
@@ -496,7 +440,6 @@ export type CommandRecord = {
 
 /**
  * @description Why automatic recovery stopped, including motors found without torque.
- * @type object
  */
 export type ArmRecoveryIssue = {
   detail: string;
@@ -505,63 +448,52 @@ export type ArmRecoveryIssue = {
 
 /**
  * @description One control cycle's state; a sample, so a slow client may miss some.
- * @type object
  */
 export type Sample = {
   /**
    * @description The command being carried out, when one is.
-   * @type string
    */
   active_command: string | null;
   /**
    * @description The protective check currently preventing new motion, if any.
-   * @type string
    */
   active_trip: string | null;
   /**
    * @description Joint setpoint successfully sent this cycle, if any.
-   * @type array
    */
   commanded_positions: number[] | null;
   /**
    * @description
    * Format: `uint64`
    * @minimum 0
-   * @type integer
    */
   cycle: number;
   /**
    * @description
    * Format: `double`
-   * @type number
    */
   cycle_seconds: number;
   /**
    * @description Positive evidence from the motor loop that the bus was lost with torque
    * disabled. A powered hold under inspection also reports disconnected.
-   * @type boolean | undefined
    */
   disconnected_while_disabled?: boolean;
   /**
    * @description Each arm joint's load, in percent of the servo's rated load.
-   * @type array
    */
   efforts: number[];
   /**
    * @description A fault the hardware reports this cycle, tripped or not.
-   * @type string
    */
   fault: string | null;
   /**
    * @description
    * Format: `double`
-   * @type number
    */
   gripper_angle: number | null;
   /**
    * @description Where the arm holds between commands, which a plan must start from; only
    * while the motors are enabled.
-   * @type array
    */
   hold_pose: number[] | null;
   /**
@@ -572,38 +504,32 @@ export type Sample = {
   recovery_issue: ArmRecoveryIssue | null;
   /**
    * @description Where the arm rested unpowered when it was enabled; shutdown returns there.
-   * @type array
    */
   rest_pose: number[] | null;
   /**
    * @description The segment of the active motion being followed.
-   * @type string
    */
   segment: string | null;
   /**
    * @description The last reading of each driven motor, the gripper's last; empty in
    * simulation. Sent while tripped too, so a holding arm that heats shows.
-   * @type array
    */
   temperatures_celsius: number[];
   velocities: number[];
   /**
    * @description The supply voltage each driven motor last reported, as the temperatures.
-   * @type array
    */
   voltages_volts: number[];
 };
 
 /**
  * @description One line from the controller: a sequenced log event or an unsequenced feedback frame.
- * @type object
  */
 export type Frame = {
   /**
    * @description When the controller's writer made the frame; a replayed log event keeps
    * the time it was first emitted.
    * @pattern ^[0-9]+$
-   * @type string
    */
   emitted_unix_nano: UnixNanos;
   /**
@@ -615,7 +541,6 @@ export type Frame = {
    *
    * Format: `uint64`
    * @minimum 0
-   * @type integer
    */
   seq: number | null;
 };
@@ -632,7 +557,6 @@ export type Event =
       kind: "snapshot";
       /**
        * @description The retained log, oldest first.
-       * @type array
        */
       log: Frame[];
       /**
@@ -641,7 +565,6 @@ export type Event =
       mode: ArmMode;
       /**
        * @description The commands the arm still remembers, oldest first, as they stand.
-       * @type array
        */
       records: CommandRecord[];
       sample: Sample | null;
@@ -650,7 +573,6 @@ export type Event =
        *
        * Format: `uint64`
        * @minimum 0
-       * @type integer
        */
       seq: number;
     }
@@ -659,7 +581,6 @@ export type Event =
        * @description
        * Format: `uint64`
        * @minimum 0
-       * @type integer
        */
       after: number;
       kind: "resync";
@@ -667,21 +588,18 @@ export type Event =
        * @description
        * Format: `uint64`
        * @minimum 0
-       * @type integer
        */
       newest: number;
       /**
        * @description
        * Format: `uint64`
        * @minimum 0
-       * @type integer
        */
       oldest_retained: number;
     }
   | {
       /**
        * @pattern ^[0-9]+$
-       * @type string
        */
       accepted_unix_nano: UnixNanos;
       checkpoints: Checkpoint[];
@@ -691,13 +609,11 @@ export type Event =
       command: RecordedCommand;
       /**
        * @description Server identifier for one accepted command and its subsequent records.
-       * @type string
        */
       command_id: string;
       kind: "record";
       /**
        * @description A readable description, including the originating operation's name.
-       * @type string
        */
       label: string;
       /**
@@ -709,7 +625,6 @@ export type Event =
   | {
       /**
        * @description Why, after a fault.
-       * @type string
        */
       fault: string | null;
       kind: "mode";

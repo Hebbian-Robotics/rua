@@ -458,10 +458,7 @@ fn record_command(
 
 fn command_span(arm: &str, record: &hebbian_contracts::CommandRecord) -> RecordedSpan {
     use sha2::{Digest, Sha256};
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(format!("{arm}\0{}", record.command_id))
-    );
+    let digest = hex::encode(Sha256::digest(format!("{arm}\0{}", record.command_id)));
     let parent = record.trace_context.as_ref().and_then(|context| {
         let parts: Vec<_> = context.traceparent.split('-').collect();
         (parts.len() == 4

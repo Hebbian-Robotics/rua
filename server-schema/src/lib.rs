@@ -774,7 +774,7 @@ fn management_contract(operation: &mut Value, responses: &mut Value, method: &st
 
 fn path_parameters(path: &str) -> Vec<Value> {
     path.split('/')
-        .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
+        .filter_map(|segment| segment.strip_circumfix('{', '}'))
         .map(|name| {
             let schema = if path == "/cameras/{name}" {
                 json!({"type": "string", "pattern": hebbian_contracts::SnapshotName::PATTERN})

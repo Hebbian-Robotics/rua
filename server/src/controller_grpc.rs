@@ -308,7 +308,7 @@ pub async fn upload_controller_trace(
         loop {
             let count = file.read(&mut buffer).await?;
             if count == 0 {
-                return Ok::<_, anyhow::Error>(format!("{:x}", digest.finalize()));
+                return Ok::<_, anyhow::Error>(hex::encode(digest.finalize()));
             }
             digest.update(&buffer[..count]);
             sender

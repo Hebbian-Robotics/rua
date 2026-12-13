@@ -2,7 +2,7 @@
 name = "livekit-cameras"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.92"
+rust-version.workspace = true
 license = "MIT"
 publish = false
 default-run = "hebbian-rua-media"
@@ -16,23 +16,24 @@ path = "src/main.rs"
 [dependencies]
 tracing.workspace = true
 tracing-subscriber.workspace = true
-livekit-camera-frames = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "83476b73b11e65b25b25eac578e20ae3e2bd9e96" }
-livekit-camera-recorder = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "83476b73b11e65b25b25eac578e20ae3e2bd9e96" }
-cameras = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "83476b73b11e65b25b25eac578e20ae3e2bd9e96" }
-camera-media = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "83476b73b11e65b25b25eac578e20ae3e2bd9e96" }
-livekit-camera-publisher = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "83476b73b11e65b25b25eac578e20ae3e2bd9e96" }
+livekit-camera-frames = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "a21dea31e908e88af76df6963dfd23fc6d38c1e8" }
+livekit-camera-recorder = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "a21dea31e908e88af76df6963dfd23fc6d38c1e8" }
+cameras = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "a21dea31e908e88af76df6963dfd23fc6d38c1e8" }
+camera-media = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "a21dea31e908e88af76df6963dfd23fc6d38c1e8" }
+livekit-camera-publisher = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "a21dea31e908e88af76df6963dfd23fc6d38c1e8" }
 clap = { version = "4.6.9", features = ["derive"] }
 livekit = { version = "=0.13.0", features = ["rustls-tls-native-roots"] }
 server-access = { path = "../server-access" }
 mcap = "=0.26.0"
-hebbian-mcap = { git = "https://github.com/Hebbian-Robotics/mcap-tools", rev = "f541873ebc3ceb899e63b06bb867c1a83c0bcaaa" }
+hebbian-mcap = { git = "https://github.com/Hebbian-Robotics/mcap-tools", rev = "b83919921703795d0455f89e3b171965635931df" }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["server"] }
 axum = "0.8.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+hex = "0.4.3"
+sha2 = "0.11.3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time", "process", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }

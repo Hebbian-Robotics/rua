@@ -65,7 +65,7 @@ pub(crate) fn server_targets(
                 arm.clone(),
                 CompilationTarget {
                     controller_group: link.controller_group().map(str::to_owned),
-                    configuration_identity: format!("{:x}", Sha256::digest(configuration)),
+                    configuration_identity: hex::encode(Sha256::digest(configuration)),
                     joint_count: link.config().joint_count,
                     jaw_closing_axis: link.config().jaw_closing_axis,
                     control_mode: if link.has_policy() {
@@ -119,7 +119,7 @@ impl CompiledJobStore {
             &targets,
             &source,
         ))?;
-        let id = format!("{:x}", Sha256::digest(identity));
+        let id = hex::encode(Sha256::digest(identity));
         // INVARIANT: The same lock governs deduplication, promotion and file eviction.
         let mut state = self
             .state

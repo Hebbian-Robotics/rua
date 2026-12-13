@@ -18,7 +18,7 @@ pub(crate) fn spool(target: &ControllerTarget, trace_root: &Path, arm: &str) -> 
     digest.update(arm);
     trace_root
         .join("remote")
-        .join(format!("{:x}", digest.finalize()))
+        .join(hex::encode(digest.finalize()))
 }
 
 pub(crate) async fn keep_shipping(target: ControllerTarget, directories: Vec<(String, PathBuf)>) {

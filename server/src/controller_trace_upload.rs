@@ -75,7 +75,7 @@ pub(crate) async fn receive(
     }
     output.sync_all().await.map_err(storage_error)?;
     drop(output);
-    let sha256 = format!("{:x}", digest.finalize());
+    let sha256 = hex::encode(digest.finalize());
     if let Some(archive) = archive {
         archive
             .upload(&header.arm, &sha256, staged.path())

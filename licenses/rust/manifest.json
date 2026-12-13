@@ -49,8 +49,8 @@
     "name": "camera-capture-protocol",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -59,8 +59,8 @@
     "name": "camera-frame-store",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -69,8 +69,8 @@
     "name": "camera-media",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -79,8 +79,8 @@
     "name": "camera-recording",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -89,8 +89,8 @@
     "name": "cameras",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -180,8 +180,8 @@
     "name": "livekit-camera-frames",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -190,8 +190,8 @@
     "name": "livekit-camera-invite",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -200,8 +200,8 @@
     "name": "livekit-camera-publisher",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -210,8 +210,8 @@
     "name": "livekit-camera-recorder",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "83476b73b11e65b25b25eac578e20ae3e2bd9e96",
-    "directory": "sources/livekit-cameras-83476b73b11e",
+    "commit": "a21dea31e908e88af76df6963dfd23fc6d38c1e8",
+    "directory": "sources/livekit-cameras-a21dea31e908",
     "files": [
       "LICENSE"
     ]
@@ -566,20 +566,20 @@
   },
   {
     "name": "tonic-prost",
-    "version": "0.14.9",
+    "version": "0.14.10",
     "repository": "https://github.com/grpc/grpc-rust",
-    "commit": "4c0f455c264fe2ec9f9ab5d0cc7fd2824d5daf70",
-    "directory": "sources/grpc-rust-4c0f455c264f",
+    "commit": "d58edc2d0013a5a8644209555423416ce4594202",
+    "directory": "sources/grpc-rust-d58edc2d0013",
     "files": [
       "LICENSE"
     ]
   },
   {
     "name": "tonic-prost-build",
-    "version": "0.14.9",
+    "version": "0.14.10",
     "repository": "https://github.com/grpc/grpc-rust",
-    "commit": "4c0f455c264fe2ec9f9ab5d0cc7fd2824d5daf70",
-    "directory": "sources/grpc-rust-4c0f455c264f",
+    "commit": "d58edc2d0013a5a8644209555423416ce4594202",
+    "directory": "sources/grpc-rust-d58edc2d0013",
     "files": [
       "LICENSE"
     ]

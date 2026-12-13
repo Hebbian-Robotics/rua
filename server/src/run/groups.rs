@@ -406,8 +406,7 @@ impl Group {
             .current
             .blocking_write()
             .as_mut()
-            .map(|active| std::mem::take(&mut active.api.controllers.threads))
-            .unwrap_or_default();
+            .map_or_default(|active| std::mem::take(&mut active.api.controllers.threads));
         for worker in workers {
             if let Err(error) = worker.join(None) {
                 tracing::error!(%error, "Controller shutdown failed");

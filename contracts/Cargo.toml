@@ -2,7 +2,7 @@
 name = "hebbian-rua-contracts"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.92"
+rust-version.workspace = true
 license = "MIT"
 description = "Shared wire types for the Hebbian robot-use server API."
 repository = "https://github.com/Hebbian-Robotics/rua"

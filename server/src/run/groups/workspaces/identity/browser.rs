@@ -196,7 +196,7 @@ fn cookie_id(headers: &HeaderMap, name: &str) -> Option<Uuid> {
 }
 
 fn set_cookie(response: &mut Response, name: &str, id: Option<Uuid>, lifetime: Duration) {
-    let value = id.map_or_else(String::new, |id| id.to_string());
+    let value = id.map_or_default(|id| id.to_string());
     if let Ok(cookie) = HeaderValue::from_str(&format!(
         "{name}={value}; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Lax",
         lifetime.as_secs()

@@ -43,16 +43,13 @@ pub async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
         sampled_unix_nano,
         measured_joints: sample
             .as_ref()
-            .map(|sample| sample.positions.clone())
-            .unwrap_or_default(),
+            .map_or_default(|sample| sample.positions.clone()),
         measured_joint_velocities: sample
             .as_ref()
-            .map(|sample| sample.velocities.clone())
-            .unwrap_or_default(),
+            .map_or_default(|sample| sample.velocities.clone()),
         measured_joint_efforts: sample
             .as_ref()
-            .map(|sample| sample.efforts.clone())
-            .unwrap_or_default(),
+            .map_or_default(|sample| sample.efforts.clone()),
         commanded_joints: sample
             .as_ref()
             .and_then(|sample| sample.commanded_positions.clone()),

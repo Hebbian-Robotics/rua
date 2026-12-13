@@ -2,7 +2,7 @@
 name = "hebbian-rua-core"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.92"
+rust-version.workspace = true
 authors = ["Hebbian Robotics"]
 license = "MIT"
 description = "Robot job runtime and HTTP services."
@@ -31,18 +31,19 @@ nalgebra = "0.35.0"
 serde = { version = "1", features = ["derive"] }
 # WHY: Motion targets must retain their exact joint-limit values across JSON boundaries.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = "0.10.9"
+hex = "0.4.3"
+sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
 tokio-stream = { version = "0.1.19", optional = true }
 tokio-util = { version = "0.7.20", features = ["io"] }
 urdf-rs = { workspace = true, optional = true }
 uuid = { version = "1", features = ["serde", "v4"] }
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 # Depend on the Postgres driver directly so the SQLx SQLite driver cannot
 # introduce another version of the native SQLite library. Its TLS handshake uses
 # the rustls backend enabled on sqlx-core below.
-sqlx-core = { version = "0.8.6", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
-sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json", "uuid"] }
+sqlx-core = { version = "0.9.1", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
+sqlx-postgres = { version = "0.9.1", default-features = false, features = ["json", "uuid"] }
 
 tempfile = "3"
 

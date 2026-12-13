@@ -71,7 +71,7 @@ pub(super) fn job_request_fingerprint(request: &SubmitJobRunRequest) -> serde_js
     let mut canonical_request = request.clone();
     canonical_request.server_instance_id.clear();
     let canonical = serde_json::to_vec(&canonical_request)?;
-    Ok(format!("{:x}", Sha256::digest(canonical)))
+    Ok(hex::encode(Sha256::digest(canonical)))
 }
 
 type JobOutcome = Option<RequestOutcome<String, JobError>>;
@@ -428,7 +428,7 @@ impl PendingAdmission {
     pub(super) fn complete(mut self, answer: Admission) -> Vec<ArmRecord> {
         self.id
             .take()
-            .map_or_else(Vec::new, |id| self.operations.record_admission(id, answer))
+            .map_or_default(|id| self.operations.record_admission(id, answer))
     }
 }
 
