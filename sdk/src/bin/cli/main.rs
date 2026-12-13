@@ -6,6 +6,7 @@ mod hosted;
 mod hosted_session;
 mod oauth;
 mod output;
+mod update;
 mod version;
 
 use std::collections::BTreeMap;
@@ -52,6 +53,7 @@ async fn main() -> ExitCode {
     let arguments = configuration.into_iter().chain(arguments);
     let mut matches = Cli::command()
         .subcommand(version::command())
+        .subcommand(update::command())
         .subcommand(doctor::command())
         .subcommand(configuration::Configuration::command())
         .subcommand(hosted::auth_command())
@@ -59,7 +61,27 @@ async fn main() -> ExitCode {
         .subcommand(hosted::workspaces_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
-    let selected_server = match select_special_command_server(&matches).await {
+    if let Some(updater) = matches.subcommand_matches("update") {
+        return update::run(updater).await;
+    }
+    let show_update_notice = !matches.get_flag("raw")
+        && matches.subcommand().is_none_or(|(_, arguments)| {
+            !arguments
+                .try_get_one::<bool>("json")
+                .ok()
+                .flatten()
+                .copied()
+                .unwrap_or_default()
+        });
+    let result = run_command(&mut matches).await;
+    if show_update_notice && result == ExitCode::SUCCESS {
+        update::notify().await;
+    }
+    result
+}
+
+async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
+    let selected_server = match select_special_command_server(matches).await {
         Ok(server) => server,
         Err(failure) => {
             eprintln!("{}", print_compactable(failure.to_json(), true));
@@ -90,12 +112,12 @@ async fn main() -> ExitCode {
         });
         return configuration::run(configuration, server).await;
     }
-    if let Some(exit_code) = run_hosted_command(&matches).await {
+    if let Some(exit_code) = run_hosted_command(matches).await {
         return exit_code;
     }
     let server_is_explicit =
         matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
-    let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
+    let cli = Cli::from_arg_matches_mut(matches).unwrap_or_else(|error| error.exit());
     if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");
         return ExitCode::from(2);
