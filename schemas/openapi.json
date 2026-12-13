@@ -6172,6 +6172,10 @@
             "format": "double",
             "type": "number"
           },
+          "disconnected_while_disabled": {
+            "description": "Positive evidence from the motor loop that the bus was lost with torque\ndisabled. A powered hold under inspection also reports disconnected.",
+            "type": "boolean"
+          },
           "efforts": {
             "description": "Each arm joint's load, in percent of the servo's rated load.",
             "items": {

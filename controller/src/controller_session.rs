@@ -406,6 +406,8 @@ mod tests {
     fn only_an_idle_independent_motor_can_attach_without_positions() {
         let mut sample = Sample::blank();
         sample.mode = ArmMode::Disconnected;
+        assert_eq!(startup_ready(&sample, true), Ok(false));
+        sample.disconnected_while_disabled = true;
         assert_eq!(startup_ready(&sample, true), Ok(true));
         assert_eq!(startup_ready(&sample, false), Ok(false));
         sample.active_command = Some("pending".into());

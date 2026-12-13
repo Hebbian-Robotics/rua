@@ -267,7 +267,9 @@ hebbian-rua-server controller --motor-runtime "$HOME/.local/share/rua/pair" --co
 
 The controller connects to the motor runtime using bidirectional gRPC over
 `motor.sock`. This private Unix socket requires no TCP port. Deploy both
-services together with the arms disabled when upgrading to motor protocol 2.
+services together with the arms disabled or powered off when upgrading to
+motor protocol 3. The motor loop reports whether a bus disconnected while
+disabled. A powered recovery must finish verifying its hold before handoff.
 The shared directory also contains the model cache and trace spool.
 Protect it as control access. The controller downloads the assigned configuration
 and opens the authenticated stream. The motor runtime resolves the adapters,
@@ -276,7 +278,7 @@ that process and its guards running throughout a controller update.
 
 1. Stage the replacement and keep the previous executable available. Compare
    `hebbian-rua-server motor-runtime --protocol` on both builds. A mismatch
-   requires a disabled installation.
+   requires a full installation with the arms disabled or powered off.
 2. On a [managed group](controller-configuration.md#enable-local-configuration-management),
    read `GET /v1/controllers/{id}/configuration/status`. Record the revision,
    configuration ID, motor runtime ID and arm modes. Wait for all work and

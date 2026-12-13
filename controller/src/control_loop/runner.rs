@@ -1123,6 +1123,8 @@ impl<P: Plant> Runner<'_, P> {
             &mut sample.active_trip,
             self.state.tripped.as_ref().map(Trip::detail),
         );
+        sample.disconnected_while_disabled =
+            sample.mode == ArmMode::Disconnected && matches!(self.recovery, BusRecovery::Disabled);
         sample.recovery_issue = match &self.recovery {
             BusRecovery::AwaitingApproval(issue) => Some(issue.clone()),
             BusRecovery::Disabled

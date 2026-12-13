@@ -1526,6 +1526,12 @@ class Sample(BaseModel):
     ]
     cycle: Annotated[int, Field(ge=0)]
     cycle_seconds: StrictFloat
+    disconnected_while_disabled: Annotated[
+        bool | None,
+        Field(
+            description="Positive evidence from the motor loop that the bus was lost with torque\ndisabled. A powered hold under inspection also reports disconnected."
+        ),
+    ] = None
     efforts: Annotated[
         list[StrictFloat],
         Field(

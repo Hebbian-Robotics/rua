@@ -167,10 +167,11 @@ const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn ready_for_update(sample: &Sample) -> bool {
-    matches!(
-        sample.mode,
-        ArmMode::Holding | ArmMode::Disabled | ArmMode::Disconnected
-    ) && sample.active_command.is_none()
+    if sample.mode == ArmMode::Disconnected {
+        return sample.idle_disconnected();
+    }
+    matches!(sample.mode, ArmMode::Holding | ArmMode::Disabled)
+        && sample.active_command.is_none()
         && sample.recovery_issue.is_none()
         && sample.active_trip.is_none()
         && sample.fault.is_none()

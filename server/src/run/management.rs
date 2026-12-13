@@ -887,7 +887,11 @@ mod tests {
     fn disconnected_arm_with_unresolved_recovery_is_not_idle() {
         let mut sample = hebbian_contracts::Sample::blank();
         sample.mode = hebbian_contracts::ArmMode::Disconnected;
+        assert!(!sample.idle_disconnected());
+        assert!(!super::super::controller::ready_for_update(&sample));
+        sample.disconnected_while_disabled = true;
         assert!(sample.idle_disconnected());
+        assert!(super::super::controller::ready_for_update(&sample));
         sample.recovery_issue = Some(hebbian_contracts::ArmRecoveryIssue {
             motors_without_torque: vec![1],
             detail: "Motor requires recovery".into(),

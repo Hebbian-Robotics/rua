@@ -1604,6 +1604,12 @@ export const sampleSchema = z
       .describe("Joint setpoint successfully sent this cycle, if any."),
     cycle: z.int().min(0),
     cycle_seconds: z.number(),
+    disconnected_while_disabled: z
+      .boolean()
+      .optional()
+      .describe(
+        "Positive evidence from the motor loop that the bus was lost with torque\ndisabled. A powered hold under inspection also reports disconnected.",
+      ),
     efforts: z
       .array(z.number())
       .describe("Each arm joint's load, in percent of the servo's rated load."),
