@@ -2,7 +2,7 @@
 name = "hebbian-rua"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.92"
+rust-version.workspace = true
 license = "MIT"
 description = "Async Rust client for a Hebbian robot-use server: control, commands, sequences, state, cameras and recordings."
 repository = "https://github.com/Hebbian-Robotics/rua"

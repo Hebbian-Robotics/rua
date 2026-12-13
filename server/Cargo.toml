@@ -2,7 +2,7 @@
 name = "hebbian-rua-server"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.95"
+rust-version.workspace = true
 authors = ["Hebbian Robotics"]
 license = "MIT"
 description = "Robot-use server and supervised motor controller, with HTTP, recordings, and LiveKit access."

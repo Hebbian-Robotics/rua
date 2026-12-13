@@ -2,7 +2,7 @@
 name = "hebbian-rua-controller"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.92"
+rust-version.workspace = true
 authors = ["Hebbian Robotics"]
 license = "MIT"
 description = "Portable robot controller and host-side controller support."

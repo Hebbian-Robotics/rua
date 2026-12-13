@@ -2,7 +2,7 @@
 name = "hebbian-rua-core"
 version = "0.2.2"
 edition = "2024"
-rust-version = "1.95"
+rust-version.workspace = true
 authors = ["Hebbian Robotics"]
 license = "MIT"
 description = "Robot job runtime and HTTP services."
