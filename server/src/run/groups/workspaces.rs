@@ -1,6 +1,7 @@
 mod dashboard;
 mod discovery;
 mod identity;
+mod tokens;
 
 use identity::Actor;
 pub(super) use identity::{Provider as WorkspaceIdentityProvider, routes as authenticated_routes};
@@ -47,8 +48,11 @@ struct WorkspaceDatabase {
 fn api_routes() -> Router<Workspaces> {
     Router::new()
         .route("/v1/workspaces", get(list).post(create))
-        .route("/v1/arm-assignments", get(assignments))
         .route("/v1/workspaces/{workspace_id}/arms", post(assign))
+}
+
+fn inventory_routes() -> Router<Workspaces> {
+    Router::new().route("/v1/arm-assignments", get(assignments))
 }
 
 fn state(directory: Directory) -> Workspaces {
@@ -63,6 +67,7 @@ fn state(directory: Directory) -> Workspaces {
 
 pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
     api_routes()
+        .merge(inventory_routes())
         .merge(dashboard::routes())
         .with_state(state(directory))
         .layer(DefaultBodyLimit::max(4096))
@@ -152,7 +157,17 @@ fn initialize_database(path: &FilePath) -> Result<()> {
             subject TEXT NOT NULL,
             role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
             PRIMARY KEY (workspace_id, issuer, subject)
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS account_api_tokens (
+            id TEXT PRIMARY KEY NOT NULL,
+            issuer TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            label TEXT NOT NULL,
+            digest BLOB NOT NULL UNIQUE,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS account_api_tokens_owner
+        ON account_api_tokens (issuer, subject, expires_at);",
     )?;
     transaction.execute(
         "INSERT OR IGNORE INTO workspaces (id, name) VALUES (?1, 'Default')",
@@ -223,13 +238,14 @@ fn account_memberships(
     database: &Connection,
     actor: &Actor,
 ) -> Result<BTreeMap<String, WorkspaceRole>> {
-    let Actor::Account {
-        issuer,
-        subject,
-        operator: false,
-    } = actor
-    else {
-        return Ok(BTreeMap::new());
+    let (issuer, subject) = match actor {
+        Actor::Account {
+            issuer,
+            subject,
+            operator: false,
+        }
+        | Actor::ApiToken { issuer, subject } => (issuer, subject),
+        Actor::Local | Actor::Account { operator: true, .. } => return Ok(BTreeMap::new()),
     };
     let mut query = database.prepare(
         "SELECT workspace_id, role FROM workspace_memberships WHERE issuer = ?1 AND subject = ?2",

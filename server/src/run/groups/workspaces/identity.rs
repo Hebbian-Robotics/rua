@@ -18,11 +18,18 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::{Directory, api_routes, participant_error, update_member};
+use super::{
+    Directory, WorkspaceDatabase, api_routes, inventory_routes, participant_error,
+    run_database_operation, tokens, update_member, workspace_unavailable,
+};
 
 #[derive(Clone)]
 pub(super) enum Actor {
     Local,
+    ApiToken {
+        issuer: String,
+        subject: String,
+    },
     Account {
         issuer: String,
         subject: String,
@@ -378,8 +385,13 @@ fn valid_bearer(token: &str) -> bool {
         })
 }
 
-pub(super) async fn authenticate(
-    State(provider): State<Provider>,
+enum ApiCredentials {
+    SignIn,
+    SignInOrApiToken(WorkspaceDatabase),
+}
+
+async fn authenticate(
+    State((provider, credentials)): State<(Provider, Arc<ApiCredentials>)>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
@@ -392,10 +404,33 @@ pub(super) async fn authenticate(
         .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && valid_bearer(token))
         .map(|(_, token)| token);
     if let Some(token) = bearer.filter(|_| authorization.next().is_none()) {
-        match provider
-            .check_token(peer, request.headers(), token, &provider.cli_client_id)
-            .await
-        {
+        let authentication = if token.starts_with(tokens::PREFIX) {
+            match credentials.as_ref() {
+                ApiCredentials::SignIn => Ok(None),
+                ApiCredentials::SignInOrApiToken(database) => {
+                    let Some(digest) = tokens::token_digest(token) else {
+                        return unauthorized();
+                    };
+                    let (_global, _peer) = match provider.reserve(peer, request.headers()) {
+                        Ok(permits) => permits,
+                        Err(response) => return response,
+                    };
+                    run_database_operation(database.clone(), move |database| {
+                        tokens::identify(database, digest)
+                    })
+                    .await
+                    .map_err(|error| {
+                        tracing::error!(%error, "Could not identify account API token");
+                        workspace_unavailable()
+                    })
+                }
+            }
+        } else {
+            provider
+                .check_token(peer, request.headers(), token, &provider.cli_client_id)
+                .await
+        };
+        match authentication {
             Ok(Some(actor)) => {
                 request.extensions_mut().insert(actor);
                 return next.run(request).await;
@@ -404,6 +439,10 @@ pub(super) async fn authenticate(
             Err(refusal) => return refusal,
         }
     }
+    unauthorized()
+}
+
+fn unauthorized() -> Response {
     let mut response = participant_error(
         StatusCode::UNAUTHORIZED,
         "Sign in to access shared Workspaces",
@@ -420,15 +459,25 @@ pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Rout
         .browser
         .as_ref()
         .map(|_| browser::routes(directory.clone(), provider.clone()));
+    let state = super::state(directory);
+    let discovery = super::discovery::routes()
+        .merge(inventory_routes())
+        .route_layer(middleware::from_fn_with_state(
+            (
+                provider.clone(),
+                Arc::new(ApiCredentials::SignInOrApiToken(state.database.clone())),
+            ),
+            authenticate,
+        ));
     let api = api_routes()
-        .merge(super::discovery::routes())
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
-        .with_state(super::state(directory))
         .layer(DefaultBodyLimit::max(4096))
         .route_layer(middleware::from_fn_with_state(
-            provider.clone(),
+            (provider.clone(), Arc::new(ApiCredentials::SignIn)),
             authenticate,
         ))
+        .merge(discovery)
+        .with_state(state)
         .route("/rua-cloud.json", get(profile).with_state(provider));
     api.merge(dashboard.unwrap_or_default())
         .layer(axum::middleware::from_fn(

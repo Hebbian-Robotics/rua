@@ -1,0 +1,185 @@
+use std::fmt::Write;
+
+use axum::extract::{Form, State};
+use axum::http::{StatusCode, header};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Router};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::{Actor, Workspaces, dashboard, participant_error, use_database};
+
+pub(super) const PREFIX: &str = "rua_account_";
+const PAGE: &str = "/workspaces/api-tokens";
+const LIFETIME_SECONDS: i64 = 90 * 24 * 60 * 60;
+const ACTIVE_LIMIT: i64 = 20;
+
+pub(super) fn routes() -> Router<Workspaces> {
+    Router::new()
+        .route(PAGE, get(list).post(create))
+        .route("/workspaces/api-tokens/revoke", post(revoke))
+}
+
+pub(super) fn token_digest(token: &str) -> Option<[u8; 32]> {
+    let secret = token.strip_prefix(PREFIX)?;
+    (secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| Sha256::digest(token.as_bytes()).into())
+}
+
+pub(super) fn identify(database: &Connection, digest: [u8; 32]) -> anyhow::Result<Option<Actor>> {
+    Ok(database
+        .query_row(
+            "SELECT issuer, subject FROM account_api_tokens WHERE digest = ?1 AND expires_at > unixepoch()",
+            [digest.as_slice()],
+            |row| Ok(Actor::ApiToken { issuer: row.get(0)?, subject: row.get(1)? }),
+        )
+        .optional()?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewToken {
+    label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeToken {
+    id: Uuid,
+}
+
+fn forbidden() -> Response {
+    participant_error(StatusCode::FORBIDDEN, "Sign in to manage your API tokens")
+}
+
+async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
+    let Actor::Account {
+        issuer, subject, ..
+    } = actor
+    else {
+        return forbidden();
+    };
+    use_database(state.database, move |database| {
+        page(database, &issuer, &subject, None)
+    })
+    .await
+}
+
+async fn create(
+    State(state): State<Workspaces>,
+    Extension(actor): Extension<Actor>,
+    Form(input): Form<NewToken>,
+) -> Response {
+    let Actor::Account {
+        issuer, subject, ..
+    } = actor
+    else {
+        return forbidden();
+    };
+    let label = input.label.trim().to_owned();
+    if !(1..=80).contains(&label.chars().count()) {
+        return participant_error(
+            StatusCode::BAD_REQUEST,
+            "Enter a token name of 1 to 80 characters",
+        );
+    }
+    use_database(state.database, move |database| {
+        let token = format!(
+            "{PREFIX}{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        let inserted = database.execute(
+            "INSERT INTO account_api_tokens (id, issuer, subject, label, digest, expires_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, unixepoch() + ?6
+             WHERE (SELECT count(*) FROM account_api_tokens
+                    WHERE issuer = ?2 AND subject = ?3 AND expires_at > unixepoch()) < ?7",
+            params![
+                Uuid::new_v4().to_string(),
+                issuer,
+                subject,
+                label,
+                Sha256::digest(token.as_bytes()).as_slice(),
+                LIFETIME_SECONDS,
+                ACTIVE_LIMIT
+            ],
+        )?;
+        if inserted == 0 {
+            return Ok(participant_error(
+                StatusCode::CONFLICT,
+                "Revoke an existing API token before creating another",
+            ));
+        }
+        page(database, &issuer, &subject, Some(&token))
+    })
+    .await
+}
+
+async fn revoke(
+    State(state): State<Workspaces>,
+    Extension(actor): Extension<Actor>,
+    Form(input): Form<RevokeToken>,
+) -> Response {
+    let Actor::Account {
+        issuer, subject, ..
+    } = actor
+    else {
+        return forbidden();
+    };
+    use_database(state.database, move |database| {
+        database.execute(
+            "DELETE FROM account_api_tokens WHERE id = ?1 AND issuer = ?2 AND subject = ?3",
+            params![input.id.to_string(), issuer, subject],
+        )?;
+        Ok(Redirect::to(PAGE).into_response())
+    })
+    .await
+}
+
+fn page(
+    database: &Connection,
+    issuer: &str,
+    subject: &str,
+    new_token: Option<&str>,
+) -> anyhow::Result<Response> {
+    let mut html = String::from(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API tokens · Rua</title><link rel="stylesheet" href="/workspaces/styles.css"></head>
+<body><div class="dashboard-shell"><header class="dashboard-navigation"><span class="dashboard-brand">Rua</span>
+<nav aria-label="Rua"><a href="/workspaces">Workspaces</a><a href="/workspaces/api-tokens" aria-current="page">API tokens</a></nav></header>
+<main><h1>API tokens</h1><p>Tokens read the arms in your current workspaces and expire after 90 days.</p>"#,
+    );
+    if let Some(token) = new_token {
+        write!(
+            html,
+            r#"<p role="status">Copy this token now. It is shown once.</p><label for="new-token">New API token</label><input id="new-token" readonly value="{token}">"#,
+        )?;
+    }
+    html.push_str(r#"<form method="post" action="/workspaces/api-tokens"><label for="token-label">Token name</label>
+<div class="controls"><input id="token-label" name="label" maxlength="80" required><button>Create API token</button></div></form><ul role="list">"#);
+    let mut tokens = database.prepare(
+        "SELECT id, label, date(expires_at, 'unixepoch') FROM account_api_tokens
+         WHERE issuer = ?1 AND subject = ?2 AND expires_at > unixepoch() ORDER BY expires_at, id",
+    )?;
+    let mut rows = tokens.query(params![issuer, subject])?;
+    while let Some(row) = rows.next()? {
+        let id = dashboard::escape(&row.get::<_, String>(0)?);
+        let label = dashboard::escape(&row.get::<_, String>(1)?);
+        let expires = dashboard::escape(&row.get::<_, String>(2)?);
+        write!(
+            html,
+            r#"<li><form method="post" action="/workspaces/api-tokens/revoke"><input type="hidden" name="id" value="{id}">
+<span>{label} · Expires {expires} UTC</span><button>Revoke</button></form></li>"#
+        )?;
+    }
+    html.push_str("</ul></main></div></body></html>");
+    Ok((
+        [(header::CONTENT_SECURITY_POLICY, dashboard::CSP)],
+        Html(html),
+    )
+        .into_response())
+}

@@ -18,7 +18,7 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::{Actor, Provider, provider_url, valid_bearer};
-use crate::run::groups::workspaces::{dashboard, state};
+use crate::run::groups::workspaces::{dashboard, state, tokens};
 use crate::run::groups::{Directory, participant_error};
 
 const SIGN_IN: &str = "/workspaces/sign-in";
@@ -463,6 +463,7 @@ async fn sign_out(State(provider): State<Provider>, headers: HeaderMap) -> Respo
 
 pub(super) fn routes(directory: Directory, provider: Provider) -> Router {
     dashboard::actions()
+        .merge(tokens::routes())
         .with_state(state(directory))
         .layer(DefaultBodyLimit::max(4096))
         .route_layer(middleware::from_fn_with_state(
