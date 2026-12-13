@@ -928,6 +928,12 @@ class MediaStatusReport(BaseModel):
     service: MediaState1 | MediaState2 | MediaState3
 
 
+class MembershipChange(StrEnum):
+    admin = "admin"
+    member = "member"
+    remove = "remove"
+
+
 class JobJointsGoal(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1370,6 +1376,15 @@ class RejectionReason(StrEnum):
     malformed = "malformed"
 
 
+class RobotAlias(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    alias: str
+    robot_id: str
+
+
 class RobotArmCapabilities(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1491,6 +1506,21 @@ class RobotDescription(BaseModel):
     ] = None
     description: str | None = None
     robot: str | None = None
+
+
+class RobotReadiness(StrEnum):
+    offline = "offline"
+    maintenance = "maintenance"
+    blocked = "blocked"
+    busy = "busy"
+    disabled = "disabled"
+    ready = "ready"
+
+
+class RobotReservation(StrEnum):
+    unknown = "unknown"
+    available = "available"
+    reserved = "reserved"
 
 
 class RunUsage(BaseModel):
@@ -1624,6 +1654,14 @@ class ServerVersion(BaseModel):
     version: str
 
 
+class SetRobotAliasRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    alias: str
+
+
 class SharedCameraAccess(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1714,6 +1752,15 @@ class UnixNanos(RootModel[str]):
     root: Annotated[str, Field(pattern="^[0-9]+$")]
 
 
+class UpdateWorkspaceMemberRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    role: MembershipChange
+    subject: str
+
+
 class JointsWaypoint(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1731,7 +1778,7 @@ class WorkspaceArmAssignment(BaseModel):
     controller_id: Annotated[
         str | None,
         Field(
-            description="The local server includes the controller ID. Hosted discovery may resolve it separately."
+            description="The controller currently serving this arm, if installed and accessible."
         ),
     ] = None
     id: str
@@ -1745,6 +1792,26 @@ class WorkspaceArmAssignments(BaseModel):
         frozen=True,
     )
     arms: list[WorkspaceArmAssignment]
+
+
+class WorkspaceRobotArm(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    capabilities: RobotArmCapabilities | None = None
+    feedback_age_ms: Annotated[
+        int | None,
+        Field(
+            description="The server measures elapsed time without relying on the client's clock.",
+            ge=0,
+        ),
+    ] = None
+    feedback_fresh: bool
+    id: str
+    mode: ArmMode | None = None
+    name: str
+    role: str
 
 
 class WorkspaceRole(StrEnum):
@@ -2419,6 +2486,47 @@ class WorkspaceMemberships(BaseModel):
         frozen=True,
     )
     workspaces: list[WorkspaceMembership]
+
+
+class WorkspaceRobot(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    alias: str | None = None
+    arms: list[WorkspaceRobotArm]
+    cameras: Annotated[
+        list[CameraListing] | None,
+        Field(description="None if the media inventory could not be observed."),
+    ] = None
+    can_control: Annotated[
+        bool,
+        Field(
+            description="Whether this credential has control scope in addition to read access."
+        ),
+    ]
+    controller_id: str
+    id: Annotated[
+        str,
+        Field(
+            description="Stable across changes to the robot's alias, location or installed arm hardware."
+        ),
+    ]
+    location_name: str | None = None
+    readiness: RobotReadiness
+    reservation: Annotated[
+        RobotReservation,
+        Field(
+            description="Job reservations are acquired atomically by submission. This is a snapshot."
+        ),
+    ]
+    shared_runtime: Annotated[
+        bool,
+        Field(
+            description="A local server can run several controllers together at its root API.\nIn that case the service exposes all of their arms and job reservations."
+        ),
+    ]
+    workspace_id: str
 
 
 class Achieved(BaseModel):

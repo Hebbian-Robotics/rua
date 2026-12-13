@@ -43,10 +43,32 @@ test("the viewer uses a token from .env without calling the Rua CLI", async () =
       authorization: request.headers.authorization,
     });
     const result =
-      request.url === "/v1/controllers"
-        ? [{ id: "lab", arm_ids: ["left"] }]
-        : request.url === "/v1/arms"
-          ? [{ id: "hardware-id", controller_id: "lab" }]
+      request.url === "/v1/workspaces"
+        ? {
+            workspaces: [
+              { workspace: { id: "a", name: "Lab" }, role: "member" },
+            ],
+          }
+        : request.url === "/v1/workspaces/a/robots"
+          ? [
+              {
+                id: "robot",
+                workspace_id: "a",
+                controller_id: "lab",
+                shared_runtime: false,
+                arms: [
+                  {
+                    id: "hardware-id",
+                    name: "Arm",
+                    role: "left",
+                    feedback_fresh: false,
+                  },
+                ],
+                readiness: "offline",
+                reservation: "unknown",
+                can_control: true,
+              },
+            ]
           : [];
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify(result));
@@ -111,7 +133,7 @@ test("the viewer uses a token from .env without calling the Rua CLI", async () =
         .slice(0, 2)
         .map(({ path }) => path)
         .sort(),
-    ).toEqual(["/v1/arms", "/v1/controllers"]);
+    ).toEqual(["/v1/workspaces", "/v1/workspaces/a/robots"]);
     expect(
       requests.every(
         ({ authorization }) => authorization === `Bearer ${token}`,

@@ -12,6 +12,7 @@ use super::{Audiences, provider_url};
 pub(super) struct Supabase {
     pub(super) origin: Url,
     user_url: Url,
+    publishable_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -21,22 +22,30 @@ struct AccountClaims {
     aud: Audiences,
     role: String,
     exp: u64,
-    client_id: String,
+    client_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct User {
+    #[serde(alias = "id")]
     sub: Uuid,
 }
 
 impl Supabase {
-    pub(super) fn new(issuer: &str) -> Result<Self> {
+    pub(super) fn new(issuer: &str, publishable_key: Option<String>) -> Result<Self> {
         let origin = provider_url(issuer)?;
         ensure!(
             origin.path() == "/auth/v1",
             "A Supabase issuer must end in /auth/v1"
         );
+        ensure!(
+            publishable_key
+                .as_ref()
+                .is_none_or(|key| key.starts_with("sb_publishable_")),
+            "Expected a Supabase publishable key"
+        );
         Ok(Self {
+            publishable_key,
             user_url: origin.join("/auth/v1/oauth/userinfo")?,
             origin: origin.join("/")?,
         })
@@ -49,7 +58,8 @@ impl Supabase {
         issuer: &str,
         audience: &str,
         client_id: &str,
-    ) -> Result<Option<String>> {
+        allow_account_session: bool,
+    ) -> Result<Option<(String, u64)>> {
         let mut segments = token.split('.');
         let claims = segments
             .by_ref()
@@ -62,18 +72,24 @@ impl Supabase {
             claims.iss == issuer
                 && claims.aud.includes(audience)
                 && claims.role == "authenticated"
-                && claims.client_id == client_id
                 && claims.exp > now
         }) else {
             return Ok(None);
         };
 
         // INVARIANT: JWT claims only filter candidates. Supabase authenticates the original token.
-        let response = client
-            .get(self.user_url.clone())
-            .bearer_auth(token)
-            .send()
-            .await?;
+        let destination = match claims.client_id.as_deref() {
+            Some(received) if received == client_id => self.user_url.clone(),
+            None if allow_account_session && self.publishable_key.is_some() => {
+                self.origin.join("/auth/v1/user")?
+            }
+            _ => return Ok(None),
+        };
+        let mut request = client.get(destination).bearer_auth(token);
+        if let Some(key) = &self.publishable_key {
+            request = request.header("apikey", key);
+        }
+        let response = request.send().await?;
         if matches!(
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
@@ -81,7 +97,7 @@ impl Supabase {
             return Ok(None);
         }
         let user: User = response.error_for_status()?.json().await?;
-        Ok((user.sub == claims.sub).then(|| user.sub.to_string()))
+        Ok((user.sub == claims.sub).then(|| (user.sub.to_string(), claims.exp)))
     }
 }
 
@@ -124,14 +140,25 @@ mod tests {
         );
         let fixture = tokio::spawn(async move { axum::serve(listener, router).await });
         let provider = Supabase {
+            publishable_key: None,
             user_url: origin.join("/auth/v1/oauth/userinfo")?,
             origin,
         };
         let client = Client::new();
         let verify = |token, client_id| {
-            provider.verify(&client, token, issuer.as_str(), "authenticated", client_id)
+            provider.verify(
+                &client,
+                token,
+                issuer.as_str(),
+                "authenticated",
+                client_id,
+                true,
+            )
         };
-        assert_eq!(verify(&valid, "cli").await?, Some(user_id.to_string()));
+        assert_eq!(
+            verify(&valid, "cli").await?,
+            Some((user_id.to_string(), expiration))
+        );
         assert_eq!(verify(&valid, "browser").await?, None);
         let forged = format!("header.{payload}.forged");
         assert_eq!(verify(&forged, "cli").await?, None);

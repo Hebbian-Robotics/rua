@@ -111,6 +111,45 @@ impl NativeRuaClient {
         })
     }
 
+    fn list_workspaces<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, |server| async move { server.list_workspaces().await })
+    }
+
+    fn list_arm_assignments<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(
+            py,
+            |server| async move { server.list_arm_assignments().await },
+        )
+    }
+
+    fn list_workspace_robots<'py>(
+        &self,
+        py: Python<'py>,
+        workspace_id: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server.list_workspace_robots(&workspace_id).await
+        })
+    }
+
+    fn set_robot_alias<'py>(
+        &self,
+        py: Python<'py>,
+        workspace_id: String,
+        robot_id: String,
+        alias: String,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server
+                .set_robot_alias(
+                    &workspace_id,
+                    &robot_id,
+                    &hebbian_rua::contracts::SetRobotAliasRequest { alias },
+                )
+                .await
+        })
+    }
+
     fn list_arms<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.operation(py, |server| async move { server.list_arms().await })
     }

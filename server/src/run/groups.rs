@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::extract::{Path, Request, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use hebbian_contracts::{ArmDescriptor, ConfigurationRevision, ControllerDescriptor};
 use hebbian_rua_core::runtime::{self, AssignmentCheck, JobRuntime};
@@ -23,7 +23,7 @@ use super::{ApiDeployment, ControllerActivation, Management, RunningApi, managem
 use crate::media::MediaSupervisor;
 
 pub(super) struct Group {
-    controller_id: Option<String>,
+    provisioned: Vec<ControllerDescriptor>,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
     pub(super) shutdown_requested: Arc<AtomicBool>,
@@ -250,6 +250,18 @@ impl Installed {
 const ASSIGNMENT_UNAVAILABLE: &str = "Waiting for the current controller configuration";
 
 impl Group {
+    fn provisioned_controller(&self) -> Option<ControllerDescriptor> {
+        let [controller] = self.provisioned.as_slice() else {
+            return None;
+        };
+        let mut controller = controller.clone();
+        if let Some((management, id)) = &self.source {
+            controller.arm_ids = management.provisioned_arms(id);
+            controller.arm_ids.sort_unstable();
+        }
+        Some(controller)
+    }
+
     // INVARIANT: A store lookup can outlive a replacement or a camera-only edit.
     // Compare the exact installation and revision on both sides of the read.
     fn confirm(&self, authority: &Arc<Authority>) -> Result<(), &'static str> {
@@ -408,11 +420,56 @@ impl Group {
         }
     }
 
+    pub(super) fn operator_runtime_routes(self: &Arc<Self>) -> Router {
+        Router::new()
+            .route("/state", get(service_request))
+            .route("/instance", get(service_request))
+            .route("/controllers/{group}", get(service_request))
+            .route(
+                "/controllers/{group}/deployment-readiness",
+                get(service_request),
+            )
+            .route("/history/tasks/{id}/events/{after}", get(service_request))
+            .route("/recordings", get(service_request))
+            .route("/recordings/{*path}", get(service_request))
+            .route("/media/camera-publish-token", post(service_request))
+            .with_state(Arc::clone(self))
+    }
+
+    fn internal_routes(self: &Arc<Self>, credential: Arc<str>) -> Router {
+        let telemetry = Router::new()
+            .route("/events", get(service_request))
+            .route_layer(axum::middleware::from_fn_with_state(
+                credential,
+                management::authorize,
+            ));
+        Router::new()
+            .nest("/internal/telemetry", telemetry)
+            .route("/controllers/{group}/pairing-code", post(service_request))
+            .with_state(Arc::clone(self))
+    }
+
     fn routes(self: &Arc<Self>) -> Router {
         Router::new()
             .fallback(dispatch)
             .with_state(Arc::clone(self))
     }
+}
+
+async fn service_request(
+    State(group): State<Arc<Group>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut request: Request,
+) -> Response {
+    // INVARIANT: Re-extract parameters in the scoped router. Pairing still requires its own issuer.
+    request.extensions_mut().clear();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    if request.uri().path() == "/media/camera-publish-token" {
+        request
+            .extensions_mut()
+            .insert(web::AuthorizedCameraPublisher);
+    }
+    dispatch(State(group), request).await
 }
 
 fn participant_error(status: StatusCode, detail: &str) -> Response {
@@ -513,39 +570,30 @@ impl Directory {
         &self,
         controller_id: &str,
     ) -> Result<Option<(Arc<Group>, ControllerDescriptor)>, Response> {
-        let Some(group) = self
-            .0
-            .iter()
-            .find(|group| group.controller_id.as_deref() == Some(controller_id))
-        else {
+        let Some(group) = self.scoped_group(controller_id) else {
             return Ok(None);
         };
-        let current = group.current.try_read().map_err(|_| maintenance())?;
-        let mut controller = current
-            .as_ref()
-            .and_then(|active| active.api.topology.first())
-            .cloned()
-            .ok_or_else(maintenance)?;
-        if let Some((management, name)) = &group.source {
-            controller.arm_ids = management.provisioned_arms(name);
-            controller.arm_ids.sort_unstable();
-        }
+        let controller = group.provisioned_controller().ok_or_else(maintenance)?;
         Ok(Some((Arc::clone(group), controller)))
     }
 
-    fn workspace_topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
-        let (mut controllers, revision) = self.topology()?;
-        for group in &self.0 {
-            if let Some((management, id)) = &group.source
-                && let Some(controller) = controllers
-                    .iter_mut()
-                    .find(|controller| controller.id == *id)
-            {
-                controller.arm_ids = management.provisioned_arms(id).into_iter().collect();
-                controller.arm_ids.sort_unstable();
-            }
-        }
-        Some((controllers, revision))
+    fn scoped_group(&self, controller_id: &str) -> Option<&Arc<Group>> {
+        self.0.iter().find(|group| {
+            matches!(group.provisioned.as_slice(), [controller] if controller.id == controller_id)
+        })
+    }
+
+    // INVARIANT: Keep assignments visible during a controller handoff. Never
+    // infer a smaller authorization set from whichever arms are online.
+    fn workspace_topology(&self) -> Vec<ControllerDescriptor> {
+        self.0
+            .iter()
+            .flat_map(|group| {
+                group
+                    .provisioned_controller()
+                    .map_or_else(|| group.provisioned.clone(), |controller| vec![controller])
+            })
+            .collect()
     }
 
     fn topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
@@ -626,6 +674,29 @@ async fn scoped_arm_state(
     participant_error(StatusCode::NOT_FOUND, "Arm unavailable")
 }
 
+fn controller_scope(
+    deployment: &ApiDeployment,
+    management: Option<&Arc<dyn Management>>,
+) -> Option<(String, web::ControllerScope)> {
+    match deployment.groups.as_slice() {
+        [controller] => {
+            let id = &controller.name;
+            let arms = management.map_or_else(
+                || {
+                    controller
+                        .arms
+                        .iter()
+                        .map(|arm| arm.name.as_str().to_owned())
+                        .collect()
+                },
+                |store| store.provisioned_arms(id).into_iter().collect(),
+            );
+            Some((id.clone(), web::ControllerScope::new(id, Arc::new(arms))))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn mount(
     deployments: Vec<ApiDeployment>,
     runtime: &Handle,
@@ -647,33 +718,29 @@ pub(super) fn mount(
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
-        let controller = match deployment.groups.as_slice() {
-            [controller] => {
-                let id = &controller.name;
-                let arms = management.map_or_else(
-                    || {
-                        controller
-                            .arms
-                            .iter()
-                            .map(|arm| arm.name.as_str().to_owned())
-                            .collect()
-                    },
-                    |store| store.provisioned_arms(id).into_iter().collect(),
-                );
-                Some((id.clone(), web::ControllerScope::new(id, Arc::new(arms))))
-            }
-            _ => None,
-        };
+        let controller = controller_scope(&deployment, management);
         let scoped_only = deployment.storage_scope.is_some() || require_gateway_membership;
         anyhow::ensure!(
             !scoped_only || controller.is_some(),
             "Controller-scoped access requires one controller per API group"
         );
         let id = controller.as_ref().map(|(id, _)| id.clone());
-        let telemetry =
+        let mut telemetry =
             web::TelemetrySource::new(address, controller.as_ref().map(|(_, scope)| scope.clone()));
+        let recorder_credential = identity.as_ref().map(|_| telemetry.restrict_to_recorder());
         let group = Arc::new(Group {
-            controller_id: id.clone(),
+            provisioned: deployment
+                .groups
+                .iter()
+                .map(|controller| ControllerDescriptor {
+                    id: controller.name.clone(),
+                    arm_ids: controller
+                        .arms
+                        .iter()
+                        .map(|arm| arm.name.as_str().to_owned())
+                        .collect(),
+                })
+                .collect(),
             current: RwLock::new(None),
             maintenance: Arc::default(),
             shutdown_requested: Arc::clone(shutdown_requested),
@@ -694,12 +761,12 @@ pub(super) fn mount(
         let pending = Installed::start(&group, deployment, revision, None)?;
         let participant_routes = group.routes();
         if let Some((id, scope)) = controller {
-            let mut routes = if identity.is_none() {
+            let mut routes = if let Some(credential) = recorder_credential {
+                group.internal_routes(credential)
+            } else {
                 participant_routes
                     .clone()
                     .merge(Directory(vec![group.clone()]).routes())
-            } else {
-                Router::new()
             };
             if let Some(store) = management {
                 routes = routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
@@ -708,7 +775,7 @@ pub(super) fn mount(
             // Participant traffic can only reach the explicit workspace routes.
             if identity.is_none() {
                 listener = scope.nest(listener, routes, require_gateway_membership);
-            } else if management.is_some() {
+            } else {
                 listener = scope.nest_management(listener, routes, require_gateway_membership);
             }
         }

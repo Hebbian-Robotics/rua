@@ -46,6 +46,12 @@ pub(super) async fn subscribe(
     base.set_path(&events_path);
     base.set_query(None);
     let mut headers = reqwest::header::HeaderMap::new();
+    if let Ok(token) = std::env::var("RUA_TELEMETRY_TOKEN") {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| RecorderError::InvalidData("Invalid recorder credential".into()))?;
+        value.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+    }
     if !telemetry.expected_controller_arms.is_empty() {
         let arms = serde_json::to_vec(&telemetry.expected_controller_arms)?;
         headers.insert(
@@ -55,6 +61,7 @@ pub(super) async fn subscribe(
         );
     }
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .default_headers(headers)
         .read_timeout(Duration::from_secs(30))
         .build()?;

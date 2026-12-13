@@ -12,17 +12,24 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use sha2::{Digest, Sha256};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use super::{
-    Directory, WorkspaceDatabase, api_routes, inventory_routes, participant_error,
-    run_database_operation, tokens, update_member, workspace_unavailable,
+    Directory, Workspaces, api_routes, inventory_routes, participant_error, run_database_operation,
+    tokens, workspace_unavailable,
 };
+
+#[derive(Clone, Deserialize)]
+pub(super) struct ArmGrant {
+    pub workspace_id: String,
+    pub arm_id: String,
+}
 
 #[derive(Clone)]
 pub(super) enum Actor {
@@ -31,11 +38,13 @@ pub(super) enum Actor {
         issuer: String,
         subject: String,
         scope: tokens::TokenScope,
+        arm: Option<ArmGrant>,
     },
     Account {
         issuer: String,
         subject: String,
         operator: bool,
+        expires_at: u64,
     },
 }
 
@@ -64,6 +73,7 @@ struct Configuration {
     introspection_client_id: Option<String>,
     #[serde(default)]
     verifier: VerifierKind,
+    supabase_publishable_key: Option<String>,
     operator_subject: String,
     browser_client_id: Option<String>,
 }
@@ -120,14 +130,20 @@ impl Configuration {
                 );
                 uuid::Uuid::parse_str(&config.cli_client_id)
                     .context("Supabase CLI client ID must be a UUID")?;
-                Verifier::Supabase(supabase::Supabase::new(&config.issuer)?)
+                Verifier::Supabase(supabase::Supabase::new(
+                    &config.issuer,
+                    config.supabase_publishable_key.clone(),
+                )?)
             }
         })
     }
 }
 
+type CredentialDigest = (IpAddr, [u8; 32]);
+
 #[derive(Clone)]
 pub(in super::super) struct Provider {
+    recent: moka::future::Cache<CredentialDigest, Arc<OnceCell<Actor>>>,
     public_profile: serde_json::Value,
     issuer: String,
     audience: String,
@@ -135,8 +151,8 @@ pub(in super::super) struct Provider {
     token_issuer: tokens::TokenIssuer,
     operator_subject: String,
     client: Client,
-    introspection_slots: Arc<Semaphore>,
-    peer_budgets: Arc<Mutex<PeerBudgets>>,
+    introspection: Arc<Admission>,
+    requests: Arc<Admission>,
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
     browser: Option<Arc<browser::Browser>>,
@@ -179,7 +195,34 @@ struct PeerBudget {
     slots: Arc<Semaphore>,
 }
 
+struct Admission {
+    slots: Arc<Semaphore>,
+    peers: Mutex<PeerBudgets>,
+}
+
+impl Admission {
+    fn new(total: usize, parallel: usize, per_window: usize) -> Arc<Self> {
+        Arc::new(Self {
+            slots: Arc::new(Semaphore::new(total)),
+            peers: Mutex::new(PeerBudgets {
+                parallel,
+                per_window,
+                entries: HashMap::new(),
+                next_cleanup: Instant::now() + PEER_WINDOW,
+            }),
+        })
+    }
+
+    fn reserve(&self, peer: IpAddr) -> Option<[OwnedSemaphorePermit; 2]> {
+        let global = self.slots.clone().try_acquire_owned().ok()?;
+        let local = self.peers.lock().ok()?.reserve(peer, Instant::now())?;
+        Some([global, local])
+    }
+}
+
 struct PeerBudgets {
+    parallel: usize,
+    per_window: usize,
     entries: HashMap<IpAddr, PeerBudget>,
     next_cleanup: Instant,
 }
@@ -189,7 +232,7 @@ impl PeerBudgets {
         if now >= self.next_cleanup {
             self.entries.retain(|_, budget| {
                 now.duration_since(budget.window_start) < PEER_WINDOW
-                    || budget.slots.available_permits() != 2
+                    || budget.slots.available_permits() != self.parallel
             });
             self.next_cleanup = now + PEER_WINDOW;
         }
@@ -199,13 +242,13 @@ impl PeerBudgets {
         let budget = self.entries.entry(peer).or_insert_with(|| PeerBudget {
             window_start: now,
             requests: 0,
-            slots: Arc::new(Semaphore::new(2)),
+            slots: Arc::new(Semaphore::new(self.parallel)),
         });
         if now.duration_since(budget.window_start) >= PEER_WINDOW {
             budget.window_start = now;
             budget.requests = 0;
         }
-        if budget.requests >= MAX_PEER_REQUESTS {
+        if budget.requests >= self.per_window {
             return None;
         }
         let permit = Arc::clone(&budget.slots).try_acquire_owned().ok()?;
@@ -311,16 +354,19 @@ impl Provider {
         };
         Ok(Self {
             public_profile,
+            recent: moka::future::Cache::builder()
+                .max_capacity(4096)
+                .time_to_live(Duration::from_secs(1))
+                .build(),
             issuer: config.issuer,
             audience: config.audience,
             verifier,
             token_issuer: tokens::TokenIssuer::for_origin(&api_url),
             operator_subject: config.operator_subject,
-            introspection_slots: Arc::new(Semaphore::new(8)),
-            peer_budgets: Arc::new(Mutex::new(PeerBudgets {
-                entries: HashMap::new(),
-                next_cleanup: Instant::now() + PEER_WINDOW,
-            })),
+            introspection: Admission::new(8, 2, MAX_PEER_REQUESTS),
+            // WHY: A viewer submits frequent reads and loads model files in
+            // parallel. Keep these bounded independently of remote introspection.
+            requests: Admission::new(128, 16, 512),
             cli_client_id: config.cli_client_id,
             client_ip_header,
             browser,
@@ -360,9 +406,16 @@ impl Provider {
             } => (url, client_id, secret),
             Verifier::Supabase(supabase) => {
                 return Ok(supabase
-                    .verify(&self.client, token, &self.issuer, &self.audience, client_id)
+                    .verify(
+                        &self.client,
+                        token,
+                        &self.issuer,
+                        &self.audience,
+                        client_id,
+                        client_id == self.cli_client_id,
+                    )
                     .await?
-                    .map(|subject| self.account_actor(subject)));
+                    .map(|(subject, expires_at)| self.account_actor(subject, expires_at)));
             }
         };
         let status: TokenStatus = self
@@ -376,11 +429,14 @@ impl Provider {
             .json()
             .await?;
         let current_time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let Some(expires_at) = status.exp else {
+            return Ok(None);
+        };
         if !status.active
             || status.iss.as_deref() != Some(&self.issuer)
             || status.client_id.as_deref() != Some(client_id)
             || !status.aud.is_some_and(|aud| aud.includes(&self.audience))
-            || status.exp.is_none_or(|expiry| expiry <= current_time)
+            || expires_at <= current_time
             || !status
                 .token_type
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("bearer"))
@@ -390,12 +446,13 @@ impl Provider {
         Ok(status
             .sub
             .filter(|subject| !subject.is_empty())
-            .map(|subject| self.account_actor(subject)))
+            .map(|subject| self.account_actor(subject, expires_at)))
     }
 
-    fn account_actor(&self, subject: String) -> Actor {
+    fn account_actor(&self, subject: String, expires_at: u64) -> Actor {
         Actor::Account {
             operator: subject == self.operator_subject,
+            expires_at,
             issuer: self.issuer.clone(),
             subject,
         }
@@ -407,7 +464,7 @@ impl Provider {
         token: &str,
         client_id: &str,
     ) -> std::result::Result<Option<Actor>, Response> {
-        let (_global, _peer) = self.reserve(socket_peer, headers)?;
+        let _verification = self.reserve(socket_peer, headers)?;
         self.identify(token, client_id).await.map_err(|error| {
             // INVARIANT: Only log status and error categories, never credentials or the provider response body.
             if let Some(error) = error.downcast_ref::<reqwest::Error>() {
@@ -432,33 +489,13 @@ impl Provider {
         &self,
         socket_peer: SocketAddr,
         headers: &HeaderMap,
-    ) -> std::result::Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), Response> {
-        let peer = self.client_ip(socket_peer, headers).ok_or_else(|| {
-            participant_error(
-                StatusCode::BAD_REQUEST,
-                "Missing or invalid client IP from the configured proxy",
-            )
-        })?;
-        let global = Arc::clone(&self.introspection_slots)
-            .try_acquire_owned()
-            .map_err(|_| {
-                participant_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Identity provider is busy. Try again.",
-                )
-            })?;
-        let peer_permit = self
-            .peer_budgets
-            .lock()
-            .ok()
-            .and_then(|mut budgets| budgets.reserve(peer, Instant::now()))
-            .ok_or_else(|| {
-                participant_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too many authentication requests from this client",
-                )
-            })?;
-        Ok((global, peer_permit))
+    ) -> std::result::Result<[OwnedSemaphorePermit; 2], Response> {
+        let peer = self
+            .client_ip(socket_peer, headers)
+            .ok_or_else(invalid_peer)?;
+        self.introspection
+            .reserve(peer)
+            .ok_or_else(too_many_requests)
     }
 }
 
@@ -480,7 +517,7 @@ fn valid_bearer(token: &str) -> bool {
 
 enum ApiCredentials {
     SignIn,
-    SignInOrApiToken(WorkspaceDatabase),
+    SignInOrApiToken(Workspaces),
 }
 
 pub(super) fn request_bearer(headers: &HeaderMap) -> Option<&str> {
@@ -501,27 +538,75 @@ impl Provider {
         peer: SocketAddr,
         headers: &HeaderMap,
         token: &str,
-        database: Option<&WorkspaceDatabase>,
+        workspaces: Option<&Workspaces>,
     ) -> std::result::Result<Option<Actor>, Response> {
-        let (_global, _peer) = self.reserve(peer, headers)?;
-        self.verify_api_credential(token, database).await
+        let ip = self.client_ip(peer, headers).ok_or_else(invalid_peer)?;
+        let key = (ip, Sha256::digest(token.as_bytes()).into());
+        // WHY: A viewer fetches model assets, state and history together. Charge
+        // the peer for one identity lookup per burst. Never cache catalog grants.
+        let recent = self
+            .recent
+            .get_with(key, async { Arc::new(OnceCell::new()) })
+            .await;
+        let mut checked_here = false;
+        let actor = recent
+            .get_or_try_init(|| async {
+                let _verification = self.reserve(peer, headers)?;
+                let verified = self
+                    .verify_api_credential(token, workspaces)
+                    .await?
+                    .ok_or_else(unauthorized)?;
+                checked_here = true;
+                Ok::<_, Response>(verified)
+            })
+            .await?;
+        match actor {
+            Actor::Account { expires_at, .. } => {
+                let unexpired = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .is_ok_and(|now| now.as_secs() < *expires_at);
+                Ok(unexpired.then(|| actor.clone()))
+            }
+            // INVARIANT: A cache hit for a scoped key saves only the new-credential
+            // budget. Request admission still bounds every live revocation check.
+            Actor::ApiToken { .. } if checked_here => Ok(Some(actor.clone())),
+            Actor::ApiToken { .. } => self.verify_api_credential(token, workspaces).await,
+            Actor::Local => Ok(None),
+        }
     }
 
     pub(super) async fn revalidate_api_credential(
         &self,
         token: &str,
-        database: &WorkspaceDatabase,
+        workspaces: &Workspaces,
     ) -> std::result::Result<Option<Actor>, Response> {
         // INVARIANT: A live session already holds a bounded admission slot. Incoming
         // requests cannot consume that slot or queue the session behind new traffic.
-        self.verify_api_credential(token, Some(database)).await
+        self.verify_api_credential(token, Some(workspaces)).await
     }
 
     async fn verify_api_credential(
         &self,
         token: &str,
-        database: Option<&WorkspaceDatabase>,
+        workspaces: Option<&Workspaces>,
     ) -> std::result::Result<Option<Actor>, Response> {
+        if let Some(secret) = token.strip_prefix("rua_key_") {
+            let Some(workspaces) = workspaces else {
+                return Ok(None);
+            };
+            if secret.len() != 64
+                || !secret
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            {
+                return Ok(None);
+            }
+            return workspaces
+                .catalog
+                .verify_arm_key(token, &self.issuer)
+                .await
+                .map_err(|error| super::catalog_failure(&error));
+        }
         if !tokens::is_api_token(token) {
             return self
                 .identify(token, &self.cli_client_id)
@@ -533,10 +618,10 @@ impl Provider {
                     )
                 });
         }
-        let Some((database, digest)) = database.zip(self.token_issuer.digest(token)) else {
+        let Some((workspaces, digest)) = workspaces.zip(self.token_issuer.digest(token)) else {
             return Ok(None);
         };
-        run_database_operation(database.clone(), move |database| {
+        run_database_operation(workspaces.database.clone(), move |database| {
             tokens::identify(database, digest)
         })
         .await
@@ -554,12 +639,19 @@ async fn authenticate(
     next: Next,
 ) -> Response {
     if let Some(token) = request_bearer(request.headers()) {
-        let database = match credentials.as_ref() {
+        let Some(ip) = provider.client_ip(peer, request.headers()) else {
+            return invalid_peer();
+        };
+        // INVARIANT: Bound catalog work on all credentials, including cache hits.
+        let Some(_request) = provider.requests.reserve(ip) else {
+            return too_many_requests();
+        };
+        let workspaces = match credentials.as_ref() {
             ApiCredentials::SignIn => None,
-            ApiCredentials::SignInOrApiToken(database) => Some(database),
+            ApiCredentials::SignInOrApiToken(workspaces) => Some(workspaces),
         };
         let authentication = provider
-            .identify_api_credential(peer, request.headers(), token, database)
+            .identify_api_credential(peer, request.headers(), token, workspaces)
             .await;
         match authentication {
             Ok(Some(actor)) => {
@@ -571,6 +663,20 @@ async fn authenticate(
         }
     }
     unauthorized()
+}
+
+fn too_many_requests() -> Response {
+    participant_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many requests from this client. Try again.",
+    )
+}
+
+fn invalid_peer() -> Response {
+    participant_error(
+        StatusCode::BAD_REQUEST,
+        "Missing or invalid client IP from the configured proxy",
+    )
 }
 
 fn unauthorized() -> Response {
@@ -603,12 +709,11 @@ pub(in super::super) fn routes(
         .route_layer(middleware::from_fn_with_state(
             (
                 provider.clone(),
-                Arc::new(ApiCredentials::SignInOrApiToken(state.database.clone())),
+                Arc::new(ApiCredentials::SignInOrApiToken(state.clone())),
             ),
             authenticate,
         ));
     let api = api_routes()
-        .route("/v1/workspaces/{workspace_id}/members", post(update_member))
         .layer(DefaultBodyLimit::max(4096))
         .route_layer(middleware::from_fn_with_state(
             (provider.clone(), Arc::new(ApiCredentials::SignIn)),
@@ -640,6 +745,8 @@ mod tests {
         let first = "192.0.2.1".parse()?;
         let second = "192.0.2.2".parse()?;
         let mut limits = PeerBudgets {
+            parallel: 2,
+            per_window: MAX_PEER_REQUESTS,
             entries: HashMap::new(),
             next_cleanup: now + PEER_WINDOW,
         };

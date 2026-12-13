@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use clap::{Arg, ArgMatches, Command};
-use hebbian_rua::{Error, hosted::list_assigned_arms};
+use hebbian_rua::Error;
 use serde_json::{Value, json};
 
 use super::{hosted_session, version};
@@ -71,10 +71,16 @@ async fn hosted_checks(api_url: Option<&str>) -> (Value, Value, bool) {
             );
         }
     };
-    match list_assigned_arms(origin.as_str(), &bearer).await {
+    match async {
+        super::hosted::directory_client(&origin, Some(&bearer))?
+            .list_arm_assignments()
+            .await
+    }
+    .await
+    {
         Ok(arms) => (
             json!({ "status": "authenticated" }),
-            json!({ "status": "ok", "assigned": arms }),
+            json!({ "status": "ok", "assigned": arms.arms }),
             true,
         ),
         Err(Error::Http { status: 401, .. }) => (

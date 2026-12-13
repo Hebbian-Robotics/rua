@@ -116,13 +116,40 @@ async fn request_hosted_access(
     ids: &[String],
     name: &CameraName,
 ) -> Result<Vec<RoomAccess>, Error> {
-    let mut destinations = Vec::with_capacity(ids.len());
-    for id in ids {
+    let controllers = match target {
+        HostedTarget::Controller => ids.to_vec(),
+        HostedTarget::Arm => {
+            let client = RuaClient::open_with_token(
+                ConnectOptions {
+                    server: origin.to_string(),
+                    ..ConnectOptions::default()
+                },
+                Some(bearer),
+            )?;
+            let arms = client.list_arms().await?;
+            ids.iter()
+                .map(|id| {
+                    arms.iter()
+                        .find(|arm| arm.id == *id)
+                        .map(|arm| arm.controller_id.clone())
+                        .ok_or_else(|| {
+                            Error::Connection(format!("No accessible controller for arm {id}"))
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let mut destinations = Vec::with_capacity(controllers.len());
+    let mut seen = HashSet::new();
+    for id in controllers {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         let mut url = origin.clone();
         url.path_segments_mut()
             .map_err(|()| Error::Connection("invalid hosted API URL".into()))?
             .pop_if_empty()
-            .extend(["v1", target.path_segment(), id]);
+            .extend(["v1", "controllers", &id]);
         destinations.push(request_access(url, Some(bearer), name).await?);
     }
     Ok(destinations)
@@ -265,23 +292,33 @@ mod tests {
             "rua", "--arm", "left", "--arm", "right", "--name", "overview", "--device", "camera",
         ])?;
         validate_target_ids(HostedTarget::Arm, &arguments.arms)?;
-        let app = Router::new().route(
-            "/v1/arms/{arm}/media/camera-publish-token",
-            post(
-                |RoutePath(arm): RoutePath<String>,
-                 headers: HeaderMap,
-                 Json(request): Json<CameraPublishRequest>| async move {
-                    assert_eq!(request.name.as_str(), "overview");
-                    assert_eq!(
-                        headers
-                            .get("authorization")
-                            .and_then(|value| value.to_str().ok()),
-                        Some("Bearer account-token")
-                    );
-                    Json(grant(&arm, "issued"))
-                },
-            ),
-        );
+        let app = Router::new()
+            .route(
+                "/v1/arms",
+                axum::routing::get(|| async {
+                    Json(serde_json::json!([
+                        {"id":"left","controller_id":"first"},
+                        {"id":"right","controller_id":"second"}
+                    ]))
+                }),
+            )
+            .route(
+                "/v1/controllers/{controller}/media/camera-publish-token",
+                post(
+                    |RoutePath(arm): RoutePath<String>,
+                     headers: HeaderMap,
+                     Json(request): Json<CameraPublishRequest>| async move {
+                        assert_eq!(request.name.as_str(), "overview");
+                        assert_eq!(
+                            headers
+                                .get("authorization")
+                                .and_then(|value| value.to_str().ok()),
+                            Some("Bearer account-token")
+                        );
+                        Json(grant(&arm, "issued"))
+                    },
+                ),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = Url::parse(&format!("http://{}", listener.local_addr()?))?;
         let gateway = tokio::spawn(async move { axum::serve(listener, app).await });
@@ -302,8 +339,8 @@ mod tests {
         )?;
         let expected = format!(
             "{},{}",
-            grant("left", "issued").token,
-            grant("right", "issued").token
+            grant("first", "issued").token,
+            grant("second", "issued").token
         );
         assert_eq!(publisher_tokens(&command), Some(OsStr::new(&expected)));
         Ok(())

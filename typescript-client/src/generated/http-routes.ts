@@ -328,6 +328,14 @@ export function createServerEffectApi(serverUrl: string | URL) {
         "GET",
       );
     },
+    /** List arms and their workspace assignments. */
+    listArmAssignments() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/arm-assignments`),
+        "GET",
+        (payload) => schemas.workspaceArmAssignmentsSchema.parse(payload),
+      );
+    },
     /** List configured arms and their owning controllers. */
     listArms() {
       return serverParsedJsonEffect(
@@ -354,6 +362,43 @@ export function createServerEffectApi(serverUrl: string | URL) {
         () => serverRouteUrl(serverUrl, `/v1/controllers`),
         "GET",
         (payload) => z.array(schemas.controllerDescriptorSchema).parse(payload),
+      );
+    },
+    /** List the workspaces accessible to the current operator. */
+    listWorkspaces() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/workspaces`),
+        "GET",
+        (payload) => schemas.workspaceMembershipsSchema.parse(payload),
+      );
+    },
+    /** List the workspace's coordinated robots, capabilities, feedback and reservations. */
+    listWorkspaceRobots(workspaceId: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/workspaces/${encodeURIComponent(workspaceId)}/robots`,
+          ),
+        "GET",
+        (payload) => z.array(schemas.workspaceRobotSchema).parse(payload),
+      );
+    },
+    /** Set a personal alias within the workspace. */
+    setRobotAlias(
+      workspaceId: string,
+      robotId: string,
+      body: z.input<typeof schemas.setRobotAliasRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/workspaces/${encodeURIComponent(workspaceId)}/robots/${encodeURIComponent(robotId)}/alias`,
+          ),
+        "POST",
+        (payload) => schemas.robotAliasSchema.parse(payload),
+        body,
       );
     },
     /** Return the running server's package version and source revision. */

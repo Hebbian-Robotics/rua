@@ -5,7 +5,7 @@ use axum::routing::get;
 use axum::{Extension, Json, Router};
 use hebbian_contracts::ArmDescriptor;
 
-use super::{Actor, Directory, Workspaces, catalog_failure, maintenance, participant_error};
+use super::{Actor, Directory, Workspaces, catalog_failure, participant_error};
 
 pub(super) fn routes() -> Router<Workspaces> {
     Router::new()
@@ -18,9 +18,7 @@ async fn controllers(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.workspace_topology() else {
-        return maintenance();
-    };
+    let controllers = state.directory.workspace_topology();
     let view = match state.catalog(actor, &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
@@ -35,9 +33,7 @@ async fn controllers(
 }
 
 async fn arms(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    let Some((controllers, _)) = state.directory.workspace_topology() else {
-        return maintenance();
-    };
+    let controllers = state.directory.workspace_topology();
     let view = match state.catalog(actor, &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
@@ -62,9 +58,7 @@ async fn feedback(
     Path(arm): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.workspace_topology() else {
-        return maintenance();
-    };
+    let controllers = state.directory.workspace_topology();
     let view = match state.catalog(actor, &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),

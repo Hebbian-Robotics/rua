@@ -26,11 +26,15 @@ import {
   type PosePreviewBatchResponseSchemaType,
   posePreviewBatchRequestSchema,
   type RecordingStatusSchemaType,
+  type RobotAliasSchemaType,
   type RobotDescriptionSchemaType,
   runSpansRequestSchema,
   type ServerCapabilitiesSchemaType,
   type ServerVersionSchemaType,
   submitJobRunRequestSchema,
+  type WorkspaceArmAssignmentsSchemaType,
+  type WorkspaceMembershipsSchemaType,
+  type WorkspaceRobotSchemaType,
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
@@ -180,6 +184,14 @@ export interface RuaClient extends JobRequests, LiveServer {
   inspectCompiledJob(compilationId: string): Promise<CompiledJobSchemaType>;
   inspectRun(jobRunId: string): Promise<JobRun>;
   describeRobot(): Promise<RobotDescriptionSchemaType>;
+  listWorkspaces(): Promise<WorkspaceMembershipsSchemaType>;
+  listArmAssignments(): Promise<WorkspaceArmAssignmentsSchemaType>;
+  listWorkspaceRobots(workspaceId: string): Promise<WorkspaceRobotSchemaType[]>;
+  setRobotAlias(
+    workspaceId: string,
+    robotId: string,
+    alias: string,
+  ): Promise<RobotAliasSchemaType>;
   listArms(): Promise<ArmDescriptorSchemaType[]>;
   listControllers(): Promise<ControllerDescriptorSchemaType[]>;
   getArmState(armId: string): Promise<ArmStateSchemaType>;
@@ -582,6 +594,17 @@ export function createRuaClient(
     inspectCompiledJob: (id) =>
       runServerEffect(api.inspectCompiledJob(id), requestSignal()),
     describeRobot: () => runServerEffect(api.describeRobot(), requestSignal()),
+    listWorkspaces: () =>
+      runServerEffect(api.listWorkspaces(), requestSignal()),
+    listArmAssignments: () =>
+      runServerEffect(api.listArmAssignments(), requestSignal()),
+    listWorkspaceRobots: (workspaceId) =>
+      runServerEffect(api.listWorkspaceRobots(workspaceId), requestSignal()),
+    setRobotAlias: (workspaceId, robotId, alias) =>
+      runServerEffect(
+        api.setRobotAlias(workspaceId, robotId, { alias }),
+        requestSignal(),
+      ),
     listArms: () => runServerEffect(api.listArms(), requestSignal()),
     listControllers: () =>
       runServerEffect(api.listControllers(), requestSignal()),

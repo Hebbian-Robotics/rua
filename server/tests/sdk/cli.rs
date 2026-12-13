@@ -851,6 +851,8 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
                         "arms": [{"id":"arm","name":"Test arm","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13"}]
                     }))
                     .into_response()
+                } else if headers.contains_key(header::AUTHORIZATION) {
+                    StatusCode::FORBIDDEN.into_response()
                 } else {
                     StatusCode::UNAUTHORIZED.into_response()
                 }
@@ -875,13 +877,12 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
             }
         }
     };
+    // INVARIANT: A different loopback origin may accept anonymous requests. It must never
+    // receive or refresh credentials for the saved origin.
     let wrong_origin = format!("http://localhost:{}/", address.port());
-    assert_eq!(
-        run(&["arms", "list", "--api-url", &wrong_origin])
-            .await
-            .code(),
-        Some(3)
-    );
+    let anonymous = run(&["arms", "list", "--api-url", &wrong_origin]).await;
+    assert_eq!(anonymous.code(), Some(1), "{:?}", anonymous.output);
+    assert_eq!(anonymous.stderr_json()["error"]["status"], 401);
     assert!(!used_refresh.load(Ordering::Acquire));
     let (first, second) = tokio::join!(run(&["arms", "list"]), run(&["arms", "list"]));
     for result in [first, second] {

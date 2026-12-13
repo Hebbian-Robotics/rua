@@ -58,6 +58,8 @@ sqlx-postgres = { version = "0.8.6", default-features = false, features = ["json
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots"] }
 tower = { version = "0.5", features = ["util"] }
+moka = { version = "0.12", features = ["future"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mimalloc = { version = "0.1.52", features = ["v2"] }

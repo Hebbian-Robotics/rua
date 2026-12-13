@@ -310,34 +310,17 @@ async fn read_state(State(server_state): State<Arc<ServerHttpState>>) -> Respons
 }
 
 async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Response {
-    use hebbian_contracts::{RobotArmCapabilities, RobotDescription};
+    use hebbian_contracts::RobotDescription;
     let Some(links) = server_state.runtime.arms() else {
         return arms_not_set_up();
     };
     let Some(first_arm) = links.values().next() else {
         return arms_not_set_up();
     };
-    let targets = match server_state.runtime.compilation_targets() {
-        Ok(targets) => targets,
+    let arms = match server_state.runtime.arm_capabilities() {
+        Ok(arms) => arms,
         Err(error) => return HttpFailure::from(error).into_response(),
     };
-    let arms = targets
-        .iter()
-        .map(|(arm, target)| {
-            (
-                arm.clone(),
-                RobotArmCapabilities {
-                    joint_names: links[arm].config().server_joint_names().to_vec(),
-                    joint_count: target.joint_count,
-                    supports_joint_moves: target.control_mode
-                        == hebbian_contracts::ArmControlMode::PlannedIk,
-                    supports_pose_moves: target.control_mode
-                        != hebbian_contracts::ArmControlMode::ObservationOnly,
-                    has_gripper: target.has_gripper,
-                },
-            )
-        })
-        .collect();
     let configured = first_arm.config().server.as_ref();
     let cameras = server_state.runtime.camera_inventory().await;
     Json(RobotDescription {

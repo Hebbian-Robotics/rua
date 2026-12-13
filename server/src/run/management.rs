@@ -150,11 +150,12 @@ pub(super) fn routes(
             "/configuration/maintenance/controller-update",
             post(reserve_controller_update),
         )
+        .with_state(operations)
+        .nest("/configuration/runtime", group.operator_runtime_routes())
         .route_layer(middleware::from_fn_with_state(
             Arc::<str>::from(token),
             authorize,
-        ))
-        .with_state(operations))
+        )))
 }
 
 #[derive(Debug)]
@@ -244,7 +245,11 @@ fn maintenance_id(headers: &HeaderMap) -> Result<Option<uuid::Uuid>> {
         })
 }
 
-async fn authorize(State(token): State<Arc<str>>, request: Request, next: Next) -> Response {
+pub(super) async fn authorize(
+    State(token): State<Arc<str>>,
+    request: Request,
+    next: Next,
+) -> Response {
     let supplied = single(request.headers(), "authorization")
         .ok()
         .flatten()

@@ -12,13 +12,14 @@ use hebbian_contracts::{
     CreateWorkspaceResponse, WorkspaceArmAssignment, WorkspaceMembership,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use sqlx_core::{query::query, query_scalar::query_scalar};
 use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use uuid::Uuid;
 
 use super::super::{
-    Actor, CatalogArm, CatalogView, MembershipChange, UpdateMember, participant_error,
-    workspace_unavailable,
+    Actor, CatalogArm, CatalogView, MembershipChange, UpdateWorkspaceMemberRequest,
+    participant_error, workspace_unavailable,
 };
 
 #[derive(Clone)]
@@ -31,6 +32,7 @@ pub(super) struct PostgresCatalog {
 struct VisibleCatalog {
     workspaces: Vec<WorkspaceMembership>,
     arms: Vec<RegisteredArm>,
+    robots: Vec<super::super::RobotIdentity>,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +81,32 @@ impl PostgresCatalog {
         })
     }
 
+    pub(super) async fn verify_arm_key(&self, token: &str, issuer: &str) -> Result<Option<Actor>> {
+        #[derive(Deserialize)]
+        struct KeyOwner {
+            subject: String,
+            scope: super::super::tokens::TokenScope,
+            arm: super::super::identity::ArmGrant,
+        }
+        let fingerprint = format!("{:x}", Sha256::digest(token.as_bytes()));
+        let result = query_scalar::<_, Option<serde_json::Value>>(
+            "SELECT rua_workspace_catalog.arm_key($1)",
+        )
+        .bind(fingerprint)
+        .fetch_one(&self.pool)
+        .await?;
+        let Some(data) = result else {
+            return Ok(None);
+        };
+        let key: KeyOwner = serde_json::from_value(data)?;
+        Ok(Some(Actor::ApiToken {
+            issuer: issuer.to_owned(),
+            subject: key.subject,
+            scope: key.scope,
+            arm: Some(key.arm),
+        }))
+    }
+
     pub(super) async fn view(
         &self,
         actor: &Actor,
@@ -95,7 +123,32 @@ impl PostgresCatalog {
         .bind(&self.namespace)
         .fetch_one(&self.pool)
         .await?;
-        let catalog: VisibleCatalog = serde_json::from_value(data)?;
+        let mut catalog: VisibleCatalog = serde_json::from_value(data)?;
+        if let Actor::ApiToken {
+            arm: Some(grant), ..
+        } = actor
+        {
+            // INVARIANT: An arm credential never inherits the issuer's other arms or admin role.
+            catalog
+                .workspaces
+                .retain(|entry| entry.workspace.id == grant.workspace_id);
+            for membership in &mut catalog.workspaces {
+                membership.role = hebbian_contracts::WorkspaceRole::Member;
+            }
+            catalog.arms.retain(|arm| {
+                arm.id == grant.arm_id && arm.workspace_id.as_ref() == Some(&grant.workspace_id)
+            });
+            catalog.robots.retain(|robot| {
+                robot.workspace_id == grant.workspace_id
+                    && catalog
+                        .arms
+                        .iter()
+                        .any(|arm| arm.controller_id.as_ref() == Some(&robot.controller_id))
+            });
+            for robot in &mut catalog.robots {
+                robot.alias = None;
+            }
+        }
         let visible_workspace_ids: HashSet<_> = catalog
             .workspaces
             .iter()
@@ -126,14 +179,42 @@ impl PostgresCatalog {
         Ok(CatalogView {
             workspaces: catalog.workspaces,
             arms,
+            robots: catalog.robots,
         })
+    }
+
+    pub(super) async fn set_alias(
+        &self,
+        actor: &Actor,
+        workspace: Uuid,
+        robot: Uuid,
+        alias: String,
+    ) -> Response {
+        let Some(caller) = account_subject(actor) else {
+            return participant_error(StatusCode::FORBIDDEN, "Sign in to set a robot alias");
+        };
+        let result = query("SELECT rua_workspace_catalog.set_robot_alias($1::text::uuid, $2, $3::text::uuid, $4::text::uuid, $5)")
+            .bind(caller.to_string())
+            .bind(&self.namespace)
+            .bind(workspace.to_string())
+            .bind(robot.to_string())
+            .bind(&alias)
+            .execute(&self.pool).await;
+        match result {
+            Ok(_) => Json(hebbian_contracts::RobotAlias {
+                robot_id: robot.to_string(),
+                alias,
+            })
+            .into_response(),
+            Err(error) => refused_write(&error),
+        }
     }
 
     pub(super) async fn change_member_as(
         &self,
         actor: &Actor,
         workspace: Uuid,
-        input: UpdateMember,
+        input: UpdateWorkspaceMemberRequest,
     ) -> Response {
         let (Some(caller), Ok(subject)) = (account_subject(actor), Uuid::parse_str(&input.subject))
         else {
@@ -252,6 +333,7 @@ fn refused_write(error: &sqlx_core::Error) -> Response {
             StatusCode::NOT_FOUND,
             "Workspace, account, or arm unavailable",
         ),
+        Some("23505") => participant_error(StatusCode::CONFLICT, "Workspace entry already exists"),
         Some("PT409") => {
             participant_error(StatusCode::CONFLICT, "Arm is unavailable for assignment")
         }

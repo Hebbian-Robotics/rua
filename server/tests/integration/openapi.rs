@@ -190,7 +190,9 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
     registered.remove("/controllers/{group}/deployment-readiness");
     let controller_paths = registered
         .iter()
-        .filter(|path| !path.starts_with("/v1/") && !path.starts_with("/controllers"))
+        .filter(|path| {
+            !path.starts_with("/v1/") && path.as_str() != "/controllers/{group}/pairing-code"
+        })
         .map(|path| format!("/v1/controllers/{{controller_id}}{path}"))
         .collect::<Vec<_>>();
     registered.extend(controller_paths);

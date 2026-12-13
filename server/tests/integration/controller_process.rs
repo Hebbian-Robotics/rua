@@ -326,7 +326,7 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
     );
     for path in [
         "/state",
-        "/v1/controllers/main/history/changes",
+        "/v1/controllers/main/configuration/runtime/state",
         "/workspaces",
     ] {
         assert_eq!(
@@ -461,17 +461,19 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
             .status(),
         StatusCode::FORBIDDEN
     );
-    verify_shared_discovery(client, root, &["left"]).await?;
+    verify_shared_discovery(client, root, &["left"], false).await?;
     set_test_membership(client, &right_members, "member").await?;
-    verify_shared_discovery(client, root, &["left", "right"]).await?;
-    set_test_membership(client, &right_members, "remove").await?;
+    verify_shared_discovery(client, root, &["left", "right"], false).await?;
     client
-        .post(members)
+        .post(format!("{workspaces}/{default}/arms"))
         .bearer_auth("operator")
-        .json(&json!({"subject":"teammate","role":"remove"}))
+        .json(&json!({"arm_id":"right"}))
         .send()
         .await?
         .error_for_status()?;
+    verify_shared_discovery(client, root, &["left", "right"], true).await?;
+    set_test_membership(client, &right_members, "remove").await?;
+    set_test_membership(client, &members, "remove").await?;
     assert_eq!(
         get_arms()
             .await?
@@ -480,7 +482,7 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
             .await?,
         json!({"arms":[]})
     );
-    verify_shared_discovery(client, root, &[]).await?;
+    verify_shared_discovery(client, root, &[], false).await?;
     Ok(())
 }
 
@@ -528,10 +530,11 @@ async fn verify_shared_discovery(
     client: &reqwest::Client,
     root: &str,
     visible_arms: &[&str],
+    coordinated: bool,
 ) -> anyhow::Result<()> {
     use reqwest::StatusCode;
     use serde_json::{Value, json};
-    let controllers = if visible_arms.len() == 2 {
+    let controllers = if coordinated {
         json!([{"id":"main","arm_ids":["left","right"]}])
     } else {
         json!([])
@@ -560,7 +563,7 @@ async fn verify_shared_discovery(
         .await?;
     assert_eq!(
         controller.status(),
-        if visible_arms.len() == 2 {
+        if coordinated {
             StatusCode::OK
         } else {
             StatusCode::NOT_FOUND
@@ -983,6 +986,7 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let client = RuaClient::connect(&address).await?;
+        verify_shared_runtime_discovery(&client).await?;
         verify_grouped_server_job(&client, &http, &address).await?;
         let state = client.get_state().await?;
         let right = state
@@ -1069,6 +1073,16 @@ async fn verify_preview_refuses_disconnected_arm(
         } if detail == "No fresh feedback from the arm"),
         "offline arm preview returned {preview:?}"
     );
+    Ok(())
+}
+
+async fn verify_shared_runtime_discovery(client: &hebbian_rua::RuaClient) -> anyhow::Result<()> {
+    let workspace = client.list_workspaces().await?.workspaces.remove(0);
+    let robots = client
+        .list_workspace_robots(&workspace.workspace.id)
+        .await?;
+    assert_eq!(robots.len(), 2);
+    assert!(robots.iter().all(|robot| robot.shared_runtime));
     Ok(())
 }
 
@@ -1444,4 +1458,161 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
     result??;
     assert!(status.success(), "server exited with {status}");
     Ok(())
+}
+
+#[tokio::test]
+async fn workspace_robots_keep_independent_reservations_and_stable_addresses() -> anyhow::Result<()>
+{
+    use hebbian_contracts::{
+        ArmMode, JobRunPhase, RobotReadiness, RobotReservation, SetRobotAliasRequest,
+    };
+    use hebbian_rua::{ConnectOptions, RuaClient};
+    let directory = tempfile::tempdir()?;
+    let (mut server, origin) = start_robot_lab(&directory).await?;
+    let connect = |server: String| {
+        RuaClient::open(ConnectOptions {
+            server,
+            ..Default::default()
+        })
+    };
+    let directory_client = connect(origin.clone())?;
+    let workspace_id = directory_client
+        .list_workspaces()
+        .await?
+        .workspaces
+        .remove(0)
+        .workspace
+        .id;
+    let discover = || directory_client.list_workspace_robots(&workspace_id);
+    let robots = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let robots = discover().await?;
+            if robots.len() == 2
+                && robots
+                    .iter()
+                    .all(|robot| robot.readiness == RobotReadiness::Disabled)
+            {
+                return Ok::<_, anyhow::Error>(robots);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let pair = robots.iter().find(|robot| robot.arms.len() == 2).unwrap();
+    let single = robots.iter().find(|robot| robot.arms.len() == 1).unwrap();
+    assert_ne!(pair.id, single.id);
+    assert_eq!(pair.controller_id, "pair");
+    assert!(pair.arms.iter().all(|arm| {
+        arm.capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.has_gripper)
+    }));
+    directory_client
+        .set_robot_alias(
+            &workspace_id,
+            &pair.id,
+            &SetRobotAliasRequest {
+                alias: "bench".into(),
+            },
+        )
+        .await?;
+    let pair_client = connect(format!("{origin}/v1/controllers/{}", pair.controller_id))?;
+    let solo_client = connect(format!("{origin}/v1/controllers/{}", single.controller_id))?;
+    pair_client.enable("left").await?;
+    pair_client.enable("right").await?;
+    solo_client.enable("single").await?;
+    let ready = discover().await?;
+    assert_eq!(ready[0].alias.as_deref(), Some("bench"));
+    assert_eq!(ready[0].id, pair.id);
+    assert!(
+        ready
+            .iter()
+            .all(|robot| robot.readiness == RobotReadiness::Ready
+                && robot.reservation == RobotReservation::Available
+                && robot.arms.iter().all(|arm| arm.feedback_fresh)),
+        "{ready:?}"
+    );
+    let (left_run, solo_run) = tokio::try_join!(
+        run_gripper_job(&pair_client, "left"),
+        run_gripper_job(&solo_client, "single")
+    )?;
+    assert_eq!(left_run.phase, JobRunPhase::Completed);
+    assert_eq!(solo_run.phase, JobRunPhase::Completed);
+    assert_eq!(left_run.steps[0][0].arm, "left");
+    assert_eq!(solo_run.steps[0][0].arm, "single");
+    pair_client.disable("left").await?;
+    assert_eq!(
+        solo_client.get_state().await?.arms[0].mode,
+        ArmMode::Holding
+    );
+    server.kill().await?;
+    Ok(())
+}
+
+async fn start_robot_lab(
+    directory: &tempfile::TempDir,
+) -> anyhow::Result<(tokio::process::Child, String)> {
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let configuration = directory.path().join("server.json");
+    let simulated = |offset: f64| {
+        json!({"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+        "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
+    };
+    std::fs::write(
+        &configuration,
+        serde_json::to_vec(&json!({
+            "arms":{"left":simulated(0.2),"right":simulated(-0.2),"single":simulated(0.0)},
+            "controllers":{
+                "pair":{"arms":["left","right"],"deployment":{"mode":"stand_in"}},
+                "solo":{"arms":["single"],"deployment":{"mode":"stand_in"}}
+            },
+            "api_groups":{"pair":{"media_address":"127.0.0.1:8781"},"solo":{"media_address":"127.0.0.1:8782"}}
+        }))?,
+    )?;
+    let mut server = server_command(&checkout, directory.path(), &configuration)
+        .env(
+            "RUA_WORKSPACE_DATABASE",
+            directory.path().join("catalog.sqlite3"),
+        )
+        .spawn()?;
+    let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+    let origin = tls::wait_for_http_address(&mut output).await?;
+    Ok((server, origin))
+}
+
+async fn run_gripper_job(
+    client: &hebbian_rua::RuaClient,
+    arm: &str,
+) -> anyhow::Result<hebbian_contracts::JobRun> {
+    use hebbian_contracts::{ArmCommand, Job, JobStep};
+    use hebbian_rua::JobSubmissionOptions;
+    let state = client.get_state().await?;
+    let expected_revisions = state
+        .arms
+        .into_iter()
+        .map(|arm| (arm.arm, arm.revision))
+        .collect();
+    let job = Job {
+        steps: vec![JobStep::single(
+            arm,
+            ArmCommand::Gripper {
+                gripper_opening: 0.5,
+                max_joint_speed: None,
+            },
+        )],
+    };
+    let job = client
+        .start_job_execution_with(
+            job,
+            "Place the simulated gripper halfway".into(),
+            JobSubmissionOptions {
+                expected_revisions,
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(job.wait().await?)
 }

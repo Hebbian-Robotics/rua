@@ -125,18 +125,25 @@ impl MediaSupervisor {
         if remote_cameras {
             arguments.extend(telemetry.arguments());
         }
-        Self::spawn(runtime, plan.executable.clone(), arguments, status.clone())
+        Self::spawn(
+            runtime,
+            plan.executable.clone(),
+            arguments,
+            telemetry.environment(),
+            status.clone(),
+        )
     }
 
     fn spawn(
         runtime: &Handle,
         executable: PathBuf,
         arguments: Vec<String>,
+        environment: Option<(&'static str, String)>,
         status: MediaStatus,
     ) -> Self {
         let (stop, shutdown) = oneshot::channel();
         let task = runtime.spawn(async move {
-            supervise(&executable, &arguments, shutdown, &status).await;
+            supervise(&executable, &arguments, environment, shutdown, &status).await;
         });
         Self { stop, task }
     }
@@ -152,6 +159,7 @@ impl MediaSupervisor {
 async fn supervise(
     executable: &Path,
     arguments: &[String],
+    environment: Option<(&'static str, String)>,
     mut shutdown: oneshot::Receiver<()>,
     status: &MediaStatus,
 ) {
@@ -164,7 +172,11 @@ async fn supervise(
         shutdown.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ) {
-        match ChildProcessGroup::spawn(Command::new(executable).args(arguments)) {
+        let mut command = Command::new(executable);
+        if let Some((key, value)) = &environment {
+            command.env(key, value);
+        }
+        match ChildProcessGroup::spawn(command.args(arguments)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !reported_missing {
                     tracing::warn!(
@@ -261,8 +273,13 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let status = MediaStatus::default();
-        let supervisor =
-            MediaSupervisor::spawn(&Handle::current(), program, Vec::new(), status.clone());
+        let supervisor = MediaSupervisor::spawn(
+            &Handle::current(),
+            program,
+            Vec::new(),
+            None,
+            status.clone(),
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::fs::read_to_string(&launches)
             .unwrap_or_default()
@@ -288,6 +305,7 @@ mod tests {
             &Handle::current(),
             PathBuf::from("/no/such/hebbian-rua-media"),
             Vec::new(),
+            None,
             status.clone(),
         );
         let deadline = Instant::now() + Duration::from_secs(5);

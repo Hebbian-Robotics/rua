@@ -52,6 +52,7 @@ from hebbian_rua.client.contract.server_api import (
     PosePreviewCandidate,
     RecordingStatus,
     RejectionReason,
+    RobotAlias,
     RobotDescription,
     RobotState,
     RunEventRecord,
@@ -59,6 +60,9 @@ from hebbian_rua.client.contract.server_api import (
     RunResync,
     RunSpanRecord,
     TraceFile,
+    WorkspaceArmAssignments,
+    WorkspaceMemberships,
+    WorkspaceRobot,
 )
 from hebbian_rua.client.contract.trace_spans import TraceSpan
 from hebbian_rua.client.server_types import (
@@ -93,6 +97,7 @@ log = logging.getLogger(__name__)
 type RunUpdate = RunEventRecord | RunSpanRecord | RunResync | RunMessage
 _run_update = TypeAdapter(RunUpdate)
 _arm_records = TypeAdapter(list[ArmRecord])
+_robot_inventory = TypeAdapter(list[WorkspaceRobot])
 _arm_inventory = TypeAdapter(list[ArmDescriptor])
 _controller_inventory = TypeAdapter(list[ControllerDescriptor])
 
@@ -260,6 +265,30 @@ class RuaClient:
 
     async def state(self) -> RobotState:
         return RobotState.model_validate(await self._native.state())
+
+    async def list_workspaces(self) -> WorkspaceMemberships:
+        """List the workspaces available at the instance origin."""
+        return WorkspaceMemberships.model_validate(await self._native.list_workspaces())
+
+    async def list_arm_assignments(self) -> WorkspaceArmAssignments:
+        """List the registered arms and their workspaces."""
+        return WorkspaceArmAssignments.model_validate(
+            await self._native.list_arm_assignments()
+        )
+
+    async def list_workspace_robots(self, workspace_id: str) -> list[WorkspaceRobot]:
+        """Observe the coordinated robots available in this workspace."""
+        return _robot_inventory.validate_python(
+            await self._native.list_workspace_robots(workspace_id)
+        )
+
+    async def set_robot_alias(
+        self, workspace_id: str, robot_id: str, alias: str
+    ) -> RobotAlias:
+        """Give a workspace robot a name personal to this session's account."""
+        return RobotAlias.model_validate(
+            await self._native.set_robot_alias(workspace_id, robot_id, alias)
+        )
 
     async def list_arms(self) -> list[ArmDescriptor]:
         """List arms and their controllers at the server API root."""
