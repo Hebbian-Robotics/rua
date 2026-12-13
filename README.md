@@ -48,6 +48,16 @@ for setup, SDK guides and the server reference.
 
 ## Get started
 
+From your project directory, install the RUA skills for your coding agent:
+
+```sh
+npx skills add Hebbian-Robotics/rua
+```
+
+Ask your agent to start with [`rua-setup`](.agents/skills/rua-setup/SKILL.md)
+to connect to an assigned arm or set up your own SO-101. Codex already
+discovers the skills when you open this checkout.
+
 | I want to | Start here |
 | --- | --- |
 | Connect to an arm already assigned to you | [RUA Cloud Quickstart](docs/cloud-quickstart.md) for CLI sign-in, live feedback, and the viewer |
@@ -57,18 +67,6 @@ for setup, SDK guides and the server reference.
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
 
 Public packages provide the client SDKs and CLI. To host an arm, [build the server, controller and media companion from source](docs/install-from-source.md).
-
-### Install the RUA skills
-
-Codex discovers the RUA skills when you open this checkout. To install all
-three skills in another project, run this from that project's directory:
-
-```sh
-pnpm dlx skills add Hebbian-Robotics/rua
-```
-
-Start with [`rua-setup`](.agents/skills/rua-setup/SKILL.md). Ask your agent to
-use it to connect to an assigned arm or set up your own SO-101.
 
 ## Install the RUA CLI
 
@@ -91,7 +89,7 @@ Windows and version pinning. For an assigned arm, follow the
 | Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async robot access |
 
 Use the [`rua-sdk` skill](.agents/skills/rua-sdk/SKILL.md) for coding-agent help
-with these APIs. It comes with the [RUA skills](#install-the-rua-skills).
+with these APIs. It comes with the [RUA skills](#get-started).
 
 The [Python agent example](examples/python/agent_quickstart.py) runs this model turn.
 
