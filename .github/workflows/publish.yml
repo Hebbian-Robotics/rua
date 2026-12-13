@@ -498,9 +498,7 @@ jobs:
     needs: publish
     runs-on: ubuntu-24.04
     permissions:
-      actions: write
-      contents: write
-      pull-requests: write
+      contents: read
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
@@ -530,13 +528,17 @@ jobs:
             examples/python/pyproject.toml examples/mujoco_sim/pyproject.toml
           env -u UV_EXCLUDE_NEWER uv lock --project examples/python
           env -u UV_EXCLUDE_NEWER uv lock --project examples/mujoco_sim
-      - name: Open the example pin pull request, start CI, and queue auto-merge
+      - name: Open the example pin pull request and queue auto-merge
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.PIN_EXAMPLES_TOKEN }}
         run: |
           if git diff --quiet; then
             printf 'The examples already pin %s\n' "${RELEASE_TAG}"
             exit 0
+          fi
+          if [ -z "${GH_TOKEN}" ]; then
+            printf 'Configure the PIN_EXAMPLES_TOKEN repository secret to open the pull request\n' >&2
+            exit 1
           fi
           branch="release/pin-examples-${RELEASE_TAG}"
           git config user.name 'github-actions[bot]'
@@ -550,6 +552,4 @@ jobs:
               --body "Pins the Python examples to the published ${RELEASE_TAG} package on PyPI and refreshes their lockfiles."
           fi
 
-          # GitHub restricts event-triggered CI for PRs opened with GITHUB_TOKEN.
-          gh workflow run check.yml --ref "${branch}"
           gh pr merge "${branch}" --auto --squash --match-head-commit "$(git rev-parse HEAD)"
