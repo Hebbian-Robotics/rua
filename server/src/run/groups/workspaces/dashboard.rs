@@ -84,7 +84,15 @@ fn render(view: &CatalogView, actor: &Actor) -> Result<String, std::fmt::Error> 
     if workspaces.is_empty() {
         html.push_str("<p>No workspaces are assigned to your account.</p>");
     }
-    for membership in workspaces {
+    let mut ordered_workspaces: Vec<_> = workspaces.iter().collect();
+    ordered_workspaces.sort_by_cached_key(|membership| {
+        let workspace = &membership.workspace;
+        (
+            display_label(&workspace.name, &workspace.id).to_lowercase(),
+            &workspace.id,
+        )
+    });
+    for membership in ordered_workspaces {
         let workspace = &membership.workspace;
         let name = escape(display_label(&workspace.name, &workspace.id));
         write!(html, "<section><h2>{name}</h2><ul role=\"list\">")?;
@@ -92,8 +100,10 @@ fn render(view: &CatalogView, actor: &Actor) -> Result<String, std::fmt::Error> 
             .iter()
             .map(|arm| &arm.assignment)
             .filter(|arm| arm.workspace_id == workspace.id)
-            .peekable();
-        if assigned.peek().is_none() {
+            .collect::<Vec<_>>();
+        assigned
+            .sort_by_cached_key(|arm| (display_label(&arm.name, &arm.id).to_lowercase(), &arm.id));
+        if assigned.is_empty() {
             html.push_str(r#"<li class="empty">No arms assigned.</li>"#);
         }
         for arm in assigned {
