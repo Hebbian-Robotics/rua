@@ -136,6 +136,7 @@ pub(in super::super) struct Provider {
     operator_subject: String,
     client: Client,
     introspection_slots: Arc<Semaphore>,
+    revalidation_slots: Arc<Semaphore>,
     peer_budgets: Arc<Mutex<PeerBudgets>>,
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
@@ -317,6 +318,7 @@ impl Provider {
             token_issuer: tokens::TokenIssuer::for_origin(&api_url),
             operator_subject: config.operator_subject,
             introspection_slots: Arc::new(Semaphore::new(8)),
+            revalidation_slots: Arc::new(Semaphore::new(8)),
             peer_budgets: Arc::new(Mutex::new(PeerBudgets {
                 entries: HashMap::new(),
                 next_cleanup: Instant::now() + PEER_WINDOW,
@@ -492,25 +494,50 @@ pub(super) fn request_bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Provider {
-    pub(super) async fn identify_api_credential(
+    async fn identify_api_credential(
         &self,
         peer: SocketAddr,
         headers: &HeaderMap,
         token: &str,
         database: Option<&WorkspaceDatabase>,
     ) -> std::result::Result<Option<Actor>, Response> {
+        let (_global, _peer) = self.reserve(peer, headers)?;
+        self.verify_api_credential(token, database).await
+    }
+
+    pub(super) async fn revalidate_api_credential(
+        &self,
+        token: &str,
+        database: &WorkspaceDatabase,
+    ) -> std::result::Result<Option<Actor>, Response> {
+        // INVARIANT: Incoming traffic cannot consume the budget of authorized active work.
+        let _permit = self
+            .revalidation_slots
+            .acquire()
+            .await
+            .map_err(|_| workspace_unavailable())?;
+        self.verify_api_credential(token, Some(database)).await
+    }
+
+    async fn verify_api_credential(
+        &self,
+        token: &str,
+        database: Option<&WorkspaceDatabase>,
+    ) -> std::result::Result<Option<Actor>, Response> {
         if !tokens::is_api_token(token) {
             return self
-                .check_token(peer, headers, token, &self.cli_client_id)
-                .await;
+                .identify(token, &self.cli_client_id)
+                .await
+                .map_err(|_| {
+                    participant_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Identity provider is unavailable",
+                    )
+                });
         }
-        let Some(database) = database else {
+        let Some((database, digest)) = database.zip(self.token_issuer.digest(token)) else {
             return Ok(None);
         };
-        let Some(digest) = self.token_issuer.digest(token) else {
-            return Ok(None);
-        };
-        let (_global, _peer) = self.reserve(peer, headers)?;
         run_database_operation(database.clone(), move |database| {
             tokens::identify(database, digest)
         })

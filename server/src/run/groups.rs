@@ -616,6 +616,13 @@ pub(super) fn mount(
     shutdown_requested: &Arc<AtomicBool>,
 ) -> Result<(Router, Vec<Arc<Group>>)> {
     let identity = workspaces::WorkspaceIdentityProvider::from_environment(address)?;
+    anyhow::ensure!(
+        identity.is_none()
+            || deployments
+                .iter()
+                .all(|deployment| deployment.groups.len() == 1),
+        "Shared Workspaces requires an api_groups entry for each controller when serving multiple controllers"
+    );
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
