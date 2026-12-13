@@ -118,15 +118,14 @@ struct HostedAuth {
 enum AuthCommand {
     /// Open the browser and remember this RUA Cloud account.
     Login {
-        /// The hosted RUA API origin.
-        #[arg(long, env = "RUA_API_URL")]
-        api_url: String,
-        /// The Supabase project origin.
-        #[arg(long, env = "RUA_AUTH_URL")]
-        auth_url: String,
-        /// The registered RUA CLI OAuth client ID.
-        #[arg(long, env = "RUA_OAUTH_CLIENT_ID")]
-        client_id: uuid::Uuid,
+        /// The dashboard or gateway origin that publishes the RUA Cloud profile.
+        #[arg(
+            long,
+            alias = "api-url",
+            env = "RUA_CLOUD_URL",
+            default_value = "https://app.hebbianrobotics.com"
+        )]
+        cloud_url: String,
     },
     /// Print a short-lived access token for a local client to consume.
     Token {
@@ -254,12 +253,8 @@ pub(super) async fn run_auth_matches(parsed: &clap::ArgMatches) -> ExitCode {
     let arguments = HostedAuth::from_arg_matches(parsed).unwrap_or_else(|error| error.exit());
     let result: Result<_, Failure> = async {
         Ok(match arguments.command {
-            AuthCommand::Login {
-                api_url,
-                auth_url,
-                client_id,
-            } => {
-                let api_origin = hosted_session::login(&api_url, &auth_url, client_id).await?;
+            AuthCommand::Login { cloud_url } => {
+                let api_origin = hosted_session::login(&cloud_url).await?;
                 serde_json::json!({ "api_url": api_origin.as_str(), "signed_in": true })
             }
             AuthCommand::Token { api_url } => {
