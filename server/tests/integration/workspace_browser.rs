@@ -251,31 +251,27 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
         .text()
         .await?;
     assert!(updated.contains("Controller main"));
-    assert!(updated.contains("Manage members"));
+    for label in [
+        "Manage members",
+        "Create workspace",
+        "Move arm",
+        "Assign arm",
+    ] {
+        assert!(!updated.contains(label));
+    }
+    assert!(updated.contains("API tokens"));
     let token = create_account_token(client, page, session, &workspaces_url).await?;
     verify_revoked_control_token_cancels_job(&workspace_client("192.0.2.4")?, page, session)
         .await?;
     let mut events = open_controller_events_with_budget(page, &token).await?;
-    let grant = client
-        .post(format!("{page}/members"))
-        .header("Cookie", session)
-        .header("Origin", PUBLIC_ORIGIN)
-        .form(&[
-            ("workspace_id", default_workspace),
-            ("subject", "new-member"),
-            ("role", "member"),
-        ])
-        .send()
-        .await?;
-    assert_eq!(grant.status(), StatusCode::SEE_OTHER);
-    let forbidden = client
+    let mutation = client
         .post(page)
         .header("Cookie", session)
         .header("Origin", PUBLIC_ORIGIN)
         .form(&[("name", "Unexpected")])
         .send()
         .await?;
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(mutation.status(), StatusCode::METHOD_NOT_ALLOWED);
     client
         .post(format!("{workspaces_url}/{default_workspace}/members"))
         .bearer_auth("operator-cli")

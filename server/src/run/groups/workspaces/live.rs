@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,10 +13,7 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tower::ServiceExt;
 
 use super::identity::{Provider, request_bearer};
-use super::{
-    Actor, Workspaces, participant_error, run_database_operation, visible_arm_assignments,
-    workspace_unavailable,
-};
+use super::{Actor, Workspaces, catalog_failure, participant_error};
 use crate::run::groups::Group;
 
 const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
@@ -230,24 +226,14 @@ async fn authorized_group(
     let Some((group, controller)) = state.directory.workspace_controller(controller_id)? else {
         return Err(controller_unavailable());
     };
-    let arms = controller.arm_ids.clone();
-    let actor = actor.clone();
-    let authorized = run_database_operation(state.database.clone(), move |database| {
-        let visible: HashSet<_> = visible_arm_assignments(database, &actor, &[controller])?
-            .into_iter()
-            .map(|arm| arm.id)
-            .collect();
-        Ok(!arms.is_empty() && arms.iter().all(|arm| visible.contains(arm)))
-    })
-    .await;
-    match authorized {
-        Ok(true) => Ok(group),
-        Ok(false) => Err(controller_unavailable()),
-        Err(error) => {
-            tracing::error!(%error, "Could not check shared controller access");
-            Err(workspace_unavailable())
-        }
+    let view = state
+        .catalog(actor.clone(), std::slice::from_ref(&controller))
+        .await
+        .map_err(|error| catalog_failure(&error))?;
+    if !view.includes_controller(&controller) {
+        return Err(controller_unavailable());
     }
+    Ok(group)
 }
 
 #[derive(Clone)]

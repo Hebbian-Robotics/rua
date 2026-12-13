@@ -343,6 +343,10 @@ impl Provider {
         }
     }
 
+    pub(in super::super) fn uses_supabase(&self) -> bool {
+        matches!(self.verifier, Verifier::Supabase(_))
+    }
+
     fn requires_callback_issuer(&self) -> bool {
         matches!(self.verifier, Verifier::Introspection { .. })
     }
@@ -584,14 +588,15 @@ fn unauthorized() -> Response {
 pub(in super::super) fn routes(
     directory: Directory,
     provider: Provider,
+    stores: super::WorkspaceStores,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
 ) -> Router {
+    let mut state = super::state(directory, stores);
+    state.camera_journal = camera_journal;
     let dashboard = provider
         .browser
         .as_ref()
-        .map(|_| browser::routes(directory.clone(), provider.clone()));
-    let mut state = super::state(directory);
-    state.camera_journal = camera_journal;
+        .map(|_| browser::routes(state.clone(), provider.clone()));
     let discovery = super::discovery::routes()
         .merge(super::live::routes(provider.clone()))
         .merge(inventory_routes())

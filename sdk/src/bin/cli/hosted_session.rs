@@ -253,6 +253,22 @@ pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, St
     resolve_saved_account(requested_origin.as_ref()).await
 }
 
+pub(super) async fn resolve_workspace_account(
+    api_origin: Option<&str>,
+) -> Result<(Url, Option<String>)> {
+    if let Some(origin) = api_origin.map(parse_origin).transpose()?
+        && origin.scheme() == "http"
+        && crate::read_bearer_token()?.is_none()
+    {
+        let session = saved_bearer(session_directory()?, Some(&origin), true).await?;
+        return Ok(session.map_or((origin, None), |session| {
+            (session.origin, Some(session.access_token))
+        }));
+    }
+    let (origin, bearer) = resolve_account(api_origin).await?;
+    Ok((origin, Some(bearer)))
+}
+
 fn default_api_origin_for_token(token: &str) -> Result<Url> {
     #[derive(Deserialize)]
     struct IssuerClaim {

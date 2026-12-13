@@ -18,8 +18,8 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::{Actor, Provider, provider_url, valid_bearer};
-use crate::run::groups::workspaces::{dashboard, state, tokens};
-use crate::run::groups::{Directory, participant_error};
+use crate::run::groups::participant_error;
+use crate::run::groups::workspaces::{Workspaces, dashboard, tokens};
 
 const SIGN_IN: &str = "/workspaces/sign-in";
 const CALLBACK: &str = "/workspaces/callback";
@@ -466,10 +466,10 @@ async fn sign_out(State(provider): State<Provider>, headers: HeaderMap) -> Respo
     response
 }
 
-pub(super) fn routes(directory: Directory, provider: Provider) -> Router {
-    dashboard::actions()
+pub(super) fn routes(state: Workspaces, provider: Provider) -> Router {
+    dashboard::page_routes()
         .merge(tokens::routes(provider.token_issuer))
-        .with_state(state(directory))
+        .with_state(state)
         .layer(DefaultBodyLimit::max(4096))
         .route_layer(middleware::from_fn_with_state(
             provider.clone(),
