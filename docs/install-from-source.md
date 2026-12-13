@@ -104,6 +104,42 @@ database file. Give each independent local instance its own file.
 These routes are available on loopback servers outside gateway membership
 mode. Local workspace assignments organize arms for the local operator.
 
+### Enable shared workspace API access
+
+A self-hosted instance can enable the shared workspace API behind an HTTPS
+reverse proxy. Bind Rua to loopback and set `RUA_WORKSPACE_OIDC_CONFIG` to
+a JSON configuration file:
+
+```json
+{
+  "api_url": "https://rua.example.com",
+  "issuer": "https://identity.example.com/realms/rua",
+  "audience": "rua-api",
+  "cli_client_id": "rua-native",
+  "introspection_url": "https://identity.example.com/realms/rua/protocol/openid-connect/token/introspect",
+  "introspection_client_id": "rua-server",
+  "operator_subject": "YOUR_OPERATOR_SUBJECT"
+}
+```
+
+Set `RUA_WORKSPACE_INTROSPECTION_SECRET` to the confidential introspection
+client's secret. Configure the provider to return the token issuer, audience,
+subject, expiry, and bearer token type in its introspection response. Register
+the public CLI client using the
+[CLI sign-in guide](cloud-quickstart.md#configure-cli-sign-in-for-a-gateway).
+The server publishes its CLI profile at `/rua-cloud.json`.
+
+The configured operator can create workspaces, move arms, and grant
+membership. To grant access, send `POST /v1/workspaces/{workspace_id}/members`
+with a JSON `subject` from the configured identity provider and a `role`
+of `member` or `admin`. Send `remove` as the role to revoke membership.
+Workspace administrators can manage members of their own workspace. Other
+accounts see only their assigned workspaces and arms.
+
+This mode serves workspace inventory and membership. Browser sign-in and
+robot control are available through their existing deployment modes while
+shared controller authorization is being implemented.
+
 ## Optional viewer
 
 ### Build the viewer

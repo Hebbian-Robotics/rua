@@ -586,6 +586,11 @@ pub(super) fn mount(
     require_gateway_membership: bool,
     shutdown_requested: &Arc<AtomicBool>,
 ) -> Result<(Router, Vec<Arc<Group>>)> {
+    let identity = workspaces::WorkspaceIdentityProvider::from_environment(address)?;
+    anyhow::ensure!(
+        identity.is_none() || (!require_gateway_membership && management.is_none()),
+        "Shared Workspaces cannot run alongside the hosted gateway or controller management"
+    );
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
@@ -634,7 +639,9 @@ pub(super) fn mount(
             .transpose()?;
         let pending = Installed::start(&group, deployment, revision, None)?;
         let participant_routes = group.routes();
-        if let Some((id, scope)) = controller {
+        if identity.is_none()
+            && let Some((id, scope)) = controller
+        {
             let mut routes = participant_routes
                 .clone()
                 .merge(Directory(vec![group.clone()]).routes());
@@ -643,14 +650,20 @@ pub(super) fn mount(
             }
             listener = scope.nest(listener, routes, require_gateway_membership);
         }
-        if !scoped_only {
+        if identity.is_none() && !scoped_only {
             listener = listener.fallback_service(participant_routes);
         }
         pending.publish(group.current.blocking_write());
         group.watch_assignment();
         groups.push(group);
     }
-    if !require_gateway_membership {
+    if let Some(identity) = identity {
+        // INVARIANT: Shared identity currently covers workspace inventory only.
+        listener = listener.merge(workspaces::authenticated_routes(
+            Directory(groups.clone()),
+            identity,
+        ));
+    } else if !require_gateway_membership {
         let directory = Directory(groups.clone());
         if address.ip().to_canonical().is_loopback() {
             listener = listener.merge(workspaces::routes(directory.clone(), address));

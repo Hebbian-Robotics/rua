@@ -280,6 +280,223 @@ async fn verify_workspace_dashboard(
     Ok(())
 }
 
+#[tokio::test]
+async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() -> anyhow::Result<()>
+{
+    use reqwest::StatusCode;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let directory = tempfile::tempdir()?;
+    let issuer = workspace_test_identity().await?;
+    let config = directory.path().join("server.json");
+    let identity_config = directory.path().join("oidc.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "arms": {"left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
+            "controllers": {"main": {"arms": ["left"], "deployment": {"mode": "stand_in"}}}
+        }))?,
+    )?;
+    std::fs::write(
+        &identity_config,
+        serde_json::to_vec(&json!({
+            "api_url": "https://rua.example",
+            "issuer": issuer,
+            "audience": "rua-api",
+            "cli_client_id": "rua-native",
+            "introspection_url": format!("{issuer}/introspect"),
+            "introspection_client_id": "rua-server",
+            "operator_subject": "operator"
+        }))?,
+    )?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut server = server_command(&checkout, directory.path(), &config)
+        .env(
+            "RUA_WORKSPACE_DATABASE",
+            directory.path().join("workspaces.sqlite3"),
+        )
+        .env("RUA_WORKSPACE_OIDC_CONFIG", &identity_config)
+        .env("RUA_WORKSPACE_INTROSPECTION_SECRET", "fixture-secret")
+        .spawn()?;
+    let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+    let root = tls::wait_for_http_address(&mut output).await?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let workspaces = format!("{root}/v1/workspaces");
+    for token in [
+        "wrong-issuer",
+        "wrong-audience",
+        "expired",
+        "inactive",
+        "refresh",
+    ] {
+        assert_eq!(
+            client
+                .get(&workspaces)
+                .bearer_auth(token)
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        client.get(&workspaces).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let profile: Value = client
+        .get(format!("{root}/rua-cloud.json"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        profile,
+        json!({"apiUrl": "https://rua.example", "oidcIssuer": issuer, "clientId": "rua-native"})
+    );
+    for path in [
+        "/state",
+        "/v1/controllers/main/state",
+        "/v1/arms/left/state",
+        "/workspaces",
+    ] {
+        assert_eq!(
+            client
+                .get(format!("{root}{path}"))
+                .bearer_auth("operator")
+                .send()
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    verify_shared_membership(&client, &root).await?;
+    server.kill().await?;
+    Ok(())
+}
+
+async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyhow::Result<()> {
+    use reqwest::StatusCode;
+    use serde_json::{Value, json};
+
+    let workspaces = format!("{root}/v1/workspaces");
+    let assignments = format!("{root}/v1/arm-assignments");
+    let catalog: Value = client
+        .get(&workspaces)
+        .bearer_auth("operator")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let default = catalog["workspaces"][0]["workspace"]["id"]
+        .as_str()
+        .unwrap();
+    let members = format!("{workspaces}/{default}/members");
+    let get_arms = || client.get(&assignments).bearer_auth("teammate").send();
+    assert_eq!(
+        get_arms()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?,
+        json!({"arms":[]})
+    );
+    assert_eq!(
+        client
+            .post(&members)
+            .bearer_auth("teammate")
+            .json(&json!({"subject":"teammate","role":"admin"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        client
+            .post(&members)
+            .bearer_auth("operator")
+            .json(&json!({"subject":"teammate","role":"member"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let catalog: Value = client
+        .get(&workspaces)
+        .bearer_auth("teammate")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(catalog["workspaces"][0]["role"], "member");
+    assert_eq!(
+        get_arms()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?["arms"][0]["id"],
+        "left"
+    );
+    assert_eq!(
+        client
+            .post(format!("{workspaces}/{default}/arms"))
+            .bearer_auth("teammate")
+            .json(&json!({"arm_id":"left"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    client
+        .post(members)
+        .bearer_auth("operator")
+        .json(&json!({"subject":"teammate","role":"remove"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        get_arms()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?,
+        json!({"arms":[]})
+    );
+    Ok(())
+}
+
+async fn workspace_test_identity() -> anyhow::Result<String> {
+    use axum::{Form, Json, Router, http::HeaderMap, routing::post};
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}", listener.local_addr()?);
+    let expected_issuer = issuer.clone();
+    let expiry = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3600;
+    let router = Router::new().route("/introspect", post(move |headers: HeaderMap, Form(fields): Form<HashMap<String, String>>| async move {
+        assert_eq!(headers["authorization"], "Basic cnVhLXNlcnZlcjpmaXh0dXJlLXNlY3JldA==");
+        assert_eq!(fields["token_type_hint"], "access_token");
+        let token = fields["token"].as_str();
+        Json(json!({
+            "active": matches!(token, "operator" | "teammate" | "wrong-issuer" | "wrong-audience" | "expired" | "refresh"),
+            "iss": if token == "wrong-issuer" { "https://other.example" } else { &expected_issuer },
+            "aud": [if token == "wrong-audience" { "unrelated" } else { "rua-api" }],
+            "sub": if token == "operator" { "operator" } else { "teammate" },
+            "exp": if token == "expired" { 1 } else { expiry },
+            "token_type": if token == "refresh" { "Refresh" } else { "Bearer" }
+        }))
+    }));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    Ok(issuer)
+}
+
 #[test]
 fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
