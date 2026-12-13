@@ -7,6 +7,7 @@ const RUA_CLOUD_API_URL = "https://api.hebbianrobotics.com";
 const RUA_CLOUD_ISSUER = "https://mybtjxwounfbatvdperz.supabase.co/auth/v1";
 
 export function defaultApiUrlForToken(token: string): string {
+  if (/^rua_cloud_account_[0-9a-f]{64}$/i.test(token)) return RUA_CLOUD_API_URL;
   const segments = token.split(".");
   // CONSTRAINT: This claim only routes the credential. Rua Cloud verifies its signature.
   if (segments.length === 3 && segments[1]) {

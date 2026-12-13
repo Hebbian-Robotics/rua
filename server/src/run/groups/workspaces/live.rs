@@ -161,7 +161,7 @@ async fn authorized_group(
     actor: &Actor,
     controller_id: &str,
 ) -> Result<Arc<Group>, Response> {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return Err(maintenance());
     };
     let Some(controller) = controllers.iter().find(|item| item.id == controller_id) else {

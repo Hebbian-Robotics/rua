@@ -1,4 +1,5 @@
 mod browser;
+mod supabase;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -19,8 +20,8 @@ use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{
-    Directory, WorkspaceDatabase, api_routes, participant_error, run_database_operation, tokens,
-    update_member, workspace_unavailable,
+    Directory, WorkspaceDatabase, api_routes, inventory_routes, participant_error,
+    run_database_operation, tokens, update_member, workspace_unavailable,
 };
 
 #[derive(Clone)]
@@ -59,10 +60,70 @@ struct Configuration {
     cli_client_id: String,
     client_ip_header: Option<String>,
     scopes: Option<Vec<String>>,
-    introspection_url: String,
-    introspection_client_id: String,
+    introspection_url: Option<String>,
+    introspection_client_id: Option<String>,
+    #[serde(default)]
+    verifier: VerifierKind,
     operator_subject: String,
     browser_client_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum VerifierKind {
+    #[default]
+    Introspection,
+    Supabase,
+}
+
+#[derive(Clone)]
+enum Verifier {
+    Introspection {
+        url: Url,
+        client_id: String,
+        secret: String,
+    },
+    Supabase(supabase::Supabase),
+}
+
+impl Configuration {
+    fn load_verifier(&self) -> Result<Verifier> {
+        let config = self;
+        Ok(match config.verifier {
+            VerifierKind::Introspection => {
+                let url = provider_url(
+                    config
+                        .introspection_url
+                        .as_deref()
+                        .context("Set introspection_url")?,
+                )?;
+                let client_id = config
+                    .introspection_client_id
+                    .clone()
+                    .context("Set introspection_client_id")?;
+                let secret = std::env::var("RUA_WORKSPACE_INTROSPECTION_SECRET")
+                    .context("Set RUA_WORKSPACE_INTROSPECTION_SECRET")?;
+                ensure!(
+                    !client_id.trim().is_empty() && !secret.trim().is_empty(),
+                    "Configure the introspection client and secret"
+                );
+                Verifier::Introspection {
+                    url,
+                    client_id,
+                    secret,
+                }
+            }
+            VerifierKind::Supabase => {
+                ensure!(
+                    config.introspection_url.is_none() && config.introspection_client_id.is_none(),
+                    "Supabase verification uses the Auth user endpoint"
+                );
+                uuid::Uuid::parse_str(&config.cli_client_id)
+                    .context("Supabase CLI client ID must be a UUID")?;
+                Verifier::Supabase(supabase::Supabase::from_environment(&config.issuer)?)
+            }
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -70,9 +131,8 @@ pub(in super::super) struct Provider {
     public_profile: serde_json::Value,
     issuer: String,
     audience: String,
-    introspection_url: Url,
-    introspection_client_id: String,
-    introspection_secret: String,
+    verifier: Verifier,
+    token_issuer: tokens::TokenIssuer,
     operator_subject: String,
     client: Client,
     introspection_slots: Arc<Semaphore>,
@@ -178,12 +238,10 @@ impl Provider {
             address.ip().to_canonical().is_loopback(),
             "Bind the shared workspace server to loopback behind an HTTPS reverse proxy"
         );
-        let secret = std::env::var("RUA_WORKSPACE_INTROSPECTION_SECRET")
-            .context("Set RUA_WORKSPACE_INTROSPECTION_SECRET")?;
-        Self::load(Path::new(&path), secret).map(Some)
+        Self::load(Path::new(&path)).map(Some)
     }
 
-    fn load(path: &Path, introspection_secret: String) -> Result<Self> {
+    fn load(path: &Path) -> Result<Self> {
         let config: Configuration = serde_json::from_slice(&std::fs::read(path)?)
             .context("Invalid RUA workspace OIDC configuration")?;
         let api_url = provider_url(&config.api_url)?;
@@ -201,18 +259,16 @@ impl Provider {
             "Set client_ip_header to the single client IP field overwritten by your HTTPS proxy"
         );
         provider_url(&config.issuer)?;
-        let introspection_url = provider_url(&config.introspection_url)?;
+        let verifier = config.load_verifier()?;
         ensure!(
             [
                 &config.audience,
                 &config.operator_subject,
-                &config.cli_client_id,
-                &config.introspection_client_id,
-                &introspection_secret,
+                &config.cli_client_id
             ]
             .into_iter()
             .all(|value| !value.trim().is_empty()),
-            "Shared Workspaces requires an audience, an operator subject, and both client registrations"
+            "Shared Workspaces requires an audience, an operator subject, and a CLI client"
         );
         let scopes = config
             .scopes
@@ -230,7 +286,7 @@ impl Provider {
             .map(|client_id| {
                 ensure!(
                     client_id != config.cli_client_id
-                        && client_id != config.introspection_client_id,
+                        && !matches!(&verifier, Verifier::Introspection { client_id: verifier_client, .. } if client_id == *verifier_client),
                     "Register a separate confidential client for browser sign-in"
                 );
                 let secret = std::env::var("RUA_WORKSPACE_BROWSER_SECRET")
@@ -239,18 +295,25 @@ impl Provider {
                     .map(Arc::new)
             })
             .transpose()?;
-        Ok(Self {
-            public_profile: json!({
+        let public_profile = match &verifier {
+            Verifier::Introspection { .. } => json!({
                 "apiUrl": api_url.origin().ascii_serialization(),
                 "oidcIssuer": config.issuer,
                 "clientId": config.cli_client_id,
                 "scopes": scopes,
             }),
+            Verifier::Supabase(supabase) => json!({
+                "apiUrl": api_url.origin().ascii_serialization(),
+                "authUrl": supabase.origin.origin().ascii_serialization(),
+                "clientId": config.cli_client_id,
+            }),
+        };
+        Ok(Self {
+            public_profile,
             issuer: config.issuer,
             audience: config.audience,
-            introspection_url,
-            introspection_client_id: config.introspection_client_id,
-            introspection_secret,
+            verifier,
+            token_issuer: tokens::TokenIssuer::for_origin(&api_url),
             operator_subject: config.operator_subject,
             introspection_slots: Arc::new(Semaphore::new(8)),
             peer_budgets: Arc::new(Mutex::new(PeerBudgets {
@@ -279,14 +342,28 @@ impl Provider {
         }
     }
 
+    fn requires_callback_issuer(&self) -> bool {
+        matches!(self.verifier, Verifier::Introspection { .. })
+    }
+
     async fn identify(&self, token: &str, client_id: &str) -> Result<Option<Actor>> {
+        let (url, verifier_client, secret) = match &self.verifier {
+            Verifier::Introspection {
+                url,
+                client_id,
+                secret,
+            } => (url, client_id, secret),
+            Verifier::Supabase(supabase) => {
+                return Ok(supabase
+                    .verify(&self.client, token, &self.issuer, &self.audience, client_id)
+                    .await?
+                    .map(|subject| self.account_actor(subject)));
+            }
+        };
         let status: TokenStatus = self
             .client
-            .post(self.introspection_url.clone())
-            .basic_auth(
-                &self.introspection_client_id,
-                Some(&self.introspection_secret),
-            )
+            .post(url.clone())
+            .basic_auth(verifier_client, Some(secret))
             .form(&[("token", token), ("token_type_hint", "access_token")])
             .send()
             .await?
@@ -308,11 +385,15 @@ impl Provider {
         Ok(status
             .sub
             .filter(|subject| !subject.is_empty())
-            .map(|subject| Actor::Account {
-                operator: subject == self.operator_subject,
-                issuer: self.issuer.clone(),
-                subject,
-            }))
+            .map(|subject| self.account_actor(subject)))
+    }
+
+    fn account_actor(&self, subject: String) -> Actor {
+        Actor::Account {
+            operator: subject == self.operator_subject,
+            issuer: self.issuer.clone(),
+            subject,
+        }
     }
     async fn check_token(
         &self,
@@ -417,7 +498,7 @@ impl Provider {
         token: &str,
         database: Option<&WorkspaceDatabase>,
     ) -> std::result::Result<Option<Actor>, Response> {
-        if !token.starts_with(tokens::PREFIX) {
+        if !tokens::is_api_token(token) {
             return self
                 .check_token(peer, headers, token, &self.cli_client_id)
                 .await;
@@ -425,9 +506,12 @@ impl Provider {
         let Some(database) = database else {
             return Ok(None);
         };
-        let token = token.to_owned();
+        let Some(digest) = self.token_issuer.digest(token) else {
+            return Ok(None);
+        };
+        let (_global, _peer) = self.reserve(peer, headers)?;
         run_database_operation(database.clone(), move |database| {
-            tokens::identify(database, &token)
+            tokens::identify(database, digest)
         })
         .await
         .map_err(|error| {
@@ -479,6 +563,7 @@ pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Rout
     let state = super::state(directory);
     let discovery = super::discovery::routes()
         .merge(super::live::routes(provider.clone()))
+        .merge(inventory_routes())
         .route_layer(middleware::from_fn_with_state(
             (
                 provider.clone(),

@@ -23,7 +23,7 @@ async fn controllers(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
 ) -> Response {
-    let Some((mut controllers, _)) = state.directory.topology() else {
+    let Some((mut controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
     use_database(state.database, move |database| {
@@ -42,7 +42,7 @@ async fn controllers(
 }
 
 async fn arms(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
     use_database(state.database, move |database| {
@@ -66,7 +66,7 @@ async fn feedback(
     Path(arm): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
     let requested = arm.clone();

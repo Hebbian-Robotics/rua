@@ -522,6 +522,21 @@ impl Directory {
             .cloned()
     }
 
+    fn workspace_topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
+        let (mut controllers, revision) = self.topology()?;
+        for group in &self.0 {
+            if let Some((management, id)) = &group.source
+                && let Some(controller) = controllers
+                    .iter_mut()
+                    .find(|controller| controller.id == *id)
+            {
+                controller.arm_ids = management.provisioned_arms(id).into_iter().collect();
+                controller.arm_ids.sort_unstable();
+            }
+        }
+        Some((controllers, revision))
+    }
+
     fn topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
         let mut controllers = Vec::new();
         let mut revision = None;
@@ -601,10 +616,6 @@ pub(super) fn mount(
     shutdown_requested: &Arc<AtomicBool>,
 ) -> Result<(Router, Vec<Arc<Group>>)> {
     let identity = workspaces::WorkspaceIdentityProvider::from_environment(address)?;
-    anyhow::ensure!(
-        identity.is_none() || (!require_gateway_membership && management.is_none()),
-        "Shared Workspaces cannot run alongside the hosted gateway or controller management"
-    );
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
@@ -653,16 +664,22 @@ pub(super) fn mount(
             .transpose()?;
         let pending = Installed::start(&group, deployment, revision, None)?;
         let participant_routes = group.routes();
-        if identity.is_none()
-            && let Some((id, scope)) = controller
-        {
-            let mut routes = participant_routes
-                .clone()
-                .merge(Directory(vec![group.clone()]).routes());
+        if let Some((id, scope)) = controller {
+            let mut routes = if identity.is_none() {
+                participant_routes
+                    .clone()
+                    .merge(Directory(vec![group.clone()]).routes())
+            } else {
+                Router::new()
+            };
             if let Some(store) = management {
                 routes = routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
             }
-            listener = scope.nest(listener, routes, require_gateway_membership);
+            // INVARIANT: Shared mode retains the protected fleet management routes.
+            // Participant traffic can only reach the explicit workspace routes.
+            if identity.is_none() || management.is_some() {
+                listener = scope.nest(listener, routes, require_gateway_membership);
+            }
         }
         if identity.is_none() && !scoped_only {
             listener = listener.fallback_service(participant_routes);

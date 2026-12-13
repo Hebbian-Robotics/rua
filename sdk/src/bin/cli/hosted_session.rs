@@ -261,6 +261,14 @@ fn default_api_origin_for_token(token: &str) -> Result<Url> {
 
     // CONSTRAINT: This claim only routes the credential. Rua Cloud still validates its signature.
     const RUA_CLOUD_ISSUER: &str = "https://mybtjxwounfbatvdperz.supabase.co/auth/v1";
+    if token
+        .strip_prefix("rua_cloud_account_")
+        .is_some_and(|secret| {
+            secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    {
+        return parse_origin("https://api.hebbianrobotics.com");
+    }
     let mut segments = token.split('.');
     let issuer = segments
         .by_ref()

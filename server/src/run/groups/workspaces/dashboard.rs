@@ -56,7 +56,7 @@ async fn render_page(
     status: StatusCode,
     error: Option<&'static str>,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
     use_database(state.database, move |database| {

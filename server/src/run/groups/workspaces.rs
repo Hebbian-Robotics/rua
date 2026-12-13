@@ -453,7 +453,7 @@ async fn assignments(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
     use_database(state.database, move |database| {
@@ -483,7 +483,7 @@ async fn assign_arm(
     workspace: Uuid,
     input: AssignWorkspaceArmRequest,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
     if !controllers
