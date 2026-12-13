@@ -6,6 +6,8 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.markdownlint-cli2.jsonc'
   workflow_dispatch:
 
 permissions:

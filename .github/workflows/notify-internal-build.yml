@@ -32,7 +32,8 @@ jobs:
               "$source_repository" "$SOURCE_SHA" "$main_sha"
             # Keep these exclusions in sync with the artifact workflow's push filter.
             build_changes=$(git -C "$comparison_repository" diff --name-only --no-renames \
-              "$SOURCE_SHA" "$main_sha" -- . ':(exclude,glob)**/*.md' ':(exclude,glob)docs/**')
+              "$SOURCE_SHA" "$main_sha" -- . ':(exclude,glob)**/*.md' ':(exclude,glob)docs/**' \
+              ':(exclude,glob).github/ISSUE_TEMPLATE/**' ':(exclude,literal).markdownlint-cli2.jsonc')
             if [[ -n "$build_changes" ]]; then
               echo "Main has build changes beyond $SOURCE_SHA."
               exit 0
