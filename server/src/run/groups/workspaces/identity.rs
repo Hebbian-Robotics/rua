@@ -588,11 +588,10 @@ fn unauthorized() -> Response {
 pub(in super::super) fn routes(
     directory: Directory,
     provider: Provider,
-    postgres: Option<super::PostgresCatalog>,
+    stores: super::WorkspaceStores,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
 ) -> Router {
-    let mut state = super::state(directory);
-    state.postgres = postgres;
+    let mut state = super::state(directory, stores);
     state.camera_journal = camera_journal;
     let dashboard = provider
         .browser

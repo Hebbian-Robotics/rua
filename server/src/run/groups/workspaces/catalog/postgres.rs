@@ -1,20 +1,27 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use axum::Json;
 use axum::http::StatusCode;
-use axum::response::Response;
-use hebbian_contracts::{ControllerDescriptor, WorkspaceArmAssignment, WorkspaceMembership};
+use axum::response::{IntoResponse, Response};
+use hebbian_contracts::{
+    AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, ControllerDescriptor,
+    CreateWorkspaceResponse, WorkspaceArmAssignment, WorkspaceMembership,
+};
 use serde::Deserialize;
 use sqlx_core::{query::query, query_scalar::query_scalar};
 use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use uuid::Uuid;
 
-use super::{Actor, CatalogView, MembershipChange, participant_error, workspace_unavailable};
+use super::super::{
+    Actor, CatalogView, MembershipChange, UpdateMember, participant_error, workspace_unavailable,
+};
 
 #[derive(Clone)]
-pub(in super::super) struct PostgresCatalog(PgPool);
+pub(super) struct PostgresCatalog(PgPool);
 
 #[derive(Deserialize)]
 struct VisibleCatalog {
@@ -30,10 +37,7 @@ struct CatalogArm {
 }
 
 impl PostgresCatalog {
-    pub(in super::super) fn configured(runtime: &tokio::runtime::Handle) -> Result<Option<Self>> {
-        let Some(url) = std::env::var_os("RUA_WORKSPACE_POSTGRES_URL") else {
-            return Ok(None);
-        };
+    pub(super) fn connect(runtime: &tokio::runtime::Handle, url: OsString) -> Result<Self> {
         let mut options = url
             .into_string()
             .ok()
@@ -48,12 +52,12 @@ impl PostgresCatalog {
             options = options.ssl_mode(PgSslMode::VerifyFull);
         }
         let _runtime = runtime.enter();
-        Ok(Some(Self(
+        Ok(Self(
             PgPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(3))
                 .connect_lazy_with(options),
-        )))
+        ))
     }
 
     pub(super) async fn view(
@@ -97,6 +101,54 @@ impl PostgresCatalog {
             workspaces: catalog.workspaces,
             arms,
         })
+    }
+
+    pub(super) async fn change_member_as(
+        &self,
+        actor: &Actor,
+        workspace: Uuid,
+        input: UpdateMember,
+    ) -> Response {
+        let (Some(caller), Ok(subject)) = (account_subject(actor), Uuid::parse_str(&input.subject))
+        else {
+            return participant_error(StatusCode::BAD_REQUEST, "Enter a valid Supabase account ID");
+        };
+        match self
+            .change_member(caller, actor.is_operator(), workspace, subject, input.role)
+            .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(error) => refused_write(&error),
+        }
+    }
+
+    pub(super) async fn create_workspace_as(&self, actor: &Actor, name: &str) -> Response {
+        let Some(caller) = account_subject(actor) else {
+            return participant_error(StatusCode::FORBIDDEN, "Sign in to create a workspace");
+        };
+        match self.create(caller, name).await {
+            Ok(workspace_id) => (
+                StatusCode::CREATED,
+                Json(CreateWorkspaceResponse { workspace_id }),
+            )
+                .into_response(),
+            Err(error) => refused_write(&error),
+        }
+    }
+
+    pub(super) async fn assign_arm_as(
+        &self,
+        actor: &Actor,
+        workspace: Uuid,
+        input: AssignWorkspaceArmRequest,
+    ) -> Response {
+        let Some(caller) = account_subject(actor) else {
+            return participant_error(StatusCode::FORBIDDEN, "Sign in to assign an arm");
+        };
+        match self.assign(caller, workspace, &input.arm_id).await {
+            Ok(()) => Json(AssignWorkspaceArmResponse { assigned: true }).into_response(),
+            Err(error) => refused_write(&error),
+        }
     }
 
     pub(super) async fn create(
@@ -151,7 +203,7 @@ impl PostgresCatalog {
     }
 }
 
-pub(super) fn account_subject(actor: &Actor) -> Option<Uuid> {
+fn account_subject(actor: &Actor) -> Option<Uuid> {
     match actor {
         Actor::Account { subject, .. } | Actor::ApiToken { subject, .. } => {
             Uuid::parse_str(subject).ok()
@@ -160,7 +212,7 @@ pub(super) fn account_subject(actor: &Actor) -> Option<Uuid> {
     }
 }
 
-pub(super) fn refused_write(error: &sqlx_core::Error) -> Response {
+fn refused_write(error: &sqlx_core::Error) -> Response {
     let code = error
         .as_database_error()
         .and_then(sqlx_core::error::DatabaseError::code);
