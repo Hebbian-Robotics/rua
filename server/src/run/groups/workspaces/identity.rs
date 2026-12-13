@@ -300,7 +300,8 @@ impl Provider {
             .transpose()
             .context("Invalid proxy client IP header name")?;
         ensure!(
-            api_url.scheme() != "https" || client_ip_header.is_some(),
+            (api_url.scheme() != "https" && config.browser_url.is_none())
+                || client_ip_header.is_some(),
             "Set client_ip_header to the single client IP field overwritten by your HTTPS proxy"
         );
         provider_url(&config.issuer)?;
