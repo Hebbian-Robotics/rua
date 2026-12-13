@@ -36,10 +36,13 @@ struct ChangeMemberForm {
 }
 
 pub(super) fn routes() -> Router<Workspaces> {
-    actions().route("/workspaces/styles.css", get(styles))
+    actions(true).route("/workspaces/styles.css", get(styles))
 }
 
-pub(super) fn actions() -> Router<Workspaces> {
+pub(super) fn actions(workspace_management_enabled: bool) -> Router<Workspaces> {
+    if !workspace_management_enabled {
+        return Router::new().route(PAGE, get(page));
+    }
     Router::new()
         .route(PAGE, get(page).post(create))
         .route("/workspaces/move", post(move_arm))
@@ -66,7 +69,7 @@ async fn render_page(
     let html = match render(
         &view,
         &actor,
-        state.can_create(&actor),
+        state.postgres.is_none() && state.can_create(&actor),
         state.postgres.is_none(),
         error,
     ) {
@@ -204,7 +207,7 @@ fn render(
     view: &CatalogView,
     actor: &Actor,
     can_create: bool,
-    can_move_assigned_arms: bool,
+    workspace_management_enabled: bool,
     error: Option<&str>,
 ) -> Result<String, std::fmt::Error> {
     let CatalogView {
@@ -253,7 +256,12 @@ fn render(
         html.push_str("<p>No workspaces are assigned to your account.</p>");
     }
     for WorkspaceMembership { workspace, role } in workspaces {
-        let name = escape(&workspace.name);
+        let label = if workspace_management_enabled {
+            &workspace.name
+        } else {
+            &workspace.id
+        };
+        let name = escape(label);
         write!(html, "<section><h2>{name}</h2><ul role=\"list\">")?;
         let mut assigned = arms
             .iter()
@@ -263,45 +271,67 @@ fn render(
             html.push_str(r#"<li class="empty">No arms assigned.</li>"#);
         }
         for arm in assigned {
-            let arm_name = escape(&arm.name);
+            let arm_name = escape(display_arm_label(&arm.name, &arm.id));
             let arm_id = escape(&arm.id);
             let controller = escape(arm.controller_id.as_deref().unwrap_or_default());
             write!(
                 html,
                 r#"<li class="arm"><div><strong>{arm_name}</strong><span>Controller {controller}</span></div>"#,
             )?;
-            if can_move_assigned_arms && actor.is_operator() && workspaces.len() > 1 {
-                write!(
-                    html,
-                    r#"<form method="post" action="/workspaces/move" class="move-arm" aria-label="Move {arm_name}">
-                     <input type="hidden" name="arm_id" value="{arm_id}">
-                     <div class="move-destination">
-                     <label for="destination-{arm_id}">Destination workspace</label>
-                     <select id="destination-{arm_id}" name="workspace_id" required>
-                     <option value="" selected disabled>Choose a workspace</option>"#,
-                )?;
-                for destination in workspaces
-                    .iter()
-                    .map(|membership| &membership.workspace)
-                    .filter(|candidate| candidate.id != workspace.id)
-                {
-                    let id = escape(&destination.id);
-                    let name = escape(&destination.name);
-                    write!(html, r#"<option value="{id}">{name}</option>"#)?;
-                }
-                html.push_str(r#"</select></div><button type="submit">Move arm</button></form>"#);
+            if workspace_management_enabled && actor.is_operator() && workspaces.len() > 1 {
+                render_move_arm(&mut html, &arm_name, &arm_id, &workspace.id, workspaces)?;
             }
             html.push_str("</li>");
         }
         html.push_str("</ul>");
-        if signed_in && matches!(role, WorkspaceRole::Admin) {
+        if workspace_management_enabled && signed_in && matches!(role, WorkspaceRole::Admin) {
             render_members_form(&mut html, &workspace.id)?;
         }
         html.push_str("</section>");
     }
-    render_unassigned_arms(&mut html, unassigned, workspaces)?;
+    if workspace_management_enabled {
+        render_unassigned_arms(&mut html, unassigned, workspaces)?;
+    }
     html.push_str("</main></div></body></html>");
     Ok(html)
+}
+
+fn display_arm_label<'a>(name: &'a str, id: &'a str) -> &'a str {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("undefined") {
+        id
+    } else {
+        name
+    }
+}
+
+fn render_move_arm(
+    html: &mut String,
+    arm_name: &str,
+    arm_id: &str,
+    workspace_id: &str,
+    workspaces: &[WorkspaceMembership],
+) -> std::fmt::Result {
+    write!(
+        html,
+        r#"<form method="post" action="/workspaces/move" class="move-arm" aria-label="Move {arm_name}">
+         <input type="hidden" name="arm_id" value="{arm_id}">
+         <div class="move-destination">
+         <label for="destination-{arm_id}">Destination workspace</label>
+         <select id="destination-{arm_id}" name="workspace_id" required>
+         <option value="" selected disabled>Choose a workspace</option>"#,
+    )?;
+    for destination in workspaces
+        .iter()
+        .map(|membership| &membership.workspace)
+        .filter(|candidate| candidate.id != workspace_id)
+    {
+        let id = escape(&destination.id);
+        let name = escape(&destination.name);
+        write!(html, r#"<option value="{id}">{name}</option>"#)?;
+    }
+    html.push_str(r#"</select></div><button type="submit">Move arm</button></form>"#);
+    Ok(())
 }
 
 fn render_form_error(html: &mut String, error: Option<&str>) -> std::fmt::Result {

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -71,9 +72,18 @@ impl PostgresCatalog {
         .fetch_one(&self.0)
         .await?;
         let catalog: VisibleCatalog = serde_json::from_value(data)?;
+        let visible_workspace_ids: HashSet<_> = catalog
+            .workspaces
+            .iter()
+            .map(|membership| membership.workspace.id.as_str())
+            .collect();
         let (assigned, unassigned): (Vec<_>, Vec<_>) = catalog
             .arms
             .into_iter()
+            .filter(|arm| match arm.workspace_id.as_deref() {
+                Some(workspace_id) => visible_workspace_ids.contains(workspace_id),
+                None => actor.is_operator(),
+            })
             .partition(|arm| arm.workspace_id.is_some());
         let project_arm = |arm: CatalogArm| {
             let controller = controllers
@@ -98,7 +108,7 @@ impl PostgresCatalog {
         caller: Uuid,
         name: &str,
     ) -> Result<String, sqlx_core::Error> {
-        query_scalar("SELECT rua_workspace_catalog.create_workspace($1::text::uuid, $2)")
+        query_scalar("SELECT rua_workspace_catalog.create_workspace($1::text::uuid, $2)::text")
             .bind(caller.to_string())
             .bind(name)
             .fetch_one(&self.0)
