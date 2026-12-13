@@ -428,7 +428,7 @@ impl PendingAdmission {
     pub(super) fn complete(mut self, answer: Admission) -> Vec<ArmRecord> {
         self.id
             .take()
-            .map_or_else(Vec::new, |id| self.operations.record_admission(id, answer))
+            .map_or_default(|id| self.operations.record_admission(id, answer))
     }
 }
 

@@ -5,7 +5,7 @@ default-members = ["robot-geometry", "contracts", "compiler", "controller", "ada
 # livekit-cameras links libwebrtc (needs clang 21); build it with `-p livekit-cameras`.
 
 [workspace.package]
-rust-version = "1.95"
+rust-version = "1.98"
 
 [workspace.dependencies]
 # WHY: Upstream PR 134 moves URDF parsing to quick-xml 0.41, fixing RUSTSEC-2026-0194 and RUSTSEC-2026-0195.

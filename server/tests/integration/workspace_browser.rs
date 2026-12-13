@@ -432,7 +432,7 @@ async fn enable_test_controller(
                     reason: hebbian_contracts::RejectionReason::ArmBusy,
                     detail,
                 } if detail.contains("superseded by a stop or controller interruption") => {
-                    // Startup can interrupt the first enable before the simulator settles.
+                    // WHY: Startup can interrupt the first enable before the simulator settles.
                     tokio::time::sleep(Duration::from_millis(150)).await;
                 }
                 refusal @ hebbian_contracts::CommandAnswer::Refused { .. } => {

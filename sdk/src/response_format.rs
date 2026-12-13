@@ -181,7 +181,7 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
                 "requested_step_count".to_owned(),
                 object["requested_steps"]
                     .as_array()
-                    .map_or(0, Vec::len)
+                    .map_or_default(Vec::len)
                     .into(),
             );
             summary.insert("recorded_step_count".to_owned(), steps.len().into());
