@@ -10,13 +10,13 @@ the Python SDK, model adapters and the [RUA CLI](../../cli/README.md).
 Prebuilt wheels support Linux x86-64 and ARM64
 (glibc 2.39+) and macOS 14+ on Apple Silicon; Windows uses
 [WSL2](../../docs/windows-wsl.md). The Python package requires CPython 3.12 or later.
-Add RUA to your agent project with `uv add hebbian-rua`, or choose an extra
-such as `uv add 'hebbian-rua[openai]'`.
-For a CLI install managed by uv, run `uv tool install hebbian-rua`. Use
-`rua update` to upgrade that install. In a uv project, run
-`uv lock --upgrade-package hebbian-rua` and `uv sync` to update the dependency.
-Run `cargo run --locked -p hebbian-rua-server -- serve --help` for server options. The [hardware profile guide](../../docs/hardware.md)
-shows how to configure a robot setup with an existing calibration.
+Add RUA to your agent project:
+
+```sh
+uv add hebbian-rua
+```
+
+Use `uv run rua` from that project to run the bundled CLI.
 
 ## Connect and read state
 

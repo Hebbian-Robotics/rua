@@ -17,15 +17,8 @@ organizer.
    rua auth login
    ```
 
-   The CLI reads the production profile from `https://app.hebbianrobotics.com`
-   by default and prints the API URL it saved. For another deployment,
-   pass its dashboard or gateway origin with
-   `--cloud-url` or set `RUA_CLOUD_URL`. The origin must serve
-   `/rua-cloud.json` with `apiUrl` and `clientId`. Rua Cloud uses an
-   `authUrl` field for its hosted provider. A gateway that accepts access
-   tokens from another OpenID Connect provider can publish `oidcIssuer`
-   in its place. See [configuring CLI sign-in for a gateway](#configure-cli-sign-in-for-a-gateway).
-   Run `rua auth logout` to clear the session.
+   Sign-in prints the API URL you'll use in step 5. For a custom deployment, see
+   [configuring CLI sign-in for a gateway](#configure-cli-sign-in-for-a-gateway).
 4. Back in the terminal, find your arm and controller:
 
    ```sh
@@ -41,25 +34,6 @@ organizer.
    export RUA_API_URL='API_URL'
    rua --server "${RUA_API_URL%/}/v1/controllers/CONTROLLER_ID" state
    ```
-
-Your saved sign-in is sufficient for interactive use. To list arms with an
-explicit account access token, set `HEBBIAN_RUA_BEARER_TOKEN` and supply the
-API origin to `rua arms list`. Workspace administrators
-can create [arm-scoped API keys](#manage-arm-scoped-api-keys) for automation.
-
-You can select a robot using a personal alias instead of its controller URL:
-
-```sh
-rua workspaces list
-rua arms robots --workspace 'Artists'
-rua arms alias --workspace 'Artists' --robot ROBOT_ID monet
-rua --workspace 'Artists' --robot monet state
-```
-
-Replace `Artists` and `ROBOT_ID` with the workspace name and robot ID from
-the listings. Aliases belong to your account within that workspace. These
-robot commands match workspace names without ASCII letter case; if two of your
-workspaces have the same name, use the UUID shown by `rua workspaces list`.
 
 ### Sign in from a remote machine
 

@@ -36,9 +36,7 @@ The standalone archive contains the RUA client for Linux amd64, Linux ARM64, and
 Install a release that provides standalone archives:
 
 ```sh
-curl -fsSLo rua-install.sh https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh
-sh rua-install.sh
-rua --help
+curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh | sh
 ```
 
 Build the [server and controller from source](../docs/install-from-source.md) to host your own robot. Rerun the installer to update the standalone CLI.
@@ -78,19 +76,6 @@ rua state
 rua enable arm
 echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
 ```
-
-### Other installation methods
-
-The [Python wheel](../hebbian_rua/client/README.md#install) includes the client.
-In a uv project, run `uv run rua`.
-
-Install the CLI from crates.io with `cargo install hebbian-rua --version VERSION`,
-using the server’s release version.
-
-Without a project, pin the server’s version with `uvx --from hebbian-rua==VERSION rua state`.
-From a source checkout, `cargo run --locked -p hebbian-rua --bin rua -- state` builds and runs
-the current source, and `cargo install --locked --path sdk` installs it. The
-examples below omit the `uv run` prefix.
 
 ## Connection and input conventions
 
