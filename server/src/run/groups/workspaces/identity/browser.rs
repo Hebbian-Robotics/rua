@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use super::{Provider, provider_url, valid_bearer};
+use super::{Actor, Provider, provider_url, valid_bearer};
 use crate::run::groups::workspaces::{dashboard, state};
 use crate::run::groups::{Directory, participant_error};
 
@@ -26,6 +26,7 @@ const CALLBACK: &str = "/workspaces/callback";
 const PENDING_COOKIE: &str = "__Host-rua-sign-in";
 const SESSION_COOKIE: &str = "__Host-rua-session";
 const PENDING_TTL: Duration = Duration::from_mins(5);
+const RECORDS_PER_OWNER: usize = 8;
 const SESSION_TTL: Duration = Duration::from_hours(1);
 
 pub(super) struct Browser {
@@ -36,12 +37,13 @@ pub(super) struct Browser {
     scopes: String,
     endpoints: OnceCell<Endpoints>,
     sign_in_csp: String,
-    pending: Mutex<HashMap<Uuid, Expiring<String>>>,
+    pending: Mutex<HashMap<Uuid, Expiring<IpAddr>>>,
     sessions: Mutex<HashMap<Uuid, Expiring<String>>>,
 }
 
-struct Expiring<T> {
-    value: T,
+struct Expiring<Owner> {
+    owner: Owner,
+    value: String,
     until: Instant,
 }
 
@@ -147,8 +149,9 @@ impl Browser {
     }
 }
 
-fn remember(
-    records: &Mutex<HashMap<Uuid, Expiring<String>>>,
+fn remember<Owner: Eq>(
+    records: &Mutex<HashMap<Uuid, Expiring<Owner>>>,
+    owner: Owner,
     value: String,
     ttl: Duration,
     capacity: usize,
@@ -156,6 +159,14 @@ fn remember(
     let now = Instant::now();
     let mut records = records.lock().ok()?;
     records.retain(|_, record| record.until > now);
+    let owned_records = records.iter().filter(|(_, record)| record.owner == owner);
+    if owned_records.clone().count() >= RECORDS_PER_OWNER
+        && let Some(oldest) = owned_records
+            .min_by_key(|(_, record)| record.until)
+            .map(|(id, _)| *id)
+    {
+        records.remove(&oldest);
+    }
     if records.len() >= capacity {
         return None;
     }
@@ -163,6 +174,7 @@ fn remember(
     records.insert(
         id,
         Expiring {
+            owner,
             value,
             until: now + ttl,
         },
@@ -250,7 +262,10 @@ async fn begin(
     };
     let verifier = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let Some(state) = remember(&browser.pending, verifier, PENDING_TTL, 512) else {
+    let Some(client_ip) = provider.client_ip(peer, &headers) else {
+        return unavailable();
+    };
+    let Some(state) = remember(&browser.pending, client_ip, verifier, PENDING_TTL, 512) else {
         return unavailable();
     };
     let mut authorization = endpoints.authorization.clone();
@@ -344,21 +359,27 @@ async fn callback(
     {
         return unavailable();
     }
-    match provider
+    let subject = match provider
         .check_token(peer, &headers, &token.access_token, &browser.client_id)
         .await
     {
-        Ok(Some(_)) => {}
-        Ok(None) => {
+        Ok(Some(Actor::Account { subject, .. })) => subject,
+        Ok(_) => {
             return participant_error(
                 StatusCode::FORBIDDEN,
                 "The provider did not grant access to Rua Workspaces",
             );
         }
         Err(response) => return response,
-    }
+    };
     let lifetime = Duration::from_secs(token.expires_in).min(SESSION_TTL);
-    let Some(session) = remember(&browser.sessions, token.access_token, lifetime, 2048) else {
+    let Some(session) = remember(
+        &browser.sessions,
+        subject,
+        token.access_token,
+        lifetime,
+        2048,
+    ) else {
         return unavailable();
     };
     if let Some(previous) = cookie_id(&headers, SESSION_COOKIE)
@@ -456,10 +477,15 @@ pub(super) fn routes(directory: Directory, provider: Provider) -> Router {
         .route(CALLBACK, get(callback).with_state(provider.clone()))
         .route("/workspaces/sign-out", post(sign_out).with_state(provider))
         .layer(middleware::from_fn(|request: Request, next: Next| async {
+            let is_callback = request.uri().path() == CALLBACK;
             let mut response = next.run(request).await;
             response.headers_mut().insert(
                 header::REFERRER_POLICY,
-                HeaderValue::from_static("no-referrer"),
+                HeaderValue::from_static(if is_callback {
+                    "no-referrer"
+                } else {
+                    "strict-origin-when-cross-origin"
+                }),
             );
             response
         }))
