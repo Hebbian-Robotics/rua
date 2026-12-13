@@ -27,15 +27,20 @@ and control SO-101 robot arms.</p>
   </a>
 </p>
 
+Agents observe the robot and submit **typed jobs** to the RUA server. The
+compiler checks a job and produces an **immutable compiled job**. The runtime
+uses live robot feedback to check and execute each step. Every run produces
+an **execution trace**.
+
+Use the Python, TypeScript, or Rust SDK with your own model and agent loop, or
+start with the examples for OpenAI, Claude, and Gemini.
+
 | [▶ Sort faulty nuts][sorting] | [▶ Unscrew a centrifuge tube cap][wetlab] |
 | :---: | :---: |
 | [![SO-101 arm over a pile of nuts beside a basket](docs/images/manufacturing-demo.webp)][sorting] | [![SO-101 gripper above a rack of blue-capped tubes](docs/images/wetlab-demo.webp)][wetlab] |
 
 [sorting]: https://hebbianrobotics.com/videos/manufacturing-demo.mp4
 [wetlab]: https://hebbianrobotics.com/videos/wetlab-demo.mp4
-
-Use the Python, TypeScript, or Rust SDK with your own model and agent loop, or
-start with the examples for OpenAI, Claude, and Gemini.
 
 [Get started](#get-started) · [How it works](#how-it-works) · [Documentation](docs/README.md)
 
