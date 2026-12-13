@@ -45,6 +45,15 @@ Build the [server and controller from source](../docs/install-from-source.md) to
 Set `RUA_VERSION` to pin a release tag. The installer verifies the release
 archive and puts the command in `~/.local/bin` by default.
 
+On installer-managed builds, successful interactive commands check GitHub
+at most once per day and suggest the update command when a newer release is
+available. Run `rua update --check` to check immediately or
+`rua update` to install the latest release. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
+skip automatic checks. If you installed an older standalone build, rerun the
+installer once to enable these commands. Use your original installation method
+for Windows, Python wheel, Cargo, and source installs. The `rua-staging`
+launcher continues to select the build deployed on staging.
+
 ### Native Windows client
 
 On native Windows x64, download `rua-client-windows-amd64.zip` from the
