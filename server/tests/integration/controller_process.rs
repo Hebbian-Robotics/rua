@@ -986,12 +986,7 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let client = RuaClient::connect(&address).await?;
-        let workspace = client.list_workspaces().await?.workspaces.remove(0);
-        let robots = client
-            .list_workspace_robots(&workspace.workspace.id)
-            .await?;
-        assert_eq!(robots.len(), 2);
-        assert!(robots.iter().all(|robot| robot.shared_runtime));
+        verify_shared_runtime_discovery(&client).await?;
         verify_grouped_server_job(&client, &http, &address).await?;
         let state = client.get_state().await?;
         let right = state
@@ -1078,6 +1073,16 @@ async fn verify_preview_refuses_disconnected_arm(
         } if detail == "No fresh feedback from the arm"),
         "offline arm preview returned {preview:?}"
     );
+    Ok(())
+}
+
+async fn verify_shared_runtime_discovery(client: &hebbian_rua::RuaClient) -> anyhow::Result<()> {
+    let workspace = client.list_workspaces().await?.workspaces.remove(0);
+    let robots = client
+        .list_workspace_robots(&workspace.workspace.id)
+        .await?;
+    assert_eq!(robots.len(), 2);
+    assert!(robots.iter().all(|robot| robot.shared_runtime));
     Ok(())
 }
 
