@@ -305,6 +305,7 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
             "issuer": issuer,
             "audience": "rua-api",
             "cli_client_id": "rua-native",
+        "scopes": ["openid", "offline_access", "rua-api"],
             "introspection_url": format!("{issuer}/introspect"),
             "introspection_client_id": "rua-server",
             "operator_subject": "operator"
@@ -324,28 +325,7 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()?;
-    let workspaces = format!("{root}/v1/workspaces");
-    for token in [
-        "wrong-issuer",
-        "wrong-audience",
-        "expired",
-        "inactive",
-        "refresh",
-    ] {
-        assert_eq!(
-            client
-                .get(&workspaces)
-                .bearer_auth(token)
-                .send()
-                .await?
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-    }
-    assert_eq!(
-        client.get(&workspaces).send().await?.status(),
-        StatusCode::UNAUTHORIZED
-    );
+    verify_shared_rejects_invalid_tokens(&client, &format!("{root}/v1/workspaces")).await?;
     let profile: Value = client
         .get(format!("{root}/rua-cloud.json"))
         .send()
@@ -355,7 +335,7 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
         .await?;
     assert_eq!(
         profile,
-        json!({"apiUrl": "https://rua.example", "oidcIssuer": issuer, "clientId": "rua-native"})
+        json!({"apiUrl": "https://rua.example", "oidcIssuer": issuer, "clientId": "rua-native", "scopes": ["openid", "offline_access", "rua-api"]})
     );
     for path in [
         "/state",
@@ -375,6 +355,47 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
     }
     verify_shared_membership(&client, &root).await?;
     server.kill().await?;
+    Ok(())
+}
+
+async fn verify_shared_rejects_invalid_tokens(
+    client: &reqwest::Client,
+    workspaces: &str,
+) -> anyhow::Result<()> {
+    use reqwest::StatusCode;
+
+    for token in [
+        "wrong-issuer",
+        "wrong-audience",
+        "expired",
+        "inactive",
+        "refresh",
+    ] {
+        assert_eq!(
+            client
+                .get(workspaces)
+                .bearer_auth(token)
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        client.get(workspaces).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for invalid in ["junk token".to_owned(), "x".repeat(8193)] {
+        assert_eq!(
+            client
+                .get(workspaces)
+                .bearer_auth(invalid)
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
     Ok(())
 }
 
@@ -484,6 +505,7 @@ async fn workspace_test_identity() -> anyhow::Result<String> {
         assert_eq!(headers["authorization"], "Basic cnVhLXNlcnZlcjpmaXh0dXJlLXNlY3JldA==");
         assert_eq!(fields["token_type_hint"], "access_token");
         let token = fields["token"].as_str();
+            assert!(token.len() < 128 && !token.contains(' '));
         Json(json!({
             "active": matches!(token, "operator" | "teammate" | "wrong-issuer" | "wrong-audience" | "expired" | "refresh"),
             "iss": if token == "wrong-issuer" { "https://other.example" } else { &expected_issuer },

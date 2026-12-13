@@ -116,6 +116,7 @@ a JSON configuration file:
   "issuer": "https://identity.example.com/realms/rua",
   "audience": "rua-api",
   "cli_client_id": "rua-native",
+  "scopes": ["openid", "offline_access", "rua-api"],
   "introspection_url": "https://identity.example.com/realms/rua/protocol/openid-connect/token/introspect",
   "introspection_client_id": "rua-server",
   "operator_subject": "YOUR_OPERATOR_SUBJECT"
@@ -127,7 +128,9 @@ client's secret. Configure the provider to return the token issuer, audience,
 subject, expiry, and bearer token type in its introspection response. Register
 the public CLI client using the
 [CLI sign-in guide](cloud-quickstart.md#configure-cli-sign-in-for-a-gateway).
-The server publishes its CLI profile at `/rua-cloud.json`.
+Set `scopes` to the scopes that issue a token for your configured audience.
+The default scopes are `openid` and `offline_access`. The server publishes
+its CLI profile at `/rua-cloud.json`.
 
 The configured operator can create workspaces, move arms, and grant
 membership. To grant access, send `POST /v1/workspaces/{workspace_id}/members`

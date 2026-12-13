@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
@@ -12,6 +13,7 @@ use axum::{Json, Router};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::Semaphore;
 
 use super::{Directory, api_routes, participant_error, update_member};
 
@@ -38,6 +40,7 @@ struct Configuration {
     issuer: String,
     audience: String,
     cli_client_id: String,
+    scopes: Option<Vec<String>>,
     introspection_url: String,
     introspection_client_id: String,
     operator_subject: String,
@@ -53,6 +56,7 @@ pub(in super::super) struct Provider {
     introspection_secret: String,
     operator_subject: String,
     client: Client,
+    introspection_slots: Arc<Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -132,11 +136,23 @@ impl Provider {
             .all(|value| !value.trim().is_empty()),
             "Shared Workspaces requires an audience, an operator subject, and both client registrations"
         );
+        let scopes = config
+            .scopes
+            .unwrap_or_else(|| vec!["openid".into(), "offline_access".into()]);
+        ensure!(
+            scopes.iter().any(|scope| scope == "openid")
+                && scopes.iter().all(|scope| !scope.is_empty()
+                    && scope
+                        .bytes()
+                        .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))),
+            "OIDC scopes must include openid and use valid OAuth scope characters"
+        );
         Ok(Self {
             public_profile: json!({
                 "apiUrl": api_url.origin().ascii_serialization(),
                 "oidcIssuer": config.issuer,
                 "clientId": config.cli_client_id,
+                "scopes": scopes,
             }),
             issuer: config.issuer,
             audience: config.audience,
@@ -144,6 +160,7 @@ impl Provider {
             introspection_client_id: config.introspection_client_id,
             introspection_secret,
             operator_subject: config.operator_subject,
+            introspection_slots: Arc::new(Semaphore::new(8)),
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
@@ -194,6 +211,15 @@ pub(super) async fn profile(State(provider): State<Provider>) -> impl IntoRespon
     )
 }
 
+fn valid_bearer(token: &str) -> bool {
+    let value = token.trim_end_matches('=');
+    !value.is_empty()
+        && token.len() <= 8192
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
+}
+
 pub(super) async fn authenticate(
     State(provider): State<Provider>,
     mut request: Request,
@@ -204,16 +230,36 @@ pub(super) async fn authenticate(
         .next()
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && valid_bearer(token))
         .map(|(_, token)| token);
     if let Some(token) = bearer.filter(|_| authorization.next().is_none()) {
-        match provider.identify(token).await {
+        let Ok(permit) = provider.introspection_slots.try_acquire() else {
+            return participant_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Identity provider is busy. Try again.",
+            );
+        };
+        let identity = provider.identify(token).await;
+        drop(permit);
+        match identity {
             Ok(Some(actor)) => {
                 request.extensions_mut().insert(actor);
                 return next.run(request).await;
             }
             Ok(None) => {}
-            Err(_) => {
+            Err(error) => {
+                // INVARIANT: Only log status and error categories, never credentials or the provider response body.
+                if let Some(error) = error.downcast_ref::<reqwest::Error>() {
+                    tracing::warn!(
+                        status = error.status().map(|status| status.as_u16()),
+                        timeout = error.is_timeout(),
+                        connect = error.is_connect(),
+                        decode = error.is_decode(),
+                        "Workspace token introspection failed"
+                    );
+                } else {
+                    tracing::warn!("Cannot check the workspace access token expiration");
+                }
                 return participant_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Identity provider is unavailable",
