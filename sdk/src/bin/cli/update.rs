@@ -25,7 +25,7 @@ struct StandaloneInstall {
 impl StandaloneInstall {
     fn discover() -> Option<Self> {
         let executable = std::env::current_exe().ok()?.canonicalize().ok()?;
-        // The archive keeps its executable in the wheel's .data/scripts directory.
+        // INVARIANT: The archive keeps its executable in the wheel's .data/scripts directory.
         let bundle = executable.ancestors().nth(3)?;
         let receipt = fs::read_to_string(bundle.join(".rua-bin-directory")).ok()?;
         let bin_directory = PathBuf::from(receipt.strip_suffix('\n')?);
@@ -87,7 +87,7 @@ pub(super) async fn notify() {
         return;
     };
 
-    // Record failures too so offline use and rate limits stay quiet.
+    // WHY: Record failures too so offline use and rate limits stay quiet.
     let stamp = install.install_root.join(".last-update-check");
     let recently_checked = fs::metadata(&stamp)
         .and_then(|metadata| metadata.modified())
