@@ -7,13 +7,15 @@ use super::Actor;
 
 pub(super) struct SessionLimits {
     total: Arc<Semaphore>,
+    per_account: usize,
     accounts: Mutex<HashMap<(String, String), Weak<Semaphore>>>,
 }
 
 impl SessionLimits {
-    pub(super) fn new(total: usize) -> Self {
+    pub(super) fn new(total: usize, per_account: usize) -> Self {
         Self {
             total: Arc::new(Semaphore::new(total)),
+            per_account,
             accounts: Mutex::default(),
         }
     }
@@ -35,7 +37,7 @@ impl SessionLimits {
             .entry((issuer.clone(), subject.clone()))
             .or_default();
         let account = capacity.upgrade().unwrap_or_else(|| {
-            let semaphore = Arc::new(Semaphore::new(4));
+            let semaphore = Arc::new(Semaphore::new(self.per_account));
             *capacity = Arc::downgrade(&semaphore);
             semaphore
         });

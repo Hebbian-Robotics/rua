@@ -196,3 +196,38 @@ fn environment_overrides_saved_project_as_a_complete_set() -> Result<(), Box<dyn
     );
     Ok(())
 }
+
+#[test]
+fn shared_viewer_grants_bind_revocation_to_short_lived_room_subscribers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let cloud = Credentials::from_values([
+        Some("wss://project.livekit.cloud".into()),
+        Some("key".into()),
+        Some("secret".into()),
+    ])?;
+    let cloud_https = Credentials::from_values([
+        Some("https://project.livekit.cloud".into()),
+        Some("key".into()),
+        Some("secret".into()),
+    ])?;
+    assert!(cloud_https.supports_viewer_revocation());
+    assert!(cloud.supports_viewer_revocation());
+    assert!(!credentials()?.supports_viewer_revocation());
+    for room in ["controller", "shared-camera"] {
+        let claims = claims(
+            &cloud
+                .revocable_viewer_access(room, "workspace-viewer")?
+                .token,
+        )?;
+        assert_eq!(claims["sub"], "workspace-viewer");
+        assert_eq!(claims["video"]["room"], room);
+        assert_eq!(claims["video"]["canPublish"], false);
+        assert_eq!(claims["video"]["canSubscribe"], true);
+        assert_eq!(
+            claims["exp"].as_u64().ok_or("expiration missing")?
+                - claims["nbf"].as_u64().ok_or("start missing")?,
+            30
+        );
+    }
+    Ok(())
+}

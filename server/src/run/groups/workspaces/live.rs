@@ -102,6 +102,14 @@ pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
             get(controller_request),
         )
         .route(
+            "/v1/controllers/{controller}/media/access-token",
+            get(controller_request),
+        )
+        .route(
+            "/v1/controllers/{controller}/media/local-cameras",
+            get(controller_request),
+        )
+        .route(
             "/v1/controllers/{controller}/media/status",
             get(controller_request),
         )
@@ -146,10 +154,13 @@ async fn controller_request(
             "Controller control permission required",
         );
     }
+    let camera = uri.path() == "/media/access-token";
     let limits = if streaming {
         Some(&state.event_sessions)
+    } else if submission {
+        Some(&state.job_sessions)
     } else {
-        submission.then_some(&state.job_sessions)
+        camera.then_some(&state.camera_sessions)
     };
     let access = if let Some(limits) = limits {
         let Some(permits) = limits.reserve(&actor) else {
@@ -163,7 +174,7 @@ async fn controller_request(
             provider,
             headers: request.headers().clone(),
             controller: controller.clone(),
-            _permits: Arc::new(permits),
+            permits: Arc::new(permits),
         })
     } else {
         None
@@ -178,6 +189,26 @@ async fn controller_request(
                 let access = access.clone();
                 async move { access.still_authorized(true).await }
             }));
+    }
+    if camera && let Some(access) = access.clone() {
+        let Some(journal) = access.state.camera_journal.clone() else {
+            return participant_error(
+                StatusCode::CONFLICT,
+                "Shared camera previews use HTTP snapshots on this instance",
+            );
+        };
+        let capacity = Arc::clone(&access.permits);
+        let authorization = SessionAuthorization::new(move || {
+            let access = access.clone();
+            async move { access.still_authorized(false).await }
+        });
+        request
+            .extensions_mut()
+            .insert(hebbian_rua_server::web::SharedCameraSession::new(
+                authorization,
+                capacity,
+                journal,
+            ));
     }
     *request.uri_mut() = uri;
     let Ok(response) = group.routes().oneshot(request).await;
@@ -225,7 +256,7 @@ struct SharedControllerAccess {
     provider: Provider,
     headers: HeaderMap,
     controller: String,
-    _permits: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
+    permits: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
 }
 
 enum Authorization {
