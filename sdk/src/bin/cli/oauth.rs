@@ -91,9 +91,9 @@ pub(super) async fn discover_oidc(issuer: String, scopes: Vec<String>) -> Result
         .json()
         .await?;
     if metadata.issuer != issuer {
-        return Err(Error::Connection(
-            "OIDC metadata issuer does not match the configured issuer".into(),
-        ));
+        return Err(Error::Connection(format!(
+            "OIDC metadata issuer does not match configured oidcIssuer {issuer}. Copy the issuer value exactly from the provider metadata, including any trailing slash."
+        )));
     }
     if !metadata
         .code_challenge_methods_supported

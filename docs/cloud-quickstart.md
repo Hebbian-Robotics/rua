@@ -151,6 +151,9 @@ For example:
 }
 ```
 
+Copy the exact `issuer` from your provider metadata into `oidcIssuer`,
+including any trailing slash.
+
 Register a public native client at your provider with callback
 `http://127.0.0.1:8764/oauth/callback`. The provider must advertise S256 PKCE,
 the `none` token endpoint authentication method, and issuer identification

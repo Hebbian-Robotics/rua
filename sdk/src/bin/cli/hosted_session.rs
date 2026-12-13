@@ -579,6 +579,11 @@ mod tests {
                 }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let wrong_slash = oauth::discover_oidc(format!("{issuer}/"), vec!["openid".into()]).await;
+        assert!(
+            wrong_slash
+                .is_err_and(|error| error.to_string().contains("including any trailing slash"))
+        );
         let provider = oauth::discover_oidc(issuer, vec!["openid".into()]).await?;
         let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
         let api_origin = parse_origin("https://api.example.com")?;
