@@ -77,6 +77,10 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
     assert_eq!(anonymous.headers()["location"], "/workspaces/sign-in");
     let start = format!("{base}/workspaces/sign-in");
     assert_eq!(
+        client.get(&start).send().await?.headers()["referrer-policy"],
+        "strict-origin-when-cross-origin"
+    );
+    assert_eq!(
         client.post(&start).send().await?.status(),
         StatusCode::FORBIDDEN
     );
@@ -88,6 +92,10 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
 
 async fn login(client: &Client, base: &str, issuer: &str) -> anyhow::Result<String> {
     let start = format!("{base}/workspaces/sign-in");
+    assert_eq!(
+        client.get(&start).send().await?.headers()["referrer-policy"],
+        "strict-origin-when-cross-origin"
+    );
     let redirect = client
         .post(start)
         .header("Origin", PUBLIC_ORIGIN)
