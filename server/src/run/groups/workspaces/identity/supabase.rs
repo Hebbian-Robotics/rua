@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
@@ -12,7 +12,6 @@ use super::{Audiences, provider_url};
 pub(super) struct Supabase {
     pub(super) origin: Url,
     user_url: Url,
-    publishable_key: String,
 }
 
 #[derive(Deserialize)]
@@ -27,26 +26,19 @@ struct AccountClaims {
 
 #[derive(Deserialize)]
 struct User {
-    id: Uuid,
+    sub: Uuid,
 }
 
 impl Supabase {
-    pub(super) fn from_environment(issuer: &str) -> Result<Self> {
+    pub(super) fn new(issuer: &str) -> Result<Self> {
         let origin = provider_url(issuer)?;
         ensure!(
             origin.path() == "/auth/v1",
             "A Supabase issuer must end in /auth/v1"
         );
-        let publishable_key = std::env::var("RUA_WORKSPACE_SUPABASE_PUBLISHABLE_KEY")
-            .context("Set RUA_WORKSPACE_SUPABASE_PUBLISHABLE_KEY")?;
-        ensure!(
-            publishable_key.starts_with("sb_publishable_"),
-            "Use a Supabase publishable API key"
-        );
         Ok(Self {
-            user_url: origin.join("/auth/v1/user")?,
+            user_url: origin.join("/auth/v1/oauth/userinfo")?,
             origin: origin.join("/")?,
-            publishable_key,
         })
     }
 
@@ -79,7 +71,6 @@ impl Supabase {
         // INVARIANT: JWT claims only filter candidates. Supabase authenticates the original token.
         let response = client
             .get(self.user_url.clone())
-            .header("apikey", &self.publishable_key)
             .bearer_auth(token)
             .send()
             .await?;
@@ -90,6 +81,61 @@ impl Supabase {
             return Ok(None);
         }
         let user: User = response.error_for_status()?.json().await?;
-        Ok((user.id == claims.sub).then(|| user.id.to_string()))
+        Ok((user.sub == claims.sub).then(|| user.sub.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, header};
+    use axum::response::IntoResponse;
+    use axum::{Json, Router, routing::get};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn only_supabase_verified_credentials_become_workspace_accounts() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin = Url::parse(&format!("http://{}", listener.local_addr()?))?;
+        let issuer = origin.join("/auth/v1")?;
+        let user_id = Uuid::new_v4();
+        let expiration = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 60;
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({
+            "iss": issuer.as_str(),
+            "sub": user_id,
+            "aud": "authenticated",
+            "role": "authenticated",
+            "client_id": "cli",
+            "exp": expiration,
+        }))?);
+        let valid = format!("header.{payload}.verified");
+        let expected = format!("Bearer {valid}");
+        let router = Router::new().route(
+            "/auth/v1/oauth/userinfo",
+            get(move |headers: HeaderMap| async move {
+                if headers
+                    .get(header::AUTHORIZATION)
+                    .is_some_and(|provided| provided == &expected)
+                {
+                    return Json(json!({ "sub": user_id })).into_response();
+                }
+                StatusCode::UNAUTHORIZED.into_response()
+            }),
+        );
+        let fixture = tokio::spawn(async move { axum::serve(listener, router).await });
+        let provider = Supabase {
+            user_url: origin.join("/auth/v1/oauth/userinfo")?,
+            origin,
+        };
+        let client = Client::new();
+        let verify = |token, client_id| {
+            provider.verify(&client, token, issuer.as_str(), "authenticated", client_id)
+        };
+        assert_eq!(verify(&valid, "cli").await?, Some(user_id.to_string()));
+        assert_eq!(verify(&valid, "browser").await?, None);
+        let forged = format!("header.{payload}.forged");
+        assert_eq!(verify(&forged, "cli").await?, None);
+        fixture.abort();
+        Ok(())
     }
 }

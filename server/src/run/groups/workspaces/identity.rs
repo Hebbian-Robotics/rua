@@ -116,11 +116,11 @@ impl Configuration {
             VerifierKind::Supabase => {
                 ensure!(
                     config.introspection_url.is_none() && config.introspection_client_id.is_none(),
-                    "Supabase verification uses the Auth user endpoint"
+                    "Supabase verification uses the OAuth UserInfo endpoint"
                 );
                 uuid::Uuid::parse_str(&config.cli_client_id)
                     .context("Supabase CLI client ID must be a UUID")?;
-                Verifier::Supabase(supabase::Supabase::from_environment(&config.issuer)?)
+                Verifier::Supabase(supabase::Supabase::new(&config.issuer)?)
             }
         })
     }
@@ -251,7 +251,8 @@ impl Provider {
         );
         let client_ip_header = config
             .client_ip_header
-            .map(|name| name.parse::<HeaderName>())
+            .as_deref()
+            .map(str::parse::<HeaderName>)
             .transpose()
             .context("Invalid proxy client IP header name")?;
         ensure!(

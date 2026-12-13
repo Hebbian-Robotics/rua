@@ -92,6 +92,22 @@ pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
             "/v1/controllers/{controller}/operations/{id}/completion",
             post(controller_request),
         )
+        .route(
+            "/v1/controllers/{controller}/cameras",
+            get(controller_request),
+        )
+        .route(
+            "/v1/controllers/{controller}/cameras/{name}",
+            get(controller_request),
+        )
+        .route(
+            "/v1/controllers/{controller}/media/status",
+            get(controller_request),
+        )
+        .route(
+            "/v1/controllers/{controller}/observations",
+            post(controller_request),
+        )
         .layer(Extension(provider))
 }
 
@@ -123,7 +139,7 @@ async fn controller_request(
     };
     let streaming = uri.path() == "/events" && request.method() == Method::GET;
     let submission = uri.path() == "/job-runs" && request.method() == Method::POST;
-    if request.method() == Method::POST && !actor.can_control() {
+    if request.method() == Method::POST && uri.path() != "/observations" && !actor.can_control() {
         return participant_error(
             StatusCode::FORBIDDEN,
             "Controller control permission required",
