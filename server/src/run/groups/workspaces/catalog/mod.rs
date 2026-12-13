@@ -15,8 +15,9 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::{
-    Actor, CatalogView, MembershipChange, UpdateMember, WorkspaceDatabase, account_memberships,
-    participant_error, read_assignments, run_database_operation, use_database, visible_workspaces,
+    Actor, CatalogArm, CatalogView, MembershipChange, UpdateMember, WorkspaceDatabase,
+    account_memberships, participant_error, read_assignments, run_database_operation, use_database,
+    visible_workspaces,
 };
 
 #[derive(Clone)]
@@ -66,6 +67,13 @@ impl Catalog {
                     .any(|membership| membership.workspace.id == arm.workspace_id)
             });
             transaction.commit()?;
+            let arms = arms
+                .into_iter()
+                .map(|assignment| CatalogArm {
+                    server_arm: assignment.id.clone(),
+                    assignment,
+                })
+                .collect();
             Ok(CatalogView { workspaces, arms })
         })
         .await
@@ -142,6 +150,7 @@ impl Catalog {
         actor: Actor,
         workspace: Uuid,
         input: AssignWorkspaceArmRequest,
+        controllers: &[ControllerDescriptor],
     ) -> Response {
         let database = match &self.0 {
             Backend::BuiltIn(database) => database.clone(),
@@ -149,6 +158,12 @@ impl Catalog {
                 return postgres.assign_arm_as(&actor, workspace, input).await;
             }
         };
+        if !controllers
+            .iter()
+            .any(|controller| controller.arm_ids.contains(&input.arm_id))
+        {
+            return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
+        }
         use_database(database, move |database| {
             let workspace_id = workspace.to_string();
             if database

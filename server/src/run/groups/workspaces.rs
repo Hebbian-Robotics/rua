@@ -96,7 +96,24 @@ struct Workspaces {
 #[derive(Default)]
 struct CatalogView {
     workspaces: Vec<WorkspaceMembership>,
-    arms: Vec<WorkspaceArmAssignment>,
+    arms: Vec<CatalogArm>,
+}
+
+struct CatalogArm {
+    assignment: WorkspaceArmAssignment,
+    server_arm: String,
+}
+
+impl CatalogView {
+    fn includes_controller(&self, controller: &ControllerDescriptor) -> bool {
+        !controller.arm_ids.is_empty()
+            && controller.arm_ids.iter().all(|server_arm| {
+                self.arms.iter().any(|arm| {
+                    arm.assignment.controller_id.as_deref() == Some(controller.id.as_str())
+                        && &arm.server_arm == server_arm
+                })
+            })
+    }
 }
 
 impl Workspaces {
@@ -496,7 +513,10 @@ async fn assignments(
         return maintenance();
     };
     match state.catalog(actor, &controllers).await {
-        Ok(view) => Json(WorkspaceArmAssignments { arms: view.arms }).into_response(),
+        Ok(view) => Json(WorkspaceArmAssignments {
+            arms: view.arms.into_iter().map(|arm| arm.assignment).collect(),
+        })
+        .into_response(),
         Err(error) => catalog_failure(&error),
     }
 }
@@ -525,11 +545,8 @@ async fn assign_arm(
     let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
-    if !controllers
-        .iter()
-        .any(|controller| controller.arm_ids.contains(&input.arm_id))
-    {
-        return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
-    }
-    state.catalog.assign_arm(actor, workspace, input).await
+    state
+        .catalog
+        .assign_arm(actor, workspace, input, &controllers)
+        .await
 }

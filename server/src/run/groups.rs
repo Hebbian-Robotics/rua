@@ -589,6 +589,15 @@ async fn arm_state(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    scoped_arm_state(directory, &id, &id, &headers).await
+}
+
+async fn scoped_arm_state(
+    directory: Directory,
+    server_arm: &str,
+    public_arm: &str,
+    headers: &HeaderMap,
+) -> Response {
     let mut unavailable = false;
     for group in directory.0 {
         let Ok(current) = group.current.try_read() else {
@@ -599,16 +608,16 @@ async fn arm_state(
             unavailable = true;
             continue;
         };
-        let Some(link) = active.api.controllers.links.get(&id) else {
+        let Some(link) = active.api.controllers.links.get(server_arm) else {
             continue;
         };
         let revision = active.revision.as_ref().map(|applied| applied.revision);
-        if !expected_revision_matches(&headers, revision) {
+        if !expected_revision_matches(headers, revision) {
             return participant_error(StatusCode::CONFLICT, "Controller revision changed");
         }
         let handle = link.handle();
         drop(current);
-        let state = runtime::arm_state(&id, &handle).await;
+        let state = runtime::arm_state(public_arm, &handle).await;
         return tagged_response(Json(state).into_response(), revision);
     }
     if unavailable {

@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -231,9 +230,7 @@ async fn authorized_group(
         .catalog(actor.clone(), std::slice::from_ref(&controller))
         .await
         .map_err(|error| catalog_failure(&error))?;
-    let visible: HashSet<_> = view.arms.into_iter().map(|arm| arm.id).collect();
-    if controller.arm_ids.is_empty() || !controller.arm_ids.iter().all(|arm| visible.contains(arm))
-    {
+    if !view.includes_controller(&controller) {
         return Err(controller_unavailable());
     }
     Ok(group)

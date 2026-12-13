@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -17,23 +17,29 @@ use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use uuid::Uuid;
 
 use super::super::{
-    Actor, CatalogView, MembershipChange, UpdateMember, participant_error, workspace_unavailable,
+    Actor, CatalogArm, CatalogView, MembershipChange, UpdateMember, participant_error,
+    workspace_unavailable,
 };
 
 #[derive(Clone)]
-pub(super) struct PostgresCatalog(PgPool);
+pub(super) struct PostgresCatalog {
+    pool: PgPool,
+    namespace: String,
+}
 
 #[derive(Deserialize)]
 struct VisibleCatalog {
     workspaces: Vec<WorkspaceMembership>,
-    arms: Vec<CatalogArm>,
+    arms: Vec<RegisteredArm>,
 }
 
 #[derive(Deserialize)]
-struct CatalogArm {
+struct RegisteredArm {
     id: String,
     name: String,
     workspace_id: Option<String>,
+    controller_id: Option<String>,
+    server_arm: Option<String>,
 }
 
 impl PostgresCatalog {
@@ -51,13 +57,26 @@ impl PostgresCatalog {
         if !(loopback && matches!(options.get_ssl_mode(), PgSslMode::Disable)) {
             options = options.ssl_mode(PgSslMode::VerifyFull);
         }
+        let namespace = std::env::var("RUA_WORKSPACE_POSTGRES_NAMESPACE")
+            .context("The hosted workspace catalog requires RUA_WORKSPACE_POSTGRES_NAMESPACE")?;
+        ensure!(
+            !namespace.trim().is_empty(),
+            "Workspace catalog namespace cannot be empty"
+        );
+        if let Some(configuration_namespace) = std::env::var_os("RUA_CONFIGURATION_NAMESPACE") {
+            ensure!(
+                configuration_namespace == namespace.as_str(),
+                "Workspace catalog and managed configuration must use the same fleet namespace"
+            );
+        }
         let _runtime = runtime.enter();
-        Ok(Self(
-            PgPoolOptions::new()
+        Ok(Self {
+            pool: PgPoolOptions::new()
                 .max_connections(8)
                 .acquire_timeout(Duration::from_secs(3))
                 .connect_lazy_with(options),
-        ))
+            namespace,
+        })
     }
 
     pub(super) async fn view(
@@ -69,11 +88,12 @@ impl PostgresCatalog {
             return Ok(CatalogView::default());
         };
         let data = query_scalar::<_, serde_json::Value>(
-            "SELECT rua_workspace_catalog.read_catalog($1::text::uuid, $2)",
+            "SELECT rua_workspace_catalog.read_catalog($1::text::uuid, $2, $3)",
         )
         .bind(caller.to_string())
         .bind(actor.is_operator())
-        .fetch_one(&self.0)
+        .bind(&self.namespace)
+        .fetch_one(&self.pool)
         .await?;
         let catalog: VisibleCatalog = serde_json::from_value(data)?;
         let visible_workspace_ids: HashSet<_> = catalog
@@ -81,19 +101,25 @@ impl PostgresCatalog {
             .iter()
             .map(|membership| membership.workspace.id.as_str())
             .collect();
-        let project_arm = |arm: CatalogArm| {
+        let project_arm = |arm: RegisteredArm| {
             let workspace_id = arm.workspace_id?;
-            if !visible_workspace_ids.contains(workspace_id.as_str()) {
+            let controller_id = arm.controller_id?;
+            let server_arm = arm.server_arm?;
+            if !visible_workspace_ids.contains(workspace_id.as_str())
+                || !controllers.iter().any(|controller| {
+                    controller.id == controller_id && controller.arm_ids.contains(&server_arm)
+                })
+            {
                 return None;
             }
-            let controller = controllers
-                .iter()
-                .find(|controller| controller.arm_ids.contains(&arm.id))?;
-            Some(WorkspaceArmAssignment {
-                id: arm.id,
-                name: arm.name,
-                workspace_id,
-                controller_id: Some(controller.id.clone()),
+            Some(CatalogArm {
+                assignment: WorkspaceArmAssignment {
+                    id: arm.id,
+                    name: arm.name,
+                    workspace_id,
+                    controller_id: Some(controller_id),
+                },
+                server_arm,
             })
         };
         let arms = catalog.arms.into_iter().filter_map(project_arm).collect();
@@ -159,7 +185,7 @@ impl PostgresCatalog {
         query_scalar("SELECT rua_workspace_catalog.create_workspace($1::text::uuid, $2)::text")
             .bind(caller.to_string())
             .bind(name)
-            .fetch_one(&self.0)
+            .fetch_one(&self.pool)
             .await
     }
 
@@ -173,7 +199,7 @@ impl PostgresCatalog {
             .bind(caller.to_string())
             .bind(arm)
             .bind(workspace.to_string())
-            .execute(&self.0)
+            .execute(&self.pool)
             .await?;
         Ok(())
     }
@@ -197,7 +223,7 @@ impl PostgresCatalog {
             .bind(workspace.to_string())
             .bind(subject.to_string())
             .bind(role)
-            .execute(&self.0)
+            .execute(&self.pool)
             .await?;
         Ok(())
     }

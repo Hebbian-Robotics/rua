@@ -90,6 +90,7 @@ fn render(view: &CatalogView, actor: &Actor) -> Result<String, std::fmt::Error> 
         write!(html, "<section><h2>{name}</h2><ul role=\"list\">")?;
         let mut assigned = arms
             .iter()
+            .map(|arm| &arm.assignment)
             .filter(|arm| arm.workspace_id == workspace.id)
             .peekable();
         if assigned.peek().is_none() {

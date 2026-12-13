@@ -194,9 +194,12 @@ the browser secret environment variable described above.
 Local and self-hosted instances use the built-in SQLite catalog by default.
 For Rua Cloud, select `RUA_WORKSPACE_CATALOG=hosted-postgres` and set
 `RUA_WORKSPACE_POSTGRES_URL` to the restricted workspace
-runtime login against the existing Supabase project. Apply the hosted
+runtime login against the existing Supabase project. Set
+`RUA_WORKSPACE_POSTGRES_NAMESPACE` to the matching fleet namespace. Apply the hosted
 workspace catalog migration first. The shared dashboard and controller
-authorization then use the existing workspace and arm tables. Keep
+authorization then use the existing workspace and arm tables. Discovery uses
+registered hardware IDs. The active inventory binding selects the matching
+controller and its arm role for runtime requests. Keep
 `RUA_WORKSPACE_DATABASE` on persistent storage for account API tokens.
 
 Shared mode serves workspace inventory, membership, arm feedback, and
