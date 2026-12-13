@@ -28,7 +28,7 @@ use super::support::{LinkClient, RunningArms};
 const CONFIG: &str = include_str!("../support/two_joint_config.json");
 
 fn request(address: SocketAddr, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
-    let body = body.map(Value::to_string).unwrap_or_default();
+    let body = body.map_or_default(Value::to_string);
     let mut stream = TcpStream::connect(address).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
