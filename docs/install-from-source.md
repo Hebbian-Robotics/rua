@@ -6,16 +6,16 @@ Native Windows server operation is not validated for RUA.
 For Windows setup considerations, see [Windows with WSL2](windows-wsl.md).
 For optional container deployment on Linux, see [Build a RUA container image](../deploy/container/README.md).
 
-## Check out a release
+## Clone the repository
 
-If you already have the revision you want, [prepare that checkout](#prepare-the-checkout).
-For a fresh installation, open the [latest RUA release](https://github.com/Hebbian-Robotics/rua/releases/latest)
-and substitute its tag for `RELEASE_TAG`. Use the guides and examples from that tag.
+If you already have a checkout, [prepare it](#prepare-the-checkout).
 
 ```sh
-git clone --branch RELEASE_TAG https://github.com/Hebbian-Robotics/rua.git
+git clone https://github.com/Hebbian-Robotics/rua.git
 cd rua
 ```
+
+To match a published release, use the tag from the [release page](https://github.com/Hebbian-Robotics/rua/releases/latest).
 
 ## Prepare the checkout
 
