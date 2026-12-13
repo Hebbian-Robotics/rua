@@ -16,6 +16,7 @@ export default defineConfig({
     pluginZod({
       exclude: [{ type: "operationId", pattern: /.*/ }],
       inferred: true,
+      meta: { description: "schema" },
       oneOfType: "xor",
       output: {
         path: "api-schemas.ts",

@@ -5,73 +5,68 @@
 
 import * as z from "zod";
 
-/**
- * The world axis jaw yaw zero is projected from.
- */
-export const jawYawReferenceSchema = z.enum(["world_x", "world_y"]);
+export const jawYawReferenceSchema = z
+  .enum(["world_x", "world_y"])
+  .describe("The world axis jaw yaw zero is projected from.");
 
 export type JawYawReferenceSchemaType = z.infer<typeof jawYawReferenceSchema>;
 
-/**
- * How an orientation compares with the one it was sent toward. Each jaw yaw
- * names its own reference: a change of reference near the switch is not a
- * physical error.
- */
-export const goalComparisonSchema = z.object({
-  approach_error_radians: z.number().min(0).max(3.141592653589793),
-  jaw_yaw_radians: z.number().min(0).lt(6.283185307179586),
-  /**
-   * The world axis jaw yaw zero is projected from.
-   */
-  jaw_yaw_reference: jawYawReferenceSchema,
-  orientation_error_radians: z.number().min(0).max(3.141592653589793),
-});
+export const goalComparisonSchema = z
+  .object({
+    approach_error_radians: z.number().min(0).max(3.141592653589793),
+    jaw_yaw_radians: z.number().min(0).lt(6.283185307179586),
+    jaw_yaw_reference: jawYawReferenceSchema,
+    orientation_error_radians: z.number().min(0).max(3.141592653589793),
+  })
+  .describe(
+    "How an orientation compares with the one it was sent toward. Each jaw yaw\nnames its own reference: a change of reference near the switch is not a\nphysical error.",
+  );
 
 export type GoalComparisonSchemaType = z.infer<typeof goalComparisonSchema>;
 
-/**
- * A tool orientation in grasp terms: where the jaws
- * point, how far that is from straight down, and the jaw yaw about it. With a
- * target, also how far the orientation is from it.
- */
-export const orientationSummarySchema = z.object({
-  approach: z.array(z.number()).min(3).max(3),
-  goal: z.union([goalComparisonSchema, z.null().nullable()]),
-  jaw_yaw_radians: z.number().min(0).lt(6.283185307179586),
-  /**
-   * The world axis jaw yaw zero is projected from.
-   */
-  jaw_yaw_reference: jawYawReferenceSchema,
-  radians_from_down: z.number().min(0).max(3.141592653589793),
-});
+export const orientationSummarySchema = z
+  .object({
+    approach: z.array(z.number()).min(3).max(3),
+    goal: z.union([goalComparisonSchema, z.null().nullable()]),
+    jaw_yaw_radians: z.number().min(0).lt(6.283185307179586),
+    jaw_yaw_reference: jawYawReferenceSchema,
+    radians_from_down: z.number().min(0).max(3.141592653589793),
+  })
+  .describe(
+    "A tool orientation in grasp terms: where the jaws\npoint, how far that is from straight down, and the jaw yaw about it. With a\ntarget, also how far the orientation is from it.",
+  );
 
 export type OrientationSummarySchemaType = z.infer<
   typeof orientationSummarySchema
 >;
 
-/**
- * Where the arm was, measured, when a command ended.
- */
-export const achievedSchema = z.object({
-  joint_error_radians: z.number().min(0).nullable(),
-  /**
-   * Each joint's absolute distance from the target joints.
-   */
-  joint_errors_radians: z.array(z.number()).nullable(),
-  joints: z.array(z.number()),
-  /**
-   * The tool orientation in grasp terms, against the target's when there is one.
-   */
-  orientation: z.union([orientationSummarySchema, z.null().nullable()]),
-  orientation_error_radians: z.number().min(0).nullable(),
-  /**
-   * The tool pose at `joints`; absent when the controller has no tool link.
-   */
-  position: z.array(z.number()).min(3).max(3).nullable(),
-  position_error_meters: z.number().min(0).nullable(),
-  quaternion: z.array(z.number()).min(4).max(4).nullable(),
-  sampled_at: z.number(),
-});
+export const achievedSchema = z
+  .object({
+    joint_error_radians: z.number().min(0).nullable(),
+    joint_errors_radians: z
+      .array(z.number())
+      .nullable()
+      .describe("Each joint's absolute distance from the target joints."),
+    joints: z.array(z.number()),
+    orientation: z
+      .union([orientationSummarySchema, z.null().nullable()])
+      .describe(
+        "The tool orientation in grasp terms, against the target's when there is one.",
+      ),
+    orientation_error_radians: z.number().min(0).nullable(),
+    position: z
+      .array(z.number())
+      .min(3)
+      .max(3)
+      .nullable()
+      .describe(
+        "The tool pose at `joints`; absent when the controller has no tool link.",
+      ),
+    position_error_meters: z.number().min(0).nullable(),
+    quaternion: z.array(z.number()).min(4).max(4).nullable(),
+    sampled_at: z.number(),
+  })
+  .describe("Where the arm was, measured, when a command ended.");
 
 export type AchievedSchemaType = z.infer<typeof achievedSchema>;
 
@@ -131,26 +126,26 @@ export const unixNanosSchema = z.string().regex(/^[0-9]+$/);
 
 export type UnixNanosSchemaType = z.infer<typeof unixNanosSchema>;
 
-/**
- * One durable event reported by an agent harness.
- */
-export const agentHistoryEventSchema = z.strictObject({
-  event: agentHistoryPayloadSchema,
-  event_id: z.string(),
-  occurred_unix_nano: unixNanosSchema,
-  task_id: z.string(),
-});
+export const agentHistoryEventSchema = z
+  .strictObject({
+    event: agentHistoryPayloadSchema,
+    event_id: z.string(),
+    occurred_unix_nano: unixNanosSchema,
+    task_id: z.string(),
+  })
+  .describe("One durable event reported by an agent harness.");
 
 export type AgentHistoryEventSchemaType = z.infer<
   typeof agentHistoryEventSchema
 >;
 
-/**
- * A saved task event and any recording request that could not be honored.
- */
-export const agentHistoryEventReceiptSchema = z.strictObject({
-  recording_warning: z.string().nullish(),
-});
+export const agentHistoryEventReceiptSchema = z
+  .strictObject({
+    recording_warning: z.string().nullish(),
+  })
+  .describe(
+    "A saved task event and any recording request that could not be honored.",
+  );
 
 export type AgentHistoryEventReceiptSchemaType = z.infer<
   typeof agentHistoryEventReceiptSchema
@@ -158,170 +153,159 @@ export type AgentHistoryEventReceiptSchemaType = z.infer<
 
 export const agentHistoryPageSchema = z.object({
   events: z.array(agentHistoryEventSchema),
-  /**
-   * Pass this cursor as the next page's after value.
-   */
-  next_after: z.string().nullish(),
+  next_after: z
+    .string()
+    .nullish()
+    .describe("Pass this cursor as the next page's after value."),
 });
 
 export type AgentHistoryPageSchemaType = z.infer<typeof agentHistoryPageSchema>;
 
-/**
- * A named approach direction.
- */
-export const namedApproachSchema = z.xor([
-  z.enum(["down"]),
-  z.enum(["forward"]),
-]);
+export const namedApproachSchema = z
+  .xor([z.enum(["down"]), z.enum(["forward"])])
+  .describe("A named approach direction.");
 
 export type NamedApproachSchemaType = z.infer<typeof namedApproachSchema>;
 
-/**
- * The direction the jaws point along: a named one, or a nonzero world direction.
- */
-export const approachSchema = z.union([
-  namedApproachSchema,
-  z.array(z.number()).min(3).max(3),
-]);
+export const approachSchema = z
+  .union([namedApproachSchema, z.array(z.number()).min(3).max(3)])
+  .describe(
+    "The direction the jaws point along: a named one, or a nonzero world direction.",
+  );
 
 export type ApproachSchemaType = z.infer<typeof approachSchema>;
 
-/**
- * A fixed placement of an arm's base: a position, and a turn about the world's
- * vertical axis.
- */
-export const basePoseSchema = z.strictObject({
-  position_meters: z.array(z.number()).min(3).max(3),
-  yaw_radians: z.number().optional().default(0),
-});
+export const basePoseSchema = z
+  .strictObject({
+    position_meters: z.array(z.number()).min(3).max(3),
+    yaw_radians: z.number().optional().default(0),
+  })
+  .describe(
+    "A fixed placement of an arm's base: a position, and a turn about the world's\nvertical axis.",
+  );
 
 export type BasePoseSchemaType = z.infer<typeof basePoseSchema>;
 
 export const armBindingSchema = z.strictObject({
-  /**
-   * If omitted the arm keeps its provisioned transform.
-   */
-  base_pose: z.union([basePoseSchema, z.null().nullable()]).optional(),
-  /**
-   * Stable arm identifier from the provisioning configuration.
-   */
-  device: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+  base_pose: z
+    .union([basePoseSchema, z.null().nullable()])
+    .optional()
+    .describe("If omitted the arm keeps its provisioned transform."),
+  device: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .describe("Stable arm identifier from the provisioning configuration."),
 });
 
 export type ArmBindingSchemaType = z.infer<typeof armBindingSchema>;
 
-/**
- * A tool orientation as a client gives it.
- */
-export const poseOrientationSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    /**
-     * The direction the jaws point along: a named one, or a nonzero world direction.
-     */
-    approach: approachSchema,
-    /**
-     * Jaw yaw in radians.
-     */
-    jaw_yaw_radians: z.number(),
-    kind: z.enum(["grasp"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["quaternion"]),
-    quaternion: z.array(z.number()).min(4).max(4),
-  }),
-]);
+export const poseOrientationSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      approach: approachSchema,
+      jaw_yaw_radians: z.number().describe("Jaw yaw in radians."),
+      kind: z.enum(["grasp"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["quaternion"]),
+      quaternion: z.array(z.number()).min(4).max(4),
+    }),
+  ])
+  .describe("A tool orientation as a client gives it.");
 
 export type PoseOrientationSchemaType = z.infer<typeof poseOrientationSchema>;
 
-/**
- * The final pose or joint configuration where this move settles.
- */
-export const moveGoalSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    joints: z.array(z.number()),
-    kind: z.enum(["joints"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["pose"]),
-    /**
-     * A tool orientation as a client gives it.
-     */
-    orientation: poseOrientationSchema,
-    position: z.array(z.number()).min(3).max(3),
-  }),
-]);
+export const moveGoalSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      joints: z.array(z.number()),
+      kind: z.enum(["joints"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["pose"]),
+      orientation: poseOrientationSchema,
+      position: z.array(z.number()).min(3).max(3),
+    }),
+  ])
+  .describe("The final pose or joint configuration where this move settles.");
 
 export type MoveGoalSchemaType = z.infer<typeof moveGoalSchema>;
 
-/**
- * An intermediate configuration along one continuous move.
- */
-export const jobWaypointSchema = z.strictObject({
-  /**
-   * The final pose or joint configuration where this move settles.
-   */
-  at: moveGoalSchema,
-  /**
-   * Earliest reference crossing in seconds from the start of this move.
-   */
-  at_seconds: z.number().min(0).nullish(),
-  /**
-   * GripperOpening
-   * Start moving the gripper when passing this waypoint.
-   */
-  gripper_opening: z.number().min(0).max(1).nullish(),
-});
+export const jobWaypointSchema = z
+  .strictObject({
+    at: moveGoalSchema,
+    at_seconds: z
+      .number()
+      .min(0)
+      .nullish()
+      .describe(
+        "Earliest reference crossing in seconds from the start of this move.",
+      ),
+    /**
+     * GripperOpening
+     */
+    gripper_opening: z
+      .number()
+      .min(0)
+      .max(1)
+      .nullish()
+      .describe("Start moving the gripper when passing this waypoint."),
+  })
+  .describe("An intermediate configuration along one continuous move.");
 
 export type JobWaypointSchemaType = z.infer<typeof jobWaypointSchema>;
 
-/**
- * An arm command can move, set a gripper opening, or return to the saved home pose.
- * A move with a gripper opening starts both resources together.
- * The compiler validates the opening and motion limits with step and arm context.
- */
-export const armCommandSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.enum(["rehome"]),
-  }),
-  z.strictObject({
-    /**
-     * Earliest reference arrival in seconds from the start of this move.
-     * For one planned arm per step. Time every waypoint and the goal in increasing order.
-     */
-    at_seconds: z.number().min(0).nullish(),
-    /**
-     * The final pose or joint configuration where this move settles.
-     */
-    goal: moveGoalSchema,
-    gripper_opening: z.number().min(0).max(1).nullish(),
-    kind: z.enum(["move"]),
-    /**
-     * Joint acceleration cap in rad/s²; defaults to the arm profile.
-     */
-    max_joint_acceleration: z.number().gt(0).nullish(),
-    /**
-     * Joint jerk cap in rad/s³; defaults to the arm profile.
-     */
-    max_joint_jerk: z.number().gt(0).nullish(),
-    /**
-     * Speed in rad/s for planned arm motion and gripper motion.
-     * Learned arm motion follows the policy profile.
-     */
-    max_joint_speed: z.number().nullish(),
-    /**
-     * Pass through these intermediate configurations before settling at the goal.
-     */
-    waypoints: z.array(jobWaypointSchema).optional().default([]),
-  }),
-  z.strictObject({
-    gripper_opening: z.number().min(0).max(1),
-    kind: z.enum(["gripper"]),
-    /**
-     * Gripper speed in rad/s.
-     */
-    max_joint_speed: z.number().nullish(),
-  }),
-]);
+export const armCommandSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["rehome"]),
+    }),
+    z.strictObject({
+      at_seconds: z
+        .number()
+        .min(0)
+        .nullish()
+        .describe(
+          "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
+        ),
+      goal: moveGoalSchema,
+      gripper_opening: z.number().min(0).max(1).nullish(),
+      kind: z.enum(["move"]),
+      max_joint_acceleration: z
+        .number()
+        .gt(0)
+        .nullish()
+        .describe(
+          "Joint acceleration cap in rad/s²; defaults to the arm profile.",
+        ),
+      max_joint_jerk: z
+        .number()
+        .gt(0)
+        .nullish()
+        .describe("Joint jerk cap in rad/s³; defaults to the arm profile."),
+      max_joint_speed: z
+        .number()
+        .nullish()
+        .describe(
+          "Speed in rad/s for planned arm motion and gripper motion.\nLearned arm motion follows the policy profile.",
+        ),
+      waypoints: z
+        .array(jobWaypointSchema)
+        .optional()
+        .default([])
+        .describe(
+          "Pass through these intermediate configurations before settling at the goal.",
+        ),
+    }),
+    z.strictObject({
+      gripper_opening: z.number().min(0).max(1),
+      kind: z.enum(["gripper"]),
+      max_joint_speed: z.number().nullish().describe("Gripper speed in rad/s."),
+    }),
+  ])
+  .describe(
+    "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context.",
+  );
 
 export type ArmCommandSchemaType = z.infer<typeof armCommandSchema>;
 
@@ -333,39 +317,38 @@ export const armControlModeSchema = z.enum([
 
 export type ArmControlModeSchemaType = z.infer<typeof armControlModeSchema>;
 
-/**
- * A configured arm and the controller that owns it.
- */
-export const armDescriptorSchema = z.object({
-  controller_id: z.string(),
-  id: z.string(),
-});
+export const armDescriptorSchema = z
+  .object({
+    controller_id: z.string(),
+    id: z.string(),
+  })
+  .describe("A configured arm and the controller that owns it.");
 
 export type ArmDescriptorSchemaType = z.infer<typeof armDescriptorSchema>;
 
-/**
- * Where the arm stands.
- */
-export const armModeSchema = z.xor([
-  z.enum(["disabled"]),
-  z.enum(["holding"]),
-  z.enum(["moving"]),
-  z.enum(["faulted"]),
-  z.enum(["disconnected"]),
-  z.enum(["reconnected"]),
-]);
+export const armModeSchema = z
+  .xor([
+    z.enum(["disabled"]),
+    z.enum(["holding"]),
+    z.enum(["moving"]),
+    z.enum(["faulted"]),
+    z.enum(["disconnected"]),
+    z.enum(["reconnected"]),
+  ])
+  .describe("Where the arm stands.");
 
 export type ArmModeSchemaType = z.infer<typeof armModeSchema>;
 
-/**
- * Where the arm stood, as measured, when it settled at the end of a segment.
- */
-export const checkpointSchema = z.object({
-  destination_position: z.array(z.number()).min(3).max(3).nullable(),
-  destination_quaternion: z.array(z.number()).min(4).max(4).nullable(),
-  label: z.string(),
-  measured_joints: z.array(z.number()),
-});
+export const checkpointSchema = z
+  .object({
+    destination_position: z.array(z.number()).min(3).max(3).nullable(),
+    destination_quaternion: z.array(z.number()).min(4).max(4).nullable(),
+    label: z.string(),
+    measured_joints: z.array(z.number()),
+  })
+  .describe(
+    "Where the arm stood, as measured, when it settled at the end of a segment.",
+  );
 
 export type CheckpointSchemaType = z.infer<typeof checkpointSchema>;
 
@@ -379,301 +362,265 @@ export type EffectiveMotionLimitsSchemaType = z.infer<
   typeof effectiveMotionLimitsSchema
 >;
 
-/**
- * A move cut short where its straight joint path would first fold the arm into
- * itself or drive it down into the table: the plan's target is the last clear
- * sample before that, not what was asked for.
- */
-export const pathLimitedSchema = z.object({
-  reason: z.string(),
-});
+export const pathLimitedSchema = z
+  .object({
+    reason: z.string(),
+  })
+  .describe(
+    "A move cut short where its straight joint path would first fold the arm into\nitself or drive it down into the table: the plan's target is the last clear\nsample before that, not what was asked for.",
+  );
 
 export type PathLimitedSchemaType = z.infer<typeof pathLimitedSchema>;
 
-/**
- * Why a solve stopped short.
- */
-export const ikFailureSchema = z.xor([
-  z.enum(["at_joint_limit"]),
-  z.enum(["stalled"]),
-  z.enum(["iteration_limit"]),
-  z.enum(["out_of_reach"]),
-]);
+export const ikFailureSchema = z
+  .xor([
+    z.enum(["at_joint_limit"]),
+    z.enum(["stalled"]),
+    z.enum(["iteration_limit"]),
+    z.enum(["out_of_reach"]),
+  ])
+  .describe("Why a solve stopped short.");
 
 export type IkFailureSchemaType = z.infer<typeof ikFailureSchema>;
 
-/**
- * A pose move whose target no joints reach exactly, run to the closest pose the
- * solver found instead: the plan's target is that pose, not what was asked for.
- */
-export const poseLimitedSchema = z.object({
-  /**
-   * The shortfall and the closest pose's tool position in millimetres, then what
-   * would be reachable exactly instead, in the terms a pose takes.
-   */
-  advice: z.string(),
-  /**
-   * From the closest pose's orientation to the requested one.
-   */
-  orientation_shortfall_radians: z.number().min(0),
-  /**
-   * From the closest pose's tool position to the requested one.
-   */
-  position_shortfall_meters: z.number().min(0),
-  /**
-   * Why a solve stopped short.
-   */
-  reason: ikFailureSchema,
-  /**
-   * The waypoint the move stops at, counted from 0; later waypoints are left out.
-   */
-  waypoint: z.int().min(0),
-});
+export const poseLimitedSchema = z
+  .object({
+    advice: z
+      .string()
+      .describe(
+        "The shortfall and the closest pose's tool position in millimetres, then what\nwould be reachable exactly instead, in the terms a pose takes.",
+      ),
+    orientation_shortfall_radians: z
+      .number()
+      .min(0)
+      .describe("From the closest pose's orientation to the requested one."),
+    position_shortfall_meters: z
+      .number()
+      .min(0)
+      .describe("From the closest pose's tool position to the requested one."),
+    reason: ikFailureSchema,
+    waypoint: z
+      .int()
+      .min(0)
+      .describe(
+        "The waypoint the move stops at, counted from 0; later waypoints are left out.",
+      ),
+  })
+  .describe(
+    "A pose move whose target no joints reach exactly, run to the closest pose the\nsolver found instead: the plan's target is that pose, not what was asked for.",
+  );
 
 export type PoseLimitedSchemaType = z.infer<typeof poseLimitedSchema>;
 
-/**
- * The target pose or streamed goal in the server world frame.
- */
-export const commandPoseSchema = z.strictObject({
-  position: z.array(z.number()).min(3).max(3),
-  quaternion: z.array(z.number()).min(4).max(4),
-});
+export const commandPoseSchema = z
+  .strictObject({
+    position: z.array(z.number()).min(3).max(3),
+    quaternion: z.array(z.number()).min(4).max(4),
+  })
+  .describe("The target pose or streamed goal in the server world frame.");
 
 export type CommandPoseSchemaType = z.infer<typeof commandPoseSchema>;
 
-/**
- * State-changing commands with no position target.
- */
-export const controlActionSchema = z.enum([
-  "enable",
-  "disable",
-  "approve_recovery",
-  "clear_fault",
-  "stop",
-  "shutdown",
-]);
+export const controlActionSchema = z
+  .enum([
+    "enable",
+    "disable",
+    "approve_recovery",
+    "clear_fault",
+    "stop",
+    "shutdown",
+  ])
+  .describe("State-changing commands with no position target.");
 
 export type ControlActionSchemaType = z.infer<typeof controlActionSchema>;
 
-/**
- * Data specific to the command the controller accepted.
- */
-export const recordedCommandSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    destination_joints: z.array(z.number()),
-    destination_position: z.array(z.number()).min(3).max(3).nullable(),
-    destination_quaternion: z.array(z.number()).min(4).max(4).nullable(),
-    /**
-     * The effective trajectory caps at admission.
-     */
-    effective_motion_limits: z
-      .union([effectiveMotionLimitsSchema, z.null().nullable()])
-      .optional(),
-    group_id: z.string().nullable(),
-    joint_speed: z.number(),
-    kind: z.enum(["move"]),
-    path_limited: z.union([pathLimitedSchema, z.null().nullable()]),
-    pose_limited: z.union([poseLimitedSchema, z.null().nullable()]),
-  }),
-  z.strictObject({
-    /**
-     * The target pose or streamed goal in the server world frame.
-     */
-    goal_pose: commandPoseSchema,
-    kind: z.enum(["policy_reach"]),
-  }),
-  z.strictObject({
-    goal_joints: z.array(z.number()),
-    joint_speed: z.number(),
-    kind: z.enum(["joint_stream"]),
-  }),
-  z.strictObject({
-    /**
-     * The target pose or streamed goal in the server world frame.
-     */
-    goal_pose: commandPoseSchema,
-    kind: z.enum(["pose_stream"]),
-  }),
-  z.strictObject({
-    joint_speed: z.number(),
-    kind: z.enum(["gripper"]),
-    /**
-     * The motion or joint stream that owns this jaw command, if any.
-     */
-    stream_command_id: z.string().nullable(),
-    target_angle_radians: z.number(),
-  }),
-  z.strictObject({
-    /**
-     * State-changing commands with no position target.
-     */
-    action: controlActionSchema,
-    kind: z.enum(["control"]),
-  }),
-]);
+export const recordedCommandSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      destination_joints: z.array(z.number()),
+      destination_position: z.array(z.number()).min(3).max(3).nullable(),
+      destination_quaternion: z.array(z.number()).min(4).max(4).nullable(),
+      effective_motion_limits: z
+        .union([effectiveMotionLimitsSchema, z.null().nullable()])
+        .optional()
+        .describe("The effective trajectory caps at admission."),
+      group_id: z.string().nullable(),
+      joint_speed: z.number(),
+      kind: z.enum(["move"]),
+      path_limited: z.union([pathLimitedSchema, z.null().nullable()]),
+      pose_limited: z.union([poseLimitedSchema, z.null().nullable()]),
+    }),
+    z.strictObject({
+      goal_pose: commandPoseSchema,
+      kind: z.enum(["policy_reach"]),
+    }),
+    z.strictObject({
+      goal_joints: z.array(z.number()),
+      joint_speed: z.number(),
+      kind: z.enum(["joint_stream"]),
+    }),
+    z.strictObject({
+      goal_pose: commandPoseSchema,
+      kind: z.enum(["pose_stream"]),
+    }),
+    z.strictObject({
+      joint_speed: z.number(),
+      kind: z.enum(["gripper"]),
+      stream_command_id: z
+        .string()
+        .nullable()
+        .describe(
+          "The motion or joint stream that owns this jaw command, if any.",
+        ),
+      target_angle_radians: z.number(),
+    }),
+    z.strictObject({
+      action: controlActionSchema,
+      kind: z.enum(["control"]),
+    }),
+  ])
+  .describe("Data specific to the command the controller accepted.");
 
 export type RecordedCommandSchemaType = z.infer<typeof recordedCommandSchema>;
 
-/**
- * The command was stopped or failed before it started.
- */
-export const notStartedOutcomeSchema = z.enum(["stopped", "failed"]);
+export const notStartedOutcomeSchema = z
+  .enum(["stopped", "failed"])
+  .describe("The command was stopped or failed before it started.");
 
 export type NotStartedOutcomeSchemaType = z.infer<
   typeof notStartedOutcomeSchema
 >;
 
-/**
- * How a gripper command ended, in the jaw's own angle. The controller sees where the jaw
- * stopped, not what stopped it, so it cannot tell a held object from a blocked jaw.
- */
-export const gripperResultSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.enum(["reached"]),
-    measured_angle_radians: z.number(),
-  }),
-  z.object({
-    kind: z.enum(["stopped_short"]),
-    measured_angle_radians: z.number(),
-    target_angle_radians: z.number(),
-  }),
-]);
+export const gripperResultSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.enum(["reached"]),
+      measured_angle_radians: z.number(),
+    }),
+    z.object({
+      kind: z.enum(["stopped_short"]),
+      measured_angle_radians: z.number(),
+      target_angle_radians: z.number(),
+    }),
+  ])
+  .describe(
+    "How a gripper command ended, in the jaw's own angle. The controller sees where the jaw\nstopped, not what stopped it, so it cannot tell a held object from a blocked jaw.",
+  );
 
 export type GripperResultSchemaType = z.infer<typeof gripperResultSchema>;
 
-/**
- * A command outcome established by the controller.
- */
-export const knownCommandOutcomeSchema = z.enum([
-  "completed",
-  "stopped",
-  "tripped",
-  "timed_out",
-  "stopped_short",
-  "superseded",
-  "faulted",
-  "failed",
-]);
+export const knownCommandOutcomeSchema = z
+  .enum([
+    "completed",
+    "stopped",
+    "tripped",
+    "timed_out",
+    "stopped_short",
+    "superseded",
+    "faulted",
+    "failed",
+  ])
+  .describe("A command outcome established by the controller.");
 
 export type KnownCommandOutcomeSchemaType = z.infer<
   typeof knownCommandOutcomeSchema
 >;
 
-/**
- * The outcome and timestamp for a command with a known end.
- */
-export const commandCompletionSchema = z.object({
-  detail: z.string().nullable(),
-  finished_unix_nano: unixNanosSchema,
-  /**
-   * How a gripper command ended, when jaw feedback was available.
-   */
-  gripper: z.union([gripperResultSchema, z.null().nullable()]),
-  /**
-   * A command outcome established by the controller.
-   */
-  outcome: knownCommandOutcomeSchema,
-});
+export const commandCompletionSchema = z
+  .object({
+    detail: z.string().nullable(),
+    finished_unix_nano: unixNanosSchema,
+    gripper: z
+      .union([gripperResultSchema, z.null().nullable()])
+      .describe(
+        "How a gripper command ended, when jaw feedback was available.",
+      ),
+    outcome: knownCommandOutcomeSchema,
+  })
+  .describe("The outcome and timestamp for a command with a known end.");
 
 export type CommandCompletionSchemaType = z.infer<
   typeof commandCompletionSchema
 >;
 
-/**
- * Evidence of how an accepted command ended.
- */
-export const commandPhaseSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.enum(["pending"]),
-  }),
-  z.strictObject({
-    detail: z.string().nullable(),
-    finished_unix_nano: unixNanosSchema,
-    kind: z.enum(["not_started"]),
-    /**
-     * The command was stopped or failed before it started.
-     */
-    outcome: notStartedOutcomeSchema,
-  }),
-  z.strictObject({
-    achieved: z.union([achievedSchema, z.null().nullable()]),
-    /**
-     * The outcome and timestamp for a command with a known end.
-     */
-    completion: commandCompletionSchema,
-    kind: z.enum(["finished"]),
-  }),
-  z.strictObject({
-    detail: z.string().nullable(),
-    finished_unix_nano: unixNanosSchema,
-    kind: z.enum(["outcome_unknown"]),
-  }),
-]);
+export const commandPhaseSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["pending"]),
+    }),
+    z.strictObject({
+      detail: z.string().nullable(),
+      finished_unix_nano: unixNanosSchema,
+      kind: z.enum(["not_started"]),
+      outcome: notStartedOutcomeSchema,
+    }),
+    z.strictObject({
+      achieved: z.union([achievedSchema, z.null().nullable()]),
+      completion: commandCompletionSchema,
+      kind: z.enum(["finished"]),
+    }),
+    z.strictObject({
+      detail: z.string().nullable(),
+      finished_unix_nano: unixNanosSchema,
+      kind: z.enum(["outcome_unknown"]),
+    }),
+  ])
+  .describe("Evidence of how an accepted command ended.");
 
 export type CommandPhaseSchemaType = z.infer<typeof commandPhaseSchema>;
 
-/**
- * The caller's W3C trace context for a command, so a recorder can make the
- * command's span a child of the caller's span.
- */
-export const traceContextSchema = z.object({
-  /**
-   * `00-<trace id>-<parent span id>-<flags>`.
-   */
-  traceparent: z.string(),
-  tracestate: z.string().nullish(),
-});
+export const traceContextSchema = z
+  .object({
+    traceparent: z
+      .string()
+      .describe("`00-<trace id>-<parent span id>-<flags>`."),
+    tracestate: z.string().nullish(),
+  })
+  .describe(
+    "The caller's W3C trace context for a command, so a recorder can make the\ncommand's span a child of the caller's span.",
+  );
 
 export type TraceContextSchemaType = z.infer<typeof traceContextSchema>;
 
-/**
- * One command, from acceptance to its end.
- */
-export const commandRecordSchema = z.strictObject({
-  accepted_unix_nano: unixNanosSchema,
-  checkpoints: z.array(checkpointSchema),
-  /**
-   * Data specific to the command the controller accepted.
-   */
-  command: recordedCommandSchema,
-  /**
-   * Server identifier for one accepted command and its subsequent records.
-   */
-  command_id: z.string(),
-  /**
-   * A readable description, including the originating operation's name.
-   */
-  label: z.string(),
-  /**
-   * Evidence of how an accepted command ended.
-   */
-  phase: commandPhaseSchema,
-  trace_context: z.union([traceContextSchema, z.null().nullable()]),
-});
+export const commandRecordSchema = z
+  .strictObject({
+    accepted_unix_nano: unixNanosSchema,
+    checkpoints: z.array(checkpointSchema),
+    command: recordedCommandSchema,
+    command_id: z
+      .string()
+      .describe(
+        "Server identifier for one accepted command and its subsequent records.",
+      ),
+    label: z
+      .string()
+      .describe(
+        "A readable description, including the originating operation's name.",
+      ),
+    phase: commandPhaseSchema,
+    trace_context: z.union([traceContextSchema, z.null().nullable()]),
+  })
+  .describe("One command, from acceptance to its end.");
 
 export type CommandRecordSchemaType = z.infer<typeof commandRecordSchema>;
 
-/**
- * A command record and the arm it belongs to.
- */
-export const armRecordSchema = z.object({
-  arm: z.string(),
-  /**
-   * One command, from acceptance to its end.
-   */
-  record: commandRecordSchema,
-});
+export const armRecordSchema = z
+  .object({
+    arm: z.string(),
+    record: commandRecordSchema,
+  })
+  .describe("A command record and the arm it belongs to.");
 
 export type ArmRecordSchemaType = z.infer<typeof armRecordSchema>;
 
-/**
- * Why automatic recovery stopped, including motors found without torque.
- */
-export const armRecoveryIssueSchema = z.object({
-  detail: z.string(),
-  motors_without_torque: z.array(z.int().min(0).max(255)),
-});
+export const armRecoveryIssueSchema = z
+  .object({
+    detail: z.string(),
+    motors_without_torque: z.array(z.int().min(0).max(255)),
+  })
+  .describe(
+    "Why automatic recovery stopped, including motors found without torque.",
+  );
 
 export type ArmRecoveryIssueSchemaType = z.infer<typeof armRecoveryIssueSchema>;
 
@@ -681,362 +628,342 @@ export const controllerKindSchema = z.enum(["ik", "policy"]);
 
 export type ControllerKindSchemaType = z.infer<typeof controllerKindSchema>;
 
-/**
- * A named arm joint origin fixed in the server world frame.
- */
-export const fixedJointOriginSchema = z.object({
-  /**
-   * Joint name as listed in server state.
-   */
-  joint: z.string(),
-  /**
-   * Origin in the server world frame, in metres.
-   */
-  origin_meters: z.array(z.number()).min(3).max(3),
-});
+export const fixedJointOriginSchema = z
+  .object({
+    joint: z.string().describe("Joint name as listed in server state."),
+    origin_meters: z
+      .array(z.number())
+      .min(3)
+      .max(3)
+      .describe("Origin in the server world frame, in metres."),
+  })
+  .describe("A named arm joint origin fixed in the server world frame.");
 
 export type FixedJointOriginSchemaType = z.infer<typeof fixedJointOriginSchema>;
 
-/**
- * A condition on an arm that refuses motion until it clears.
- */
-export const interlockSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.enum(["arm_disconnected"]),
-  }),
-  z.object({
-    kind: z.enum(["recovery_approval_required"]),
-    motors: z.array(z.string()),
-  }),
-  z.object({
-    kind: z.enum(["control_ledger_unavailable"]),
-  }),
-]);
+export const interlockSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.enum(["arm_disconnected"]),
+    }),
+    z.object({
+      kind: z.enum(["recovery_approval_required"]),
+      motors: z.array(z.string()),
+    }),
+    z.object({
+      kind: z.enum(["control_ledger_unavailable"]),
+    }),
+  ])
+  .describe("A condition on an arm that refuses motion until it clears.");
 
 export type InterlockSchemaType = z.infer<typeof interlockSchema>;
 
-/**
- * The tool's pose at some joints, in the server's world frame.
- */
-export const poseDescriptionSchema = z.object({
-  /**
-   * Each joint's origin, then the tool's: the points a viewer draws the arm through.
-   */
-  model_points: z.array(z.array(z.number()).min(3).max(3)),
-  /**
-   * A tool orientation in grasp terms: where the jaws
-   * point, how far that is from straight down, and the jaw yaw about it. With a
-   * target, also how far the orientation is from it.
-   */
-  orientation: orientationSummarySchema,
-  position: z.array(z.number()).min(3).max(3),
-  quaternion: z.array(z.number()).min(4).max(4),
-});
+export const poseDescriptionSchema = z
+  .object({
+    model_points: z
+      .array(z.array(z.number()).min(3).max(3))
+      .describe(
+        "Each joint's origin, then the tool's: the points a viewer draws the arm through.",
+      ),
+    orientation: orientationSummarySchema,
+    position: z.array(z.number()).min(3).max(3),
+    quaternion: z.array(z.number()).min(4).max(4),
+  })
+  .describe("The tool's pose at some joints, in the server's world frame.");
 
 export type PoseDescriptionSchemaType = z.infer<typeof poseDescriptionSchema>;
 
-/**
- * One arm as clients see it.
- */
-export const armStateSchema = z.object({
-  active_command: z.union([commandRecordSchema, z.null().nullable()]),
-  /**
-   * The protective check currently preventing new motion, if any.
-   */
-  active_trip: z.string().nullable(),
-  arm: z.string(),
-  /**
-   * The arm's URDF root in the server world frame. None means the world origin.
-   */
-  base_pose: z.union([basePoseSchema, z.null().nullable()]),
-  /**
-   * Joint setpoint sent in the latest sample, if the arm was commanded.
-   */
-  commanded_joints: z.array(z.number()).nullable(),
-  /**
-   * Which controller turns commands into motion.
-   */
-  controller: controllerKindSchema,
-  fault: z.string().nullable(),
-  /**
-   * Origins of arm joints whose upstream links are rigidly attached to the base.
-   */
-  fixed_joint_origins: z.array(fixedJointOriginSchema),
-  /**
-   * Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).
-   * Feedback beyond either endpoint can fall outside that range.
-   */
-  gripper_opening: z.number().nullable(),
-  /**
-   * Conditions refusing motion on this arm until they clear.
-   */
-  interlocks: z.array(interlockSchema),
-  last_command: z.union([commandRecordSchema, z.null().nullable()]),
-  /**
-   * Measured joint efforts in the hardware profile's effort units, in
-   * `measured_joints` order.
-   */
-  measured_joint_efforts: z.array(z.number()),
-  /**
-   * Measured joint velocities in radians per second, in `measured_joints` order.
-   */
-  measured_joint_velocities: z.array(z.number()),
-  measured_joints: z.array(z.number()),
-  /**
-   * Where the arm stands.
-   */
-  mode: armModeSchema,
-  recovery_issue: z.union([armRecoveryIssueSchema, z.null().nullable()]),
-  /**
-   * The pose the arm was enabled at; shutdown returns there first.
-   */
-  rest_pose: z.array(z.number()).nullable(),
-  /**
-   * Advanced when an interlock is raised or its details change. Commands may carry it as
-   * `expected_revision`.
-   */
-  revision: z.int().min(0),
-  /**
-   * Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.
-   */
-  sampled_unix_nano: z.union([unixNanosSchema, z.null().nullable()]),
-  segment: z.string().nullable(),
-  /**
-   * The tool's pose at the measured joints, its orientation in grasp terms,
-   * and the joint origins a viewer sketches the arm through.
-   */
-  tool: z.union([poseDescriptionSchema, z.null().nullable()]),
-});
+export const armStateSchema = z
+  .object({
+    active_command: z.union([commandRecordSchema, z.null().nullable()]),
+    active_trip: z
+      .string()
+      .nullable()
+      .describe(
+        "The protective check currently preventing new motion, if any.",
+      ),
+    arm: z.string(),
+    base_pose: z
+      .union([basePoseSchema, z.null().nullable()])
+      .describe(
+        "The arm's URDF root in the server world frame. None means the world origin.",
+      ),
+    commanded_joints: z
+      .array(z.number())
+      .nullable()
+      .describe(
+        "Joint setpoint sent in the latest sample, if the arm was commanded.",
+      ),
+    controller: controllerKindSchema.describe(
+      "Which controller turns commands into motion.",
+    ),
+    fault: z.string().nullable(),
+    fixed_joint_origins: z
+      .array(fixedJointOriginSchema)
+      .describe(
+        "Origins of arm joints whose upstream links are rigidly attached to the base.",
+      ),
+    gripper_opening: z
+      .number()
+      .nullable()
+      .describe(
+        "Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).\nFeedback beyond either endpoint can fall outside that range.",
+      ),
+    interlocks: z
+      .array(interlockSchema)
+      .describe("Conditions refusing motion on this arm until they clear."),
+    last_command: z.union([commandRecordSchema, z.null().nullable()]),
+    measured_joint_efforts: z
+      .array(z.number())
+      .describe(
+        "Measured joint efforts in the hardware profile's effort units, in\n`measured_joints` order.",
+      ),
+    measured_joint_velocities: z
+      .array(z.number())
+      .describe(
+        "Measured joint velocities in radians per second, in `measured_joints` order.",
+      ),
+    measured_joints: z.array(z.number()),
+    mode: armModeSchema,
+    recovery_issue: z.union([armRecoveryIssueSchema, z.null().nullable()]),
+    rest_pose: z
+      .array(z.number())
+      .nullable()
+      .describe(
+        "The pose the arm was enabled at; shutdown returns there first.",
+      ),
+    revision: z
+      .int()
+      .min(0)
+      .describe(
+        "Advanced when an interlock is raised or its details change. Commands may carry it as\n`expected_revision`.",
+      ),
+    sampled_unix_nano: z
+      .union([unixNanosSchema, z.null().nullable()])
+      .describe(
+        "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
+      ),
+    segment: z.string().nullable(),
+    tool: z
+      .union([poseDescriptionSchema, z.null().nullable()])
+      .describe(
+        "The tool's pose at the measured joints, its orientation in grasp terms,\nand the joint origins a viewer sketches the arm through.",
+      ),
+  })
+  .describe("One arm as clients see it.");
 
 export type ArmStateSchemaType = z.infer<typeof armStateSchema>;
 
-/**
- * Move an arm to the workspace identified by the request path.
- */
-export const assignWorkspaceArmRequestSchema = z.strictObject({
-  arm_id: z.string(),
-});
+export const assignWorkspaceArmRequestSchema = z
+  .strictObject({
+    arm_id: z.string(),
+  })
+  .describe("Move an arm to the workspace identified by the request path.");
 
 export type AssignWorkspaceArmRequestSchemaType = z.infer<
   typeof assignWorkspaceArmRequestSchema
 >;
 
-/**
- * Confirms that the arm is assigned to the requested workspace.
- */
-export const assignWorkspaceArmResponseSchema = z.object({
-  assigned: z.boolean(),
-});
+export const assignWorkspaceArmResponseSchema = z
+  .object({
+    assigned: z.boolean(),
+  })
+  .describe("Confirms that the arm is assigned to the requested workspace.");
 
 export type AssignWorkspaceArmResponseSchemaType = z.infer<
   typeof assignWorkspaceArmResponseSchema
 >;
 
 export const cameraBindingSchema = z.strictObject({
-  /**
-   * Approved port alias on a managed host. Omit for externally published feeds.
-   */
   port: z
     .string()
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
-    .nullish(),
+    .nullish()
+    .describe(
+      "Approved port alias on a managed host. Omit for externally published feeds.",
+    ),
 });
 
 export type CameraBindingSchemaType = z.infer<typeof cameraBindingSchema>;
 
-/**
- * A camera as the media service's `GET /cameras` lists it.
- */
-export const cameraListingSchema = z.object({
-  available: z.boolean(),
-  name: z.string(),
-});
+export const cameraListingSchema = z
+  .object({
+    available: z.boolean(),
+    name: z.string(),
+  })
+  .describe("A camera as the media service's `GET /cameras` lists it.");
 
 export type CameraListingSchemaType = z.infer<typeof cameraListingSchema>;
 
-/**
- * Room publication is independent of the local capture lifecycle.
- */
-export const cameraPublicationSchema = z.discriminatedUnion("state", [
-  z.object({
-    state: z.enum(["disabled"]),
-  }),
-  z.object({
-    state: z.enum(["connecting"]),
-  }),
-  z.object({
-    state: z.enum(["publishing"]),
-  }),
-  z.object({
-    detail: z.string().nullish(),
-    state: z.enum(["reconnecting"]),
-  }),
-]);
+export const cameraPublicationSchema = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.enum(["disabled"]),
+    }),
+    z.object({
+      state: z.enum(["connecting"]),
+    }),
+    z.object({
+      state: z.enum(["publishing"]),
+    }),
+    z.object({
+      detail: z.string().nullish(),
+      state: z.enum(["reconnecting"]),
+    }),
+  ])
+  .describe("Room publication is independent of the local capture lifecycle.");
 
 export type CameraPublicationSchemaType = z.infer<
   typeof cameraPublicationSchema
 >;
 
-/**
- * `POST /media/camera-publish-token`.
- */
-export const cameraPublishRequestSchema = z.object({
-  /**
-   * A camera participant and recording-path name.
-   */
-  name: z.string().regex(/^[a-z0-9_]{1,40}$/),
-});
+export const cameraPublishRequestSchema = z
+  .object({
+    name: z
+      .string()
+      .regex(/^[a-z0-9_]{1,40}$/)
+      .describe("A camera participant and recording-path name."),
+  })
+  .describe("`POST /media/camera-publish-token`.");
 
 export type CameraPublishRequestSchemaType = z.infer<
   typeof cameraPublishRequestSchema
 >;
 
-/**
- * The current lifecycle of a configured camera.
- */
-export const cameraStatusSchema = z.discriminatedUnion("state", [
-  z.object({
-    state: z.enum(["resolving"]),
-  }),
-  z.object({
-    state: z.enum(["starting"]),
-  }),
-  z.object({
-    /**
-     * Room publication is independent of the local capture lifecycle.
-     */
-    publication: cameraPublicationSchema,
-    state: z.enum(["capturing"]),
-  }),
-  z.object({
-    state: z.enum(["disconnected"]),
-  }),
-  z.object({
-    state: z.enum(["ambiguous"]),
-  }),
-  z.object({
-    state: z.enum(["stalled"]),
-  }),
-  z.object({
-    detail: z.string(),
-    state: z.enum(["failed"]),
-  }),
-]);
+export const cameraStatusSchema = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.enum(["resolving"]),
+    }),
+    z.object({
+      state: z.enum(["starting"]),
+    }),
+    z.object({
+      publication: cameraPublicationSchema,
+      state: z.enum(["capturing"]),
+    }),
+    z.object({
+      state: z.enum(["disconnected"]),
+    }),
+    z.object({
+      state: z.enum(["ambiguous"]),
+    }),
+    z.object({
+      state: z.enum(["stalled"]),
+    }),
+    z.object({
+      detail: z.string(),
+      state: z.enum(["failed"]),
+    }),
+  ])
+  .describe("The current lifecycle of a configured camera.");
 
 export type CameraStatusSchemaType = z.infer<typeof cameraStatusSchema>;
 
-/**
- * Why a command was not accepted.
- */
-export const rejectionReasonSchema = z.enum([
-  "arm_busy",
-  "not_enabled",
-  "stale_revision",
-  "interlocked",
-  "faulted",
-  "invalid_target",
-  "stream_ended",
-  "unreachable",
-  "malformed",
-]);
+export const rejectionReasonSchema = z
+  .enum([
+    "arm_busy",
+    "not_enabled",
+    "stale_revision",
+    "interlocked",
+    "faulted",
+    "invalid_target",
+    "stream_ended",
+    "unreachable",
+    "malformed",
+  ])
+  .describe("Why a command was not accepted.");
 
 export type RejectionReasonSchemaType = z.infer<typeof rejectionReasonSchema>;
 
-/**
- * How a command was answered: accepted with its records (one per arm for
- * `move_arms`), or refused, in which case nothing moved.
- */
-export const commandAnswerSchema = z.discriminatedUnion("status", [
-  z.object({
-    records: z.array(armRecordSchema),
-    status: z.enum(["accepted"]),
-  }),
-  z.object({
-    detail: z.string(),
-    /**
-     * Why a command was not accepted.
-     */
-    reason: rejectionReasonSchema,
-    status: z.enum(["refused"]),
-  }),
-]);
+export const commandAnswerSchema = z
+  .discriminatedUnion("status", [
+    z.object({
+      records: z.array(armRecordSchema),
+      status: z.enum(["accepted"]),
+    }),
+    z.object({
+      detail: z.string(),
+      reason: rejectionReasonSchema,
+      status: z.enum(["refused"]),
+    }),
+  ])
+  .describe(
+    "How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved.",
+  );
 
 export type CommandAnswerSchemaType = z.infer<typeof commandAnswerSchema>;
 
-/**
- * How a command ended.
- */
-export const commandOutcomeSchema = z.enum([
-  "completed",
-  "stopped",
-  "tripped",
-  "timed_out",
-  "stopped_short",
-  "superseded",
-  "faulted",
-  "interrupted",
-  "failed",
-]);
+export const commandOutcomeSchema = z
+  .enum([
+    "completed",
+    "stopped",
+    "tripped",
+    "timed_out",
+    "stopped_short",
+    "superseded",
+    "faulted",
+    "interrupted",
+    "failed",
+  ])
+  .describe("How a command ended.");
 
 export type CommandOutcomeSchemaType = z.infer<typeof commandOutcomeSchema>;
 
-/**
- * An immediate control for one arm.
- */
-export const controlCommandSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.enum(["enable"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["approve_recovery"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["disable"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["stop"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["clear_fault"]),
-  }),
-]);
+export const controlCommandSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["enable"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["approve_recovery"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["disable"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["stop"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["clear_fault"]),
+    }),
+  ])
+  .describe("An immediate control for one arm.");
 
 export type ControlCommandSchemaType = z.infer<typeof controlCommandSchema>;
 
-/**
- * Submit one arm command with a client-generated operation identifier.
- * The server uses the identifier to recognize retries of the same submission.
- */
-export const commandSubmissionRequestSchema = z.strictObject({
-  arm: z.string(),
-  /**
-   * An immediate control for one arm.
-   */
-  command: controlCommandSchema,
-  expected_revision: z.int().min(0).nullish(),
-  /**
-   * A caller-generated UUID v4 identifying this operation.
-   */
-  operation_id: z.string(),
-  /**
-   * The server instance the caller observed when creating this request.
-   */
-  server_instance_id: z.string(),
-  trace_context: z.union([traceContextSchema, z.null().nullable()]).optional(),
-});
+export const commandSubmissionRequestSchema = z
+  .strictObject({
+    arm: z.string(),
+    command: controlCommandSchema,
+    expected_revision: z.int().min(0).nullish(),
+    operation_id: z
+      .string()
+      .describe("A caller-generated UUID v4 identifying this operation."),
+    server_instance_id: z
+      .string()
+      .describe(
+        "The server instance the caller observed when creating this request.",
+      ),
+    trace_context: z
+      .union([traceContextSchema, z.null().nullable()])
+      .optional(),
+  })
+  .describe(
+    "Submit one arm command with a client-generated operation identifier.\nThe server uses the identifier to recognize retries of the same submission.",
+  );
 
 export type CommandSubmissionRequestSchemaType = z.infer<
   typeof commandSubmissionRequestSchema
 >;
 
-/**
- * A structural diagnostic located in the submitted source.
- */
-export const compilationDiagnosticSchema = z.object({
-  arm: z.string().nullish(),
-  detail: z.string(),
-  step: z.int().min(0).nullish(),
-});
+export const compilationDiagnosticSchema = z
+  .object({
+    arm: z.string().nullish(),
+    detail: z.string(),
+    step: z.int().min(0).nullish(),
+  })
+  .describe("A structural diagnostic located in the submitted source.");
 
 export type CompilationDiagnosticSchemaType = z.infer<
   typeof compilationDiagnosticSchema
@@ -1049,28 +976,23 @@ export const trajectoryLimitsSchema = z.strictObject({
 
 export type TrajectoryLimitsSchemaType = z.infer<typeof trajectoryLimitsSchema>;
 
-/**
- * A pass-through configuration with the lower bound for the section ending there.
- */
-export const compiledWaypointSchema = z.strictObject({
-  /**
-   * The final pose or joint configuration where this move settles.
-   */
-  at: moveGoalSchema,
-  /**
-   * GripperOpening
-   */
-  gripper_opening: z.number().min(0).max(1).nullish(),
-  minimum_duration_seconds: z.number().min(0).nullish(),
-});
+export const compiledWaypointSchema = z
+  .strictObject({
+    at: moveGoalSchema,
+    /**
+     * GripperOpening
+     */
+    gripper_opening: z.number().min(0).max(1).nullish(),
+    minimum_duration_seconds: z.number().min(0).nullish(),
+  })
+  .describe(
+    "A pass-through configuration with the lower bound for the section ending there.",
+  );
 
 export type CompiledWaypointSchemaType = z.infer<typeof compiledWaypointSchema>;
 
 export const compiledSingleArmOpSchema = z.discriminatedUnion("kind", [
   z.strictObject({
-    /**
-     * The final pose or joint configuration where this move settles.
-     */
     goal: moveGoalSchema,
     /**
      * GripperOpening
@@ -1087,9 +1009,6 @@ export const compiledSingleArmOpSchema = z.discriminatedUnion("kind", [
       .optional(),
   }),
   z.strictObject({
-    /**
-     * The final pose or joint configuration where this move settles.
-     */
     goal: moveGoalSchema,
     /**
      * GripperOpening
@@ -1116,9 +1035,6 @@ export const compiledSingleArmOpSchema = z.discriminatedUnion("kind", [
      */
     gripper_opening: z.number().min(0).max(1).nullish(),
     kind: z.enum(["policy_reach"]),
-    /**
-     * A tool orientation as a client gives it.
-     */
     orientation: poseOrientationSchema,
     position: z.array(z.number()).min(3).max(3),
   }),
@@ -1143,9 +1059,6 @@ export type CompiledSingleArmOpSchemaType = z.infer<
 >;
 
 export const compiledGroupArmMoveSchema = z.strictObject({
-  /**
-   * The final pose or joint configuration where this move settles.
-   */
   goal: moveGoalSchema,
   /**
    * JointSpeed
@@ -1194,31 +1107,29 @@ export const compiledJobPlanSchema = z.object({
 
 export type CompiledJobPlanSchemaType = z.infer<typeof compiledJobPlanSchema>;
 
-/**
- * One synchronized step; a single-arm action is a map with one entry.
- */
-export const jobStepSchema = z.strictObject({
-  arms: z.record(z.string(), armCommandSchema),
-});
+export const jobStepSchema = z
+  .strictObject({
+    arms: z.record(z.string(), armCommandSchema),
+  })
+  .describe(
+    "One synchronized step; a single-arm action is a map with one entry.",
+  );
 
 export type JobStepSchemaType = z.infer<typeof jobStepSchema>;
 
-/**
- * An ordered set of steps to execute as a server-owned job.
- */
-export const jobSchema = z.strictObject({
-  /**
-   * The compiler accepts at most 1024 steps.
-   */
-  steps: z.array(jobStepSchema),
-});
+export const jobSchema = z
+  .strictObject({
+    steps: z
+      .array(jobStepSchema)
+      .describe("The compiler accepts at most 1024 steps."),
+  })
+  .describe("An ordered set of steps to execute as a server-owned job.");
 
 export type JobSchemaType = z.infer<typeof jobSchema>;
 
-/**
- * The tool-frame axis the gripper's jaws close along.
- */
-export const jawClosingAxisSchema = z.enum(["x", "y"]);
+export const jawClosingAxisSchema = z
+  .enum(["x", "y"])
+  .describe("The tool-frame axis the gripper's jaws close along.");
 
 export type JawClosingAxisSchemaType = z.infer<typeof jawClosingAxisSchema>;
 
@@ -1227,9 +1138,6 @@ export const compilationTargetSchema = z.object({
   control_mode: armControlModeSchema,
   controller_group: z.string().nullish(),
   has_gripper: z.boolean(),
-  /**
-   * The tool-frame axis the gripper's jaws close along.
-   */
   jaw_closing_axis: jawClosingAxisSchema,
   joint_count: z.int().min(0),
   joint_limits: z.array(z.array(z.number()).min(2).max(2)),
@@ -1242,104 +1150,100 @@ export type CompilationTargetSchemaType = z.infer<
   typeof compilationTargetSchema
 >;
 
-/**
- * Structural operations still require preparation from live measured state.
- */
-export const compiledJobSchema = z.object({
-  compilation_id: z.string(),
-  compiled: compiledJobPlanSchema,
-  compiler_version: z.string(),
-  diagnostics: z.array(compilationDiagnosticSchema),
-  /**
-   * CompilationSchemaVersion
-   */
-  schema_version: z.literal(7),
-  server_instance_id: z.string(),
-  /**
-   * An ordered set of steps to execute as a server-owned job.
-   */
-  source: jobSchema,
-  structural_compilation_seconds: z.number(),
-  targets: z.record(z.string(), compilationTargetSchema),
-});
+export const compiledJobSchema = z
+  .object({
+    compilation_id: z.string(),
+    compiled: compiledJobPlanSchema,
+    compiler_version: z.string(),
+    diagnostics: z.array(compilationDiagnosticSchema),
+    /**
+     * CompilationSchemaVersion
+     */
+    schema_version: z.literal(7),
+    server_instance_id: z.string(),
+    source: jobSchema,
+    structural_compilation_seconds: z.number(),
+    targets: z.record(z.string(), compilationTargetSchema),
+  })
+  .describe(
+    "Structural operations still require preparation from live measured state.",
+  );
 
 export type CompiledJobSchemaType = z.infer<typeof compiledJobSchema>;
 
-/**
- * Compilation only analyzes the requested job.
- */
-export const compilationOutcomeSchema = z.discriminatedUnion("kind", [
-  z.object({
-    /**
-     * Structural operations still require preparation from live measured state.
-     */
-    artifact: compiledJobSchema,
-    kind: z.enum(["compiled"]),
-  }),
-  z.object({
-    diagnostics: z.array(compilationDiagnosticSchema),
-    kind: z.enum(["rejected"]),
-  }),
-]);
+export const compilationOutcomeSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      artifact: compiledJobSchema,
+      kind: z.enum(["compiled"]),
+    }),
+    z.object({
+      diagnostics: z.array(compilationDiagnosticSchema),
+      kind: z.enum(["rejected"]),
+    }),
+  ])
+  .describe("Compilation only analyzes the requested job.");
 
 export type CompilationOutcomeSchemaType = z.infer<
   typeof compilationOutcomeSchema
 >;
 
-/**
- * Active arms, mount positions and camera roles within one provisioned controller.
- */
-export const groupConfigurationSchema = z.strictObject({
-  arms: z.pipe(
-    z
-      .unknown()
-      .check(
-        z.refine(
-          (value) =>
-            typeof value !== "object" ||
-            value === null ||
-            Array.isArray(value) ||
-            Object.keys(value).length >= 1,
-          { message: "Object must have at least 1 properties" },
+export const groupConfigurationSchema = z
+  .strictObject({
+    arms: z.pipe(
+      z
+        .unknown()
+        .check(
+          z.refine(
+            (value) =>
+              typeof value !== "object" ||
+              value === null ||
+              Array.isArray(value) ||
+              Object.keys(value).length >= 1,
+            { message: "Object must have at least 1 properties" },
+          ),
         ),
+      z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), armBindingSchema),
+    ),
+    cameras: z
+      .record(z.string().regex(/^[a-z0-9_]{1,40}$/), cameraBindingSchema)
+      .optional()
+      .default({}),
+    host: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$/)
+      .nullish()
+      .describe(
+        "The host label is an inventory binding. It grants no authority.",
       ),
-    z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), armBindingSchema),
-  ),
-  cameras: z
-    .record(z.string().regex(/^[a-z0-9_]{1,40}$/), cameraBindingSchema)
-    .optional()
-    .default({}),
-  /**
-   * The host label is an inventory binding. It grants no authority.
-   */
-  host: z
-    .string()
-    .regex(/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$/)
-    .nullish(),
-  /**
-   * An intentionally inactive group does not expect hardware feedback.
-   */
-  parked: z.boolean().optional().default(false),
-});
+    parked: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe(
+        "An intentionally inactive group does not expect hardware feedback.",
+      ),
+  })
+  .describe(
+    "Active arms, mount positions and camera roles within one provisioned controller.",
+  );
 
 export type GroupConfigurationSchemaType = z.infer<
   typeof groupConfigurationSchema
 >;
 
-/**
- * Only a successful independent verification advances the baseline.
- */
-export const configurationRevisionSchema = z.object({
-  /**
-   * Active arms, mount positions and camera roles within one provisioned controller.
-   */
-  configuration: groupConfigurationSchema,
-  revision: z.int().min(0),
-  verified_configuration: z
-    .union([groupConfigurationSchema, z.null().nullable()])
-    .optional(),
-  verified_revision: z.int().min(0).nullish(),
-});
+export const configurationRevisionSchema = z
+  .object({
+    configuration: groupConfigurationSchema,
+    revision: z.int().min(0),
+    verified_configuration: z
+      .union([groupConfigurationSchema, z.null().nullable()])
+      .optional(),
+    verified_revision: z.int().min(0).nullish(),
+  })
+  .describe(
+    "Only a successful independent verification advances the baseline.",
+  );
 
 export type ConfigurationRevisionSchemaType = z.infer<
   typeof configurationRevisionSchema
@@ -1374,214 +1278,209 @@ export const controllerStatusSchema = z.discriminatedUnion("phase", [
 
 export type ControllerStatusSchemaType = z.infer<typeof controllerStatusSchema>;
 
-/**
- * A revision match alone says nothing about live feedback or camera availability.
- */
-export const configurationStatusSchema = z.object({
-  active_arms: z.array(z.string()),
-  applied_revision: z.int().min(0).nullish(),
-  /**
-   * Last reported mode for each arm. Check feedback age before acting on it.
-   */
-  arm_modes: z.record(z.string(), armModeSchema),
-  cameras: z.record(z.string().regex(/^[a-z0-9_]{1,40}$/), cameraStatusSchema),
-  configuration_id: z.string().nullish(),
-  controller: controllerStatusSchema,
-  /**
-   * Only a successful independent verification advances the baseline.
-   */
-  desired: configurationRevisionSchema,
-  feedback_age_ms: z.record(z.string(), z.int().min(0)),
-  maintenance_remaining_seconds: z.int().min(0).nullish(),
-  /**
-   * Identity of the independently supervised motor loop, stable across controller updates.
-   */
-  motor_runtime_id: z.string().nullish(),
-  provisioned_arms: z.array(z.string()),
-});
+export const configurationStatusSchema = z
+  .object({
+    active_arms: z.array(z.string()),
+    applied_revision: z.int().min(0).nullish(),
+    arm_modes: z
+      .record(z.string(), armModeSchema)
+      .describe(
+        "Last reported mode for each arm. Check feedback age before acting on it.",
+      ),
+    cameras: z.record(
+      z.string().regex(/^[a-z0-9_]{1,40}$/),
+      cameraStatusSchema,
+    ),
+    configuration_id: z.string().nullish(),
+    controller: controllerStatusSchema,
+    desired: configurationRevisionSchema,
+    feedback_age_ms: z.record(z.string(), z.int().min(0)),
+    maintenance_remaining_seconds: z.int().min(0).nullish(),
+    motor_runtime_id: z
+      .string()
+      .nullish()
+      .describe(
+        "Identity of the independently supervised motor loop, stable across controller updates.",
+      ),
+    provisioned_arms: z.array(z.string()),
+  })
+  .describe(
+    "A revision match alone says nothing about live feedback or camera availability.",
+  );
 
 export type ConfigurationStatusSchemaType = z.infer<
   typeof configurationStatusSchema
 >;
 
-/**
- * A configured controller and its coordinated set of arms.
- */
-export const controllerDescriptorSchema = z.object({
-  arm_ids: z.array(z.string()),
-  id: z.string(),
-});
+export const controllerDescriptorSchema = z
+  .object({
+    arm_ids: z.array(z.string()),
+    id: z.string(),
+  })
+  .describe("A configured controller and its coordinated set of arms.");
 
 export type ControllerDescriptorSchemaType = z.infer<
   typeof controllerDescriptorSchema
 >;
 
-/**
- * A one-time code for enrolling a controller.
- */
-export const controllerPairingCodeSchema = z.object({
-  code: z.uuid(),
-});
+export const controllerPairingCodeSchema = z
+  .object({
+    code: z.uuid(),
+  })
+  .describe("A one-time code for enrolling a controller.");
 
 export type ControllerPairingCodeSchemaType = z.infer<
   typeof controllerPairingCodeSchema
 >;
 
-/**
- * Create a workspace with a display name.
- */
-export const createWorkspaceRequestSchema = z.strictObject({
-  name: z.string(),
-});
+export const createWorkspaceRequestSchema = z
+  .strictObject({
+    name: z.string(),
+  })
+  .describe("Create a workspace with a display name.");
 
 export type CreateWorkspaceRequestSchemaType = z.infer<
   typeof createWorkspaceRequestSchema
 >;
 
-/**
- * The stable ID of the newly created workspace.
- */
-export const createWorkspaceResponseSchema = z.object({
-  workspace_id: z.string(),
-});
+export const createWorkspaceResponseSchema = z
+  .object({
+    workspace_id: z.string(),
+  })
+  .describe("The stable ID of the newly created workspace.");
 
 export type CreateWorkspaceResponseSchemaType = z.infer<
   typeof createWorkspaceResponseSchema
 >;
 
-/**
- * The immutable representation used for a strong configuration entity tag.
- */
-export const desiredConfigurationSchema = z.object({
-  /**
-   * Active arms, mount positions and camera roles within one provisioned controller.
-   */
-  configuration: groupConfigurationSchema,
-  revision: z.int().min(0),
-});
+export const desiredConfigurationSchema = z
+  .object({
+    configuration: groupConfigurationSchema,
+    revision: z.int().min(0),
+  })
+  .describe(
+    "The immutable representation used for a strong configuration entity tag.",
+  );
 
 export type DesiredConfigurationSchemaType = z.infer<
   typeof desiredConfigurationSchema
 >;
 
-/**
- * One control cycle's state; a sample, so a slow client may miss some.
- */
-export const sampleSchema = z.object({
-  /**
-   * The command being carried out, when one is.
-   */
-  active_command: z.string().nullable(),
-  /**
-   * The protective check currently preventing new motion, if any.
-   */
-  active_trip: z.string().nullable(),
-  /**
-   * Joint setpoint successfully sent this cycle, if any.
-   */
-  commanded_positions: z.array(z.number()).nullable(),
-  cycle: z.int().min(0),
-  cycle_seconds: z.number(),
-  /**
-   * Positive evidence from the motor loop that the bus was lost with torque
-   * disabled. A powered hold under inspection also reports disconnected.
-   */
-  disconnected_while_disabled: z.boolean().optional(),
-  /**
-   * Each arm joint's load, in percent of the servo's rated load.
-   */
-  efforts: z.array(z.number()),
-  /**
-   * A fault the hardware reports this cycle, tripped or not.
-   */
-  fault: z.string().nullable(),
-  gripper_angle: z.number().nullable(),
-  /**
-   * Where the arm holds between commands, which a plan must start from; only
-   * while the motors are enabled.
-   */
-  hold_pose: z.array(z.number()).nullable(),
-  /**
-   * Where the arm stands.
-   */
-  mode: armModeSchema,
-  positions: z.array(z.number()),
-  recovery_issue: z.union([armRecoveryIssueSchema, z.null().nullable()]),
-  /**
-   * Where the arm rested unpowered when it was enabled; shutdown returns there.
-   */
-  rest_pose: z.array(z.number()).nullable(),
-  /**
-   * The segment of the active motion being followed.
-   */
-  segment: z.string().nullable(),
-  /**
-   * The last reading of each driven motor, the gripper's last; empty in
-   * simulation. Sent while tripped too, so a holding arm that heats shows.
-   */
-  temperatures_celsius: z.array(z.number()),
-  velocities: z.array(z.number()),
-  /**
-   * The supply voltage each driven motor last reported, as the temperatures.
-   */
-  voltages_volts: z.array(z.number()),
-});
+export const sampleSchema = z
+  .object({
+    active_command: z
+      .string()
+      .nullable()
+      .describe("The command being carried out, when one is."),
+    active_trip: z
+      .string()
+      .nullable()
+      .describe(
+        "The protective check currently preventing new motion, if any.",
+      ),
+    commanded_positions: z
+      .array(z.number())
+      .nullable()
+      .describe("Joint setpoint successfully sent this cycle, if any."),
+    cycle: z.int().min(0),
+    cycle_seconds: z.number(),
+    disconnected_while_disabled: z
+      .boolean()
+      .optional()
+      .describe(
+        "Positive evidence from the motor loop that the bus was lost with torque\ndisabled. A powered hold under inspection also reports disconnected.",
+      ),
+    efforts: z
+      .array(z.number())
+      .describe("Each arm joint's load, in percent of the servo's rated load."),
+    fault: z
+      .string()
+      .nullable()
+      .describe("A fault the hardware reports this cycle, tripped or not."),
+    gripper_angle: z.number().nullable(),
+    hold_pose: z
+      .array(z.number())
+      .nullable()
+      .describe(
+        "Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled.",
+      ),
+    mode: armModeSchema,
+    positions: z.array(z.number()),
+    recovery_issue: z.union([armRecoveryIssueSchema, z.null().nullable()]),
+    rest_pose: z
+      .array(z.number())
+      .nullable()
+      .describe(
+        "Where the arm rested unpowered when it was enabled; shutdown returns there.",
+      ),
+    segment: z
+      .string()
+      .nullable()
+      .describe("The segment of the active motion being followed."),
+    temperatures_celsius: z
+      .array(z.number())
+      .describe(
+        "The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows.",
+      ),
+    velocities: z.array(z.number()),
+    voltages_volts: z
+      .array(z.number())
+      .describe(
+        "The supply voltage each driven motor last reported, as the temperatures.",
+      ),
+  })
+  .describe(
+    "One control cycle's state; a sample, so a slow client may miss some.",
+  );
 
 export type SampleSchemaType = z.infer<typeof sampleSchema>;
 
-/**
- * One line from the controller: a sequenced log event or an unsequenced feedback frame.
- */
-export const frameSchema = z.object({
-  /**
-   * When the controller's writer made the frame; a replayed log event keeps
-   * the time it was first emitted.
-   */
-  emitted_unix_nano: unixNanosSchema,
-  /**
-   * Controller to client.
-   */
-  get event(): typeof eventSchema {
-    return eventSchema;
-  },
-  /**
-   * Present on log events only; numbers rise by one with no gaps.
-   */
-  seq: z.int().min(0).nullable(),
-});
+export const frameSchema = z
+  .object({
+    emitted_unix_nano: unixNanosSchema.describe(
+      "When the controller's writer made the frame; a replayed log event keeps\nthe time it was first emitted.",
+    ),
+    get event(): typeof eventSchema {
+      return eventSchema;
+    },
+    seq: z
+      .int()
+      .min(0)
+      .nullable()
+      .describe(
+        "Present on log events only; numbers rise by one with no gaps.",
+      ),
+  })
+  .describe(
+    "One line from the controller: a sequenced log event or an unsequenced feedback frame.",
+  );
 
 export type FrameSchemaType = z.infer<typeof frameSchema>;
 
-/**
- * Controller to client.
- */
-export const eventSchema: z.ZodType<import("./api-wire-types.js").Event> =
-  z.discriminatedUnion("kind", [
+export const eventSchema: z.ZodType<import("./api-wire-types.js").Event> = z
+  .discriminatedUnion("kind", [
     sampleSchema.extend({
       kind: z.enum(["state"]),
     }),
     z.object({
       fault: z.string().nullable(),
       kind: z.enum(["snapshot"]),
-      /**
-       * The retained log, oldest first.
-       */
       get log(): z.ZodArray<typeof frameSchema> {
-        return z.array(frameSchema);
+        return z.array(frameSchema).describe("The retained log, oldest first.");
       },
-      /**
-       * Where the arm stands.
-       */
       mode: armModeSchema,
-      /**
-       * The commands the arm still remembers, oldest first, as they stand.
-       */
-      records: z.array(commandRecordSchema),
+      records: z
+        .array(commandRecordSchema)
+        .describe(
+          "The commands the arm still remembers, oldest first, as they stand.",
+        ),
       sample: z.union([sampleSchema, z.null().nullable()]),
-      /**
-       * The newest sequence number issued; subscribing after it misses nothing.
-       */
-      seq: z.int().min(0),
+      seq: z
+        .int()
+        .min(0)
+        .describe(
+          "The newest sequence number issued; subscribing after it misses nothing.",
+        ),
     }),
     z.object({
       after: z.int().min(0),
@@ -1592,34 +1491,24 @@ export const eventSchema: z.ZodType<import("./api-wire-types.js").Event> =
     z.strictObject({
       accepted_unix_nano: unixNanosSchema,
       checkpoints: z.array(checkpointSchema),
-      /**
-       * Data specific to the command the controller accepted.
-       */
       command: recordedCommandSchema,
-      /**
-       * Server identifier for one accepted command and its subsequent records.
-       */
-      command_id: z.string(),
+      command_id: z
+        .string()
+        .describe(
+          "Server identifier for one accepted command and its subsequent records.",
+        ),
       kind: z.enum(["record"]),
-      /**
-       * A readable description, including the originating operation's name.
-       */
-      label: z.string(),
-      /**
-       * Evidence of how an accepted command ended.
-       */
+      label: z
+        .string()
+        .describe(
+          "A readable description, including the originating operation's name.",
+        ),
       phase: commandPhaseSchema,
       trace_context: z.union([traceContextSchema, z.null().nullable()]),
     }),
     z.object({
-      /**
-       * Why, after a fault.
-       */
-      fault: z.string().nullable(),
+      fault: z.string().nullable().describe("Why, after a fault."),
       kind: z.enum(["mode"]),
-      /**
-       * Where the arm stands.
-       */
       mode: armModeSchema,
     }),
     z.object({
@@ -1637,193 +1526,171 @@ export const eventSchema: z.ZodType<import("./api-wire-types.js").Event> =
     z.object({
       kind: z.enum(["controller_available"]),
     }),
-  ]);
+  ])
+  .describe("Controller to client.");
 
 export type EventSchemaType = z.infer<typeof eventSchema>;
 
-/**
- * The boundary where an execution stopped; uncertain admission may already have acted.
- */
-export const executionFailureSchema = z.discriminatedUnion("stage", [
-  z.object({
-    arm: z.string(),
-    detail: z.string(),
-    /**
-     * Why a command was not accepted.
-     */
-    reason: rejectionReasonSchema,
-    stage: z.enum(["preparation"]),
-    step: z.int().min(0),
-    /**
-     * All zero-based indices in the failed arm's waypoint list that require a stop or
-     * reversal, in ascending order. Present only for this continuous-path failure.
-     */
-    stop_required_waypoint_indices: z.array(z.int().min(0)).nullish(),
-  }),
-  z.object({
-    detail: z.string(),
-    /**
-     * Why a command was not accepted.
-     */
-    reason: rejectionReasonSchema,
-    stage: z.enum(["admission"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    detail: z.string(),
-    stage: z.enum(["dispatch_not_started"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    detail: z.string(),
-    stage: z.enum(["admission_unknown"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    detail: z.string(),
-    stage: z.enum(["execution"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    detail: z.string(),
-    stage: z.enum(["cancellation"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    detail: z.string(),
-    stage: z.enum(["authority"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    detail: z.string(),
-    stage: z.enum(["runtime"]),
-    step: z.int().min(0),
-  }),
-]);
+export const executionFailureSchema = z
+  .discriminatedUnion("stage", [
+    z.object({
+      arm: z.string(),
+      detail: z.string(),
+      reason: rejectionReasonSchema,
+      stage: z.enum(["preparation"]),
+      step: z.int().min(0),
+      stop_required_waypoint_indices: z
+        .array(z.int().min(0))
+        .nullish()
+        .describe(
+          "All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure.",
+        ),
+    }),
+    z.object({
+      detail: z.string(),
+      reason: rejectionReasonSchema,
+      stage: z.enum(["admission"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      detail: z.string(),
+      stage: z.enum(["dispatch_not_started"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      detail: z.string(),
+      stage: z.enum(["admission_unknown"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      detail: z.string(),
+      stage: z.enum(["execution"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      detail: z.string(),
+      stage: z.enum(["cancellation"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      detail: z.string(),
+      stage: z.enum(["authority"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      detail: z.string(),
+      stage: z.enum(["runtime"]),
+      step: z.int().min(0),
+    }),
+  ])
+  .describe(
+    "The boundary where an execution stopped; uncertain admission may already have acted.",
+  );
 
 export type ExecutionFailureSchemaType = z.infer<typeof executionFailureSchema>;
 
-/**
- * A reference to the recording active when a run entered a saved state.
- */
-export const jobRecordingReferenceSchema = z.object({
-  captured_unix_nano: unixNanosSchema,
-  name: z.string(),
-});
+export const jobRecordingReferenceSchema = z
+  .object({
+    captured_unix_nano: unixNanosSchema,
+    name: z.string(),
+  })
+  .describe(
+    "A reference to the recording active when a run entered a saved state.",
+  );
 
 export type JobRecordingReferenceSchemaType = z.infer<
   typeof jobRecordingReferenceSchema
 >;
 
-/**
- * Lineage for a new job linked to a terminal execution.
- */
-export const jobContinuationSchema = z.strictObject({
-  /**
-   * Number of parent steps that reached or may have reached the controller.
-   */
-  parent_attempted_steps: z.int().min(0),
-  prior_job_run_id: z.string(),
-});
+export const jobContinuationSchema = z
+  .strictObject({
+    parent_attempted_steps: z
+      .int()
+      .min(0)
+      .describe(
+        "Number of parent steps that reached or may have reached the controller.",
+      ),
+    prior_job_run_id: z.string(),
+  })
+  .describe("Lineage for a new job linked to a terminal execution.");
 
 export type JobContinuationSchemaType = z.infer<typeof jobContinuationSchema>;
 
-/**
- * Progress of a job, including the records of each finished step.
- */
-export const jobRunPhaseSchema = z.discriminatedUnion("state", [
-  z.object({
-    state: z.enum(["preparing"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    state: z.enum(["dispatch_intent"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    state: z.enum(["running"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    state: z.enum(["stopping"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    dispatch_started: z.boolean(),
-    state: z.enum(["canceling"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    state: z.enum(["canceled"]),
-    step: z.int().min(0),
-  }),
-  z.object({
-    state: z.enum(["completed"]),
-  }),
-  z.object({
-    /**
-     * The boundary where an execution stopped; uncertain admission may already have acted.
-     */
-    failure: executionFailureSchema,
-    state: z.enum(["stopped"]),
-  }),
-]);
+export const jobRunPhaseSchema = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.enum(["preparing"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      state: z.enum(["dispatch_intent"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      state: z.enum(["running"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      state: z.enum(["stopping"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      dispatch_started: z.boolean(),
+      state: z.enum(["canceling"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      state: z.enum(["canceled"]),
+      step: z.int().min(0),
+    }),
+    z.object({
+      state: z.enum(["completed"]),
+    }),
+    z.object({
+      failure: executionFailureSchema,
+      state: z.enum(["stopped"]),
+    }),
+  ])
+  .describe("Progress of a job, including the records of each finished step.");
 
 export type JobRunPhaseSchemaType = z.infer<typeof jobRunPhaseSchema>;
 
-/**
- * The server's retained job state.
- */
-export const jobRunSchema = z.object({
-  arms: z.array(z.string()),
-  compilation_id: z.string(),
-  continuation: z.union([jobContinuationSchema, z.null().nullable()]),
-  id: z.string(),
-  /**
-   * Progress of a job, including the records of each finished step.
-   */
-  phase: jobRunPhaseSchema,
-  /**
-   * The submitted steps, including those not yet executed.
-   */
-  requested_steps: z.array(jobStepSchema),
-  /**
-   * Command records for steps that have finished or been interrupted.
-   */
-  steps: z.array(z.array(armRecordSchema)),
-});
+export const jobRunSchema = z
+  .object({
+    arms: z.array(z.string()),
+    compilation_id: z.string(),
+    continuation: z.union([jobContinuationSchema, z.null().nullable()]),
+    id: z.string(),
+    phase: jobRunPhaseSchema,
+    requested_steps: z
+      .array(jobStepSchema)
+      .describe("The submitted steps, including those not yet executed."),
+    steps: z
+      .array(z.array(armRecordSchema))
+      .describe(
+        "Command records for steps that have finished or been interrupted.",
+      ),
+  })
+  .describe("The server's retained job state.");
 
 export type JobRunSchemaType = z.infer<typeof jobRunSchema>;
 
-/**
- * The role attributed to a job in execution history.
- */
-export const operatorRoleSchema = z.xor([
-  z.enum(["agent"]),
-  z.enum(["manual"]),
-]);
+export const operatorRoleSchema = z
+  .xor([z.enum(["agent"]), z.enum(["manual"])])
+  .describe("The role attributed to a job in execution history.");
 
 export type OperatorRoleSchemaType = z.infer<typeof operatorRoleSchema>;
 
 export const jobOperatorSchema = z.object({
-  /**
-   * The role attributed to a job in execution history.
-   */
   holder: operatorRoleSchema,
   label: z.string(),
 });
 
 export type JobOperatorSchemaType = z.infer<typeof jobOperatorSchema>;
 
-/**
- * Submission fields retained in job history.
- */
 export const recordedJobRequestSchema = z
   .discriminatedUnion("kind", [
     z.object({
-      /**
-       * An ordered set of steps to execute as a server-owned job.
-       */
       job: jobSchema,
       kind: z.enum(["source"]),
     }),
@@ -1837,9 +1704,6 @@ export const recordedJobRequestSchema = z
     z.object({
       kind: z.enum(["continue"]),
       prior_job_run_id: z.string(),
-      /**
-       * An ordered set of steps to execute as a server-owned job.
-       */
       remaining: jobSchema,
     }),
   ])
@@ -1854,21 +1718,21 @@ export const recordedJobRequestSchema = z
         .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
         .optional(),
     }),
-  );
+  )
+  .describe("Submission fields retained in job history.");
 
 export type RecordedJobRequestSchemaType = z.infer<
   typeof recordedJobRequestSchema
 >;
 
-/**
- * Context supplied by the harness alongside a job dispatch.
- */
-export const jobTraceContextSchema = z.strictObject({
-  task_id: z.string().nullish(),
-  tool_call_id: z.string().nullish(),
-  trace: z.union([traceContextSchema, z.null().nullable()]).optional(),
-  turn_id: z.string().nullish(),
-});
+export const jobTraceContextSchema = z
+  .strictObject({
+    task_id: z.string().nullish(),
+    tool_call_id: z.string().nullish(),
+    trace: z.union([traceContextSchema, z.null().nullable()]).optional(),
+    turn_id: z.string().nullish(),
+  })
+  .describe("Context supplied by the harness alongside a job dispatch.");
 
 export type JobTraceContextSchemaType = z.infer<typeof jobTraceContextSchema>;
 
@@ -1876,14 +1740,12 @@ export const jobSubmissionRecordSchema = z.object({
   demonstration_label: z.string().nullish(),
   operator: z.union([jobOperatorSchema, z.null().nullable()]).optional(),
   purpose: z.string(),
-  /**
-   * Submission fields retained in job history.
-   */
   request: recordedJobRequestSchema,
-  /**
-   * Digest of the canonical submission for replay across server restarts.
-   */
-  request_fingerprint: z.string(),
+  request_fingerprint: z
+    .string()
+    .describe(
+      "Digest of the canonical submission for replay across server restarts.",
+    ),
   trace_context: z
     .union([jobTraceContextSchema, z.null().nullable()])
     .optional(),
@@ -1893,19 +1755,20 @@ export type JobSubmissionRecordSchemaType = z.infer<
   typeof jobSubmissionRecordSchema
 >;
 
-/**
- * Durable submission, compilation, execution outcome, and recording references for one job run.
- */
-export const executionTraceSchema = z.object({
-  compilation: z.union([compiledJobSchema, z.null().nullable()]).optional(),
-  recordings: z.array(jobRecordingReferenceSchema),
-  rejection: z.string().nullish(),
-  run: z.union([jobRunSchema, z.null().nullable()]).optional(),
-  run_id: z.string(),
-  server_instance_id: z.string(),
-  submission: jobSubmissionRecordSchema,
-  submitted_unix_nano: unixNanosSchema,
-});
+export const executionTraceSchema = z
+  .object({
+    compilation: z.union([compiledJobSchema, z.null().nullable()]).optional(),
+    recordings: z.array(jobRecordingReferenceSchema),
+    rejection: z.string().nullish(),
+    run: z.union([jobRunSchema, z.null().nullable()]).optional(),
+    run_id: z.string(),
+    server_instance_id: z.string(),
+    submission: jobSubmissionRecordSchema,
+    submitted_unix_nano: unixNanosSchema,
+  })
+  .describe(
+    "Durable submission, compilation, execution outcome, and recording references for one job run.",
+  );
 
 export type ExecutionTraceSchemaType = z.infer<typeof executionTraceSchema>;
 
@@ -1933,108 +1796,100 @@ export type HistoryTaskMatchSchemaType = z.infer<typeof historyTaskMatchSchema>;
 export const historyMatchesSchema = z.object({
   jobs: z.array(historyJobMatchSchema),
   tasks: z.array(historyTaskMatchSchema),
-  /**
-   * Further matches exist. Narrow the filters to retrieve a different set.
-   */
-  truncated: z.boolean(),
+  truncated: z
+    .boolean()
+    .describe(
+      "Further matches exist. Narrow the filters to retrieve a different set.",
+    ),
 });
 
 export type HistoryMatchesSchemaType = z.infer<typeof historyMatchesSchema>;
 
-/**
- * Search durable task and job history. Text searches task descriptions,
- * reasoning summaries, operator labels, demonstration labels, and diagnostics.
- */
-export const historyQuerySchema = z.strictObject({
-  failures_only: z.boolean().optional().default(false),
-  model: z.string().nullish(),
-  operator: z.union([operatorRoleSchema, z.null().nullable()]).optional(),
-  task_id: z.string().nullish(),
-  text: z.string().nullish(),
-});
+export const historyQuerySchema = z
+  .strictObject({
+    failures_only: z.boolean().optional().default(false),
+    model: z.string().nullish(),
+    operator: z.union([operatorRoleSchema, z.null().nullable()]).optional(),
+    task_id: z.string().nullish(),
+    text: z.string().nullish(),
+  })
+  .describe(
+    "Search durable task and job history. Text searches task descriptions,\nreasoning summaries, operator labels, demonstration labels, and diagnostics.",
+  );
 
 export type HistoryQuerySchemaType = z.infer<typeof historyQuerySchema>;
 
-/**
- * A run of jaw yaws the arm can or cannot take at a position and approach.
- * Radians follow the jaw yaw convention, from 0 up to 2π, in order.
- */
-export const jawYawRangeSchema = z.object({
-  from_radians: z.number().min(0).max(6.283185307179586),
-  reachable: z.boolean(),
-  reason: z.string().nullish(),
-  to_radians: z.number().min(0).max(6.283185307179586),
-});
+export const jawYawRangeSchema = z
+  .object({
+    from_radians: z.number().min(0).max(6.283185307179586),
+    reachable: z.boolean(),
+    reason: z.string().nullish(),
+    to_radians: z.number().min(0).max(6.283185307179586),
+  })
+  .describe(
+    "A run of jaw yaws the arm can or cannot take at a position and approach.\nRadians follow the jaw yaw convention, from 0 up to 2π, in order.",
+  );
 
 export type JawYawRangeSchemaType = z.infer<typeof jawYawRangeSchema>;
 
-/**
- * Why a best-effort job image was requested.
- */
-export const jobImageBoundarySchema = z.enum([
-  "start",
-  "motion",
-  "step",
-  "end",
-]);
+export const jobImageBoundarySchema = z
+  .enum(["start", "motion", "step", "end"])
+  .describe("Why a best-effort job image was requested.");
 
 export type JobImageBoundarySchemaType = z.infer<typeof jobImageBoundarySchema>;
 
-/**
- * One captured JPEG with its source timestamp and retrieval interval.
- */
-export const observationFrameSchema = z.object({
-  /**
-   * Decimal nanoseconds, encoded as text to preserve precision across SDKs.
-   */
-  captured_at_unix_ns: z.string().nullish(),
-  jpeg_base64: z.string(),
-  retrieved_between_unix_seconds: z.array(z.number()).min(2).max(2),
-});
+export const observationFrameSchema = z
+  .object({
+    captured_at_unix_ns: z
+      .string()
+      .nullish()
+      .describe(
+        "Decimal nanoseconds, encoded as text to preserve precision across SDKs.",
+      ),
+    jpeg_base64: z.string(),
+    retrieved_between_unix_seconds: z.array(z.number()).min(2).max(2),
+  })
+  .describe(
+    "One captured JPEG with its source timestamp and retrieval interval.",
+  );
 
 export type ObservationFrameSchemaType = z.infer<typeof observationFrameSchema>;
 
-/**
- * One image requested during a job.
- */
-export const jobCameraImageSchema = z.object({
-  /**
-   * Why a best-effort job image was requested.
-   */
-  boundary: jobImageBoundarySchema,
-  /**
-   * Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.
-   */
-  camera: z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/),
-  elapsed_seconds: z.number(),
-  /**
-   * One captured JPEG with its source timestamp and retrieval interval.
-   */
-  frame: observationFrameSchema,
-});
+export const jobCameraImageSchema = z
+  .object({
+    boundary: jobImageBoundarySchema,
+    camera: z
+      .string()
+      .regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/)
+      .describe(
+        "Camera address used by the server. Simulator views carry a sim_ prefix and an opaque renderer name.",
+      ),
+    elapsed_seconds: z.number(),
+    frame: observationFrameSchema,
+  })
+  .describe("One image requested during a job.");
 
 export type JobCameraImageSchemaType = z.infer<typeof jobCameraImageSchema>;
 
-/**
- * Selected evidence for one execution. Image timing is measured at the server.
- */
-export const jobCameraHistorySchema = z.object({
-  /**
-   * Remaining retention at the time the server prepared this response.
-   */
-  expires_in_seconds: z.number(),
-  images: z.array(jobCameraImageSchema),
-  missed_samples: z.int().min(0),
-  truncated: z.boolean(),
-});
+export const jobCameraHistorySchema = z
+  .object({
+    expires_in_seconds: z
+      .number()
+      .describe(
+        "Remaining retention at the time the server prepared this response.",
+      ),
+    images: z.array(jobCameraImageSchema),
+    missed_samples: z.int().min(0),
+    truncated: z.boolean(),
+  })
+  .describe(
+    "Selected evidence for one execution. Image timing is measured at the server.",
+  );
 
 export type JobCameraHistorySchemaType = z.infer<typeof jobCameraHistorySchema>;
 
 export const jobProgramSchema = z.discriminatedUnion("kind", [
   z.strictObject({
-    /**
-     * An ordered set of steps to execute as a server-owned job.
-     */
     job: jobSchema,
     kind: z.enum(["source"]),
   }),
@@ -2048,9 +1903,6 @@ export const jobProgramSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.enum(["continue"]),
     prior_job_run_id: z.string(),
-    /**
-     * An ordered set of steps to execute as a server-owned job.
-     */
     remaining: jobSchema,
   }),
 ]);
@@ -2073,55 +1925,49 @@ export const planStepSchema = z.object({
 
 export type PlanStepSchemaType = z.infer<typeof planStepSchema>;
 
-/**
- * A model run's token use so far.
- */
-export const runUsageSchema = z.object({
-  cached_input_tokens: z.int().min(0),
-  input_tokens: z.int().min(0),
-  output_tokens: z.int().min(0),
-  reasoning_tokens: z.int().min(0),
-  run_id: z.string(),
-  turns: z.int().min(0),
-});
+export const runUsageSchema = z
+  .object({
+    cached_input_tokens: z.int().min(0),
+    input_tokens: z.int().min(0),
+    output_tokens: z.int().min(0),
+    reasoning_tokens: z.int().min(0),
+    run_id: z.string(),
+    turns: z.int().min(0),
+  })
+  .describe("A model run's token use so far.");
 
 export type RunUsageSchemaType = z.infer<typeof runUsageSchema>;
 
-/**
- * A run event the server acts on.
- */
-export const knownRunEventSchema = z.discriminatedUnion("type", [
-  z.object({
-    task: z.string().nullish(),
-    type: z.enum(["run_started"]),
-  }),
-  z.object({
-    steps: z.array(planStepSchema),
-    type: z.enum(["plan_update"]),
-  }),
-  z.object({
-    notes: z.array(z.string()),
-    type: z.enum(["notes_update"]),
-  }),
-  z.object({
-    type: z.enum(["usage_update"]),
-    /**
-     * A model run's token use so far.
-     */
-    usage: runUsageSchema,
-  }),
-]);
+export const knownRunEventSchema = z
+  .discriminatedUnion("type", [
+    z.object({
+      task: z.string().nullish(),
+      type: z.enum(["run_started"]),
+    }),
+    z.object({
+      steps: z.array(planStepSchema),
+      type: z.enum(["plan_update"]),
+    }),
+    z.object({
+      notes: z.array(z.string()),
+      type: z.enum(["notes_update"]),
+    }),
+    z.object({
+      type: z.enum(["usage_update"]),
+      usage: runUsageSchema,
+    }),
+  ])
+  .describe("A run event the server acts on.");
 
 export type KnownRunEventSchemaType = z.infer<typeof knownRunEventSchema>;
 
-/**
- * What the model keeps in mind: its task, its plan and its notes.
- */
-export const runMemorySchema = z.object({
-  notes: z.array(z.string()),
-  plan: z.array(planStepSchema).nullable(),
-  task: z.string().nullable(),
-});
+export const runMemorySchema = z
+  .object({
+    notes: z.array(z.string()),
+    plan: z.array(planStepSchema).nullable(),
+    task: z.string().nullable(),
+  })
+  .describe("What the model keeps in mind: its task, its plan and its notes.");
 
 export type RunMemorySchemaType = z.infer<typeof runMemorySchema>;
 
@@ -2140,46 +1986,42 @@ export const spanStatusSchema = z.object({
 
 export type SpanStatusSchemaType = z.infer<typeof spanStatusSchema>;
 
-/**
- * One span of a model loop's trace, in OpenTelemetry's terms.
- */
-export const traceSpanSchema = z.object({
-  attributes: z.looseObject({}).optional().default({}),
-  end_time_unix_nano: unixNanosSchema,
-  name: z.string(),
-  parent_span_id: z.string().nullish(),
-  span_id: z.string(),
-  start_time_unix_nano: unixNanosSchema,
-  status: spanStatusSchema
-    .optional()
-    .default({ code: "STATUS_CODE_UNSET", message: null }),
-  trace_id: z.string(),
-});
+export const traceSpanSchema = z
+  .object({
+    attributes: z.looseObject({}).optional().default({}),
+    end_time_unix_nano: unixNanosSchema,
+    name: z.string(),
+    parent_span_id: z.string().nullish(),
+    span_id: z.string(),
+    start_time_unix_nano: unixNanosSchema,
+    status: spanStatusSchema
+      .optional()
+      .default({ code: "STATUS_CODE_UNSET", message: null }),
+    trace_id: z.string(),
+  })
+  .describe("One span of a model loop's trace, in OpenTelemetry's terms.");
 
 export type TraceSpanSchemaType = z.infer<typeof traceSpanSchema>;
 
-/**
- * The model loop's live telemetry, as the viewer draws it.
- */
-export const liveRunSchema = z.object({
-  /**
-   * What the model keeps in mind: its task, its plan and its notes.
-   */
-  memory: runMemorySchema,
-  revision: z.int().min(0),
-  spans: z.array(traceSpanSchema),
-  usage: z.union([runUsageSchema, z.null().nullable()]),
-});
+export const liveRunSchema = z
+  .object({
+    memory: runMemorySchema,
+    revision: z.int().min(0),
+    spans: z.array(traceSpanSchema),
+    usage: z.union([runUsageSchema, z.null().nullable()]),
+  })
+  .describe("The model loop's live telemetry, as the viewer draws it.");
 
 export type LiveRunSchemaType = z.infer<typeof liveRunSchema>;
 
-/**
- * The opaque reservation identifier is disclosed only to the requesting operator.
- */
-export const maintenanceReservationSchema = z.object({
-  expires_in_seconds: z.int().min(0),
-  id: z.string(),
-});
+export const maintenanceReservationSchema = z
+  .object({
+    expires_in_seconds: z.int().min(0),
+    id: z.string(),
+  })
+  .describe(
+    "The opaque reservation identifier is disclosed only to the requesting operator.",
+  );
 
 export type MaintenanceReservationSchemaType = z.infer<
   typeof maintenanceReservationSchema
@@ -2201,71 +2043,69 @@ export const mediaStateSchema = z.discriminatedUnion("state", [
 
 export type MediaStateSchemaType = z.infer<typeof mediaStateSchema>;
 
-/**
- * `GET /media/status`: the media service and its configured cameras.
- */
-export const mediaStatusReportSchema = z.object({
-  cameras: z.record(z.string().regex(/^[a-z0-9_]{1,40}$/), cameraStatusSchema),
-  service: mediaStateSchema,
-});
+export const mediaStatusReportSchema = z
+  .object({
+    cameras: z.record(
+      z.string().regex(/^[a-z0-9_]{1,40}$/),
+      cameraStatusSchema,
+    ),
+    service: mediaStateSchema,
+  })
+  .describe(
+    "`GET /media/status`: the media service and its configured cameras.",
+  );
 
 export type MediaStatusReportSchemaType = z.infer<
   typeof mediaStatusReportSchema
 >;
 
-/**
- * The access change requested by a workspace administrator.
- */
-export const membershipChangeSchema = z.enum(["admin", "member", "remove"]);
+export const membershipChangeSchema = z
+  .enum(["admin", "member", "remove"])
+  .describe("The access change requested by a workspace administrator.");
 
 export type MembershipChangeSchemaType = z.infer<typeof membershipChangeSchema>;
 
-/**
- * One corner of a move: joints, or a tool pose solved for joints.
- */
-export const waypointSchema = z.discriminatedUnion("kind", [
-  z.object({
-    joints: z.array(z.number()),
-    kind: z.enum(["joints"]),
-  }),
-  z.object({
-    kind: z.enum(["pose"]),
-    /**
-     * A tool orientation as a client gives it.
-     */
-    orientation: poseOrientationSchema,
-    position: z.array(z.number()).min(3).max(3),
-  }),
-]);
+export const waypointSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      joints: z.array(z.number()),
+      kind: z.enum(["joints"]),
+    }),
+    z.object({
+      kind: z.enum(["pose"]),
+      orientation: poseOrientationSchema,
+      position: z.array(z.number()).min(3).max(3),
+    }),
+  ])
+  .describe("One corner of a move: joints, or a tool pose solved for joints.");
 
 export type WaypointSchemaType = z.infer<typeof waypointSchema>;
 
-/**
- * Move several arms together: every target is planned before any arm moves,
- * one refusal refuses all, and when one arm ends without completing the others
- * stop and hold. Grouped moves check modeled clearance among participating arms.
- */
-export const moveArmsCommandSchema = z.strictObject({
-  goals: z.pipe(
-    z
-      .unknown()
-      .check(
-        z.refine(
-          (value) =>
-            typeof value !== "object" ||
-            value === null ||
-            Array.isArray(value) ||
-            Object.keys(value).length >= 1,
-          { message: "Object must have at least 1 properties" },
+export const moveArmsCommandSchema = z
+  .strictObject({
+    goals: z.pipe(
+      z
+        .unknown()
+        .check(
+          z.refine(
+            (value) =>
+              typeof value !== "object" ||
+              value === null ||
+              Array.isArray(value) ||
+              Object.keys(value).length >= 1,
+            { message: "Object must have at least 1 properties" },
+          ),
         ),
-      ),
-    z.record(z.string(), waypointSchema),
-  ),
-  /**
-   * JointSpeed
-   */
-  max_joint_speed: z.number().gt(0).nullish(),
-});
+      z.record(z.string(), waypointSchema),
+    ),
+    /**
+     * JointSpeed
+     */
+    max_joint_speed: z.number().gt(0).nullish(),
+  })
+  .describe(
+    "Move several arms together: every target is planned before any arm moves,\none refusal refuses all, and when one arm ends without completing the others\nstop and hold. Grouped moves check modeled clearance among participating arms.",
+  );
 
 export type MoveArmsCommandSchemaType = z.infer<typeof moveArmsCommandSchema>;
 
@@ -2278,30 +2118,33 @@ export type SurfaceGuardConfigSchemaType = z.infer<
   typeof surfaceGuardConfigSchema
 >;
 
-/**
- * The whole server, as `GET /state` and the event stream provide it.
- */
-export const robotStateSchema = z.object({
-  arms: z.array(armStateSchema),
-  /**
-   * What a model is told about this robot: layout, frames, reach.
-   */
-  description: z.string().nullable(),
-  /**
-   * The tool-frame axis the jaws close along.
-   */
-  jaw_closing_axis: jawClosingAxisSchema,
-  joint_names: z.array(z.string()),
-  max_joint_speed: z.number(),
-  /**
-   * The profile name, absent for a bare controller configuration.
-   */
-  robot: z.string().nullable(),
-  /**
-   * None when the profile turns the table guard off.
-   */
-  surface_guard: z.union([surfaceGuardConfigSchema, z.null().nullable()]),
-});
+export const robotStateSchema = z
+  .object({
+    arms: z.array(armStateSchema),
+    description: z
+      .string()
+      .nullable()
+      .describe(
+        "What a model is told about this robot: layout, frames, reach.",
+      ),
+    jaw_closing_axis: jawClosingAxisSchema.describe(
+      "The tool-frame axis the jaws close along.",
+    ),
+    joint_names: z.array(z.string()),
+    max_joint_speed: z.number(),
+    robot: z
+      .string()
+      .nullable()
+      .describe(
+        "The profile name, absent for a bare controller configuration.",
+      ),
+    surface_guard: z
+      .union([surfaceGuardConfigSchema, z.null().nullable()])
+      .describe("None when the profile turns the table guard off."),
+  })
+  .describe(
+    "The whole server, as `GET /state` and the event stream provide it.",
+  );
 
 export type RobotStateSchemaType = z.infer<typeof robotStateSchema>;
 
@@ -2309,9 +2152,6 @@ export const observationAnswerSchema = z.discriminatedUnion("status", [
   z.object({
     cameras: z.record(z.string(), observationFrameSchema),
     missing_optional_cameras: z.array(z.string()),
-    /**
-     * The whole server, as `GET /state` and the event stream provide it.
-     */
     state: robotStateSchema,
     status: z.enum(["observation_captured"]),
   }),
@@ -2329,9 +2169,6 @@ export const observationAnswerSchema = z.discriminatedUnion("status", [
   }),
   z.object({
     arm: z.string(),
-    /**
-     * Where the arm stands.
-     */
     mode: armModeSchema,
     status: z.enum(["observation_recovery_ended"]),
   }),
@@ -2346,152 +2183,146 @@ export type ObservationAnswerSchemaType = z.infer<
 
 export const observationWaitSchema = z.strictObject({
   arm: z.string(),
-  /**
-   * The maximum total wait, including camera capture.
-   */
-  timeout_milliseconds: z.uint32().min(1).max(5000),
+  timeout_milliseconds: z
+    .uint32()
+    .min(1)
+    .max(5000)
+    .describe("The maximum total wait, including camera capture."),
 });
 
 export type ObservationWaitSchemaType = z.infer<typeof observationWaitSchema>;
 
-/**
- * Select robot state and camera snapshots for one observation.
- */
-export const observationRequestSchema = z.strictObject({
-  /**
-   * With no arm selection, include every arm.
-   */
-  arms: z.array(z.string()).optional().default([]),
-  optional_cameras: z
-    .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-    .optional()
-    .default([]),
-  required_cameras: z
-    .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-    .optional()
-    .default([]),
-  /**
-   * Wait for a selected arm and required cameras to recover.
-   */
-  wait: z.union([observationWaitSchema, z.null().nullable()]).optional(),
-});
+export const observationRequestSchema = z
+  .strictObject({
+    arms: z
+      .array(z.string())
+      .optional()
+      .default([])
+      .describe("With no arm selection, include every arm."),
+    optional_cameras: z
+      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
+      .optional()
+      .default([]),
+    required_cameras: z
+      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
+      .optional()
+      .default([]),
+    wait: z
+      .union([observationWaitSchema, z.null().nullable()])
+      .optional()
+      .describe("Wait for a selected arm and required cameras to recover."),
+  })
+  .describe("Select robot state and camera snapshots for one observation.");
 
 export type ObservationRequestSchemaType = z.infer<
   typeof observationRequestSchema
 >;
 
-/**
- * A terminal operation outcome and the event sequence of the state that reflects it.
- */
-export const operationCompletionSchema = z.object({
-  records: z.array(armRecordSchema),
-  /**
-   * Decimal server event sequence.
-   */
-  state_sequence: z.string(),
-});
+export const operationCompletionSchema = z
+  .object({
+    records: z.array(armRecordSchema),
+    state_sequence: z.string().describe("Decimal server event sequence."),
+  })
+  .describe(
+    "A terminal operation outcome and the event sequence of the state that reflects it.",
+  );
 
 export type OperationCompletionSchemaType = z.infer<
   typeof operationCompletionSchema
 >;
 
-/**
- * Server-owned progress of one operation.
- */
-export const operationStatusSchema = z.discriminatedUnion("state", [
-  z.object({
-    state: z.enum(["pending"]),
-  }),
-  z.object({
-    records: z.array(armRecordSchema),
-    state: z.enum(["active"]),
-  }),
-  z.object({
-    records: z.array(armRecordSchema),
-    state: z.enum(["finished"]),
-  }),
-  z.object({
-    detail: z.string(),
-    /**
-     * Why a command was not accepted.
-     */
-    reason: rejectionReasonSchema,
-    state: z.enum(["refused"]),
-  }),
-  z.object({
-    state: z.enum(["cancelled_before_admission"]),
-  }),
-  z.object({
-    detail: z.string(),
-    state: z.enum(["outcome_unknown"]),
-  }),
-]);
+export const operationStatusSchema = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.enum(["pending"]),
+    }),
+    z.object({
+      records: z.array(armRecordSchema),
+      state: z.enum(["active"]),
+    }),
+    z.object({
+      records: z.array(armRecordSchema),
+      state: z.enum(["finished"]),
+    }),
+    z.object({
+      detail: z.string(),
+      reason: rejectionReasonSchema,
+      state: z.enum(["refused"]),
+    }),
+    z.object({
+      state: z.enum(["cancelled_before_admission"]),
+    }),
+    z.object({
+      detail: z.string(),
+      state: z.enum(["outcome_unknown"]),
+    }),
+  ])
+  .describe("Server-owned progress of one operation.");
 
 export type OperationStatusSchemaType = z.infer<typeof operationStatusSchema>;
 
-/**
- * A phone invite: scan `url` to stream the phone as `camera_name`.
- */
-export const phoneInviteSchema = z.object({
-  camera_name: z.string(),
-  qr_code_image: z.string(),
-  url: z.string(),
-});
+export const phoneInviteSchema = z
+  .object({
+    camera_name: z.string(),
+    qr_code_image: z.string(),
+    url: z.string(),
+  })
+  .describe("A phone invite: scan `url` to stream the phone as `camera_name`.");
 
 export type PhoneInviteSchemaType = z.infer<typeof phoneInviteSchema>;
 
-/**
- * `POST /media/phone-invites`.
- */
-export const phoneInviteRequestSchema = z.object({
-  /**
-   * The phone streams as `phone_<label>`.
-   */
-  label: z.string(),
-});
+export const phoneInviteRequestSchema = z
+  .object({
+    label: z.string().describe("The phone streams as `phone_<label>`."),
+  })
+  .describe("`POST /media/phone-invites`.");
 
 export type PhoneInviteRequestSchemaType = z.infer<
   typeof phoneInviteRequestSchema
 >;
 
-/**
- * Where the arm's controller would take the tool toward a pose, without moving.
- */
-export const previewPoseSchema = z.strictObject({
-  /**
-   * Joint acceleration cap in rad/s²; defaults to the arm profile.
-   */
-  max_joint_acceleration: z.number().gt(0).nullish(),
-  /**
-   * Joint jerk cap in rad/s³; defaults to the arm profile.
-   */
-  max_joint_jerk: z.number().gt(0).nullish(),
-  /**
-   * JointSpeed
-   * Requested peak joint speed in rad/s.
-   */
-  max_joint_speed: z.number().gt(0).nullish(),
-  /**
-   * None leaves the orientation to the solver.
-   */
-  orientation: z.union([poseOrientationSchema, z.null().nullable()]).optional(),
-  position: z.array(z.number()).min(3).max(3),
-});
+export const previewPoseSchema = z
+  .strictObject({
+    max_joint_acceleration: z
+      .number()
+      .gt(0)
+      .nullish()
+      .describe(
+        "Joint acceleration cap in rad/s²; defaults to the arm profile.",
+      ),
+    max_joint_jerk: z
+      .number()
+      .gt(0)
+      .nullish()
+      .describe("Joint jerk cap in rad/s³; defaults to the arm profile."),
+    /**
+     * JointSpeed
+     */
+    max_joint_speed: z
+      .number()
+      .gt(0)
+      .nullish()
+      .describe("Requested peak joint speed in rad/s."),
+    orientation: z
+      .union([poseOrientationSchema, z.null().nullable()])
+      .optional()
+      .describe("None leaves the orientation to the solver."),
+    position: z.array(z.number()).min(3).max(3),
+  })
+  .describe(
+    "Where the arm's controller would take the tool toward a pose, without moving.",
+  );
 
 export type PreviewPoseSchemaType = z.infer<typeof previewPoseSchema>;
 
 export const posePreviewCandidateSchema = z.strictObject({
-  /**
-   * A caller-generated UUID v4, unique within the batch.
-   */
-  id: z.string(),
-  /**
-   * Optional human-readable context, echoed with the answer.
-   */
-  label: z.string().nullish(),
-  /**
-   * Where the arm's controller would take the tool toward a pose, without moving.
-   */
+  id: z
+    .string()
+    .describe("A caller-generated UUID v4, unique within the batch."),
+  label: z
+    .string()
+    .nullish()
+    .describe("Optional human-readable context, echoed with the answer."),
   pose: previewPoseSchema,
 });
 
@@ -2499,160 +2330,136 @@ export type PosePreviewCandidateSchemaType = z.infer<
   typeof posePreviewCandidateSchema
 >;
 
-/**
- * Independent pose candidates for one arm; identifiers are supplied by the caller.
- */
-export const posePreviewBatchRequestSchema = z.strictObject({
-  arm: z.string(),
-  /**
-   * At least one independent candidate.
-   */
-  poses: z.array(posePreviewCandidateSchema).min(1),
-});
+export const posePreviewBatchRequestSchema = z
+  .strictObject({
+    arm: z.string(),
+    poses: z
+      .array(posePreviewCandidateSchema)
+      .min(1)
+      .describe("At least one independent candidate."),
+  })
+  .describe(
+    "Independent pose candidates for one arm; identifiers are supplied by the caller.",
+  );
 
 export type PosePreviewBatchRequestSchemaType = z.infer<
   typeof posePreviewBatchRequestSchema
 >;
 
-/**
- * An orientation in the terms a pose takes it: the approach and the jaw yaw
- * about it, at full precision, in radians from 0 up to but excluding 2π, so
- * sending them back reproduces the rotation.
- */
-export const toolOrientationSchema = z.object({
-  approach: z.array(z.number()).min(3).max(3),
-  jaw_yaw_radians: z.number().min(0).lt(6.283185307179586),
-});
+export const toolOrientationSchema = z
+  .object({
+    approach: z.array(z.number()).min(3).max(3),
+    jaw_yaw_radians: z.number().min(0).lt(6.283185307179586),
+  })
+  .describe(
+    "An orientation in the terms a pose takes it: the approach and the jaw yaw\nabout it, at full precision, in radians from 0 up to but excluding 2π, so\nsending them back reproduces the rotation.",
+  );
 
 export type ToolOrientationSchemaType = z.infer<typeof toolOrientationSchema>;
 
-/**
- * Where the arm would put the tool.
- */
-export const projectedPoseSchema = z.object({
-  joints: z.array(z.number()),
-  /**
-   * An orientation in the terms a pose takes it: the approach and the jaw yaw
-   * about it, at full precision, in radians from 0 up to but excluding 2π, so
-   * sending them back reproduces the rotation.
-   */
-  orientation: toolOrientationSchema,
-  /**
-   * From the requested orientation; none when the solver chose it.
-   */
-  orientation_error_radians: z.number().min(0).nullish(),
-  position: z.array(z.number()).min(3).max(3),
-  position_error_meters: z.number().min(0),
-  quaternion: z.array(z.number()).min(4).max(4),
-});
+export const projectedPoseSchema = z
+  .object({
+    joints: z.array(z.number()),
+    orientation: toolOrientationSchema,
+    orientation_error_radians: z
+      .number()
+      .min(0)
+      .nullish()
+      .describe(
+        "From the requested orientation; none when the solver chose it.",
+      ),
+    position: z.array(z.number()).min(3).max(3),
+    position_error_meters: z.number().min(0),
+    quaternion: z.array(z.number()).min(4).max(4),
+  })
+  .describe("Where the arm would put the tool.");
 
 export type ProjectedPoseSchemaType = z.infer<typeof projectedPoseSchema>;
 
-/**
- * A usable projected pose, or why the preview could not produce one.
- */
-export const projectionOutcomeSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.enum(["projected"]),
-    /**
-     * Where the arm would put the tool.
-     */
-    pose: projectedPoseSchema,
-    /**
-     * Why the target was not met; none when it was met within tolerance.
-     */
-    reason: z.string().nullish(),
-    /**
-     * The solver or controller met the target without a path constraint.
-     */
-    within_tolerance: z.boolean(),
-  }),
-  z.object({
-    kind: z.enum(["unavailable"]),
-    reason: z.string(),
-  }),
-]);
+export const projectionOutcomeSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      kind: z.enum(["projected"]),
+      pose: projectedPoseSchema,
+      reason: z
+        .string()
+        .nullish()
+        .describe(
+          "Why the target was not met; none when it was met within tolerance.",
+        ),
+      within_tolerance: z
+        .boolean()
+        .describe(
+          "The solver or controller met the target without a path constraint.",
+        ),
+    }),
+    z.object({
+      kind: z.enum(["unavailable"]),
+      reason: z.string(),
+    }),
+  ])
+  .describe(
+    "A usable projected pose, or why the preview could not produce one.",
+  );
 
 export type ProjectionOutcomeSchemaType = z.infer<
   typeof projectionOutcomeSchema
 >;
 
-/**
- * The orientation the target asked for, so a caller that sent a quaternion
- * learns the approach and jaw yaw it stands for, and one that sent those gets
- * the quaternion to send instead.
- */
-export const requestedOrientationSchema = z.object({
-  /**
-   * An orientation in the terms a pose takes it: the approach and the jaw yaw
-   * about it, at full precision, in radians from 0 up to but excluding 2π, so
-   * sending them back reproduces the rotation.
-   */
-  orientation: toolOrientationSchema,
-  quaternion: z.array(z.number()).min(4).max(4),
-});
+export const requestedOrientationSchema = z
+  .object({
+    orientation: toolOrientationSchema,
+    quaternion: z.array(z.number()).min(4).max(4),
+  })
+  .describe(
+    "The orientation the target asked for, so a caller that sent a quaternion\nlearns the approach and jaw yaw it stands for, and one that sent those gets\nthe quaternion to send instead.",
+  );
 
 export type RequestedOrientationSchemaType = z.infer<
   typeof requestedOrientationSchema
 >;
 
-/**
- * The answer to a projection.
- */
-export const poseProjectionSchema = z.object({
-  calculation_milliseconds: z.number().min(0),
-  /**
-   * The planned IK move limits used by this preview.
-   */
-  effective_motion_limits: z
-    .union([effectiveMotionLimitsSchema, z.null().nullable()])
-    .optional(),
-  /**
-   * The jaw yaws the arm can take at the projected position and approach;
-   * empty when nothing was projected or the arm has no wrist roll.
-   */
-  jaw_yaw_ranges: z.array(jawYawRangeSchema),
-  /**
-   * A usable projected pose, or why the preview could not produce one.
-   */
-  outcome: projectionOutcomeSchema,
-  /**
-   * None for a position-only target the solver chose the orientation for.
-   */
-  requested: z
-    .union([requestedOrientationSchema, z.null().nullable()])
-    .optional(),
-});
+export const poseProjectionSchema = z
+  .object({
+    calculation_milliseconds: z.number().min(0),
+    effective_motion_limits: z
+      .union([effectiveMotionLimitsSchema, z.null().nullable()])
+      .optional()
+      .describe("The planned IK move limits used by this preview."),
+    jaw_yaw_ranges: z
+      .array(jawYawRangeSchema)
+      .describe(
+        "The jaw yaws the arm can take at the projected position and approach;\nempty when nothing was projected or the arm has no wrist roll.",
+      ),
+    outcome: projectionOutcomeSchema,
+    requested: z
+      .union([requestedOrientationSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "None for a position-only target the solver chose the orientation for.",
+      ),
+  })
+  .describe("The answer to a projection.");
 
 export type PoseProjectionSchemaType = z.infer<typeof poseProjectionSchema>;
 
-/**
- * How a preview was answered.
- */
-export const previewAnswerSchema = z.discriminatedUnion("status", [
-  z.object({
-    /**
-     * The answer to a projection.
-     */
-    projection: poseProjectionSchema,
-    status: z.enum(["projected"]),
-  }),
-  z.object({
-    detail: z.string(),
-    /**
-     * Why a command was not accepted.
-     */
-    reason: rejectionReasonSchema,
-    status: z.enum(["refused"]),
-  }),
-]);
+export const previewAnswerSchema = z
+  .discriminatedUnion("status", [
+    z.object({
+      projection: poseProjectionSchema,
+      status: z.enum(["projected"]),
+    }),
+    z.object({
+      detail: z.string(),
+      reason: rejectionReasonSchema,
+      status: z.enum(["refused"]),
+    }),
+  ])
+  .describe("How a preview was answered.");
 
 export type PreviewAnswerSchemaType = z.infer<typeof previewAnswerSchema>;
 
 export const posePreviewCandidateResultSchema = z.object({
-  /**
-   * How a preview was answered.
-   */
   answer: previewAnswerSchema,
   id: z.string(),
   label: z.string().nullish(),
@@ -2663,10 +2470,9 @@ export type PosePreviewCandidateResultSchemaType = z.infer<
 >;
 
 export const posePreviewBatchResponseSchema = z.object({
-  /**
-   * One answer per candidate, in request order.
-   */
-  results: z.array(posePreviewCandidateResultSchema),
+  results: z
+    .array(posePreviewCandidateResultSchema)
+    .describe("One answer per candidate, in request order."),
 });
 
 export type PosePreviewBatchResponseSchemaType = z.infer<
@@ -2679,14 +2485,15 @@ export const reconnectRequestSchema = z.object({
 
 export type ReconnectRequestSchemaType = z.infer<typeof reconnectRequestSchema>;
 
-/**
- * One recording directory. Its data, video included, is `recording.mcap`.
- */
-export const recordingSchema = z.object({
-  mcapPath: z.string().nullish(),
-  name: z.string(),
-  sizeBytes: z.int().min(0),
-});
+export const recordingSchema = z
+  .object({
+    mcapPath: z.string().nullish(),
+    name: z.string(),
+    sizeBytes: z.int().min(0),
+  })
+  .describe(
+    "One recording directory. Its data, video included, is `recording.mcap`.",
+  );
 
 export type RecordingSchemaType = z.infer<typeof recordingSchema>;
 
@@ -2694,37 +2501,39 @@ export const recordingWarningSchema = z.enum(["controller_interrupted"]);
 
 export type RecordingWarningSchemaType = z.infer<typeof recordingWarningSchema>;
 
-/**
- * Where the server's recorder is. Recording starts and stops only on request,
- * independent of arm power and job execution.
- */
-export const recordingStatusSchema = z.discriminatedUnion("state", [
-  z.object({
-    state: z.enum(["idle"]),
-  }),
-  z.object({
-    name: z.string(),
-    state: z.enum(["starting"]),
-  }),
-  z.object({
-    name: z.string(),
-    state: z.enum(["recording"]),
-  }),
-  z.object({
-    name: z.string(),
-    state: z.enum(["stopping"]),
-  }),
-  z.object({
-    name: z.string(),
-    state: z.enum(["finished"]),
-    warning: z.union([recordingWarningSchema, z.null().nullable()]).optional(),
-  }),
-  z.object({
-    detail: z.string(),
-    name: z.string(),
-    state: z.enum(["failed"]),
-  }),
-]);
+export const recordingStatusSchema = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.enum(["idle"]),
+    }),
+    z.object({
+      name: z.string(),
+      state: z.enum(["starting"]),
+    }),
+    z.object({
+      name: z.string(),
+      state: z.enum(["recording"]),
+    }),
+    z.object({
+      name: z.string(),
+      state: z.enum(["stopping"]),
+    }),
+    z.object({
+      name: z.string(),
+      state: z.enum(["finished"]),
+      warning: z
+        .union([recordingWarningSchema, z.null().nullable()])
+        .optional(),
+    }),
+    z.object({
+      detail: z.string(),
+      name: z.string(),
+      state: z.enum(["failed"]),
+    }),
+  ])
+  .describe(
+    "Where the server's recorder is. Recording starts and stops only on request,\nindependent of arm power and job execution.",
+  );
 
 export type RecordingStatusSchemaType = z.infer<typeof recordingStatusSchema>;
 
@@ -2735,13 +2544,12 @@ export const recordingsSchema = z.object({
 
 export type RecordingsSchemaType = z.infer<typeof recordingsSchema>;
 
-/**
- * The personal name saved for this workspace robot.
- */
-export const robotAliasSchema = z.object({
-  alias: z.string(),
-  robot_id: z.string(),
-});
+export const robotAliasSchema = z
+  .object({
+    alias: z.string(),
+    robot_id: z.string(),
+  })
+  .describe("The personal name saved for this workspace robot.");
 
 export type RobotAliasSchemaType = z.infer<typeof robotAliasSchema>;
 
@@ -2757,126 +2565,134 @@ export type RobotArmCapabilitiesSchemaType = z.infer<
   typeof robotArmCapabilitiesSchema
 >;
 
-/**
- * A command for one arm.
- */
-export const robotCommandSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.enum(["enable"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["approve_recovery"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["disable"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["stop"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["clear_fault"]),
-  }),
-  z.strictObject({
-    kind: z.enum(["rehome"]),
-  }),
-  z.strictObject({
-    joints: z.array(z.number()),
-    kind: z.enum(["move_to_joints"]),
-    /**
-     * Joint acceleration cap in rad/s²; defaults to the arm profile.
-     */
-    max_joint_acceleration: z.number().gt(0).nullish(),
-    /**
-     * Joint jerk cap in rad/s³; defaults to the arm profile.
-     */
-    max_joint_jerk: z.number().gt(0).nullish(),
-    /**
-     * JointSpeed
-     * Peak joint speed in rad/s; clamped to the profile's maximum.
-     */
-    max_joint_speed: z.number().gt(0).nullish(),
-  }),
-  z.strictObject({
-    kind: z.enum(["move_to_pose"]),
-    /**
-     * Joint acceleration cap in rad/s²; defaults to the arm profile.
-     */
-    max_joint_acceleration: z.number().gt(0).nullish(),
-    /**
-     * Joint jerk cap in rad/s³; defaults to the arm profile.
-     */
-    max_joint_jerk: z.number().gt(0).nullish(),
-    /**
-     * JointSpeed
-     */
-    max_joint_speed: z.number().gt(0).nullish(),
-    /**
-     * A tool orientation as a client gives it.
-     */
-    orientation: poseOrientationSchema,
-    position: z.array(z.number()).min(3).max(3),
-  }),
-  z.strictObject({
-    kind: z.enum(["set_gripper"]),
-    /**
-     * JointSpeed
-     * Peak gripper speed in rad/s; uses the arm default and maximum.
-     */
-    max_joint_speed: z.number().gt(0).nullish(),
-    /**
-     * GripperOpening
-     */
-    opening: z.number().min(0).max(1),
-  }),
-]);
+export const robotCommandSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["enable"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["approve_recovery"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["disable"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["stop"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["clear_fault"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["rehome"]),
+    }),
+    z.strictObject({
+      joints: z.array(z.number()),
+      kind: z.enum(["move_to_joints"]),
+      max_joint_acceleration: z
+        .number()
+        .gt(0)
+        .nullish()
+        .describe(
+          "Joint acceleration cap in rad/s²; defaults to the arm profile.",
+        ),
+      max_joint_jerk: z
+        .number()
+        .gt(0)
+        .nullish()
+        .describe("Joint jerk cap in rad/s³; defaults to the arm profile."),
+      /**
+       * JointSpeed
+       */
+      max_joint_speed: z
+        .number()
+        .gt(0)
+        .nullish()
+        .describe(
+          "Peak joint speed in rad/s; clamped to the profile's maximum.",
+        ),
+    }),
+    z.strictObject({
+      kind: z.enum(["move_to_pose"]),
+      max_joint_acceleration: z
+        .number()
+        .gt(0)
+        .nullish()
+        .describe(
+          "Joint acceleration cap in rad/s²; defaults to the arm profile.",
+        ),
+      max_joint_jerk: z
+        .number()
+        .gt(0)
+        .nullish()
+        .describe("Joint jerk cap in rad/s³; defaults to the arm profile."),
+      /**
+       * JointSpeed
+       */
+      max_joint_speed: z.number().gt(0).nullish(),
+      orientation: poseOrientationSchema,
+      position: z.array(z.number()).min(3).max(3),
+    }),
+    z.strictObject({
+      kind: z.enum(["set_gripper"]),
+      /**
+       * JointSpeed
+       */
+      max_joint_speed: z
+        .number()
+        .gt(0)
+        .nullish()
+        .describe(
+          "Peak gripper speed in rad/s; uses the arm default and maximum.",
+        ),
+      /**
+       * GripperOpening
+       */
+      opening: z.number().min(0).max(1),
+    }),
+  ])
+  .describe("A command for one arm.");
 
 export type RobotCommandSchemaType = z.infer<typeof robotCommandSchema>;
 
-/**
- * Configured robot and camera capabilities, independent of live arm feedback.
- */
-export const robotDescriptionSchema = z.object({
-  arms: z.record(z.string(), robotArmCapabilitiesSchema),
-  /**
-   * An empty list means there are no cameras. Null means the inventory is unavailable.
-   */
-  cameras: z.array(cameraListingSchema).nullish(),
-  description: z.string().nullish(),
-  robot: z.string().nullish(),
-});
+export const robotDescriptionSchema = z
+  .object({
+    arms: z.record(z.string(), robotArmCapabilitiesSchema),
+    cameras: z
+      .array(cameraListingSchema)
+      .nullish()
+      .describe(
+        "An empty list means there are no cameras. Null means the inventory is unavailable.",
+      ),
+    description: z.string().nullish(),
+    robot: z.string().nullish(),
+  })
+  .describe(
+    "Configured robot and camera capabilities, independent of live arm feedback.",
+  );
 
 export type RobotDescriptionSchemaType = z.infer<typeof robotDescriptionSchema>;
 
-/**
- * Availability of the whole coordinated robot, independent of the caller's permissions.
- */
-export const robotReadinessSchema = z.enum([
-  "offline",
-  "maintenance",
-  "blocked",
-  "busy",
-  "disabled",
-  "ready",
-]);
+export const robotReadinessSchema = z
+  .enum(["offline", "maintenance", "blocked", "busy", "disabled", "ready"])
+  .describe(
+    "Availability of the whole coordinated robot, independent of the caller's permissions.",
+  );
 
 export type RobotReadinessSchemaType = z.infer<typeof robotReadinessSchema>;
 
-/**
- * A job reserves the participating motion resources until execution settles.
- */
-export const robotReservationSchema = z.enum([
-  "unknown",
-  "available",
-  "reserved",
-]);
+export const robotReservationSchema = z
+  .enum(["unknown", "available", "reserved"])
+  .describe(
+    "A job reserves the participating motion resources until execution settles.",
+  );
 
 export type RobotReservationSchemaType = z.infer<typeof robotReservationSchema>;
 
 export const sharedCameraAccessSchema = z.object({
-  /**
-   * A camera participant and recording-path name.
-   */
-  name: z.string().regex(/^[a-z0-9_]{1,40}$/),
+  name: z
+    .string()
+    .regex(/^[a-z0-9_]{1,40}$/)
+    .describe("A camera participant and recording-path name."),
   server_url: z.string(),
   token: z.string(),
 });
@@ -2893,325 +2709,295 @@ export const roomAccessSchema = z.object({
 
 export type RoomAccessSchemaType = z.infer<typeof roomAccessSchema>;
 
-/**
- * An event a model loop reports: one the server acts on, or any other kept
- * as it came.
- */
-export const runEventSchema = z.union([knownRunEventSchema, z.unknown()]);
+export const runEventSchema = z
+  .union([knownRunEventSchema, z.unknown()])
+  .describe(
+    "An event a model loop reports: one the server acts on, or any other kept\nas it came.",
+  );
 
 export type RunEventSchemaType = z.infer<typeof runEventSchema>;
 
-/**
- * A set of model-loop trace span updates.
- */
-export const runSpansRequestSchema = z.strictObject({
-  spans: z.array(traceSpanSchema),
-});
+export const runSpansRequestSchema = z
+  .strictObject({
+    spans: z.array(traceSpanSchema),
+  })
+  .describe("A set of model-loop trace span updates.");
 
 export type RunSpansRequestSchemaType = z.infer<typeof runSpansRequestSchema>;
 
-/**
- * Optional features configured for this server or controller.
- */
-export const serverCapabilitiesSchema = z.object({
-  /**
-   * Whether the server is configured to capture new recordings.
-   */
-  recording: z.boolean(),
-  /**
-   * Whether the remote camera service is enabled.
-   */
-  remote_cameras: z.boolean(),
-});
+export const serverCapabilitiesSchema = z
+  .object({
+    recording: z
+      .boolean()
+      .describe("Whether the server is configured to capture new recordings."),
+    remote_cameras: z
+      .boolean()
+      .describe("Whether the remote camera service is enabled."),
+  })
+  .describe("Optional features configured for this server or controller.");
 
 export type ServerCapabilitiesSchemaType = z.infer<
   typeof serverCapabilitiesSchema
 >;
 
-/**
- * Identifies one server process for retry and event-cursor fencing.
- */
-export const serverInstanceSchema = z.strictObject({
-  id: z.string(),
-});
+export const serverInstanceSchema = z
+  .strictObject({
+    id: z.string(),
+  })
+  .describe(
+    "Identifies one server process for retry and event-cursor fencing.",
+  );
 
 export type ServerInstanceSchemaType = z.infer<typeof serverInstanceSchema>;
 
-/**
- * Server event and result models shared with SDKs.
- */
-export const serverMessageSchema = z.discriminatedUnion("kind", [
-  z.object({
-    arm: z.string(),
-    /**
-     * One line from the controller: a sequenced log event or an unsequenced feedback frame.
-     */
-    get frame(): typeof frameSchema {
-      return frameSchema;
-    },
-    kind: z.enum(["frame"]),
-  }),
-  z.object({
-    kind: z.enum(["state"]),
-    /**
-     * The whole server, as `GET /state` and the event stream provide it.
-     */
-    state: robotStateSchema,
-  }),
-  z.object({
-    job_run: z.union([jobRunSchema, z.null().nullable()]),
-    kind: z.enum(["job_run_state"]),
-  }),
-  z.object({
-    /**
-     * An event a model loop reports: one the server acts on, or any other kept
-     * as it came.
-     */
-    event: runEventSchema,
-    kind: z.enum(["run_event"]),
-    received_unix_nano: unixNanosSchema,
-    seq: z.int().min(0),
-  }),
-  z.object({
-    kind: z.enum(["run_span"]),
-    received_unix_nano: unixNanosSchema,
-    seq: z.int().min(0),
-    /**
-     * One span of a model loop's trace, in OpenTelemetry's terms.
-     */
-    span: traceSpanSchema,
-  }),
-  z.object({
-    kind: z.enum(["run_resync"]),
-    newest: z.int().min(0),
-    oldest_retained: z.int().min(0),
-  }),
-  z.object({
-    kind: z.enum(["run"]),
-    /**
-     * The model loop's live telemetry, as the viewer draws it.
-     */
-    run: liveRunSchema,
-  }),
-]);
+export const serverMessageSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      arm: z.string(),
+      get frame(): typeof frameSchema {
+        return frameSchema;
+      },
+      kind: z.enum(["frame"]),
+    }),
+    z.object({
+      kind: z.enum(["state"]),
+      state: robotStateSchema,
+    }),
+    z.object({
+      job_run: z.union([jobRunSchema, z.null().nullable()]),
+      kind: z.enum(["job_run_state"]),
+    }),
+    z.object({
+      event: runEventSchema,
+      kind: z.enum(["run_event"]),
+      received_unix_nano: unixNanosSchema,
+      seq: z.int().min(0),
+    }),
+    z.object({
+      kind: z.enum(["run_span"]),
+      received_unix_nano: unixNanosSchema,
+      seq: z.int().min(0),
+      span: traceSpanSchema,
+    }),
+    z.object({
+      kind: z.enum(["run_resync"]),
+      newest: z.int().min(0),
+      oldest_retained: z.int().min(0),
+    }),
+    z.object({
+      kind: z.enum(["run"]),
+      run: liveRunSchema,
+    }),
+  ])
+  .describe("Server event and result models shared with SDKs.");
 
 export type ServerMessageSchemaType = z.infer<typeof serverMessageSchema>;
 
-/**
- * Identifies the server release and its source commit, when available.
- */
-export const serverVersionSchema = z.object({
-  /**
-   * Source commit embedded in the executable at compile time.
-   */
-  binary_commit: z.string().nullish(),
-  commit: z.string().nullish(),
-  version: z.string(),
-});
+export const serverVersionSchema = z
+  .object({
+    binary_commit: z
+      .string()
+      .nullish()
+      .describe("Source commit embedded in the executable at compile time."),
+    commit: z.string().nullish(),
+    version: z.string(),
+  })
+  .describe(
+    "Identifies the server release and its source commit, when available.",
+  );
 
 export type ServerVersionSchemaType = z.infer<typeof serverVersionSchema>;
 
-/**
- * A personal name scoped to a workspace.
- */
-export const setRobotAliasRequestSchema = z.strictObject({
-  alias: z.string(),
-});
+export const setRobotAliasRequestSchema = z
+  .strictObject({
+    alias: z.string(),
+  })
+  .describe("A personal name scoped to a workspace.");
 
 export type SetRobotAliasRequestSchemaType = z.infer<
   typeof setRobotAliasRequestSchema
 >;
 
-/**
- * Submit a source or retained program under the current server instance.
- */
-export const submitJobRunRequestSchema = z.strictObject({
-  await_first_admission: z.boolean().optional().default(false),
-  capture_cameras: z
-    .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-    .optional(),
-  demonstration_label: z.string().nullish(),
-  expected_revisions: z
-    .record(z.string(), z.int().min(0))
-    .optional()
-    .default({}),
-  operator: z.union([jobOperatorSchema, z.null().nullable()]).optional(),
-  program: jobProgramSchema,
-  purpose: z.string(),
-  request_id: z.string(),
-  required_cameras: z
-    .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
-    .optional(),
-  server_instance_id: z.string(),
-  trace_context: z
-    .union([jobTraceContextSchema, z.null().nullable()])
-    .optional(),
-});
+export const submitJobRunRequestSchema = z
+  .strictObject({
+    await_first_admission: z.boolean().optional().default(false),
+    capture_cameras: z
+      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
+      .optional(),
+    demonstration_label: z.string().nullish(),
+    expected_revisions: z
+      .record(z.string(), z.int().min(0))
+      .optional()
+      .default({}),
+    operator: z.union([jobOperatorSchema, z.null().nullable()]).optional(),
+    program: jobProgramSchema,
+    purpose: z.string(),
+    request_id: z.string(),
+    required_cameras: z
+      .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
+      .optional(),
+    server_instance_id: z.string(),
+    trace_context: z
+      .union([jobTraceContextSchema, z.null().nullable()])
+      .optional(),
+  })
+  .describe(
+    "Submit a source or retained program under the current server instance.",
+  );
 
 export type SubmitJobRunRequestSchemaType = z.infer<
   typeof submitJobRunRequestSchema
 >;
 
-/**
- * One trace file, as `GET /traces` lists it.
- */
-export const traceFileSchema = z.object({
-  /**
-   * Opaque identifier for downloading this trace from the server.
-   */
-  id: z.string(),
-  modifiedUnixSeconds: z.number(),
-  name: z.string(),
-  sizeBytes: z.int().min(0),
-});
+export const traceFileSchema = z
+  .object({
+    id: z
+      .string()
+      .describe(
+        "Opaque identifier for downloading this trace from the server.",
+      ),
+    modifiedUnixSeconds: z.number(),
+    name: z.string(),
+    sizeBytes: z.int().min(0),
+  })
+  .describe("One trace file, as `GET /traces` lists it.");
 
 export type TraceFileSchemaType = z.infer<typeof traceFileSchema>;
 
-/**
- * Address a member by subject within the administrator's identity provider.
- */
-export const updateWorkspaceMemberRequestSchema = z.strictObject({
-  /**
-   * The access change requested by a workspace administrator.
-   */
-  role: membershipChangeSchema,
-  subject: z.string(),
-});
+export const updateWorkspaceMemberRequestSchema = z
+  .strictObject({
+    role: membershipChangeSchema,
+    subject: z.string(),
+  })
+  .describe(
+    "Address a member by subject within the administrator's identity provider.",
+  );
 
 export type UpdateWorkspaceMemberRequestSchemaType = z.infer<
   typeof updateWorkspaceMemberRequestSchema
 >;
 
-/**
- * An arm's assignment to an accessible workspace.
- */
-export const workspaceArmAssignmentSchema = z.object({
-  /**
-   * The controller currently serving this arm, if installed and accessible.
-   */
-  controller_id: z.string().nullish(),
-  id: z.string(),
-  name: z.string(),
-  workspace_id: z.string(),
-});
+export const workspaceArmAssignmentSchema = z
+  .object({
+    controller_id: z
+      .string()
+      .nullish()
+      .describe(
+        "The controller currently serving this arm, if installed and accessible.",
+      ),
+    id: z.string(),
+    name: z.string(),
+    workspace_id: z.string(),
+  })
+  .describe("An arm's assignment to an accessible workspace.");
 
 export type WorkspaceArmAssignmentSchemaType = z.infer<
   typeof workspaceArmAssignmentSchema
 >;
 
-/**
- * Arms assigned to the current operator's accessible workspaces.
- */
-export const workspaceArmAssignmentsSchema = z.object({
-  arms: z.array(workspaceArmAssignmentSchema),
-});
+export const workspaceArmAssignmentsSchema = z
+  .object({
+    arms: z.array(workspaceArmAssignmentSchema),
+  })
+  .describe("Arms assigned to the current operator's accessible workspaces.");
 
 export type WorkspaceArmAssignmentsSchemaType = z.infer<
   typeof workspaceArmAssignmentsSchema
 >;
 
-/**
- * The current operator's access within a workspace.
- */
-export const workspaceRoleSchema = z.enum(["admin", "member"]);
+export const workspaceRoleSchema = z
+  .enum(["admin", "member"])
+  .describe("The current operator's access within a workspace.");
 
 export type WorkspaceRoleSchemaType = z.infer<typeof workspaceRoleSchema>;
 
-/**
- * A workspace available to the current operator.
- */
-export const workspaceSummarySchema = z.object({
-  id: z.string(),
-  name: z.string(),
-});
+export const workspaceSummarySchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+  })
+  .describe("A workspace available to the current operator.");
 
 export type WorkspaceSummarySchemaType = z.infer<typeof workspaceSummarySchema>;
 
-/**
- * A workspace together with the current operator's role.
- */
-export const workspaceMembershipSchema = z.object({
-  /**
-   * The current operator's access within a workspace.
-   */
-  role: workspaceRoleSchema,
-  /**
-   * A workspace available to the current operator.
-   */
-  workspace: workspaceSummarySchema,
-});
+export const workspaceMembershipSchema = z
+  .object({
+    role: workspaceRoleSchema,
+    workspace: workspaceSummarySchema,
+  })
+  .describe("A workspace together with the current operator's role.");
 
 export type WorkspaceMembershipSchemaType = z.infer<
   typeof workspaceMembershipSchema
 >;
 
-/**
- * The workspaces the current operator can access.
- */
-export const workspaceMembershipsSchema = z.object({
-  workspaces: z.array(workspaceMembershipSchema),
-});
+export const workspaceMembershipsSchema = z
+  .object({
+    workspaces: z.array(workspaceMembershipSchema),
+  })
+  .describe("The workspaces the current operator can access.");
 
 export type WorkspaceMembershipsSchemaType = z.infer<
   typeof workspaceMembershipsSchema
 >;
 
-/**
- * An installed device and its role inside one robot's commands.
- */
-export const workspaceRobotArmSchema = z.object({
-  capabilities: z
-    .union([robotArmCapabilitiesSchema, z.null().nullable()])
-    .optional(),
-  /**
-   * The server measures elapsed time without relying on the client's clock.
-   */
-  feedback_age_ms: z.int().min(0).nullish(),
-  feedback_fresh: z.boolean(),
-  id: z.string(),
-  mode: z.union([armModeSchema, z.null().nullable()]).optional(),
-  name: z.string(),
-  role: z.string(),
-});
+export const workspaceRobotArmSchema = z
+  .object({
+    capabilities: z
+      .union([robotArmCapabilitiesSchema, z.null().nullable()])
+      .optional(),
+    feedback_age_ms: z
+      .int()
+      .min(0)
+      .nullish()
+      .describe(
+        "The server measures elapsed time without relying on the client's clock.",
+      ),
+    feedback_fresh: z.boolean(),
+    id: z.string(),
+    mode: z.union([armModeSchema, z.null().nullable()]).optional(),
+    name: z.string(),
+    role: z.string(),
+  })
+  .describe("An installed device and its role inside one robot's commands.");
 
 export type WorkspaceRobotArmSchemaType = z.infer<
   typeof workspaceRobotArmSchema
 >;
 
-/**
- * A controller and all of its authorized devices, as seen by one workspace member.
- */
-export const workspaceRobotSchema = z.object({
-  alias: z.string().nullish(),
-  arms: z.array(workspaceRobotArmSchema),
-  /**
-   * None if the media inventory could not be observed.
-   */
-  cameras: z.array(cameraListingSchema).nullish(),
-  /**
-   * Whether this credential has control scope in addition to read access.
-   */
-  can_control: z.boolean(),
-  controller_id: z.string(),
-  /**
-   * Stable across changes to the robot's alias, location or installed arm hardware.
-   */
-  id: z.string(),
-  location_name: z.string().nullish(),
-  /**
-   * Availability of the whole coordinated robot, independent of the caller's permissions.
-   */
-  readiness: robotReadinessSchema,
-  /**
-   * Job reservations are acquired atomically by submission. This is a snapshot.
-   */
-  reservation: robotReservationSchema,
-  /**
-   * A local server can run several controllers together at its root API.
-   * In that case the service exposes all of their arms and job reservations.
-   */
-  shared_runtime: z.boolean(),
-  workspace_id: z.string(),
-});
+export const workspaceRobotSchema = z
+  .object({
+    alias: z.string().nullish(),
+    arms: z.array(workspaceRobotArmSchema),
+    cameras: z
+      .array(cameraListingSchema)
+      .nullish()
+      .describe("None if the media inventory could not be observed."),
+    can_control: z
+      .boolean()
+      .describe(
+        "Whether this credential has control scope in addition to read access.",
+      ),
+    controller_id: z.string(),
+    id: z
+      .string()
+      .describe(
+        "Stable across changes to the robot's alias, location or installed arm hardware.",
+      ),
+    location_name: z.string().nullish(),
+    readiness: robotReadinessSchema,
+    reservation: robotReservationSchema.describe(
+      "Job reservations are acquired atomically by submission. This is a snapshot.",
+    ),
+    shared_runtime: z
+      .boolean()
+      .describe(
+        "A local server can run several controllers together at its root API.\nIn that case the service exposes all of their arms and job reservations.",
+      ),
+    workspace_id: z.string(),
+  })
+  .describe(
+    "A controller and all of its authorized devices, as seen by one workspace member.",
+  );
 
 export type WorkspaceRobotSchemaType = z.infer<typeof workspaceRobotSchema>;
