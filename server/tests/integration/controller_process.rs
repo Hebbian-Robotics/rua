@@ -294,8 +294,13 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
     std::fs::write(
         &config,
         serde_json::to_vec(&json!({
-            "arms": {"left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
-            "controllers": {"main": {"arms": ["left"], "deployment": {"mode": "stand_in"}}}
+            "arms": {
+                "left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+                    "base_pose": {"position_meters": [0.0, 0.2, 0.0], "yaw_radians": 0.0}},
+                "right": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+                    "base_pose": {"position_meters": [0.0, -0.2, 0.0], "yaw_radians": 0.0}}
+            },
+            "controllers": {"main": {"arms": ["left", "right"], "deployment": {"mode": "stand_in"}}}
         }))?,
     )?;
     std::fs::write(
@@ -417,6 +422,7 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
     let default = catalog["workspaces"][0]["workspace"]["id"]
         .as_str()
         .unwrap();
+    let right_members = assign_right_arm_to_new_workspace(client, &workspaces).await?;
     let members = format!("{workspaces}/{default}/members");
     let get_arms = || client.get(&assignments).bearer_auth("teammate").send();
     assert_eq!(
@@ -474,7 +480,10 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
             .status(),
         StatusCode::FORBIDDEN
     );
-    verify_shared_discovery(client, root, StatusCode::OK).await?;
+    verify_shared_discovery(client, root, &["left"]).await?;
+    set_test_membership(client, &right_members, "member").await?;
+    verify_shared_discovery(client, root, &["left", "right"]).await?;
+    set_test_membership(client, &right_members, "remove").await?;
     client
         .post(members)
         .bearer_auth("operator")
@@ -490,21 +499,67 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
             .await?,
         json!({"arms":[]})
     );
-    verify_shared_discovery(client, root, StatusCode::NOT_FOUND).await?;
+    verify_shared_discovery(client, root, &[]).await?;
     Ok(())
+}
+
+async fn set_test_membership(
+    client: &reqwest::Client,
+    members: &str,
+    role: &str,
+) -> anyhow::Result<()> {
+    client
+        .post(members)
+        .bearer_auth("operator")
+        .json(&serde_json::json!({"subject":"teammate","role":role}))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
+async fn assign_right_arm_to_new_workspace(
+    client: &reqwest::Client,
+    workspaces: &str,
+) -> anyhow::Result<String> {
+    use serde_json::{Value, json};
+    let created: Value = client
+        .post(workspaces)
+        .bearer_auth("operator")
+        .json(&json!({"name": "Right arm lab"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let workspace = created["workspace_id"].as_str().unwrap();
+    client
+        .post(format!("{workspaces}/{workspace}/arms"))
+        .bearer_auth("operator")
+        .json(&json!({"arm_id": "right"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(format!("{workspaces}/{workspace}/members"))
 }
 
 async fn verify_shared_discovery(
     client: &reqwest::Client,
     root: &str,
-    state_status: reqwest::StatusCode,
+    visible_arms: &[&str],
 ) -> anyhow::Result<()> {
+    use reqwest::StatusCode;
     use serde_json::{Value, json};
-    let allowed = state_status.is_success();
-    for (path, authorized) in [
-        ("/v1/controllers", json!([{"id":"main","arm_ids":["left"]}])),
-        ("/v1/arms", json!([{"id":"left","controller_id":"main"}])),
-    ] {
+    let controllers = if visible_arms.len() == 2 {
+        json!([{"id":"main","arm_ids":["left","right"]}])
+    } else {
+        json!([])
+    };
+    let arms: Vec<_> = visible_arms
+        .iter()
+        .map(|id| json!({"id":id,"controller_id":"main"}))
+        .collect();
+    for (path, expected) in [("/v1/controllers", controllers), ("/v1/arms", json!(arms))] {
         let response = client
             .get(format!("{root}{path}"))
             .bearer_auth("teammate")
@@ -513,14 +568,21 @@ async fn verify_shared_discovery(
             .error_for_status()?
             .json::<Value>()
             .await?;
-        assert_eq!(response, if allowed { authorized } else { json!([]) });
+        assert_eq!(response, expected);
     }
-    let feedback = client
-        .get(format!("{root}/v1/arms/left/state"))
-        .bearer_auth("teammate")
-        .send()
-        .await?;
-    assert_eq!(feedback.status(), state_status);
+    for arm in ["left", "right"] {
+        let feedback = client
+            .get(format!("{root}/v1/arms/{arm}/state"))
+            .bearer_auth("teammate")
+            .send()
+            .await?;
+        let expected = if visible_arms.contains(&arm) {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(feedback.status(), expected);
+    }
     Ok(())
 }
 
