@@ -27,24 +27,17 @@ and control SO-101 robot arms.</p>
   </a>
 </p>
 
-Agents observe the robot and submit **typed jobs** to the RUA server. The
-compiler checks a job and produces an **immutable compiled job**. The runtime
-uses live robot feedback to check and execute each step. Every run produces
-an **execution trace**.
+| [▶ Sort faulty nuts][sorting] | [▶ Unscrew a centrifuge tube cap][wetlab] |
+| :---: | :---: |
+| [![SO-101 arm over a pile of nuts beside a basket](docs/images/manufacturing-demo.webp)][sorting] | [![SO-101 gripper above a rack of blue-capped tubes](docs/images/wetlab-demo.webp)][wetlab] |
+
+[sorting]: https://hebbianrobotics.com/videos/manufacturing-demo.mp4
+[wetlab]: https://hebbianrobotics.com/videos/wetlab-demo.mp4
 
 Use the Python, TypeScript, or Rust SDK with your own model and agent loop, or
 start with the examples for OpenAI, Claude, and Gemini.
 
-## How it works
-
-The controller uses measured arm state to carry out motion. The agent uses
-observations and job outcomes to decide what to do next. For example, it can
-submit a reach and gripper close as one job, then inspect the grasp before
-submitting a lift. The server saves those decisions alongside the robot's
-execution traces so the viewer can reconstruct the task.
-
-See the [RUA documentation](docs/README.md)
-for setup, SDK guides and the server reference.
+[Get started](#get-started) · [How it works](#how-it-works) · [Documentation](docs/README.md)
 
 ## Get started
 
@@ -79,6 +72,20 @@ curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/i
 See the [CLI installation guide](cli/README.md#install-and-run-the-cli) for
 Windows and version pinning. For an assigned arm, follow the
 [RUA Cloud Quickstart](docs/cloud-quickstart.md) to sign in and connect.
+
+## How it works
+
+To [sort defective nuts](https://hebbianrobotics.com/videos/nut-sorting-16x.mp4),
+the agent picks a target from the camera feed and submits a **typed job** to
+reach for it and close the gripper. It can then inspect the grasp before
+asking the arm to lift.
+
+![The agent plans a job, RUA executes it, and the motion controller moves the arm. Camera feeds and task progress return to the agent.](docs/images/rua-control.png)
+
+The compiler checks the job and produces an **immutable compiled job**.
+The runtime checks each step against live robot feedback, and the controller
+uses measured arm state to carry out the motion. The viewer combines the
+agent’s decisions with the **execution trace** to replay the task.
 
 ## Build an agent
 
