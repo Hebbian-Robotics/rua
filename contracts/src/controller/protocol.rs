@@ -58,10 +58,25 @@ pub struct Sample {
     #[serde(default)]
     pub active_trip: Option<String>,
     pub recovery_issue: Option<ArmRecoveryIssue>,
+    /// Positive evidence from the motor loop that the bus was lost with torque
+    /// disabled. A powered hold under inspection also reports disconnected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disconnected_while_disabled: bool,
     pub cycle_seconds: f64,
 }
 
 impl Sample {
+    /// An idle motor loop reporting an unavailable servo bus.
+    #[must_use]
+    pub fn idle_disconnected(&self) -> bool {
+        self.mode == ArmMode::Disconnected
+            && self.disconnected_while_disabled
+            && self.active_command.is_none()
+            && self.recovery_issue.is_none()
+            && self.active_trip.is_none()
+            && self.fault.is_none()
+    }
+
     /// An empty sample, for the loop to fill.
     #[must_use]
     pub fn blank() -> Self {
@@ -83,6 +98,7 @@ impl Sample {
             fault: None,
             active_trip: None,
             recovery_issue: None,
+            disconnected_while_disabled: false,
             cycle_seconds: 0.0,
         }
     }

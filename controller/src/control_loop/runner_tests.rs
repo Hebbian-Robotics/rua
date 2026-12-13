@@ -504,6 +504,22 @@ fn a_lost_bus_recovers_a_verified_hold_without_releasing_torque() {
 }
 
 #[test]
+fn only_bus_loss_while_disabled_is_idle_for_replacement() {
+    let calls = Calls::default();
+    let config = config("disconnected-handoff");
+    let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &calls);
+    let link = test_link(&config);
+    let mut runner = runner(&mut plant, &config, &link);
+    runner.bus_lost(&anyhow::anyhow!("no answer"), Now::current());
+    runner.publish(&at([0.0, 0.0]), 0.01, false);
+    let sample = link
+        .handle()
+        .wait_for_fresh_sample(Duration::from_secs(1))
+        .unwrap();
+    assert!(sample.idle_disconnected());
+}
+
+#[test]
 fn powered_startup_verifies_the_hold_before_accepting_motion() {
     let calls = Calls::default();
     let config = config("powered-startup");
@@ -513,6 +529,12 @@ fn powered_startup_verifies_the_hold_before_accepting_motion() {
     runner.adopt_startup_hold(&mut || Ok(())).unwrap();
     runner.begin_cycle(Duration::from_millis(10), None);
     assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    let sample = link
+        .handle()
+        .wait_for_fresh_sample(Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(sample.mode, ArmMode::Disconnected);
+    assert!(!sample.idle_disconnected());
     assert_eq!(count(&calls.guard_start), 1);
     assert_eq!(count(&calls.recovery_hold), 1);
     std::thread::sleep(Duration::from_millis(120));

@@ -537,6 +537,12 @@ export type Sample = {
    */
   cycle_seconds: number;
   /**
+   * @description Positive evidence from the motor loop that the bus was lost with torque
+   * disabled. A powered hold under inspection also reports disconnected.
+   * @type boolean | undefined
+   */
+  disconnected_while_disabled?: boolean;
+  /**
    * @description Each arm joint's load, in percent of the servo's rated load.
    * @type array
    */

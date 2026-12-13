@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hebbian_contracts::{Event, RejectionReason, Sample};
+use hebbian_contracts::{ArmMode, Event, RejectionReason, Sample};
 
 use crate::controller_bridge::LoopArm;
 use crate::controller_endpoint::ControllerEndpoint;
@@ -118,6 +118,27 @@ fn recycle_feedback(message: ControllerMessage, arms: &BTreeMap<String, SessionA
     }
 }
 
+fn startup_ready(sample: &Sample, independent_motor: bool) -> Result<bool, &'static str> {
+    // ROBOT-SAFETY: The motor runtime can report an idle disconnected bus before
+    // positions exist. The arm core still refuses motion while disconnected.
+    if sample.mode == ArmMode::Disconnected && sample.recovery_issue.is_none() {
+        return Ok(independent_motor && sample.idle_disconnected());
+    }
+    let recovery = sample.mode == ArmMode::Disconnected && sample.recovery_issue.is_some();
+    let healthy =
+        matches!(sample.mode, ArmMode::Disabled | ArmMode::Holding) && sample.fault.is_none();
+    if !(recovery || healthy)
+        || sample.positions.is_empty()
+        || sample
+            .positions
+            .iter()
+            .any(|position| !position.is_finite())
+    {
+        return Err("did not report safe, healthy feedback for controller readiness");
+    }
+    Ok(true)
+}
+
 fn write_controller_messages(
     mut transport: impl ControllerConnection,
     instance: ControllerInstanceId,
@@ -141,9 +162,8 @@ fn write_controller_messages(
                 ref arm, ref event, ..
             }) => match **event {
                 Event::State(ref sample) => {
-                    // ROBOT-SAFETY: Wait for automatic hold verification before opening admission.
-                    if sample.mode == hebbian_contracts::ArmMode::Disconnected
-                        && sample.recovery_issue.is_none()
+                    if !startup_ready(sample, transport.motor_runtime_id().is_some())
+                        .map_err(|reason| io::Error::other(format!("Arm {arm} {reason}")))?
                     {
                         awaiting.insert(arm.clone());
                         if let Some((_, previous)) = first_samples.remove(arm) {
@@ -151,25 +171,6 @@ fn write_controller_messages(
                         }
                         recycle_feedback(message, arms);
                         continue;
-                    }
-                    let needs_recovery_approval = sample.mode
-                        == hebbian_contracts::ArmMode::Disconnected
-                        && sample.recovery_issue.is_some();
-                    if !needs_recovery_approval
-                        && (!matches!(
-                            sample.mode,
-                            hebbian_contracts::ArmMode::Disabled
-                                | hebbian_contracts::ArmMode::Holding
-                        ) || sample.fault.is_some())
-                        || sample.positions.is_empty()
-                        || sample
-                            .positions
-                            .iter()
-                            .any(|position| !position.is_finite())
-                    {
-                        return Err(io::Error::other(format!(
-                            "Arm {arm} did not report safe, healthy feedback for controller readiness"
-                        )));
                     }
                     awaiting.remove(arm);
                     if let Some((_, previous)) =
@@ -395,4 +396,22 @@ pub fn run_arm_session(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_idle_independent_motor_can_attach_without_positions() {
+        let mut sample = Sample::blank();
+        sample.mode = ArmMode::Disconnected;
+        assert_eq!(startup_ready(&sample, true), Ok(false));
+        sample.disconnected_while_disabled = true;
+        assert_eq!(startup_ready(&sample, true), Ok(true));
+        assert_eq!(startup_ready(&sample, false), Ok(false));
+        sample.active_command = Some("pending".into());
+        assert_eq!(startup_ready(&sample, true), Ok(false));
+        assert!(startup_ready(&Sample::blank(), true).is_err());
+    }
 }
