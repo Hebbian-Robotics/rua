@@ -241,10 +241,25 @@ async fn watch_shared_viewer(
     let now = tokio::time::Instant::now();
     let join_deadline = now + SHARED_VIEWER_JOIN_WINDOW;
     let deadline = now + Duration::from_mins(10);
+    let mut next_connection_check = join_deadline;
     while matches!(
         tokio::time::timeout_at(deadline, viewer.authorization.is_valid()).await,
         Ok(true)
     ) {
+        let now = tokio::time::Instant::now();
+        if now >= next_connection_check {
+            if matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    all_viewer_rooms_disconnected(&credentials, &rooms, &identity),
+                )
+                .await,
+                Ok(true)
+            ) {
+                break;
+            }
+            next_connection_check = now + Duration::from_secs(15);
+        }
         tokio::time::sleep_until(
             (tokio::time::Instant::now() + Duration::from_secs(2)).min(deadline),
         )
@@ -252,6 +267,22 @@ async fn watch_shared_viewer(
     }
     revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
     viewer.journal.finish(identity).await;
+}
+
+async fn all_viewer_rooms_disconnected(
+    credentials: &Credentials,
+    rooms: &BTreeSet<String>,
+    identity: &str,
+) -> bool {
+    for room in rooms {
+        if !matches!(
+            credentials.viewer_connected(room, identity).await,
+            Ok(false)
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 async fn revoke_viewer_rooms(

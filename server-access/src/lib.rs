@@ -245,6 +245,19 @@ impl Credentials {
         self.subscribe(room, identity, SHARED_VIEWER_JOIN_WINDOW)
     }
 
+    pub async fn viewer_connected(&self, room: &str, identity: &str) -> Result<bool, AccessError> {
+        let client = RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret);
+        match client.get_participant(room, identity).await {
+            Ok(_) => Ok(true),
+            Err(ServiceError::Twirp(ServerError::Twirp(error)))
+                if error.code == ServerErrorCode::NOT_FOUND =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub async fn revoke_viewer(
         &self,
         room: &str,
