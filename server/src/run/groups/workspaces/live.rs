@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
@@ -20,99 +20,70 @@ const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
 const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
+    // INVARIANT: Only participant operations belong here. Deployment, pairing and
+    // configuration use a separately authenticated controller scope.
+    let mut routes = Router::new();
+    for path in [
+        "/health",
+        "/version",
+        "/state",
+        "/robot",
+        "/instance",
+        "/run",
+        "/capabilities",
+        "/events",
+        "/model/{arm}/{*asset}",
+        "/controllers",
+        "/controllers/{group}",
+        "/jobs/compiled/{id}",
+        "/job-runs/{id}",
+        "/job-runs/{id}/completion",
+        "/job-runs/{id}/trace",
+        "/job-runs/{id}/images",
+        "/operations/{id}",
+        "/cameras",
+        "/cameras/{name}",
+        "/media/access-token",
+        "/media/local-cameras",
+        "/media/status",
+        "/recording/enabled",
+        "/recording/status",
+        "/recordings",
+        "/history/tasks/{id}/events/{after}",
+        "/history/changes",
+        "/traces",
+        "/traces/{id}",
+    ] {
+        routes = routes.route(path, get(controller_request));
+    }
+    for path in [
+        "/commands",
+        "/pose_previews",
+        "/jobs/compile",
+        "/jobs/compiled/import",
+        "/job-runs",
+        "/job-runs/{id}/cancel",
+        "/operations/{id}/completion",
+        "/observations",
+        "/controllers/{group}/reconnect",
+        "/media/phone-invites",
+        "/media/camera-publish-token",
+        "/recording/start",
+        "/recording/ensure",
+        "/recording/stop",
+        "/history/events",
+        "/history/search",
+        "/run/events",
+        "/run/spans",
+    ] {
+        routes = routes.route(path, post(controller_request));
+    }
+    routes = routes.route(
+        "/recordings/{*path}",
+        get(controller_request).delete(controller_request),
+    );
     Router::new()
-        .route(
-            "/v1/controllers/{controller}/state",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/robot",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/instance",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/capabilities",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/events",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/model/{arm}/{*asset}",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/commands",
-            post(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/pose_previews",
-            post(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/jobs/compile",
-            post(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/jobs/compiled/import",
-            post(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/jobs/compiled/{id}",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/job-runs",
-            post(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/job-runs/{id}",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/job-runs/{id}/cancel",
-            post(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/job-runs/{id}/completion",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/operations/{id}",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/operations/{id}/completion",
-            post(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/cameras",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/cameras/{name}",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/media/access-token",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/media/local-cameras",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/media/status",
-            get(controller_request),
-        )
-        .route(
-            "/v1/controllers/{controller}/observations",
-            post(controller_request),
-        )
+        .nest("/v1/controllers/{controller}", routes)
         .layer(Extension(provider))
 }
 
@@ -127,31 +98,36 @@ async fn controller_request(
     let Some(controller) = parameters.get("controller") else {
         return controller_unavailable();
     };
-    let group = match authorized_group(&state, &actor, controller).await {
+    let (group, workspace) = match authorized_group(&state, &actor, controller).await {
         Ok(group) => group,
         Err(response) => return response,
     };
-    let Some(relative_path) = request.uri().path_and_query().and_then(|path| {
-        path.as_str()
-            .strip_prefix("/v1/controllers/")?
-            .split_once('/')
-            .map(|(_, rest)| format!("/{rest}"))
-    }) else {
-        return controller_unavailable();
-    };
-    let Ok(uri) = relative_path.parse::<Uri>() else {
-        return controller_unavailable();
-    };
-    let streaming = uri.path() == "/events" && request.method() == Method::GET;
-    let submission = uri.path() == "/job-runs" && request.method() == Method::POST;
-    if request.method() == Method::POST && uri.path() != "/observations" && !actor.can_control() {
+    let path = request.uri().path();
+    let events = matches!(path, "/events" | "/history/changes");
+    let download = path.starts_with("/recordings/") || path.starts_with("/traces/");
+    let streaming = (events || download) && request.method() == Method::GET;
+    let submission = path == "/job-runs" && request.method() == Method::POST;
+    let publishing = matches!(path, "/media/phone-invites" | "/media/camera-publish-token");
+    if (publishing || request.method() == Method::DELETE) && !matches!(actor, Actor::Account { .. })
+    {
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "Sign in to manage recordings or publish cameras",
+        );
+    }
+    if !request.method().is_safe()
+        && !matches!(path, "/observations" | "/history/search")
+        && !actor.can_control()
+    {
         return participant_error(
             StatusCode::FORBIDDEN,
             "Controller control permission required",
         );
     }
-    let camera = uri.path() == "/media/access-token";
-    let limits = if streaming {
+    let camera = path == "/media/access-token";
+    let limits = if streaming && download {
+        Some(&state.download_sessions)
+    } else if streaming {
         Some(&state.event_sessions)
     } else if submission {
         Some(&state.job_sessions)
@@ -170,6 +146,7 @@ async fn controller_request(
             provider,
             headers: request.headers().clone(),
             controller: controller.clone(),
+            workspace,
             permits: Arc::new(permits),
         })
     } else {
@@ -206,12 +183,16 @@ async fn controller_request(
                 journal,
             ));
     }
-    *request.uri_mut() = uri;
+    if publishing {
+        request
+            .extensions_mut()
+            .insert(hebbian_rua_server::web::AuthorizedCameraPublisher);
+    }
     let Ok(response) = group.routes().oneshot(request).await;
     let Some(access) = access.filter(|_| streaming && response.status().is_success()) else {
         return response;
     };
-    guard_event_stream(response, access)
+    guard_stream(response, access)
 }
 
 fn controller_unavailable() -> Response {
@@ -222,7 +203,7 @@ async fn authorized_group(
     state: &Workspaces,
     actor: &Actor,
     controller_id: &str,
-) -> Result<Arc<Group>, Response> {
+) -> Result<(Arc<Group>, String), Response> {
     let Some((group, controller)) = state.directory.workspace_controller(controller_id)? else {
         return Err(controller_unavailable());
     };
@@ -230,10 +211,10 @@ async fn authorized_group(
         .catalog(actor.clone(), std::slice::from_ref(&controller))
         .await
         .map_err(|error| catalog_failure(&error))?;
-    if !view.includes_controller(&controller) {
-        return Err(controller_unavailable());
-    }
-    Ok(group)
+    let workspace = view
+        .controller_workspace(&controller)
+        .ok_or_else(controller_unavailable)?;
+    Ok((group, workspace.to_owned()))
 }
 
 #[derive(Clone)]
@@ -242,6 +223,7 @@ struct SharedControllerAccess {
     provider: Provider,
     headers: HeaderMap,
     controller: String,
+    workspace: String,
     permits: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
 }
 
@@ -277,7 +259,7 @@ impl SharedControllerAccess {
         };
         let actor = match self
             .provider
-            .revalidate_api_credential(token, &self.state.database)
+            .revalidate_api_credential(token, &self.state)
             .await
         {
             Ok(Some(actor)) if !control || actor.can_control() => actor,
@@ -285,16 +267,17 @@ impl SharedControllerAccess {
             Err(_) => return Authorization::Unavailable,
         };
         match authorized_group(&self.state, &actor, &self.controller).await {
-            Ok(_) => Authorization::Authorized,
+            Ok((_, workspace)) if workspace == self.workspace => Authorization::Authorized,
+            Ok(_) => Authorization::Denied,
             Err(response) if response.status() == StatusCode::NOT_FOUND => Authorization::Denied,
             Err(_) => Authorization::Unavailable,
         }
     }
 }
 
-fn guard_event_stream(response: Response, access: SharedControllerAccess) -> Response {
-    let (mut parts, body) = response.into_parts();
-    parts.headers.remove(header::CONTENT_LENGTH);
+fn guard_stream(response: Response, access: SharedControllerAccess) -> Response {
+    // WHY: Ranged archive reads retain their original length and content range.
+    let (parts, body) = response.into_parts();
     let mut body = body.into_data_stream();
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {

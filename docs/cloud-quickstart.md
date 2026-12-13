@@ -51,12 +51,12 @@ You can select a robot using a personal alias instead of its controller URL:
 
 ```sh
 rua workspaces list
-rua arms robots --workspace 'Artists'
-rua arms alias --workspace 'Artists' --robot ROBOT_ID monet
-rua --workspace 'Artists' --robot monet state
+rua arms robots --workspace 'Lab'
+rua arms alias --workspace 'Lab' --robot ROBOT_ID picker
+rua --workspace 'Lab' --robot picker state
 ```
 
-Replace `Artists` and `ROBOT_ID` with the workspace name and robot ID from
+Replace `Lab` and `ROBOT_ID` with the workspace name and robot ID from
 the listings. Aliases belong to your account within that workspace. These
 robot commands match workspace names without ASCII letter case; if two of your
 workspaces have the same name, use the UUID shown by `rua workspaces list`.
@@ -113,11 +113,18 @@ build your own, see [Write your own loop](write-your-own-loop.md).
    pnpm start:viewer --api-url "$RUA_API_URL"
    ```
 
-4. If there is one assigned arm, startup uses its controller automatically.
-   If there are several arms, choose one by ID in the terminal or pass
-   `--arm ARM_ID` to choose its controller. Open the local URL printed by the
-   viewer and leave the terminal running. For a controller with multiple arms,
-   choose the arm you want under **Selected arm** in the viewer.
+4. With one robot, the viewer connects automatically, including when the
+   robot has two arms. With several robots, choose one in the terminal or
+   start with a workspace and a robot ID, location or personal alias.
+
+   ```sh
+   pnpm start:viewer --api-url "$RUA_API_URL" --workspace Lab --robot picker
+   ```
+
+   You can also pass `--arm ARM_ID` to select its robot. Open the URL printed
+   by the viewer and leave the terminal running. **Selected arm** sets the arm
+   for manual actions. **Arms for this run** selects the enabled arms an agent
+   can use together.
 
 If your organizer supplies a hosted viewer image, you can skip the source
 build. Save `/rua-cloud.json` from your dashboard origin as `rua-cloud.json`,

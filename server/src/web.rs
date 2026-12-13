@@ -337,6 +337,10 @@ async fn revoke_shared_viewer(
     }
 }
 
+// INVARIANT: Only the in-process workspace and fleet routers can grant this authorization.
+#[derive(Clone, Copy)]
+pub struct AuthorizedCameraPublisher;
+
 fn authorize_camera_publishing(
     publisher: &CameraPublisherAccess,
     peer: SocketAddr,
@@ -392,9 +396,12 @@ async fn create_camera_publish_token(
     State(access): State<Arc<Access>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    authorized: Option<axum::Extension<AuthorizedCameraPublisher>>,
     Json(request): Json<CameraPublishRequest>,
 ) -> Result<Response, Refusal> {
-    authorize_camera_publishing(&access.publisher, peer, &headers)?;
+    if authorized.is_none() {
+        authorize_camera_publishing(&access.publisher, peer, &headers)?;
+    }
     let room = publishing_room(&access, request.name.as_str())?;
     let granted = credentials(&access)?
         .camera_access(room, request.name.as_str(), CameraLifetime::Publisher)
@@ -421,9 +428,12 @@ async fn create_phone_invite(
     State(access): State<Arc<Access>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    authorized: Option<axum::Extension<AuthorizedCameraPublisher>>,
     Json(request): Json<PhoneInviteRequest>,
 ) -> Result<Response, Refusal> {
-    authorize_camera_publishing(&access.publisher, peer, &headers)?;
+    if authorized.is_none() {
+        authorize_camera_publishing(&access.publisher, peer, &headers)?;
+    }
     let room = publishing_room(&access, &format!("phone_{}", request.label))?;
     let invite: PhoneInvite = credentials(&access)?
         .phone_invite(room, &request.label, &access.phone_page_url)
@@ -750,6 +760,7 @@ mod tests {
                 State(Arc::clone(&access)),
                 ConnectInfo("127.0.0.1:1234".parse()?),
                 headers,
+                None,
                 Json(CameraPublishRequest {
                     name: hebbian_contracts::CameraName::try_from("wrist")?,
                 }),
@@ -790,6 +801,7 @@ mod tests {
             State(Arc::clone(&access)),
             ConnectInfo(peer),
             HeaderMap::new(),
+            None,
             request(),
         )
         .await
@@ -800,9 +812,10 @@ mod tests {
             header::AUTHORIZATION,
             HeaderValue::from_str(&format!("Bearer {issuer}"))?,
         );
-        let granted = create_phone_invite(State(access), ConnectInfo(peer), headers, request())
-            .await
-            .into_response();
+        let granted =
+            create_phone_invite(State(access), ConnectInfo(peer), headers, None, request())
+                .await
+                .into_response();
         assert_eq!(granted.status(), StatusCode::OK);
         assert_eq!(granted.headers()[header::CACHE_CONTROL], "no-store");
         let body = axum::body::to_bytes(granted.into_body(), 512 * 1024).await?;
@@ -842,6 +855,7 @@ mod tests {
             State(access),
             ConnectInfo("127.0.0.1:1234".parse()?),
             local_headers(),
+            None,
             Json(CameraPublishRequest {
                 name: hebbian_contracts::CameraName::try_from("wrist")?,
             }),
@@ -924,6 +938,7 @@ mod tests {
                 State(access),
                 ConnectInfo("127.0.0.1:1234".parse()?),
                 local_headers(),
+                None,
                 Json(CameraPublishRequest {
                     name: camera.clone(),
                 }),
@@ -967,6 +982,7 @@ mod tests {
                 State(Arc::clone(&access)),
                 ConnectInfo(peer.parse()?),
                 local_headers(),
+                None,
                 Json(CameraPublishRequest {
                     name: hebbian_contracts::CameraName::try_from("wrist")?,
                 }),

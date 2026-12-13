@@ -29,6 +29,26 @@ Use `server.arm("arm")` to read state, enable the arm, stop it or start a motion
 job. Check the enable result before moving. See
 [job ownership](control-model.md#job-ownership) for cancellation and interruption.
 
+## Choose a robot in a workspace
+
+Use `rua workspaces list` and `rua arms robots --workspace WORKSPACE_ID` to
+inspect a shared server. In Python use `await client.list_workspaces()` and
+`await client.list_workspace_robots(workspace_id)`. The TypeScript methods
+are `listWorkspaces()` and `listWorkspaceRobots(workspaceId)`. For a local
+server pass the loopback origin as `--api-url` to discovery commands.
+
+Each robot has a stable ID and a controller address. A robot with two arms
+appears once. Use the controller's local roles such as `left` and `right` in
+its jobs. Keep the arm's asset ID for assignments. Location names can change
+when hardware moves. A personal alias belongs to one account and workspace.
+
+Check each robot's `can_control`, `readiness`, `reservation`, feedback and
+capabilities. Missing cameras or stale feedback on one robot leave the
+others discoverable. Discovery is a snapshot. Submit a job with current
+arm revisions to reserve the robot. For independent robots, use a client
+per controller and handle each submission and result separately. Rediscover
+after a move or disconnection.
+
 ## Choose motion units in the SDK
 
 Direct SDK calls use metres and radians on the wire. To construct a command

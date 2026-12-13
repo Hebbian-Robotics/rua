@@ -6,7 +6,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
 
-use super::{Actor, CatalogView, Workspaces, catalog_failure, maintenance};
+use super::{Actor, CatalogView, Workspaces, catalog_failure};
 
 pub(super) const CSP: &str = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -19,9 +19,7 @@ pub(super) fn page_routes() -> Router<Workspaces> {
 }
 
 async fn page(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    let Some((controllers, _)) = state.directory.workspace_topology() else {
-        return maintenance();
-    };
+    let controllers = state.directory.workspace_topology();
     let view = match state.catalog(actor.clone(), &controllers).await {
         Ok(view) => view,
         Err(error) => return catalog_failure(&error),
@@ -53,7 +51,9 @@ pub(super) fn escape(value: &str) -> String {
 }
 
 fn render(view: &CatalogView, actor: &Actor) -> Result<String, std::fmt::Error> {
-    let CatalogView { workspaces, arms } = view;
+    let CatalogView {
+        workspaces, arms, ..
+    } = view;
     let mut html = String::from(
         r#"<!doctype html>
 <html lang="en">

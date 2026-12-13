@@ -103,6 +103,7 @@ async fn check_expected_controller_arms(
 pub struct TelemetrySource {
     address: SocketAddr,
     scope: Option<ControllerScope>,
+    credential: Option<Arc<str>>,
 }
 
 impl TelemetrySource {
@@ -111,7 +112,24 @@ impl TelemetrySource {
         Self {
             address: super::connectable_local_address(address),
             scope,
+            credential: None,
         }
+    }
+
+    // WHY: The recorder consumes only its own group's event stream. Its identity
+    // must not grant a public client, operator or another controller access.
+    #[must_use]
+    pub fn restrict_to_recorder(&mut self) -> Arc<str> {
+        let credential = Arc::<str>::from(uuid::Uuid::new_v4().to_string());
+        self.credential = Some(Arc::clone(&credential));
+        credential
+    }
+
+    #[must_use]
+    pub fn environment(&self) -> Option<(&'static str, String)> {
+        self.credential
+            .as_ref()
+            .map(|credential| ("RUA_TELEMETRY_TOKEN", credential.to_string()))
     }
 
     #[must_use]
@@ -119,6 +137,9 @@ impl TelemetrySource {
         let mut url = format!("http://{}", self.address);
         if let Some(scope) = &self.scope {
             url.push_str(&scope.path);
+            if self.credential.is_some() {
+                url.push_str("/internal/telemetry");
+            }
         }
         let mut arguments = vec!["--server-url".to_owned(), url];
         if let Some(scope) = &self.scope {

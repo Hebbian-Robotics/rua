@@ -163,7 +163,7 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
             "/v1/workspaces",
             get(move |headers: HeaderMap| async move {
                 if headers.get("authorization").is_some_and(|value| value == "Bearer test-session") {
-                    Ok(Json(json!({"workspaces":[{"workspace":{"id":workspace,"name":"Artists"},"role":"member"}]})))
+                    Ok(Json(json!({"workspaces":[{"workspace":{"id":workspace,"name":"Lab"},"role":"member"}]})))
                 } else {
                     Err(StatusCode::UNAUTHORIZED)
                 }
@@ -177,7 +177,7 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
                     .is_some_and(|value| value == "Bearer test-session")
                 {
                     Ok(Json(
-                        json!([{"id": robot, "controller_id": "cedar", "alias": "monet"}]),
+                        json!([{"id": robot, "controller_id": "main", "shared_runtime": false, "alias": "picker", "workspace_id":workspace, "arms":[], "readiness":"offline", "reservation":"unknown","can_control":true}]),
                     ))
                 } else {
                     Err(StatusCode::UNAUTHORIZED)
@@ -185,7 +185,7 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
             }),
         )
         .route(
-            "/v1/controllers/cedar/capabilities",
+            "/v1/controllers/main/capabilities",
             get(|headers: HeaderMap| async move {
                 if headers
                     .get("authorization")
@@ -215,7 +215,7 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&listing.stdout)?["workspaces"][0]["workspace"]["name"],
-        "Artists"
+        "Lab"
     );
     let result = tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_rua"))
@@ -223,9 +223,9 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
                 "--server",
                 &origin,
                 "--workspace",
-                "artists",
+                "lab",
                 "--robot",
-                "monet",
+                "picker",
                 "capabilities",
             ])
             .env("RUA_API_TOKEN", "test-session")
@@ -252,7 +252,7 @@ fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::er
             "--workspace",
             "d1000000-0000-4000-8000-000000000001",
             "--robot",
-            "monet",
+            "picker",
             "version",
             "--json",
         ])
@@ -278,7 +278,7 @@ fn selected_robot_rejects_conflicting_api_and_server_origins()
             "--workspace",
             "d1000000-0000-4000-8000-000000000001",
             "--robot",
-            "monet",
+            "picker",
             "state",
         ])
         .env("RUA_API_URL", "https://staging.example")

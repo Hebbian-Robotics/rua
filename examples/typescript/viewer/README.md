@@ -101,8 +101,10 @@ where you start the viewer:
 RUA_API_TOKEN=your-token
 ```
 
-Run `pnpm start:viewer`. It discovers the arms available to the token at
-`https://api.hebbianrobotics.com`. Add `--arm ARM_ID` to preselect an arm.
+Run `pnpm start:viewer`. It discovers the robots available to the token at
+`https://api.hebbianrobotics.com`. Use `--workspace NAME_OR_ID` to narrow the
+list and `--robot ALIAS_OR_ID` or `--arm ARM_ID` to select a robot. A paired
+robot uses one connection for both arms.
 For a staging, self-hosted, or opaque token, pass `--api-url ORIGIN` or set
 `RUA_API_URL` to its instance.
 To connect directly to a known controller without discovery, set

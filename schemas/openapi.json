@@ -4073,6 +4073,15 @@
         ],
         "type": "object"
       },
+      "MembershipChange": {
+        "description": "The access change requested by a workspace administrator.",
+        "enum": [
+          "admin",
+          "member",
+          "remove"
+        ],
+        "type": "string"
+      },
       "MoveArmsCommand": {
         "additionalProperties": false,
         "description": "Move several arms together: every target is planned before any arm moves,\none refusal refuses all, and when one arm ends without completing the others\nstop and hold. Grouped moves check modeled clearance among participating arms.",
@@ -5643,6 +5652,22 @@
         ],
         "type": "object"
       },
+      "RobotAlias": {
+        "description": "The personal name saved for this workspace robot.",
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "robot_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "robot_id",
+          "alias"
+        ],
+        "type": "object"
+      },
       "RobotArmCapabilities": {
         "properties": {
           "has_gripper": {
@@ -5949,6 +5974,27 @@
           "arms"
         ],
         "type": "object"
+      },
+      "RobotReadiness": {
+        "description": "Availability of the whole coordinated robot, independent of the caller's permissions.",
+        "enum": [
+          "offline",
+          "maintenance",
+          "blocked",
+          "busy",
+          "disabled",
+          "ready"
+        ],
+        "type": "string"
+      },
+      "RobotReservation": {
+        "description": "A job reserves the participating motion resources until execution settles.",
+        "enum": [
+          "unknown",
+          "available",
+          "reserved"
+        ],
+        "type": "string"
       },
       "RobotState": {
         "description": "The whole server, as `GET /state` and the event stream provide it.",
@@ -6518,6 +6564,19 @@
         ],
         "type": "object"
       },
+      "SetRobotAliasRequest": {
+        "additionalProperties": false,
+        "description": "A personal name scoped to a workspace.",
+        "properties": {
+          "alias": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias"
+        ],
+        "type": "object"
+      },
       "SharedCameraAccess": {
         "properties": {
           "name": {
@@ -6820,6 +6879,23 @@
         "pattern": "^[0-9]+$",
         "type": "string"
       },
+      "UpdateWorkspaceMemberRequest": {
+        "additionalProperties": false,
+        "description": "Address a member by subject within the administrator's identity provider.",
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/MembershipChange"
+          },
+          "subject": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "role"
+        ],
+        "type": "object"
+      },
       "Waypoint": {
         "description": "One corner of a move: joints, or a tool pose solved for joints.",
         "oneOf": [
@@ -6877,7 +6953,7 @@
         "description": "An arm's assignment to an accessible workspace.",
         "properties": {
           "controller_id": {
-            "description": "The local server includes the controller ID. Hosted discovery may resolve it separately.",
+            "description": "The controller currently serving this arm, if installed and accessible.",
             "type": [
               "string",
               "null"
@@ -6943,6 +7019,132 @@
         },
         "required": [
           "workspaces"
+        ],
+        "type": "object"
+      },
+      "WorkspaceRobot": {
+        "description": "A controller and all of its authorized devices, as seen by one workspace member.",
+        "properties": {
+          "alias": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "arms": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceRobotArm"
+            },
+            "type": "array"
+          },
+          "cameras": {
+            "description": "None if the media inventory could not be observed.",
+            "items": {
+              "$ref": "#/components/schemas/CameraListing"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "can_control": {
+            "description": "Whether this credential has control scope in addition to read access.",
+            "type": "boolean"
+          },
+          "controller_id": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable across changes to the robot's alias, location or installed arm hardware.",
+            "type": "string"
+          },
+          "location_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "readiness": {
+            "$ref": "#/components/schemas/RobotReadiness"
+          },
+          "reservation": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RobotReservation"
+              }
+            ],
+            "description": "Job reservations are acquired atomically by submission. This is a snapshot."
+          },
+          "shared_runtime": {
+            "description": "A local server can run several controllers together at its root API.\nIn that case the service exposes all of their arms and job reservations.",
+            "type": "boolean"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "controller_id",
+          "shared_runtime",
+          "arms",
+          "readiness",
+          "reservation",
+          "can_control"
+        ],
+        "type": "object"
+      },
+      "WorkspaceRobotArm": {
+        "description": "An installed device and its role inside one robot's commands.",
+        "properties": {
+          "capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RobotArmCapabilities"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedback_age_ms": {
+            "description": "The server measures elapsed time without relying on the client's clock.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "feedback_fresh": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArmMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "feedback_fresh"
         ],
         "type": "object"
       },
@@ -9289,7 +9491,7 @@
           }
         },
         "summary": "List arms and their workspace assignments.",
-        "x-sdk": false,
+        "x-sdk": true,
         "x-server": "server"
       }
     },
@@ -10226,6 +10428,179 @@
           }
         ],
         "summary": "Advance the baseline if the approved revision has fresh independent evidence.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/controllers": {
+      "get": {
+        "operationId": "controller_list_controller_groups",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/ControllerStatus"
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List controller groups and their current availability and guard reports.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/controllers/{group}": {
+      "get": {
+        "operationId": "controller_get_controller_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControllerStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "The availability and guard reports for one controller group.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/controllers/{group}/reconnect": {
+      "post": {
+        "operationId": "controller_reconnect_controller_group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReconnectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControllerStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Reconnect one locally supervised controller after the operator supports its arms.",
         "x-sdk": false,
         "x-server": "server"
       }
@@ -12595,7 +12970,7 @@
           }
         },
         "summary": "List the workspaces accessible to the current operator.",
-        "x-sdk": false,
+        "x-sdk": true,
         "x-server": "server"
       },
       "post": {
@@ -12700,6 +13075,174 @@
         },
         "summary": "Move an arm to a workspace.",
         "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/workspaces/{workspace_id}/members": {
+      "post": {
+        "operationId": "update_workspace_member",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWorkspaceMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Grant, change or remove an account's workspace membership.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/workspaces/{workspace_id}/robots": {
+      "get": {
+        "operationId": "list_workspace_robots",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/WorkspaceRobot"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List the workspace's coordinated robots, capabilities, feedback and reservations.",
+        "x-sdk": true,
+        "x-server": "server"
+      }
+    },
+    "/v1/workspaces/{workspace_id}/robots/{robot_id}/alias": {
+      "post": {
+        "operationId": "set_robot_alias",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetRobotAliasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RobotAlias"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Set a personal alias within the workspace.",
+        "x-sdk": true,
         "x-server": "server"
       }
     },

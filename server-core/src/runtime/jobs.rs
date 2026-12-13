@@ -115,6 +115,31 @@ impl JobRuntime {
         }
     }
 
+    pub fn arm_capabilities(
+        &self,
+    ) -> Result<BTreeMap<String, hebbian_contracts::RobotArmCapabilities>, JobError> {
+        use hebbian_contracts::RobotArmCapabilities;
+        let links = &self.assigned_arms()?.links;
+        Ok(self
+            .compilation_targets()?
+            .iter()
+            .map(|(arm, target)| {
+                (
+                    arm.clone(),
+                    RobotArmCapabilities {
+                        joint_names: links[arm].config().server_joint_names().to_vec(),
+                        joint_count: target.joint_count,
+                        supports_joint_moves: target.control_mode
+                            == hebbian_contracts::ArmControlMode::PlannedIk,
+                        supports_pose_moves: target.control_mode
+                            != hebbian_contracts::ArmControlMode::ObservationOnly,
+                        has_gripper: target.has_gripper,
+                    },
+                )
+            })
+            .collect())
+    }
+
     pub fn compilation_targets(&self) -> Result<&BTreeMap<String, CompilationTarget>, JobError> {
         let arms = &self.assigned_arms()?.links;
         self.compilation_targets

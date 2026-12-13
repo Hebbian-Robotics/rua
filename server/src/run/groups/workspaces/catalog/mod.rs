@@ -1,4 +1,5 @@
 mod postgres;
+mod robots;
 
 use std::ffi::OsString;
 
@@ -15,9 +16,9 @@ use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use super::{
-    Actor, CatalogArm, CatalogView, MembershipChange, UpdateMember, WorkspaceDatabase,
-    account_memberships, participant_error, read_assignments, run_database_operation, use_database,
-    visible_workspaces,
+    Actor, CatalogArm, CatalogView, MembershipChange, UpdateWorkspaceMemberRequest,
+    WorkspaceDatabase, account_memberships, participant_error, read_assignments,
+    run_database_operation, use_database, visible_workspaces,
 };
 
 #[derive(Clone)]
@@ -40,6 +41,13 @@ impl Catalog {
         )?)))
     }
 
+    pub(super) async fn verify_arm_key(&self, token: &str, issuer: &str) -> Result<Option<Actor>> {
+        match &self.0 {
+            Backend::Hosted(postgres) => postgres.verify_arm_key(token, issuer).await,
+            Backend::BuiltIn(_) => Ok(None),
+        }
+    }
+
     pub(super) fn can_create(&self, actor: &Actor) -> bool {
         match &self.0 {
             Backend::Hosted(_) => matches!(actor, Actor::Account { .. }),
@@ -51,6 +59,7 @@ impl Catalog {
         &self,
         actor: Actor,
         controllers: &[ControllerDescriptor],
+        robot_workspace: Option<Uuid>,
     ) -> Result<CatalogView> {
         let database = match &self.0 {
             Backend::Hosted(postgres) => return postgres.view(&actor, controllers).await,
@@ -58,23 +67,16 @@ impl Catalog {
         };
         let controllers = controllers.to_vec();
         run_database_operation(database, move |database| {
-            let transaction = database.unchecked_transaction()?;
-            let workspaces = visible_workspaces(&transaction, &actor)?;
-            let mut arms = read_assignments(&transaction, &controllers)?;
-            arms.retain(|arm| {
-                workspaces
-                    .iter()
-                    .any(|membership| membership.workspace.id == arm.workspace_id)
-            });
+            let workspace = robot_workspace.map(|id| id.to_string());
+            let behavior = if workspace.is_some() {
+                TransactionBehavior::Immediate
+            } else {
+                TransactionBehavior::Deferred
+            };
+            let transaction = Transaction::new_unchecked(database, behavior)?;
+            let view = local_view(&transaction, &actor, &controllers, workspace.as_deref())?;
             transaction.commit()?;
-            let arms = arms
-                .into_iter()
-                .map(|assignment| CatalogArm {
-                    server_arm: assignment.id.clone(),
-                    assignment,
-                })
-                .collect();
-            Ok(CatalogView { workspaces, arms })
+            Ok(view)
         })
         .await
     }
@@ -84,7 +86,7 @@ impl Catalog {
         actor: Actor,
         issuer: String,
         workspace: Uuid,
-        input: UpdateMember,
+        input: UpdateWorkspaceMemberRequest,
     ) -> Response {
         let database = match &self.0 {
             Backend::BuiltIn(database) => database.clone(),
@@ -112,6 +114,10 @@ impl Catalog {
                 }
             }
             MembershipChange::Remove => {
+                transaction.execute(
+                    "DELETE FROM robot_aliases WHERE workspace_id = ?1 AND issuer = ?2 AND subject = ?3",
+                    params![workspace, issuer, input.subject],
+                )?;
                 transaction.execute(
                     "DELETE FROM workspace_memberships WHERE workspace_id = ?1 AND issuer = ?2 AND subject = ?3",
                     params![workspace, issuer, input.subject],
@@ -197,4 +203,34 @@ impl Catalog {
         })
         .await
     }
+}
+
+fn local_view(
+    database: &rusqlite::Connection,
+    actor: &Actor,
+    controllers: &[ControllerDescriptor],
+    robot_workspace: Option<&str>,
+) -> Result<CatalogView> {
+    let workspaces = visible_workspaces(database, actor)?;
+    let arms = read_assignments(database, controllers)?
+        .into_iter()
+        .filter(|arm| {
+            workspaces
+                .iter()
+                .any(|membership| membership.workspace.id == arm.workspace_id)
+        })
+        .map(|assignment| CatalogArm {
+            server_arm: assignment.id.clone(),
+            assignment,
+        })
+        .collect();
+    let mut view = CatalogView {
+        workspaces,
+        arms,
+        robots: Vec::new(),
+    };
+    if let Some(workspace) = robot_workspace {
+        view.robots = robots::read_identities(database, actor, controllers, &view, workspace)?;
+    }
+    Ok(view)
 }

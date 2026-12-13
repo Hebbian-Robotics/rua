@@ -171,7 +171,7 @@ fn routes() -> Vec<Route> {
             "List the workspaces accessible to the current operator.",
             None,
             Reply::Json(schema_of::<WorkspaceMemberships>),
-            false,
+            true,
         ),
         route(
             "create_workspace",
@@ -183,13 +183,40 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            "update_workspace_member",
+            "post",
+            "/v1/workspaces/{workspace_id}/members",
+            "Grant, change or remove an account's workspace membership.",
+            Some(schema_of::<hebbian_contracts::UpdateWorkspaceMemberRequest>),
+            Reply::NoContent,
+            false,
+        ),
+        route(
             "list_arm_assignments",
             "get",
             "/v1/arm-assignments",
             "List arms and their workspace assignments.",
             None,
             Reply::Json(schema_of::<WorkspaceArmAssignments>),
-            false,
+            true,
+        ),
+        route(
+            "list_workspace_robots",
+            "get",
+            "/v1/workspaces/{workspace_id}/robots",
+            "List the workspace's coordinated robots, capabilities, feedback and reservations.",
+            None,
+            Reply::Json(schema_of::<Vec<hebbian_contracts::WorkspaceRobot>>),
+            true,
+        ),
+        route(
+            "set_robot_alias",
+            "post",
+            "/v1/workspaces/{workspace_id}/robots/{robot_id}/alias",
+            "Set a personal alias within the workspace.",
+            Some(schema_of::<hebbian_contracts::SetRobotAliasRequest>),
+            Reply::Json(schema_of::<hebbian_contracts::RobotAlias>),
+            true,
         ),
         route(
             "assign_workspace_arm",
@@ -888,7 +915,7 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
             management_contract(&mut operation, &mut responses, route.method);
         }
         operation["responses"] = responses;
-        if !route.path.starts_with("/v1/") && !route.path.starts_with("/controllers") {
+        if !route.path.starts_with("/v1/") && route.path != "/controllers/{group}/pairing-code" {
             let mut scoped_operation = operation.clone();
             scoped_operation["operationId"] = json!(format!("controller_{}", route.operation));
             // WHY: A controller-scoped SDK client uses the same methods with a scoped base URL.

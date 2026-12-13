@@ -96,8 +96,8 @@ the CLI, select your local API origin:
 export RUA_API_URL=http://127.0.0.1:8792
 rua workspaces list
 rua arms list
-rua workspaces create "Tidy"
-rua workspaces assign-arm "Tidy" "$ARM_ID"
+rua workspaces create "Bench"
+rua workspaces assign-arm "Bench" "$ARM_ID"
 ```
 
 A signed-in workspace administrator can change access with
@@ -190,6 +190,11 @@ Set `"verifier": "supabase"` in the shared identity configuration. Use the
 project's Auth issuer, ending in `/auth/v1`, and the `authenticated` audience.
 The shared server verifies OAuth access tokens through the project's OAuth
 UserInfo endpoint. The Supabase user's UUID is the workspace subject.
+For an onboarding site using Supabase Auth directly, set
+`supabase_publishable_key` in the identity configuration. The server verifies
+first-party sessions at the project's Auth user endpoint. OAuth tokens still
+require the configured client ID. Use the project's publishable key here.
+Never supply a service role key.
 
 Register separate Supabase OAuth clients for the CLI and the dashboard, and
 set the CLI and browser client IDs in the same shared configuration. Configure

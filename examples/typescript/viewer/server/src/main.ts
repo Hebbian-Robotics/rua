@@ -12,14 +12,12 @@ import {
   createBearerTokenProvider,
   staticBearerTokenProvider,
 } from "./bearer-token-provider.js";
-import {
-  cloudViewerConnection,
-  defaultApiUrlForToken,
-} from "./cloud-connection.js";
+import { defaultApiUrlForToken } from "./cloud-connection.js";
 import { manualSessions } from "./manual-sessions.js";
 import { allowedViewerOrigins } from "./origins.js";
 import { RunManager } from "./run-manager.js";
 import { createApp } from "./server.js";
+import { workspaceViewerConnection } from "./workspace-connection.js";
 
 // CONSTRAINT: Model keys may live in a .env file in the working directory; exported variables win.
 try {
@@ -33,12 +31,15 @@ const { values } = parseArgs({
     help: { type: "boolean", short: "h" },
     "api-url": { type: "string" },
     arm: { type: "string" },
+    robot: { type: "string" },
+    workspace: { type: "string" },
   },
 });
 if (values.help) {
-  console.log(`Usage: pnpm start:viewer [--api-url ORIGIN [--arm ID]]
+  console.log(`Usage: pnpm start:viewer [--api-url ORIGIN [--workspace NAME_OR_ID] [--robot NAME_OR_ID | --arm ID]]
 
-Use --api-url to open an assigned arm with your saved RUA CLI sign-in.
+Use --api-url for workspace discovery. Loopback servers can run without sign-in.
+Select a robot by alias, location or UUID, or use one of its assigned arm IDs.
 Set RUA_API_TOKEN to a production Rua Cloud account token to connect directly. Use --api-url for another instance.
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
@@ -58,22 +59,27 @@ const apiUrl =
   (staticToken !== undefined && !explicitServerUrl
     ? (environment["RUA_API_URL"] ?? defaultApiUrlForToken(staticToken))
     : undefined);
-if (values.arm !== undefined && apiUrl === undefined)
-  throw new Error(
-    "--arm requires --api-url or RUA_API_TOKEN with controller discovery.",
-  );
-const cloudConnection =
+if (
+  (values.robot !== undefined ||
+    values.arm !== undefined ||
+    values.workspace !== undefined) &&
+  apiUrl === undefined
+)
+  throw new Error("Select a workspace robot with --api-url or RUA_API_TOKEN.");
+const workspaceConnection =
   apiUrl === undefined
     ? undefined
-    : await cloudViewerConnection(apiUrl, values.arm, environment, apiToken);
+    : await workspaceViewerConnection(apiUrl, values, environment, apiToken);
 
 const port = Number(environment["AGENT_PORT"] ?? 8793);
 const host = environment["AGENT_HOST"] ?? "127.0.0.1";
 const credentialCommand = environment["HEBBIAN_RUA_BEARER_COMMAND"];
 const serverUrl =
-  cloudConnection?.serverUrl ?? explicitServerUrl ?? "http://127.0.0.1:8792";
+  workspaceConnection?.serverUrl ??
+  explicitServerUrl ??
+  "http://127.0.0.1:8792";
 const bearerToken =
-  cloudConnection?.bearerToken ??
+  workspaceConnection?.bearerToken ??
   apiToken ??
   (credentialCommand === undefined
     ? undefined

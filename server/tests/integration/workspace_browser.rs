@@ -125,6 +125,24 @@ async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
         .send()
         .await?
         .error_for_status()?;
+    let runtime = format!("{configuration}/runtime");
+    for path in ["state", "instance", "controllers/main", "recordings"] {
+        let url = format!("{runtime}/{path}");
+        let probe = |token: &str| {
+            client
+                .get(&url)
+                .bearer_auth(token)
+                .header("x-rua-expected-controller-arms", r#"["left"]"#)
+        };
+        assert_eq!(
+            probe("operator-cli").send().await?.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        probe("management-fixture-token-for-local-tests")
+            .send()
+            .await?
+            .error_for_status()?;
+    }
     let state = format!("{base}/v1/controllers/main/state");
     assert_eq!(
         client.get(&state).send().await?.status(),
@@ -138,7 +156,7 @@ async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
         .error_for_status()?;
     let history = format!("{base}/v1/controllers/main/history/changes");
     assert!(
-        !client
+        client
             .get(history)
             .bearer_auth("operator-cli")
             .send()

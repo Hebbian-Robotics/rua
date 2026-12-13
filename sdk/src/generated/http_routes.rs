@@ -5,9 +5,10 @@ use hebbian_contracts::{
     CompilationOutcome, CompiledJob, ControllerDescriptor, ExecutionTrace, HistoryMatches,
     HistoryQuery, Job, JobCameraHistory, JobRun, ObservationAnswer, ObservationRequest,
     OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
-    PosePreviewBatchResponse, RecordingStatus, RobotDescription, RobotState, RoomAccess, RunEvent,
-    RunSpansRequest, ServerCapabilities, ServerInstance, ServerVersion, SubmitJobRunRequest,
-    TraceFile,
+    PosePreviewBatchResponse, RecordingStatus, RobotAlias, RobotDescription, RobotState,
+    RoomAccess, RunEvent, RunSpansRequest, ServerCapabilities, ServerInstance, ServerVersion,
+    SetRobotAliasRequest, SubmitJobRunRequest, TraceFile, WorkspaceArmAssignments,
+    WorkspaceMemberships, WorkspaceRobot,
 };
 use reqwest::{Method, Response};
 
@@ -437,6 +438,18 @@ impl RuaClient {
             .await
     }
 
+    /// List arms and their workspace assignments.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn list_arm_assignments(&self) -> Result<WorkspaceArmAssignments> {
+        Ok(self
+            .request(Method::GET, &["v1", "arm-assignments"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
     /// List configured arms and their owning controllers.
     ///
     /// # Errors
@@ -468,6 +481,62 @@ impl RuaClient {
     pub async fn list_controllers(&self) -> Result<Vec<ControllerDescriptor>> {
         Ok(self
             .request(Method::GET, &["v1", "controllers"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// List the workspaces accessible to the current operator.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn list_workspaces(&self) -> Result<WorkspaceMemberships> {
+        Ok(self
+            .request(Method::GET, &["v1", "workspaces"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// List the workspace's coordinated robots, capabilities, feedback and reservations.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn list_workspace_robots(&self, workspace_id: &str) -> Result<Vec<WorkspaceRobot>> {
+        Ok(self
+            .request(
+                Method::GET,
+                &["v1", "workspaces", workspace_id, "robots"],
+                None::<&()>,
+            )
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// Set a personal alias within the workspace.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn set_robot_alias(
+        &self,
+        workspace_id: &str,
+        robot_id: &str,
+        body: &SetRobotAliasRequest,
+    ) -> Result<RobotAlias> {
+        Ok(self
+            .request(
+                Method::POST,
+                &[
+                    "v1",
+                    "workspaces",
+                    workspace_id,
+                    "robots",
+                    robot_id,
+                    "alias",
+                ],
+                Some(body),
+            )
             .await?
             .json()
             .await?)

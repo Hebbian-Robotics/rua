@@ -766,6 +766,7 @@ impl RecordingManager {
                         .flat_map(|room| ["--camera-room", room.as_str()]),
                 )
                 .args(self.telemetry.arguments())
+                .envs(self.telemetry.environment())
                 .args(["--server-pid", &std::process::id().to_string()])
                 .arg("--notify-ready")
                 .stdin(Stdio::null())

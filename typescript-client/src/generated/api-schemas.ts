@@ -2380,6 +2380,15 @@ export type MediaStatusReportSchemaType = z.infer<
 >;
 
 /**
+ * The access change requested by a workspace administrator.
+ */
+export const membershipChangeSchema = z
+  .enum(["admin", "member", "remove"])
+  .describe("The access change requested by a workspace administrator.");
+
+export type MembershipChangeSchemaType = z.infer<typeof membershipChangeSchema>;
+
+/**
  * One corner of a move: joints, or a tool pose solved for joints.
  */
 export const waypointSchema = z
@@ -2925,6 +2934,18 @@ export const recordingsSchema = z.object({
 
 export type RecordingsSchemaType = z.infer<typeof recordingsSchema>;
 
+/**
+ * The personal name saved for this workspace robot.
+ */
+export const robotAliasSchema = z
+  .object({
+    alias: z.string(),
+    robot_id: z.string(),
+  })
+  .describe("The personal name saved for this workspace robot.");
+
+export type RobotAliasSchemaType = z.infer<typeof robotAliasSchema>;
+
 export const robotArmCapabilitiesSchema = z.object({
   has_gripper: z.boolean(),
   joint_count: z.int().min(0),
@@ -3039,6 +3060,28 @@ export const robotDescriptionSchema = z
   );
 
 export type RobotDescriptionSchemaType = z.infer<typeof robotDescriptionSchema>;
+
+/**
+ * Availability of the whole coordinated robot, independent of the caller's permissions.
+ */
+export const robotReadinessSchema = z
+  .enum(["offline", "maintenance", "blocked", "busy", "disabled", "ready"])
+  .describe(
+    "Availability of the whole coordinated robot, independent of the caller's permissions.",
+  );
+
+export type RobotReadinessSchemaType = z.infer<typeof robotReadinessSchema>;
+
+/**
+ * A job reserves the participating motion resources until execution settles.
+ */
+export const robotReservationSchema = z
+  .enum(["unknown", "available", "reserved"])
+  .describe(
+    "A job reserves the participating motion resources until execution settles.",
+  );
+
+export type RobotReservationSchemaType = z.infer<typeof robotReservationSchema>;
 
 export const sharedCameraAccessSchema = z.object({
   name: z
@@ -3190,6 +3233,19 @@ export const serverVersionSchema = z
 export type ServerVersionSchemaType = z.infer<typeof serverVersionSchema>;
 
 /**
+ * A personal name scoped to a workspace.
+ */
+export const setRobotAliasRequestSchema = z
+  .strictObject({
+    alias: z.string(),
+  })
+  .describe("A personal name scoped to a workspace.");
+
+export type SetRobotAliasRequestSchemaType = z.infer<
+  typeof setRobotAliasRequestSchema
+>;
+
+/**
  * Submit a source or retained program under the current server instance.
  */
 export const submitJobRunRequestSchema = z
@@ -3242,6 +3298,24 @@ export const traceFileSchema = z
 export type TraceFileSchemaType = z.infer<typeof traceFileSchema>;
 
 /**
+ * Address a member by subject within the administrator's identity provider.
+ */
+export const updateWorkspaceMemberRequestSchema = z
+  .strictObject({
+    role: membershipChangeSchema.describe(
+      "The access change requested by a workspace administrator.",
+    ),
+    subject: z.string(),
+  })
+  .describe(
+    "Address a member by subject within the administrator's identity provider.",
+  );
+
+export type UpdateWorkspaceMemberRequestSchemaType = z.infer<
+  typeof updateWorkspaceMemberRequestSchema
+>;
+
+/**
  * An arm's assignment to an accessible workspace.
  */
 export const workspaceArmAssignmentSchema = z
@@ -3250,7 +3324,7 @@ export const workspaceArmAssignmentSchema = z
       .string()
       .nullish()
       .describe(
-        "The local server includes the controller ID. Hosted discovery may resolve it separately.",
+        "The controller currently serving this arm, if installed and accessible.",
       ),
     id: z.string(),
     name: z.string(),
@@ -3326,3 +3400,72 @@ export const workspaceMembershipsSchema = z
 export type WorkspaceMembershipsSchemaType = z.infer<
   typeof workspaceMembershipsSchema
 >;
+
+/**
+ * An installed device and its role inside one robot's commands.
+ */
+export const workspaceRobotArmSchema = z
+  .object({
+    capabilities: z
+      .union([robotArmCapabilitiesSchema, z.null().nullable()])
+      .optional(),
+    feedback_age_ms: z
+      .int()
+      .min(0)
+      .nullish()
+      .describe(
+        "The server measures elapsed time without relying on the client's clock.",
+      ),
+    feedback_fresh: z.boolean(),
+    id: z.string(),
+    mode: z.union([armModeSchema, z.null().nullable()]).optional(),
+    name: z.string(),
+    role: z.string(),
+  })
+  .describe("An installed device and its role inside one robot's commands.");
+
+export type WorkspaceRobotArmSchemaType = z.infer<
+  typeof workspaceRobotArmSchema
+>;
+
+/**
+ * A controller and all of its authorized devices, as seen by one workspace member.
+ */
+export const workspaceRobotSchema = z
+  .object({
+    alias: z.string().nullish(),
+    arms: z.array(workspaceRobotArmSchema),
+    cameras: z
+      .array(cameraListingSchema)
+      .nullish()
+      .describe("None if the media inventory could not be observed."),
+    can_control: z
+      .boolean()
+      .describe(
+        "Whether this credential has control scope in addition to read access.",
+      ),
+    controller_id: z.string(),
+    id: z
+      .string()
+      .describe(
+        "Stable across changes to the robot's alias, location or installed arm hardware.",
+      ),
+    location_name: z.string().nullish(),
+    readiness: robotReadinessSchema.describe(
+      "Availability of the whole coordinated robot, independent of the caller's permissions.",
+    ),
+    reservation: robotReservationSchema.describe(
+      "Job reservations are acquired atomically by submission. This is a snapshot.",
+    ),
+    shared_runtime: z
+      .boolean()
+      .describe(
+        "A local server can run several controllers together at its root API.\nIn that case the service exposes all of their arms and job reservations.",
+      ),
+    workspace_id: z.string(),
+  })
+  .describe(
+    "A controller and all of its authorized devices, as seen by one workspace member.",
+  );
+
+export type WorkspaceRobotSchemaType = z.infer<typeof workspaceRobotSchema>;

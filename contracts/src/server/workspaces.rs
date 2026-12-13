@@ -44,13 +44,30 @@ pub struct CreateWorkspaceResponse {
     pub workspace_id: String,
 }
 
+/// The access change requested by a workspace administrator.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MembershipChange {
+    Admin,
+    Member,
+    Remove,
+}
+
+/// Address a member by subject within the administrator's identity provider.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateWorkspaceMemberRequest {
+    pub subject: String,
+    pub role: MembershipChange,
+}
+
 /// An arm's assignment to an accessible workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceArmAssignment {
     pub id: String,
     pub name: String,
     pub workspace_id: String,
-    /// The local server includes the controller ID. Hosted discovery may resolve it separately.
+    /// The controller currently serving this arm, if installed and accessible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller_id: Option<String>,
 }
@@ -72,4 +89,74 @@ pub struct AssignWorkspaceArmRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AssignWorkspaceArmResponse {
     pub assigned: bool,
+}
+
+/// A controller and all of its authorized devices, as seen by one workspace member.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceRobot {
+    /// Stable across changes to the robot's alias, location or installed arm hardware.
+    pub id: String,
+    pub workspace_id: String,
+    pub controller_id: String,
+    /// A local server can run several controllers together at its root API.
+    /// In that case the service exposes all of their arms and job reservations.
+    pub shared_runtime: bool,
+    pub alias: Option<String>,
+    pub location_name: Option<String>,
+    pub arms: Vec<WorkspaceRobotArm>,
+    /// None if the media inventory could not be observed.
+    pub cameras: Option<Vec<crate::CameraListing>>,
+    pub readiness: RobotReadiness,
+    /// Job reservations are acquired atomically by submission. This is a snapshot.
+    pub reservation: RobotReservation,
+    /// Whether this credential has control scope in addition to read access.
+    pub can_control: bool,
+}
+
+/// An installed device and its role inside one robot's commands.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceRobotArm {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub capabilities: Option<crate::RobotArmCapabilities>,
+    pub mode: Option<crate::ArmMode>,
+    /// The server measures elapsed time without relying on the client's clock.
+    pub feedback_age_ms: Option<u64>,
+    pub feedback_fresh: bool,
+}
+
+/// Availability of the whole coordinated robot, independent of the caller's permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RobotReadiness {
+    Offline,
+    Maintenance,
+    Blocked,
+    Busy,
+    Disabled,
+    Ready,
+}
+
+/// A job reserves the participating motion resources until execution settles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RobotReservation {
+    Unknown,
+    Available,
+    Reserved,
+}
+
+/// A personal name scoped to a workspace.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetRobotAliasRequest {
+    pub alias: String,
+}
+
+/// The personal name saved for this workspace robot.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RobotAlias {
+    pub robot_id: String,
+    pub alias: String,
 }

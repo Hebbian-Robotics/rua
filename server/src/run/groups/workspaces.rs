@@ -3,6 +3,7 @@ mod dashboard;
 mod discovery;
 mod identity;
 mod live;
+mod robots;
 mod session_limits;
 mod tokens;
 
@@ -24,15 +25,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    AssignWorkspaceArmRequest, ControllerDescriptor, CreateWorkspaceRequest,
-    WorkspaceArmAssignment, WorkspaceArmAssignments, WorkspaceMembership, WorkspaceMemberships,
-    WorkspaceRole, WorkspaceSummary,
+    AssignWorkspaceArmRequest, ControllerDescriptor, CreateWorkspaceRequest, MembershipChange,
+    UpdateWorkspaceMemberRequest, WorkspaceArmAssignment, WorkspaceArmAssignments,
+    WorkspaceMembership, WorkspaceMemberships, WorkspaceRole, WorkspaceSummary,
 };
 use rusqlite::{Connection, params};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use super::{Directory, maintenance, participant_error};
+use super::{Directory, participant_error};
 
 pub(super) fn configured_catalog(
     runtime: &tokio::runtime::Handle,
@@ -88,6 +89,7 @@ struct Workspaces {
     database: WorkspaceDatabase,
     catalog: Catalog,
     event_sessions: Arc<session_limits::SessionLimits>,
+    download_sessions: Arc<session_limits::SessionLimits>,
     job_sessions: Arc<session_limits::SessionLimits>,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     camera_sessions: Arc<session_limits::SessionLimits>,
@@ -97,6 +99,16 @@ struct Workspaces {
 struct CatalogView {
     workspaces: Vec<WorkspaceMembership>,
     arms: Vec<CatalogArm>,
+    robots: Vec<RobotIdentity>,
+}
+
+#[derive(serde::Deserialize)]
+struct RobotIdentity {
+    id: String,
+    workspace_id: String,
+    controller_id: String,
+    location_name: Option<String>,
+    alias: Option<String>,
 }
 
 struct CatalogArm {
@@ -105,14 +117,24 @@ struct CatalogArm {
 }
 
 impl CatalogView {
+    fn controller_workspace(&self, controller: &ControllerDescriptor) -> Option<&str> {
+        let mut workspace = None;
+        for role in &controller.arm_ids {
+            let mut matches = self.arms.iter().filter(|arm| {
+                arm.assignment.controller_id.as_deref() == Some(controller.id.as_str())
+                    && &arm.server_arm == role
+            });
+            let owner = matches.next()?.assignment.workspace_id.as_str();
+            if matches.next().is_some() || workspace.is_some_and(|previous| previous != owner) {
+                return None;
+            }
+            workspace = Some(owner);
+        }
+        workspace
+    }
+
     fn includes_controller(&self, controller: &ControllerDescriptor) -> bool {
-        !controller.arm_ids.is_empty()
-            && controller.arm_ids.iter().all(|server_arm| {
-                self.arms.iter().any(|arm| {
-                    arm.assignment.controller_id.as_deref() == Some(controller.id.as_str())
-                        && &arm.server_arm == server_arm
-                })
-            })
+        self.controller_workspace(controller).is_some()
     }
 }
 
@@ -122,7 +144,7 @@ impl Workspaces {
         actor: Actor,
         controllers: &[ControllerDescriptor],
     ) -> Result<CatalogView> {
-        self.catalog.view(actor, controllers).await
+        self.catalog.view(actor, controllers, None).await
     }
 }
 
@@ -134,12 +156,20 @@ struct WorkspaceDatabase {
 
 fn api_routes() -> Router<Workspaces> {
     Router::new()
-        .route("/v1/workspaces", get(list).post(create))
+        .route("/v1/workspaces", post(create))
+        .route("/v1/workspaces/{workspace_id}/members", post(update_member))
+        .route(
+            "/v1/workspaces/{workspace_id}/robots/{robot_id}/alias",
+            post(robots::set_alias),
+        )
         .route("/v1/workspaces/{workspace_id}/arms", post(assign))
 }
 
 fn inventory_routes() -> Router<Workspaces> {
-    Router::new().route("/v1/arm-assignments", get(assignments))
+    Router::new()
+        .route("/v1/workspaces", get(list))
+        .route("/v1/workspaces/{workspace_id}/robots", get(robots::list))
+        .route("/v1/arm-assignments", get(assignments))
 }
 
 fn database() -> WorkspaceDatabase {
@@ -155,6 +185,7 @@ fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
         database: stores.credentials,
         catalog: stores.catalog,
         event_sessions: Arc::new(session_limits::SessionLimits::new(32, 4)),
+        download_sessions: Arc::new(session_limits::SessionLimits::new(64, 12)),
         job_sessions: Arc::new(session_limits::SessionLimits::new(16, 4)),
         camera_journal: None,
         camera_sessions: Arc::new(session_limits::SessionLimits::new(64, 8)),
@@ -254,6 +285,19 @@ fn initialize_database(path: &FilePath) -> Result<()> {
             role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
             PRIMARY KEY (workspace_id, issuer, subject)
         );
+        CREATE TABLE IF NOT EXISTS workspace_robots (
+            id TEXT PRIMARY KEY NOT NULL,
+            controller_id TEXT NOT NULL UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS robot_aliases (
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+            robot_id TEXT NOT NULL REFERENCES workspace_robots(id),
+            issuer TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            alias TEXT NOT NULL,
+            PRIMARY KEY (workspace_id, robot_id, issuer, subject),
+            UNIQUE (workspace_id, issuer, subject, alias)
+        );
         CREATE TABLE IF NOT EXISTS account_api_tokens (
             id TEXT PRIMARY KEY NOT NULL,
             issuer TEXT NOT NULL,
@@ -352,6 +396,7 @@ fn account_memberships(
             issuer,
             subject,
             operator: false,
+            ..
         }
         | Actor::ApiToken {
             issuer, subject, ..
@@ -373,26 +418,11 @@ fn account_memberships(
         .collect::<rusqlite::Result<_>>()?)
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UpdateMember {
-    subject: String,
-    role: MembershipChange,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum MembershipChange {
-    Admin,
-    Member,
-    Remove,
-}
-
 async fn update_member(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
     Path(workspace): Path<Uuid>,
-    Json(input): Json<UpdateMember>,
+    Json(input): Json<UpdateWorkspaceMemberRequest>,
 ) -> Response {
     change_member(state, actor, workspace, input).await
 }
@@ -401,7 +431,7 @@ async fn change_member(
     state: Workspaces,
     actor: Actor,
     workspace: Uuid,
-    input: UpdateMember,
+    input: UpdateWorkspaceMemberRequest,
 ) -> Response {
     let Actor::Account { issuer, .. } = &actor else {
         return participant_error(StatusCode::FORBIDDEN, "Sign in to manage workspace members");
@@ -509,9 +539,7 @@ async fn assignments(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.workspace_topology() else {
-        return maintenance();
-    };
+    let controllers = state.directory.workspace_topology();
     match state.catalog(actor, &controllers).await {
         Ok(view) => Json(WorkspaceArmAssignments {
             arms: view.arms.into_iter().map(|arm| arm.assignment).collect(),
@@ -527,9 +555,7 @@ async fn assign(
     Path(workspace): Path<Uuid>,
     Json(input): Json<AssignWorkspaceArmRequest>,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.workspace_topology() else {
-        return maintenance();
-    };
+    let controllers = state.directory.workspace_topology();
     state
         .catalog
         .assign_arm(actor, workspace, input, &controllers)
