@@ -1,0 +1,286 @@
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path as FilePath, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::http::{StatusCode, header, uri::Authority};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{Directory, maintenance, participant_error};
+
+const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_54dd_05b0);
+
+#[derive(Clone)]
+struct Workspaces {
+    directory: Directory,
+    database_path: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct Workspace {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateWorkspace {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignArm {
+    arm_id: String,
+}
+
+pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
+    Router::new()
+        .route("/v1/workspaces", get(list).post(create))
+        .route("/v1/arm-assignments", get(assignments))
+        .route("/v1/workspaces/{workspace}/arms", post(assign))
+        .with_state(Workspaces {
+            directory,
+            database_path: database_path(),
+        })
+        .layer(DefaultBodyLimit::max(4096))
+        .route_layer(middleware::from_fn_with_state(address, local_operator))
+}
+
+fn database_path() -> Option<PathBuf> {
+    std::env::var_os("RUA_WORKSPACE_DATABASE")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+                })
+                .map(|data| data.join("rua/workspaces.sqlite3"))
+        })
+}
+
+async fn local_operator(
+    State(address): State<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let headers = request.headers();
+    let local_host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|host| host.parse::<Authority>().ok())
+        .filter(|authority| {
+            authority.port_u16().unwrap_or(80) == address.port()
+                && (authority.host().eq_ignore_ascii_case("localhost")
+                    || authority
+                        .host()
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .is_ok_and(|ip| ip.to_canonical().is_loopback()))
+        });
+    let Some(host) = local_host.filter(|_| peer.ip().to_canonical().is_loopback()) else {
+        return participant_error(StatusCode::FORBIDDEN, "Open Workspaces over local loopback");
+    };
+    if headers
+        .get(header::ORIGIN)
+        .is_some_and(|origin| origin.as_bytes() != format!("http://{host}").as_bytes())
+        || headers
+            .get("sec-fetch-site")
+            .is_some_and(|value| value == "cross-site")
+    {
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "Open Workspaces from its local address",
+        );
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+fn open_database(path: &FilePath) -> Result<Connection> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut database = Connection::open(path)?;
+    database.busy_timeout(Duration::from_secs(5))?;
+    database.pragma_update(None, "foreign_keys", true)?;
+    let transaction = database.transaction()?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS arm_assignments (
+            arm_id TEXT PRIMARY KEY NOT NULL,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id)
+        );",
+    )?;
+    transaction.execute(
+        "INSERT OR IGNORE INTO workspaces (id, name) VALUES (?1, 'Default')",
+        [DEFAULT_WORKSPACE.to_string()],
+    )?;
+    transaction.commit()?;
+    Ok(database)
+}
+
+async fn use_database(
+    path: Option<PathBuf>,
+    operation: impl FnOnce(&Connection) -> Result<Response> + Send + 'static,
+) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let path = path.context("Set RUA_WORKSPACE_DATABASE to a local database path")?;
+        operation(&open_database(&path)?)
+    })
+    .await;
+    match result {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
+            tracing::error!(%error, "Workspace database operation failed");
+            workspace_unavailable()
+        }
+        Err(error) => {
+            tracing::error!(%error, "Workspace database task failed");
+            workspace_unavailable()
+        }
+    }
+}
+
+fn workspace_unavailable() -> Response {
+    participant_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Workspace service is unavailable",
+    )
+}
+
+async fn list(State(state): State<Workspaces>) -> Response {
+    use_database(state.database_path, |database| {
+        let mut statement =
+            database.prepare("SELECT id, name FROM workspaces ORDER BY name, id")?;
+        let workspaces = statement
+            .query_map([], |row| {
+                Ok(Workspace {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                })
+            })?
+            .map(|workspace| {
+                workspace.map(|workspace| json!({"role": "admin", "workspace": workspace}))
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Json(json!({"workspaces": workspaces})).into_response())
+    })
+    .await
+}
+
+async fn create(State(state): State<Workspaces>, Json(input): Json<CreateWorkspace>) -> Response {
+    let name = input.name.trim().to_owned();
+    if !(1..=80).contains(&name.chars().count()) {
+        return participant_error(
+            StatusCode::BAD_REQUEST,
+            "Enter a workspace name of 1 to 80 characters",
+        );
+    }
+    use_database(state.database_path, move |database| {
+        let workspace = Uuid::new_v4();
+        database.execute(
+            "INSERT INTO workspaces (id, name) VALUES (?1, ?2)",
+            params![workspace.to_string(), name],
+        )?;
+        Ok((
+            StatusCode::CREATED,
+            Json(json!({"workspace_id": workspace})),
+        )
+            .into_response())
+    })
+    .await
+}
+
+async fn assignments(State(state): State<Workspaces>) -> Response {
+    let Some((controllers, _)) = state.directory.topology() else {
+        return maintenance();
+    };
+    use_database(state.database_path, move |database| {
+        let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
+        let assignments = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        let default = DEFAULT_WORKSPACE.to_string();
+        let arms = controllers
+            .iter()
+            .flat_map(|controller| {
+                controller.arm_ids.iter().map(|arm_id| {
+                    json!({
+                        "id": arm_id,
+                        "name": arm_id,
+                        "controller_id": controller.id,
+                        "workspace_id": assignments.get(arm_id).unwrap_or(&default)
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(Json(json!({"arms": arms})).into_response())
+    })
+    .await
+}
+
+async fn assign(
+    State(state): State<Workspaces>,
+    Path(workspace): Path<Uuid>,
+    Json(input): Json<AssignArm>,
+) -> Response {
+    let Some((controllers, _)) = state.directory.topology() else {
+        return maintenance();
+    };
+    if !controllers
+        .iter()
+        .any(|controller| controller.arm_ids.contains(&input.arm_id))
+    {
+        return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
+    }
+    use_database(state.database_path, move |database| {
+        let workspace_id = workspace.to_string();
+        if database
+            .query_row(
+                "SELECT id FROM workspaces WHERE id = ?1",
+                [&workspace_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .is_none()
+        {
+            return Ok(participant_error(
+                StatusCode::NOT_FOUND,
+                "Workspace unavailable",
+            ));
+        }
+        database.execute(
+            "INSERT INTO arm_assignments (arm_id, workspace_id) VALUES (?1, ?2)
+             ON CONFLICT (arm_id) DO UPDATE SET workspace_id = excluded.workspace_id",
+            params![input.arm_id, workspace_id],
+        )?;
+        Ok(Json(json!({"assigned": true})).into_response())
+    })
+    .await
+}

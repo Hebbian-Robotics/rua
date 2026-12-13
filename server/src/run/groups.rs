@@ -1,3 +1,5 @@
+mod workspaces;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -497,24 +499,27 @@ impl Directory {
         headers: &HeaderMap,
         render: impl FnOnce(Vec<ControllerDescriptor>) -> Response,
     ) -> Response {
+        let Some((controllers, revision)) = self.topology() else {
+            return maintenance();
+        };
+        if !expected_revision_matches(headers, revision) {
+            return participant_error(StatusCode::CONFLICT, "Controller revision changed");
+        }
+        tagged_response(render(controllers), revision)
+    }
+
+    fn topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
         let mut controllers = Vec::new();
         let mut revision = None;
         for group in &self.0 {
-            let Ok(current) = group.current.try_read() else {
-                return maintenance();
-            };
-            let Some(active) = current.as_ref() else {
-                return maintenance();
-            };
+            let current = group.current.try_read().ok()?;
+            let active = current.as_ref()?;
             if self.0.len() == 1 {
                 revision = active.revision.as_ref().map(|applied| applied.revision);
             }
             controllers.extend_from_slice(&active.api.topology);
         }
-        if !expected_revision_matches(headers, revision) {
-            return participant_error(StatusCode::CONFLICT, "Controller revision changed");
-        }
-        tagged_response(render(controllers), revision)
+        Some((controllers, revision))
     }
 }
 
@@ -646,7 +651,11 @@ pub(super) fn mount(
         groups.push(group);
     }
     if !require_gateway_membership {
-        listener = listener.merge(Directory(groups.clone()).routes());
+        let directory = Directory(groups.clone());
+        if address.ip().to_canonical().is_loopback() {
+            listener = listener.merge(workspaces::routes(directory.clone(), address));
+        }
+        listener = listener.merge(directory.routes());
     }
     Ok((listener, groups))
 }
