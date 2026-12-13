@@ -151,11 +151,11 @@ impl SharedCameraSession {
     #[must_use]
     pub fn new(
         authorization: SessionAuthorization,
-        capacity: [tokio::sync::OwnedSemaphorePermit; 2],
+        capacity: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
     ) -> Self {
         Self {
             authorization,
-            _capacity: Arc::new(capacity),
+            _capacity: capacity,
         }
     }
 }

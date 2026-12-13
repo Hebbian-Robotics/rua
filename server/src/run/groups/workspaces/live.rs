@@ -14,10 +14,11 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tower::ServiceExt;
 
 use super::identity::{Provider, request_bearer};
-use super::{Actor, Workspaces, catalog_failure, maintenance, participant_error};
+use super::{Actor, Workspaces, catalog_failure, participant_error};
 use crate::run::groups::Group;
 
 const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
+const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(6);
 
 pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
     Router::new()
@@ -147,25 +148,30 @@ async fn controller_request(
         );
     }
     let camera = uri.path() == "/media/access-token";
-    let camera_capacity = if camera {
-        match state.reserve_camera_viewer(&actor) {
-            Some(capacity) => Some(capacity),
-            None => {
-                return participant_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Camera session capacity reached",
-                );
-            }
-        }
+    let limits = if streaming {
+        Some(&state.event_sessions)
+    } else if submission {
+        Some(&state.job_sessions)
+    } else {
+        camera.then_some(&state.camera_sessions)
+    };
+    let access = if let Some(limits) = limits {
+        let Some(permits) = limits.reserve(&actor) else {
+            return participant_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Active workspace session limit reached",
+            );
+        };
+        Some(SharedControllerAccess {
+            state,
+            provider,
+            headers: request.headers().clone(),
+            controller: controller.clone(),
+            permits: Arc::new(permits),
+        })
     } else {
         None
     };
-    let access = (streaming || submission || camera).then(|| SharedControllerAccess {
-        state,
-        provider,
-        headers: request.headers().clone(),
-        controller: controller.clone(),
-    });
     // INVARIANT: The controller router must extract its own path captures.
     request.extensions_mut().clear();
     request.extensions_mut().insert(ConnectInfo(peer));
@@ -177,7 +183,8 @@ async fn controller_request(
                 async move { access.still_authorized(true).await }
             }));
     }
-    if let (Some(capacity), Some(access)) = (camera_capacity, access.clone()) {
+    if camera && let Some(access) = access.clone() {
+        let capacity = Arc::clone(&access.permits);
         let authorization = SessionAuthorization::new(move || {
             let access = access.clone();
             async move { access.still_authorized(false).await }
@@ -206,14 +213,11 @@ async fn authorized_group(
     actor: &Actor,
     controller_id: &str,
 ) -> Result<Arc<Group>, Response> {
-    let Some((controllers, _)) = state.directory.workspace_topology() else {
-        return Err(maintenance());
-    };
-    let Some(controller) = controllers.iter().find(|item| item.id == controller_id) else {
+    let Some((group, controller)) = state.directory.workspace_controller(controller_id)? else {
         return Err(controller_unavailable());
     };
     let view = state
-        .catalog(actor.clone(), &controllers)
+        .catalog(actor.clone(), std::slice::from_ref(&controller))
         .await
         .map_err(|error| catalog_failure(&error))?;
     let visible: HashSet<_> = view.arms.into_iter().map(|arm| arm.id).collect();
@@ -230,24 +234,53 @@ struct SharedControllerAccess {
     provider: Provider,
     headers: HeaderMap,
     controller: String,
+    permits: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
+}
+
+enum Authorization {
+    Authorized,
+    Denied,
+    Unavailable,
 }
 
 impl SharedControllerAccess {
     async fn still_authorized(&self, control: bool) -> bool {
+        matches!(
+            tokio::time::timeout(AUTHORIZATION_DEADLINE, async {
+                loop {
+                    match self.check_authorization(control).await {
+                        Authorization::Authorized => return true,
+                        Authorization::Denied => return false,
+                        // WHY: A temporary failure is distinct from revocation within the check deadline.
+                        Authorization::Unavailable => {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    }
+                }
+            })
+            .await,
+            Ok(true)
+        )
+    }
+
+    async fn check_authorization(&self, control: bool) -> Authorization {
         let Some(token) = request_bearer(&self.headers) else {
-            return false;
+            return Authorization::Denied;
         };
-        let Ok(Some(actor)) = self
+        let actor = match self
             .provider
-            .revalidate_api_credential(token, &self.state.database)
+            .revalidate_api_credential(token, &self.state.database, control)
             .await
-        else {
-            return false;
+        {
+            Ok(Some(actor)) if !control || actor.can_control() => actor,
+            Ok(_) => return Authorization::Denied,
+            Err(_) => return Authorization::Unavailable,
         };
-        (!control || actor.can_control())
-            && authorized_group(&self.state, &actor, &self.controller)
-                .await
-                .is_ok()
+        match authorized_group(&self.state, &actor, &self.controller).await {
+            Ok(_) => Authorization::Authorized,
+            Err(response) if response.status() == StatusCode::NOT_FOUND => Authorization::Denied,
+            Err(_) => Authorization::Unavailable,
+        }
     }
 }
 

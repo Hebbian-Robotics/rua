@@ -43,10 +43,10 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
     let capacity = Arc::new(tokio::sync::Semaphore::new(2));
     let viewer = SharedCameraSession::new(
         authorization,
-        [
+        Arc::new([
             capacity.clone().try_acquire_owned()?,
             capacity.clone().try_acquire_owned()?,
-        ],
+        ]),
     );
     let identity = "workspace-viewer-fixture";
     let rooms = BTreeSet::from(["test-controller".to_owned(), "test-shared".to_owned()]);

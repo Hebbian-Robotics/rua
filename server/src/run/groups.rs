@@ -23,6 +23,7 @@ use super::{ApiDeployment, ControllerActivation, Management, RunningApi, managem
 use crate::media::MediaSupervisor;
 
 pub(super) struct Group {
+    controller_id: Option<String>,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
     pub(super) shutdown_requested: Arc<AtomicBool>,
@@ -508,18 +509,28 @@ impl Directory {
         tagged_response(render(controllers), revision)
     }
 
-    fn group(&self, controller_id: &str) -> Option<Arc<Group>> {
-        self.0
+    fn workspace_controller(
+        &self,
+        controller_id: &str,
+    ) -> Result<Option<(Arc<Group>, ControllerDescriptor)>, Response> {
+        let Some(group) = self
+            .0
             .iter()
-            .find(|group| {
-                group.current.try_read().is_ok_and(|current| {
-                    current.as_ref().is_some_and(|installed| {
-                        installed.api.topology.len() == 1
-                            && installed.api.topology[0].id == controller_id
-                    })
-                })
-            })
+            .find(|group| group.controller_id.as_deref() == Some(controller_id))
+        else {
+            return Ok(None);
+        };
+        let current = group.current.try_read().map_err(|_| maintenance())?;
+        let mut controller = current
+            .as_ref()
+            .and_then(|active| active.api.topology.first())
             .cloned()
+            .ok_or_else(maintenance)?;
+        if let Some((management, name)) = &group.source {
+            controller.arm_ids = management.provisioned_arms(name);
+            controller.arm_ids.sort_unstable();
+        }
+        Ok(Some((Arc::clone(group), controller)))
     }
 
     fn workspace_topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
@@ -653,6 +664,7 @@ pub(super) fn mount(
         let telemetry =
             web::TelemetrySource::new(address, controller.as_ref().map(|(_, scope)| scope.clone()));
         let group = Arc::new(Group {
+            controller_id: id.clone(),
             current: RwLock::new(None),
             maintenance: Arc::default(),
             shutdown_requested: Arc::clone(shutdown_requested),
