@@ -166,10 +166,6 @@ struct Session<Connection> {
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn idle_disconnected(sample: &Sample) -> bool {
-    sample.mode == ArmMode::Disconnected && ready_for_update(sample)
-}
-
 pub(super) fn ready_for_update(sample: &Sample) -> bool {
     matches!(
         sample.mode,
@@ -249,7 +245,7 @@ fn settle_group(
                                     MAX_LIVE_FEEDBACK_AGE
                                         .min(deadline.saturating_duration_since(Instant::now())),
                                 )
-                                .is_some_and(|sample| idle_disconnected(&sample));
+                                .is_some_and(|sample| sample.idle_disconnected());
                         }
                         arm.settle_for_controller_reconnect(deadline)
                     }),

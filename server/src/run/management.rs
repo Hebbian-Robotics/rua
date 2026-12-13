@@ -21,7 +21,6 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
 use super::Management;
-use super::controller::idle_disconnected;
 use super::groups::{Group, Installed};
 
 struct OperatorApi {
@@ -835,7 +834,12 @@ async fn require_idle_feedback(
             )));
         };
         // WHY: A disconnected servo bus is an idle state for maintenance.
-        if view.active_record.is_none() && view.sample.as_ref().is_some_and(idle_disconnected) {
+        if view.active_record.is_none()
+            && view
+                .sample
+                .as_ref()
+                .is_some_and(hebbian_contracts::Sample::idle_disconnected)
+        {
             continue;
         }
         if view.active_record.is_some()
@@ -883,12 +887,12 @@ mod tests {
     fn disconnected_arm_with_unresolved_recovery_is_not_idle() {
         let mut sample = hebbian_contracts::Sample::blank();
         sample.mode = hebbian_contracts::ArmMode::Disconnected;
-        assert!(idle_disconnected(&sample));
+        assert!(sample.idle_disconnected());
         sample.recovery_issue = Some(hebbian_contracts::ArmRecoveryIssue {
             motors_without_torque: vec![1],
             detail: "Motor requires recovery".into(),
         });
-        assert!(!idle_disconnected(&sample));
+        assert!(!sample.idle_disconnected());
     }
 
     #[tokio::test(start_paused = true)]
