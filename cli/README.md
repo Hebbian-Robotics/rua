@@ -43,15 +43,9 @@ Build the [server and controller from source](../docs/install-from-source.md) to
 The installer verifies the archive and puts the command in
 `~/.local/bin` by default.
 
-On installer-managed builds, successful interactive commands check GitHub and
-suggest the update command when an update is ready for your platform. A
-successful lookup suppresses checks for 24 hours. A failed lookup retries after
-five minutes on the next successful interactive command. Run `rua update --check` to check immediately or
-`rua update` to install it. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
-skip automatic checks. If you installed an older standalone build, rerun the
-installer once to enable these commands. Use your original installation method
-for Windows, Python wheel, Cargo, and source installs. The `rua-staging`
-launcher continues to select the build deployed on staging.
+Run `rua update --check` to check for updates or
+`rua update` to update immediately. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
+skip automatic checks.
 
 ### Native Windows client
 
