@@ -22,9 +22,20 @@ jobs:
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
           BUILD_REPOSITORY: ${{ vars.RUA_BUILD_REPOSITORY }}
         run: |
-          main_ref=$(git ls-remote --exit-code https://github.com/Hebbian-Robotics/rua.git refs/heads/main)
-          if [[ "${main_ref%%$'\t'*}" != "$SOURCE_SHA" ]]; then
-            echo "Main has advanced beyond $SOURCE_SHA."
-            exit 0
+          source_repository=https://github.com/Hebbian-Robotics/rua.git
+          main_ref=$(git ls-remote --exit-code "$source_repository" refs/heads/main)
+          main_sha=${main_ref%%$'\t'*}
+          if [[ "$main_sha" != "$SOURCE_SHA" ]]; then
+            comparison_repository="$RUNNER_TEMP/rua-build-comparison"
+            git init --quiet "$comparison_repository"
+            git -C "$comparison_repository" fetch --quiet --depth=1 --filter=blob:none \
+              "$source_repository" "$SOURCE_SHA" "$main_sha"
+            # Keep these exclusions in sync with the artifact workflow's push filter.
+            build_changes=$(git -C "$comparison_repository" diff --name-only --no-renames \
+              "$SOURCE_SHA" "$main_sha" -- . ':(exclude,glob)**/*.md' ':(exclude,glob)docs/**')
+            if [[ -n "$build_changes" ]]; then
+              echo "Main has build changes beyond $SOURCE_SHA."
+              exit 0
+            fi
           fi
           gh workflow run build-rua.yml --repo "$BUILD_REPOSITORY" --ref main -f "source_sha=$SOURCE_SHA"
