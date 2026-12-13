@@ -166,9 +166,15 @@ struct Session<Connection> {
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub(super) fn idle_disconnected(sample: &Sample) -> bool {
+    sample.mode == ArmMode::Disconnected && ready_for_update(sample)
+}
+
 pub(super) fn ready_for_update(sample: &Sample) -> bool {
-    matches!(sample.mode, ArmMode::Holding | ArmMode::Disabled)
-        && sample.active_command.is_none()
+    matches!(
+        sample.mode,
+        ArmMode::Holding | ArmMode::Disabled | ArmMode::Disconnected
+    ) && sample.active_command.is_none()
         && sample.recovery_issue.is_none()
         && sample.active_trip.is_none()
         && sample.fault.is_none()
@@ -200,10 +206,10 @@ impl Recovery {
             && arms.values().all(|arm| {
                 matches!(
                     arm.current_mode(),
-                    Some(ArmMode::Disabled | ArmMode::Holding)
+                    Some(ArmMode::Disabled | ArmMode::Holding | ArmMode::Disconnected)
                 )
             });
-        settle_group(arms, detached + RECONNECT_TIMEOUT)?;
+        settle_group(arms, detached + RECONNECT_TIMEOUT, planned)?;
         // ROBOT-SAFETY: Recheck the live loop locally before extending the ordinary
         // disconnect deadline. No command can enter between this check and reattachment.
         if planned
@@ -222,7 +228,11 @@ impl Recovery {
     }
 }
 
-fn settle_group(arms: &BTreeMap<String, LinkHandle>, deadline: Instant) -> anyhow::Result<()> {
+fn settle_group(
+    arms: &BTreeMap<String, LinkHandle>,
+    deadline: Instant,
+    planned: bool,
+) -> anyhow::Result<()> {
     std::thread::scope(|scope| {
         // ROBOT-SAFETY: Stop all arms before waiting for any one arm to settle.
         let settling: Vec<_> = arms
@@ -230,7 +240,19 @@ fn settle_group(arms: &BTreeMap<String, LinkHandle>, deadline: Instant) -> anyho
             .map(|(name, arm)| {
                 (
                     name,
-                    scope.spawn(move || arm.settle_for_controller_reconnect(deadline)),
+                    scope.spawn(move || {
+                        // WHY: A disconnected bus cannot process a motion interrupt. Require
+                        // a fresh idle report from the retained loop instead.
+                        if planned && arm.current_mode() == Some(ArmMode::Disconnected) {
+                            return arm
+                                .wait_for_fresh_sample(
+                                    MAX_LIVE_FEEDBACK_AGE
+                                        .min(deadline.saturating_duration_since(Instant::now())),
+                                )
+                                .is_some_and(|sample| idle_disconnected(&sample));
+                        }
+                        arm.settle_for_controller_reconnect(deadline)
+                    }),
                 )
             })
             .collect();
