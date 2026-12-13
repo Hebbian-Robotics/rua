@@ -199,7 +199,7 @@ async fn member(
     .await
 }
 
-fn escape(value: &str) -> String {
+pub(super) fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -237,7 +237,7 @@ fn render(
     );
     let signed_in = matches!(actor, Actor::Account { .. });
     if signed_in {
-        html.push_str(r#"<form method="post" action="/workspaces/sign-out"><button type="submit">Sign out</button></form>"#);
+        html.push_str(r#"<a href="/workspaces/api-tokens">API tokens</a><form method="post" action="/workspaces/sign-out"><button type="submit">Sign out</button></form>"#);
     }
     if actor.is_operator() {
         html.push_str(r#"<form method="post" action="/workspaces" class="create" aria-labelledby="workspace-name-label">

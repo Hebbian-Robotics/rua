@@ -3,6 +3,7 @@
     reason = "Fixtures and their expected response fields must exist"
 )]
 
+use anyhow::Context;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -182,6 +183,7 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
         .await?;
     assert!(updated.contains("Controller main"));
     assert!(updated.contains("Manage members"));
+    let token = create_account_token(client, page, session, &workspaces_url).await?;
     let grant = client
         .post(format!("{page}/members"))
         .header("Cookie", session)
@@ -218,7 +220,116 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
         .text()
         .await?;
     assert!(after_removal.contains("No workspaces are assigned to your account."));
+    verify_account_token_removal(client, page, session, &token).await?;
     verify_sign_out(client, page, session).await
+}
+
+async fn create_account_token(
+    client: &Client,
+    page: &str,
+    session: &str,
+    workspaces_url: &str,
+) -> anyhow::Result<String> {
+    let token_page = format!("{page}/api-tokens");
+    let issued = client
+        .post(&token_page)
+        .header("Cookie", session)
+        .header("Origin", PUBLIC_ORIGIN)
+        .form(&[("label", "<automation>")])
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let token = issued
+        .split_once(r#"id="new-token" readonly value=""#)
+        .and_then(|(_, rest)| rest.split('"').next())
+        .context("Token creation did not show a secret")?
+        .to_owned();
+    assert!(token.starts_with("rua_account_"));
+    assert!(issued.contains("&lt;automation&gt;"));
+    let listing = client
+        .get(token_page)
+        .header("Cookie", session)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(!listing.contains(&token));
+    let arms_url = page.replace("/workspaces", "/v1/arms");
+    let arms: serde_json::Value = client
+        .get(arms_url)
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(arms, json!([{"id":"left","controller_id":"main"}]));
+    assert_eq!(
+        client
+            .post(workspaces_url)
+            .bearer_auth(&token)
+            .json(&json!({"name":"Forbidden"}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    Ok(token)
+}
+
+async fn verify_account_token_removal(
+    client: &Client,
+    page: &str,
+    session: &str,
+    token: &str,
+) -> anyhow::Result<()> {
+    let arms_url = page.replace("/workspaces", "/v1/arms");
+    let arms: serde_json::Value = client
+        .get(&arms_url)
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(arms, json!([]));
+    let token_page = format!("{page}/api-tokens");
+    let listing = client
+        .get(&token_page)
+        .header("Cookie", session)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let id = listing
+        .split_once(r#"name="id" value=""#)
+        .and_then(|(_, rest)| rest.split('"').next())
+        .context("Token listing did not show a revoke form")?;
+    assert_eq!(
+        client
+            .post(format!("{token_page}/revoke"))
+            .header("Cookie", session)
+            .header("Origin", PUBLIC_ORIGIN)
+            .form(&[("id", id)])
+            .send()
+            .await?
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        client
+            .get(arms_url)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    Ok(())
 }
 
 async fn verify_sign_out(client: &Client, page: &str, session: &str) -> anyhow::Result<()> {
