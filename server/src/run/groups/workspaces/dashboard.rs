@@ -129,3 +129,60 @@ fn display_label<'a>(name: &'a str, id: &'a str) -> &'a str {
         name
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::CatalogArm;
+    use super::*;
+    use hebbian_contracts::{
+        WorkspaceArmAssignment, WorkspaceMembership, WorkspaceRole, WorkspaceSummary,
+    };
+
+    #[test]
+    fn orders_workspaces_and_arms_by_display_name() -> Result<(), std::fmt::Error> {
+        let workspace = |id: &str, name: &str| WorkspaceMembership {
+            workspace: WorkspaceSummary {
+                id: id.into(),
+                name: name.into(),
+            },
+            role: WorkspaceRole::Member,
+        };
+        let arm = |id: &str, name: &str, workspace_id: &str| CatalogArm {
+            assignment: WorkspaceArmAssignment {
+                id: id.into(),
+                name: name.into(),
+                workspace_id: workspace_id.into(),
+                controller_id: Some(id.into()),
+            },
+            server_arm: id.into(),
+        };
+        let catalog = CatalogView {
+            workspaces: vec![workspace("tidy", "Tidy"), workspace("artists", "Artists")],
+            arms: vec![
+                arm("arm-3", "Brush", "artists"),
+                arm("arm-2", "Brush", "artists"),
+                arm("arm-4", "Broom", "tidy"),
+                arm("arm-1", "Airbrush", "artists"),
+            ],
+            ..CatalogView::default()
+        };
+        let page = render(&catalog, &Actor::Local)?;
+        let markers = [
+            "<h2>Artists</h2>",
+            "<strong>Airbrush</strong>",
+            "Controller arm-2",
+            "Controller arm-3",
+            "<h2>Tidy</h2>",
+            "<strong>Broom</strong>",
+        ];
+        let mut remaining = page.as_str();
+        for marker in markers {
+            assert!(
+                remaining.contains(marker),
+                "Missing or out of order: {marker}"
+            );
+            remaining = remaining.split_once(marker).map_or("", |(_, tail)| tail);
+        }
+        Ok(())
+    }
+}
