@@ -1630,6 +1630,7 @@ dependencies = [
  "crossterm",
  "futures-util",
  "hebbian-rua-contracts",
+ "nix 0.31.4",
  "oauth2",
  "open",
  "reqwest 0.13.5",

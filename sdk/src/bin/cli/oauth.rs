@@ -1,4 +1,6 @@
 mod prompt;
+#[cfg(all(test, unix))]
+mod terminal_tests;
 
 use std::future::IntoFuture as _;
 use std::sync::Arc;
