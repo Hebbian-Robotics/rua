@@ -230,7 +230,7 @@ impl Credentials {
     #[must_use]
     pub fn supports_viewer_revocation(&self) -> bool {
         url::Url::parse(&self.url).is_ok_and(|url| {
-            url.scheme() == "wss"
+            matches!(url.scheme(), "wss" | "https")
                 && url
                     .domain()
                     .is_some_and(|domain| domain.ends_with(".livekit.cloud"))
