@@ -65,14 +65,7 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
     })
     .await??;
 
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .default_headers(reqwest::header::HeaderMap::from_iter([(
-            reqwest::header::HeaderName::from_static("x-rua-client-ip"),
-            reqwest::header::HeaderValue::from_static("192.0.2.1"),
-        )]))
-        .timeout(Duration::from_secs(5))
-        .build()?;
+    let client = workspace_client("192.0.2.1")?;
     let page = format!("{base}/workspaces");
     let anonymous = client.get(&page).send().await?;
     assert_eq!(anonymous.headers()["location"], "/workspaces/sign-in");
@@ -89,6 +82,17 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
     verify_signed_in(&client, &page, &session).await?;
     server.kill().await?;
     Ok(())
+}
+
+fn workspace_client(peer: &'static str) -> reqwest::Result<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::HeaderName::from_static("x-rua-client-ip"),
+            reqwest::header::HeaderValue::from_static(peer),
+        )]))
+        .timeout(Duration::from_secs(5))
+        .build()
 }
 
 async fn login(client: &Client, base: &str, issuer: &str) -> anyhow::Result<String> {
@@ -184,6 +188,8 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
     assert!(updated.contains("Controller main"));
     assert!(updated.contains("Manage members"));
     let token = create_account_token(client, page, session, &workspaces_url).await?;
+    verify_revoked_control_token_cancels_job(&workspace_client("192.0.2.4")?, page, session)
+        .await?;
     let mut events = open_controller_events(client, page, &token).await?;
     let grant = client
         .post(format!("{page}/members"))
@@ -229,6 +235,149 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
     verify_account_token_removal(client, page, session, &token).await?;
     verify_sign_out(client, page, session).await?;
     verify_token_request_budget(client, page).await
+}
+
+async fn verify_revoked_control_token_cancels_job(
+    client: &Client,
+    page: &str,
+    session: &str,
+) -> anyhow::Result<()> {
+    let token_page = format!("{page}/api-tokens");
+    let issued = client
+        .post(&token_page)
+        .header("Cookie", session)
+        .header("Origin", PUBLIC_ORIGIN)
+        .form(&[("label", "job-monitor"), ("scope", "control")])
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let token = issued
+        .split_once(r#"id="new-token" readonly value=""#)
+        .and_then(|(_, rest)| rest.split('"').next())
+        .context("Control token was not displayed")?;
+    let token_id = issued
+        .split("<li>")
+        .find(|row| row.contains("job-monitor ·"))
+        .and_then(|row| row.split_once(r#"name="id" value=""#))
+        .and_then(|(_, rest)| rest.split('"').next())
+        .context("Control token revoke form was not displayed")?;
+    let controller = page.replace("/workspaces", "/v1/controllers/main");
+    let instance: hebbian_contracts::ServerInstance = client
+        .get(format!("{controller}/instance"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    enable_test_controller(client, &controller, token, &instance.id).await?;
+    let job_id = submit_slow_job(client, &controller, token, &instance.id).await?;
+    let running: hebbian_contracts::JobRun = client
+        .get(format!("{controller}/job-runs/{job_id}"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(running.phase.is_active(), "{:?}", running.phase);
+    assert_eq!(
+        client
+            .post(format!("{token_page}/revoke"))
+            .header("Cookie", session)
+            .header("Origin", PUBLIC_ORIGIN)
+            .form(&[("id", token_id)])
+            .send()
+            .await?
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let finished: hebbian_contracts::JobRun = client
+        .get(format!("{controller}/job-runs/{job_id}/completion"))
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        matches!(
+            finished.phase,
+            hebbian_contracts::JobRunPhase::Canceled { .. }
+                | hebbian_contracts::JobRunPhase::Stopped {
+                    failure: hebbian_contracts::ExecutionFailure::Cancellation { .. }
+                }
+        ),
+        "{:?}",
+        finished.phase
+    );
+    Ok(())
+}
+
+async fn enable_test_controller(
+    client: &Client,
+    controller: &str,
+    token: &str,
+    instance: &str,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let enabled = client
+                .post(format!("{controller}/commands"))
+                .bearer_auth(token)
+                .json(&json!({
+                    "operation_id": uuid::Uuid::new_v4().to_string(),
+                    "server_instance_id": instance,
+                    "arm": "left",
+                    "command": { "kind": "enable" },
+                }))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<hebbian_contracts::CommandAnswer>()
+                .await?;
+            match enabled {
+                hebbian_contracts::CommandAnswer::Accepted { .. } => return Ok(()),
+                hebbian_contracts::CommandAnswer::Refused {
+                    reason: hebbian_contracts::RejectionReason::NotEnabled,
+                    ..
+                } => {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                refusal @ hebbian_contracts::CommandAnswer::Refused { .. } => {
+                    anyhow::bail!("Controller did not enable: {refusal:?}")
+                }
+            }
+        }
+    })
+    .await?
+}
+
+async fn submit_slow_job(
+    client: &Client,
+    controller: &str,
+    token: &str,
+    instance: &str,
+) -> anyhow::Result<String> {
+    let steps: Vec<_> = (0..20).map(|step| json!({
+        "arms": {"left": {"kind":"gripper", "gripper_opening": if step % 2 == 0 { 0.1 } else { 0.9 }, "max_joint_speed": 0.15}}
+    })).collect();
+    Ok(client
+        .post(format!("{controller}/job-runs"))
+        .bearer_auth(token)
+        .json(&json!({
+            "request_id": uuid::Uuid::new_v4().to_string(),
+            "server_instance_id": instance,
+            "purpose": "Verify cancellation when control is revoked",
+            "program": {"kind": "source", "job": {"steps": steps}},
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
 }
 
 async fn open_controller_events(

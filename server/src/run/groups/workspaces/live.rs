@@ -136,6 +136,9 @@ async fn controller_request(
         headers: request.headers().clone(),
         controller: controller.clone(),
     });
+    // INVARIANT: The controller router must extract its own path captures.
+    request.extensions_mut().clear();
+    request.extensions_mut().insert(ConnectInfo(peer));
     if submission && let Some(access) = access.clone() {
         request
             .extensions_mut()
