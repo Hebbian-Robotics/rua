@@ -77,29 +77,25 @@ impl PostgresCatalog {
             .iter()
             .map(|membership| membership.workspace.id.as_str())
             .collect();
-        let (assigned, unassigned): (Vec<_>, Vec<_>) = catalog
-            .arms
-            .into_iter()
-            .filter(|arm| match arm.workspace_id.as_deref() {
-                Some(workspace_id) => visible_workspace_ids.contains(workspace_id),
-                None => actor.is_operator(),
-            })
-            .partition(|arm| arm.workspace_id.is_some());
         let project_arm = |arm: CatalogArm| {
+            let workspace_id = arm.workspace_id?;
+            if !visible_workspace_ids.contains(workspace_id.as_str()) {
+                return None;
+            }
             let controller = controllers
                 .iter()
                 .find(|controller| controller.arm_ids.contains(&arm.id))?;
             Some(WorkspaceArmAssignment {
                 id: arm.id,
                 name: arm.name,
-                workspace_id: arm.workspace_id.unwrap_or_default(),
+                workspace_id,
                 controller_id: Some(controller.id.clone()),
             })
         };
+        let arms = catalog.arms.into_iter().filter_map(project_arm).collect();
         Ok(CatalogView {
             workspaces: catalog.workspaces,
-            arms: assigned.into_iter().filter_map(project_arm).collect(),
-            unassigned: unassigned.into_iter().filter_map(project_arm).collect(),
+            arms,
         })
     }
 

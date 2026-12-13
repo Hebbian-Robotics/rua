@@ -467,7 +467,7 @@ async fn sign_out(State(provider): State<Provider>, headers: HeaderMap) -> Respo
 }
 
 pub(super) fn routes(state: Workspaces, provider: Provider) -> Router {
-    dashboard::actions(state.postgres.is_none())
+    dashboard::page_routes()
         .merge(tokens::routes(provider.token_issuer))
         .with_state(state)
         .layer(DefaultBodyLimit::max(4096))

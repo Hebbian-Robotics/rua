@@ -63,7 +63,6 @@ struct Workspaces {
 struct CatalogView {
     workspaces: Vec<WorkspaceMembership>,
     arms: Vec<WorkspaceArmAssignment>,
-    unassigned: Vec<WorkspaceArmAssignment>,
 }
 
 impl Workspaces {
@@ -93,11 +92,7 @@ impl Workspaces {
                     .any(|membership| membership.workspace.id == arm.workspace_id)
             });
             transaction.commit()?;
-            Ok(CatalogView {
-                workspaces,
-                arms,
-                unassigned: Vec::new(),
-            })
+            Ok(CatalogView { workspaces, arms })
         })
         .await
     }
