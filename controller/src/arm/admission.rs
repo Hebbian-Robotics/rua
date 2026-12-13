@@ -854,8 +854,7 @@ impl ArmCore {
             );
             let detail = ended
                 .and_then(CommandRecord::detail)
-                .map(|detail| format!(": {detail}"))
-                .unwrap_or_default();
+                .map_or_default(|detail| format!(": {detail}"));
             return Err(rejection(
                 RejectionReason::StreamEnded,
                 format!(

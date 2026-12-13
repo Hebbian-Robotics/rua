@@ -164,8 +164,7 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
                 .map(|arm| {
                     let fields = arm
                         .as_object()
-                        .map(|arm| keep_fields(arm, MODEL_RESPONSE_FIELDS.arm))
-                        .unwrap_or_default();
+                        .map_or_default(|arm| keep_fields(arm, MODEL_RESPONSE_FIELDS.arm));
                     concise_output(Value::Object(fields), ConciseOptions::default())
                 })
                 .collect();
