@@ -31,18 +31,34 @@ impl ControllerScope {
     }
 
     pub fn nest(&self, listener: Router, routes: Router, require_membership: bool) -> Router {
-        let membership = if require_membership {
+        listener.nest_service(
+            &self.path,
+            self.check_membership(routes, require_membership),
+        )
+    }
+
+    pub fn nest_management(
+        &self,
+        listener: Router,
+        routes: Router,
+        require_membership: bool,
+    ) -> Router {
+        listener.nest(
+            &self.path,
+            self.check_membership(routes, require_membership),
+        )
+    }
+
+    fn check_membership(&self, routes: Router, required: bool) -> Router {
+        let membership = if required {
             ControllerMembership::Required(Arc::clone(&self.provisioned))
         } else {
             ControllerMembership::Optional(Arc::clone(&self.provisioned))
         };
-        listener.nest_service(
-            &self.path,
-            routes.layer(middleware::from_fn_with_state(
-                membership,
-                check_expected_controller_arms,
-            )),
-        )
+        routes.layer(middleware::from_fn_with_state(
+            membership,
+            check_expected_controller_arms,
+        ))
     }
 }
 

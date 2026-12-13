@@ -677,8 +677,10 @@ pub(super) fn mount(
             }
             // INVARIANT: Shared mode retains the protected fleet management routes.
             // Participant traffic can only reach the explicit workspace routes.
-            if identity.is_none() || management.is_some() {
+            if identity.is_none() {
                 listener = scope.nest(listener, routes, require_gateway_membership);
+            } else if management.is_some() {
+                listener = scope.nest_management(listener, routes, require_gateway_membership);
             }
         }
         if identity.is_none() && !scoped_only {
