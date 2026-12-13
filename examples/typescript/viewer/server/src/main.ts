@@ -105,6 +105,20 @@ app.post("/api/recording/stop", protectRecordingWrite, forwardServerApi);
 app.route("/api/manual", manualSessions(serverUrl, bearerToken));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
+const workspaceOrigin = URL.parse(serverUrl);
+if (
+  host === "127.0.0.1" &&
+  workspaceOrigin?.protocol === "http:" &&
+  ["127.0.0.1", "[::1]", "localhost"].includes(workspaceOrigin.hostname) &&
+  workspaceOrigin.pathname === "/"
+) {
+  app.get("/api/workspaces", (context) =>
+    forwardServerRequest(context, "/v1/workspaces"),
+  );
+  app.get("/api/arm-assignments", (context) =>
+    forwardServerRequest(context, "/v1/arm-assignments"),
+  );
+}
 app.get("/api/controllers", forwardServerApi);
 app.post("/api/controllers/:group/reconnect", forwardServerApi);
 app.get("/api/media/status", forwardServerApi);

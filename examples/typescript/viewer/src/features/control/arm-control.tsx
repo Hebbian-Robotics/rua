@@ -21,6 +21,10 @@ import {
 } from "../../shared/measurements.js";
 import { serverConnection } from "../../viewer-connection.js";
 import { InterlockStatus } from "./interlock-status.js";
+import {
+  groupArmChoices,
+  useArmWorkspaceInventory,
+} from "./workspace-arm-choices.js";
 
 function completedArmCommand(
   answer: CommandAnswer,
@@ -91,6 +95,12 @@ export function ArmControl({
     };
   }, [stopRehomeRef]);
   const busy = pending || rehoming;
+  const hasArmChoices = (serverState?.arms.length ?? 0) > 1;
+  const inventory = useArmWorkspaceInventory(hasArmChoices);
+  const armGroups = groupArmChoices(
+    serverState?.arms.map(({ arm }) => arm) ?? [],
+    inventory.data,
+  );
   const arm = serverState?.arms.find((candidate) => candidate.arm === armName);
   const lastOutcome = arm?.last_command
     ? describeCommandOutcome(arm.last_command)
@@ -200,7 +210,7 @@ export function ArmControl({
         <h3>{arm?.arm ?? "Arm"}</h3>
         {arm && <span>{arm.mode}</span>}
       </div>
-      {(serverState?.arms.length ?? 0) > 1 && (
+      {hasArmChoices && (
         <label htmlFor="selected-arm">
           Selected arm
           <NativeSelect
@@ -209,10 +219,14 @@ export function ArmControl({
             disabled={busy || runActive}
             onChange={(event) => onSelectArm(event.currentTarget.value)}
           >
-            {serverState?.arms.map((item) => (
-              <NativeSelectOption key={item.arm} value={item.arm}>
-                {item.arm}
-              </NativeSelectOption>
+            {armGroups.map(({ id, label, arms }) => (
+              <optgroup key={id} label={label}>
+                {arms.map((name) => (
+                  <NativeSelectOption key={name} value={name}>
+                    {name}
+                  </NativeSelectOption>
+                ))}
+              </optgroup>
             ))}
           </NativeSelect>
         </label>
