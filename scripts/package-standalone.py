@@ -20,7 +20,7 @@ def package(wheel: Path, platform_name: str, output: Path) -> Path:
                 if path.is_absolute() or ".." in path.parts:
                     raise ValueError("Invalid release wheel path")
                 is_client_data = path.parts[0].endswith(".data") and (
-                    path.parts[1:] == ("scripts", "hebbian-rua")
+                    path.parts[1:] in (("scripts", "hebbian-rua"), ("scripts", "rua"))
                     or path.parts[1:4] == ("data", "share", "hebbian-rua-cli")
                 )
                 is_repaired_library = any(
@@ -33,7 +33,10 @@ def package(wheel: Path, platform_name: str, output: Path) -> Path:
                 with source.open(entry) as reader, destination.open("wb") as writer:
                     shutil.copyfileobj(reader, writer)
                 destination.chmod(stat.S_IMODE(entry.external_attr >> 16) or 0o644)
-        (client,) = root.glob("*.data/scripts/hebbian-rua")
+        (client,) = (
+            *root.glob("*.data/scripts/hebbian-rua"),
+            *root.glob("*.data/scripts/rua"),
+        )
         client.chmod(0o755)
         (root / "bin").mkdir()
         (root / "bin/rua").symlink_to(Path("..") / client.relative_to(root))

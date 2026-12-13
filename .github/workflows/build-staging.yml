@@ -1,0 +1,74 @@
+name: Build RUA staging artifacts
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-artifacts-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'Hebbian-Robotics/rua' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: nscloud-ubuntu-24.04-amd64-4x16-with-cache
+          - platform: linux-arm64
+            runner: nscloud-ubuntu-24.04-arm64-4x8-with-cache
+          - platform: macos-arm64
+            runner: nscloud-macos-sequoia-arm64-6x14-with-cache
+    runs-on:
+      - ${{ matrix.runner }}
+      - nscloud-cache-tag-rua-staging-${{ matrix.platform }}
+      - nscloud-cache-size-50gb
+      - nscloud-cache-allow-commit-from-main
+    timeout-minutes: 45
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      RUA_BUILD_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-check-server
+        with:
+          install-python-sdk: 'false'
+          install-media-tools: ${{ runner.os == 'Linux' }}
+      - name: Build and package the Linux runtime components
+        if: runner.os == 'Linux'
+        run: |
+          if [[ "$PLATFORM" == linux-amd64 ]]; then
+            export CARGO_PROFILE_RELEASE_LTO=thin
+            echo "CARGO_PROFILE_RELEASE_LTO=thin" >> "$GITHUB_ENV"
+          fi
+          uv run --no-sync python tooling/build_runtime_components.py "$PLATFORM" "$RUNNER_TEMP/components" server media
+      - name: Upload the Linux runtime components
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rua-runtime-${{ matrix.platform }}
+          path: ${{ runner.temp }}/components
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - name: Install macOS wheel build dependencies
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: Build and smoke-test the standalone CLI
+        run: bash scripts/build-staging-cli.sh "$RUNNER_TEMP/standalone"
+      - name: Upload the standalone CLI
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rua-cli-${{ matrix.platform }}
+          path: ${{ runner.temp }}/standalone/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
