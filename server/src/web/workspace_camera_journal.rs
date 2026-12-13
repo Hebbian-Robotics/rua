@@ -68,11 +68,25 @@ impl SharedCameraJournal {
             let journal = Arc::clone(&journal);
             runtime.spawn(async move {
                 let join_deadline = tokio::time::Instant::now() + SHARED_VIEWER_JOIN_WINDOW;
+                // A single unavailable room can retry indefinitely. Start every
+                // identity immediately and retire each grant independently.
+                let mut recoveries = tokio::task::JoinSet::new();
                 for (identity, rooms) in grants {
-                    revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
-                    journal.finish(identity).await;
+                    let credentials = credentials.clone();
+                    let journal = Arc::clone(&journal);
+                    recoveries.spawn(async move {
+                        revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
+                        journal.finish(identity).await;
+                    });
                 }
-                journal.ready.store(true, Ordering::Release);
+                let mut completed = true;
+                while let Some(result) = recoveries.join_next().await {
+                    if let Err(error) = result {
+                        tracing::error!(%error, "Camera session recovery failed");
+                        completed = false;
+                    }
+                }
+                journal.ready.store(completed, Ordering::Release);
             });
         }
         Ok(journal)
