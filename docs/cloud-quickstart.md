@@ -28,40 +28,43 @@ organizer.
    tokens from another OpenID Connect provider can publish `oidcIssuer`
    in its place. See [configuring CLI sign-in for a gateway](#configure-cli-sign-in-for-a-gateway).
    Run `rua auth logout` to clear the session.
-4. Back in the terminal, find your arm and controller:
+4. Find your workspace and its robots. Replace `Lab` with your workspace
+   name or UUID. Use the UUID if two workspaces have the same name.
 
    ```sh
-   rua arms list
-   rua arms controllers
+   rua workspaces list
+   rua arms robots --workspace Lab
    ```
 
-5. Set `RUA_API_URL` to the API URL printed by sign-in. Use it with the
-   controller ID from the previous command to check live feedback without
-   moving the arm:
+5. Choose a robot by its `id`. A two-arm robot appears once. Check the
+   listed arms and readiness, then read its state without moving it.
 
    ```sh
-   export RUA_API_URL='API_URL'
-   rua --server "${RUA_API_URL%/}/v1/controllers/CONTROLLER_ID" state
+   rua --workspace Lab --robot ROBOT_ID state
    ```
 
-Your saved sign-in is sufficient for interactive use. To list arms with an
-explicit account access token, set `RUA_API_TOKEN` and supply the
-API origin to `rua arms list`. Workspace administrators
-can create [arm-scoped API keys](#manage-arm-scoped-api-keys) for automation.
+   If the robot is offline, its assignment is still visible. Wait for the
+   controller to connect and report fresh feedback before starting a run.
 
-You can select a robot using a personal alias instead of its controller URL:
+You can save a personal alias for that robot in this workspace. Other members
+can choose their own names.
 
 ```sh
-rua workspaces list
-rua arms robots --workspace 'Lab'
-rua arms alias --workspace 'Lab' --robot ROBOT_ID picker
-rua --workspace 'Lab' --robot picker state
+rua arms alias --workspace Lab --robot ROBOT_ID picker
+rua --workspace Lab --robot picker state
 ```
 
-Replace `Lab` and `ROBOT_ID` with the workspace name and robot ID from
-the listings. Aliases belong to your account within that workspace. These
-robot commands match workspace names without ASCII letter case; if two of your
-workspaces have the same name, use the UUID shown by `rua workspaces list`.
+Use `rua arms list` for the individual arm IDs and `rua arms controllers`
+for controller addresses. To connect a viewer or agent directly, set
+`RUA_API_URL` to the API origin printed at sign-in. Use the selected robot's
+`controller_id` wherever the examples show `CONTROLLER_ID`.
+
+```sh
+export RUA_API_URL='API_URL'
+```
+
+Your saved sign-in is sufficient for interactive use. Workspace administrators
+can create [arm-scoped API keys](#manage-arm-scoped-api-keys) for automation.
 
 ### Sign in from a remote machine
 
@@ -77,14 +80,19 @@ can use a regular SSH session without port forwarding.
 
 The CLI waits up to five minutes for either the browser or the pasted URL.
 If the browser completes sign-in automatically, skip the paste. The session is
-saved on the remote machine, where you can continue with `rua arms list`.
+saved on the remote machine, where you can continue with `rua workspaces list`.
+
+A coding agent can reuse the saved session. Complete the initial sign-in in
+an interactive terminal. Piped commands wait only for the browser callback
+when running `auth login`. Other commands report missing credentials and
+return without starting an interactive login.
 
 ## Run a terminal agent
 
 The Python and TypeScript examples take an explicit bearer token. Install
 [`jq`](https://jqlang.org/download/) to read the token from the CLI JSON output.
 Run `jq --version` before continuing. After CLI sign-in, use the same
-controller ID you used for the state check. Run these commands in the shell
+controller ID from the robot listing. Run these commands in the shell
 where you will start the agent:
 
 ```sh
@@ -177,8 +185,8 @@ and apply its own workspace permissions.
 ## Manage arm-scoped API keys
 
 Workspace administrators can manage arm-scoped keys from the same account
-session. Use the workspace ID returned by `rua arms list` and the assigned
-arm ID.
+session. Use the UUID from `rua workspaces list` and the arm ID from
+`rua arms list`.
 
 ```sh
 rua auth keys list --workspace WORKSPACE_ID

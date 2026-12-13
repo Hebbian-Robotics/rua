@@ -7,6 +7,9 @@ Add the SDK to your Rust project:
 cargo add hebbian-rua
 ```
 
+For a server with several robots, [discover the robots in your workspace](../docs/write-your-own-loop.md#choose-a-robot-in-a-workspace)
+before connecting to a controller.
+
 Library users can disable the default `cli` feature to avoid the CLI dependencies.
 To install the command separately, see the [CLI guide](../cli/README.md#install-and-run-the-cli).
 

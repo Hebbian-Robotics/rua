@@ -10,6 +10,12 @@ For an arm assigned in RUA Cloud, the
 covers sign-in, controller discovery, and a read-only state check. For a
 self-managed arm, the operator can provide the server URL.
 
+Reuse an existing session. If sign-in is required, have the user complete
+[remote sign-in](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#sign-in-from-a-remote-machine)
+in the terminal. Keep callback URLs and tokens out of chat and logs.
+Choose the requested workspace and robot before interpreting arm names.
+When several robots match, ask which to use.
+
 The CLI version should match the server. See the
 [CLI installation guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#install-and-run-the-cli).
 

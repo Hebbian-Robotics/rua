@@ -3,6 +3,9 @@
 Use the RUA Python SDK to read robot state and camera observations, send
 commands and execute jobs through the RUA server.
 
+For a server with several robots, [discover the robots in your workspace](../../docs/write-your-own-loop.md#choose-a-robot-in-a-workspace)
+before connecting to a controller.
+
 Use the [`rua-sdk` skill](../../.agents/skills/rua-sdk/SKILL.md) for
 coding-agent help with this SDK. It comes with the
 [RUA skills](../../README.md#get-started).

@@ -18,6 +18,8 @@ use the [setup](../.agents/skills/rua-setup/SKILL.md),
 
 ## Build an agent
 
+- [Choose a robot in a workspace](write-your-own-loop.md#choose-a-robot-in-a-workspace)
+  and check its readiness, arms and capabilities.
 - [Run the Python agent](../examples/python/README.md#run-an-agent) with OpenAI,
   Anthropic or Gemini, or use the [TypeScript agent](../examples/typescript/agent/README.md).
 - [Write your own loop](write-your-own-loop.md) with the [Python](../hebbian_rua/client/README.md),

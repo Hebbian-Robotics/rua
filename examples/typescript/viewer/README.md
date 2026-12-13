@@ -94,8 +94,10 @@ The release workflow publishes Linux x86-64 builds to
 
 ## Connect to an authenticated server
 
-To connect without the Rua CLI, put your production Rua Cloud account token in `.env` in the checkout
-where you start the viewer:
+For interactive use, [sign in with the CLI](../../../docs/cloud-quickstart.md#open-the-viewer).
+The viewer can reuse that session. To connect without the CLI, set your
+account token in the environment of the process starting the viewer.
+Keep the token out of source control.
 
 ```dotenv
 RUA_API_TOKEN=your-token
@@ -107,8 +109,8 @@ list and `--robot ALIAS_OR_ID` or `--arm ARM_ID` to select a robot. A paired
 robot uses one connection for both arms. If multiple local controllers share
 a single runtime, selecting one opens the shared API with all its arms.
 Configure separate API groups to isolate them.
-For a staging, self-hosted, or opaque token, pass `--api-url ORIGIN` or set
-`RUA_API_URL` to its instance.
+To specify the API origin for your token, pass `--api-url ORIGIN` or set
+`RUA_API_URL`.
 To connect directly to a known controller without discovery, set
 `HEBBIAN_RUA_SERVER_URL` to its full URL.
 

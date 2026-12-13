@@ -31,11 +31,21 @@ job. Check the enable result before moving. See
 
 ## Choose a robot in a workspace
 
-Use `rua workspaces list` and `rua arms robots --workspace WORKSPACE_ID` to
-inspect a shared server. In Python use `await client.list_workspaces()` and
-`await client.list_workspace_robots(workspace_id)`. The TypeScript methods
-are `listWorkspaces()` and `listWorkspaceRobots(workspaceId)`. For a local
-server pass the loopback origin as `--api-url` to discovery commands.
+Start with a client for the server's API origin. Use the same discovery
+requests for a local workspace and an authenticated shared server. For
+a local server, pass its loopback origin to the CLI with `--api-url`.
+
+| Client | List memberships | List robots visible in a workspace |
+| --- | --- | --- |
+| CLI | `rua workspaces list` | `rua arms robots --workspace WORKSPACE_ID` |
+| Python | `await client.list_workspaces()` | `await client.list_workspace_robots(workspace_id)` |
+| TypeScript | `await client.listWorkspaces()` | `await client.listWorkspaceRobots(workspaceId)` |
+| Rust | `client.list_workspaces().await?` | `client.list_workspace_robots(workspace_id).await?` |
+
+Read `workspace.id` from a membership in `workspaces`. For a selected robot
+with its own runtime, connect to `/v1/controllers/{controller_id}` at the
+same origin. If `shared_runtime` is true, keep using the root API. Controllers
+sharing a runtime also share its visible arms and job reservations.
 
 Each robot has a stable ID and a controller address. A robot with two arms
 appears once. Use the controller's local roles such as `left` and `right` in
