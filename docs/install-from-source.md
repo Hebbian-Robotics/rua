@@ -166,9 +166,10 @@ from sign-in callbacks out of reverse-proxy access logs.
 
 The browser signs in to the provider and stores an opaque session cookie.
 Rua keeps the access token on the server and verifies it when opening the
-dashboard or submitting a change. Workspace administrators can manage access
-in the dashboard using the subject supplied by the identity provider.
-Sessions expire with the token or after one hour, whichever comes first.
+dashboard or managing API tokens. Use `rua workspaces set-member` or
+`rua workspaces remove-member` with the subject supplied by the identity
+provider to manage workspace access. Sessions expire with the token or after
+one hour, whichever comes first.
 
 Use **API tokens** in the signed-in dashboard to create or revoke a personal
 token with read-only or control access. Copy the token when it is created and set
