@@ -14,7 +14,7 @@ name = "hebbian_rua"
 
 [features]
 default = ["cli"]
-cli = ["dep:axum", "dep:clap", "dep:crossterm", "dep:oauth2", "tokio/signal", "dep:open", "dep:semver", "dep:tempfile"]
+cli = ["dep:axum", "dep:clap", "dep:crossterm", "dep:oauth2", "tokio/signal", "dep:open", "dep:self_update", "dep:semver", "dep:tempfile"]
 
 [[bin]]
 name = "rua"
@@ -32,6 +32,7 @@ hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.2.2", path
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 schemars = "1"
+self_update = { version = "1.4", optional = true, default-features = false, features = ["async", "github", "rustls"] }
 semver = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
