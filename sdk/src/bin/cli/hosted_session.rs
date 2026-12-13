@@ -8,17 +8,19 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use uuid::Uuid;
 
-use crate::oauth::{self, SessionTokens};
+use crate::oauth::{self, OidcProvider, Provider, SessionTokens};
 
 #[derive(Serialize, Deserialize)]
 struct Session {
     api_origin: HostedOrigin,
     #[serde(default)]
     discovery_origin: Option<HostedOrigin>,
-    auth_origin: HostedOrigin,
-    client_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth_origin: Option<HostedOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oidc: Option<OidcProvider>,
+    client_id: String,
     access_token: String,
     refresh_token: String,
     expires_at: u64,
@@ -151,8 +153,28 @@ impl SessionStore {
 #[serde(rename_all = "camelCase")]
 struct CloudLoginProfile {
     api_url: HostedOrigin,
-    auth_url: HostedOrigin,
-    client_id: Uuid,
+    auth_url: Option<HostedOrigin>,
+    oidc_issuer: Option<String>,
+    #[serde(default = "default_oidc_scopes")]
+    scopes: Vec<String>,
+    client_id: String,
+}
+
+fn default_oidc_scopes() -> Vec<String> {
+    vec!["openid".into(), "offline_access".into()]
+}
+
+fn provider<'a>(
+    auth_origin: Option<&'a HostedOrigin>,
+    oidc: Option<&'a OidcProvider>,
+) -> Result<Provider<'a>> {
+    match (auth_origin, oidc) {
+        (Some(origin), None) => Ok(Provider::Supabase(&origin.0)),
+        (None, Some(oidc)) => Ok(Provider::Oidc(oidc)),
+        _ => Err(Error::Connection(
+            "RUA sign-in requires exactly one identity provider".into(),
+        )),
+    }
 }
 
 async fn discover_login_profile(origin: &Url) -> Result<CloudLoginProfile> {
@@ -183,15 +205,29 @@ pub(super) async fn login(discovery_origin: &str) -> Result<Url> {
     let CloudLoginProfile {
         api_url: api_origin,
         auth_url: auth_origin,
+        oidc_issuer,
+        scopes,
         client_id,
     } = discover_login_profile(&discovery_origin).await?;
+    let oidc = match (auth_origin.as_ref(), oidc_issuer) {
+        (Some(_), None) if uuid::Uuid::parse_str(&client_id).is_ok() => None,
+        (None, Some(issuer)) if scopes.iter().any(|scope| scope == "openid") => {
+            Some(oauth::discover_oidc(issuer, scopes).await?)
+        }
+        _ => {
+            return Err(Error::Connection(
+                "Invalid RUA sign-in provider configuration".into(),
+            ));
+        }
+    };
     let directory = session_directory()?;
-    let tokens = oauth::sign_in(&auth_origin.0, client_id).await?;
+    let tokens = oauth::sign_in(provider(auth_origin.as_ref(), oidc.as_ref())?, &client_id).await?;
     let expires_at = now()?.saturating_add(tokens.expires_in);
     SessionStore::lock(&directory)?.write(&Session {
         api_origin: api_origin.clone(),
         discovery_origin: Some(HostedOrigin(discovery_origin)),
         auth_origin,
+        oidc,
         client_id,
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
@@ -369,8 +405,8 @@ async fn refresh_saved_bearer(
     }
     if session.expires_at <= now()?.saturating_add(REFRESH_WINDOW_SECONDS) {
         let tokens = oauth::refresh(
-            &session.auth_origin.0,
-            session.client_id,
+            provider(session.auth_origin.as_ref(), session.oidc.as_ref())?,
+            &session.client_id,
             &session.refresh_token,
         )
         .await?;
@@ -398,8 +434,9 @@ mod tests {
         SessionStore::lock(directory.path())?.write(&Session {
             api_origin: HostedOrigin(api_origin.clone()),
             discovery_origin: Some(HostedOrigin(dashboard_origin.clone())),
-            auth_origin: HostedOrigin(parse_origin("https://auth.example.com")?),
-            client_id: Uuid::new_v4(),
+            auth_origin: Some(HostedOrigin(parse_origin("https://auth.example.com")?)),
+            oidc: None,
+            client_id: uuid::Uuid::new_v4().to_string(),
             access_token: "account-token".into(),
             refresh_token: "refresh-token".into(),
             expires_at: now()? + 3600,
@@ -469,15 +506,111 @@ mod tests {
             if let Some(expected_api) = expected_api {
                 let profile = result?;
                 assert_eq!(profile.api_url.0.as_str(), expected_api);
-                assert_eq!(profile.auth_url.0.as_str(), "https://auth.example.com/");
                 assert_eq!(
-                    profile.client_id.to_string(),
-                    "36aab30b-eb3f-4e3d-b1ed-67c85cce6618"
+                    profile
+                        .auth_url
+                        .expect("legacy identity provider")
+                        .0
+                        .as_str(),
+                    "https://auth.example.com/"
                 );
+                assert_eq!(profile.client_id, "36aab30b-eb3f-4e3d-b1ed-67c85cce6618");
             } else {
                 assert!(result.is_err());
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn saved_oidc_sessions_refresh_with_the_discovered_provider() -> Result<()> {
+        use axum::Form;
+        use std::collections::HashMap;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|error| Error::Connection(error.to_string()))?;
+        let origin = format!(
+            "http://{}",
+            listener
+                .local_addr()
+                .map_err(|error| Error::Connection(error.to_string()))?
+        );
+        let issuer = format!("{origin}/realms/rua");
+        let metadata = serde_json::json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{origin}/authorize"),
+            "token_endpoint": format!("{origin}/token"),
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": true,
+            "token_endpoint_auth_methods_supported": ["none"]
+        });
+        let mut wrong_issuer = metadata.clone();
+        wrong_issuer["issuer"] = serde_json::json!("https://wrong.example");
+        let router = Router::new()
+            .route(
+                "/realms/rua/.well-known/openid-configuration",
+                routing::get(move || async move { Json(metadata) }),
+            )
+            .route(
+                "/mismatch/.well-known/openid-configuration",
+                routing::get(move || async move { Json(wrong_issuer) }),
+            )
+            .route(
+                "/token",
+                routing::post(|Form(fields): Form<HashMap<String, String>>| async move {
+                    assert_eq!(
+                        fields.get("client_id").map(String::as_str),
+                        Some("rua-native")
+                    );
+                    assert_eq!(
+                        fields.get("grant_type").map(String::as_str),
+                        Some("refresh_token")
+                    );
+                    assert_eq!(
+                        fields.get("refresh_token").map(String::as_str),
+                        Some("previous")
+                    );
+                    Json(serde_json::json!({
+                        "access_token": "updated",
+                        "token_type": "bearer",
+                        "expires_in": 3600
+                    }))
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let wrong_slash = oauth::discover_oidc(format!("{issuer}/"), vec!["openid".into()]).await;
+        assert!(
+            wrong_slash
+                .is_err_and(|error| error.to_string().contains("including any trailing slash"))
+        );
+        let provider = oauth::discover_oidc(issuer, vec!["openid".into()]).await?;
+        let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
+        let api_origin = parse_origin("https://api.example.com")?;
+        SessionStore::lock(directory.path())?.write(&Session {
+            api_origin: HostedOrigin(api_origin.clone()),
+            discovery_origin: None,
+            auth_origin: None,
+            oidc: Some(provider),
+            client_id: "rua-native".into(),
+            access_token: "expired".into(),
+            refresh_token: "previous".into(),
+            expires_at: 1,
+        })?;
+
+        let bearer = saved_bearer(directory.path().into(), Some(&api_origin), false)
+            .await?
+            .expect("the saved OIDC session refreshes successfully");
+        assert_eq!(bearer.access_token, "updated");
+        let saved = SessionStore::read(&directory.path().join("cloud-session.json"))?
+            .expect("the refreshed session is saved");
+        assert_eq!(saved.access_token, "updated");
+        assert_eq!(saved.refresh_token, "previous");
+        assert!(saved.oidc.is_some());
+        let mismatch =
+            oauth::discover_oidc(format!("{origin}/mismatch"), vec!["openid".into()]).await;
+        server.abort();
+        assert!(mismatch.is_err_and(|error| error.to_string().contains("issuer does not match")));
         Ok(())
     }
 
@@ -494,8 +627,9 @@ mod tests {
         SessionStore::lock(directory.path())?.write(&Session {
             api_origin: HostedOrigin(origin.clone()),
             discovery_origin: None,
-            auth_origin: HostedOrigin(origin.clone()),
-            client_id: Uuid::new_v4(),
+            auth_origin: Some(HostedOrigin(origin.clone())),
+            oidc: None,
+            client_id: uuid::Uuid::new_v4().to_string(),
             access_token: "current".into(),
             refresh_token: "refresh".into(),
             expires_at: now()? + 30,

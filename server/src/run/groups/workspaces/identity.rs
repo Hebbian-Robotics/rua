@@ -1,0 +1,428 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, ensure};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderName, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use reqwest::{Client, Url};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use super::{Directory, api_routes, participant_error, update_member};
+
+#[derive(Clone)]
+pub(super) enum Actor {
+    Local,
+    Account {
+        issuer: String,
+        subject: String,
+        operator: bool,
+    },
+}
+
+impl Actor {
+    pub(super) fn is_operator(&self) -> bool {
+        matches!(self, Self::Local | Self::Account { operator: true, .. })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Configuration {
+    api_url: String,
+    issuer: String,
+    audience: String,
+    cli_client_id: String,
+    client_ip_header: Option<String>,
+    scopes: Option<Vec<String>>,
+    introspection_url: String,
+    introspection_client_id: String,
+    operator_subject: String,
+}
+
+#[derive(Clone)]
+pub(in super::super) struct Provider {
+    public_profile: serde_json::Value,
+    issuer: String,
+    audience: String,
+    introspection_url: Url,
+    introspection_client_id: String,
+    introspection_secret: String,
+    operator_subject: String,
+    client: Client,
+    introspection_slots: Arc<Semaphore>,
+    peer_budgets: Arc<Mutex<PeerBudgets>>,
+    cli_client_id: String,
+    client_ip_header: Option<HeaderName>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Audiences {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Audiences {
+    fn includes(&self, required: &str) -> bool {
+        match self {
+            Self::One(value) => value == required,
+            Self::Many(values) => values.iter().any(|value| value == required),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TokenStatus {
+    active: bool,
+    iss: Option<String>,
+    aud: Option<Audiences>,
+    sub: Option<String>,
+    exp: Option<u64>,
+    token_type: Option<String>,
+    client_id: Option<String>,
+}
+
+const PEER_WINDOW: Duration = Duration::from_secs(5);
+const MAX_PEERS: usize = 4096;
+const MAX_PEER_REQUESTS: usize = 32;
+
+struct PeerBudget {
+    window_start: Instant,
+    requests: usize,
+    slots: Arc<Semaphore>,
+}
+
+struct PeerBudgets {
+    entries: HashMap<IpAddr, PeerBudget>,
+    next_cleanup: Instant,
+}
+
+impl PeerBudgets {
+    fn reserve(&mut self, peer: IpAddr, now: Instant) -> Option<OwnedSemaphorePermit> {
+        if now >= self.next_cleanup {
+            self.entries.retain(|_, budget| {
+                now.duration_since(budget.window_start) < PEER_WINDOW
+                    || budget.slots.available_permits() != 2
+            });
+            self.next_cleanup = now + PEER_WINDOW;
+        }
+        if self.entries.len() >= MAX_PEERS && !self.entries.contains_key(&peer) {
+            return None;
+        }
+        let budget = self.entries.entry(peer).or_insert_with(|| PeerBudget {
+            window_start: now,
+            requests: 0,
+            slots: Arc::new(Semaphore::new(2)),
+        });
+        if now.duration_since(budget.window_start) >= PEER_WINDOW {
+            budget.window_start = now;
+            budget.requests = 0;
+        }
+        if budget.requests >= MAX_PEER_REQUESTS {
+            return None;
+        }
+        let permit = Arc::clone(&budget.slots).try_acquire_owned().ok()?;
+        budget.requests += 1;
+        Some(permit)
+    }
+}
+
+fn provider_url(value: &str) -> Result<Url> {
+    let url = Url::parse(value)?;
+    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    ensure!(
+        url.host().is_some()
+            && (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "Identity URLs require HTTPS or loopback HTTP and must not contain credentials, a query, or a fragment"
+    );
+    Ok(url)
+}
+
+impl Provider {
+    pub(in super::super) fn from_environment(address: SocketAddr) -> Result<Option<Self>> {
+        let Some(path) = std::env::var_os("RUA_WORKSPACE_OIDC_CONFIG") else {
+            return Ok(None);
+        };
+        ensure!(
+            address.ip().to_canonical().is_loopback(),
+            "Bind the shared workspace server to loopback behind an HTTPS reverse proxy"
+        );
+        let secret = std::env::var("RUA_WORKSPACE_INTROSPECTION_SECRET")
+            .context("Set RUA_WORKSPACE_INTROSPECTION_SECRET")?;
+        Self::load(Path::new(&path), secret).map(Some)
+    }
+
+    fn load(path: &Path, introspection_secret: String) -> Result<Self> {
+        let config: Configuration = serde_json::from_slice(&std::fs::read(path)?)
+            .context("Invalid RUA workspace OIDC configuration")?;
+        let api_url = provider_url(&config.api_url)?;
+        ensure!(
+            api_url.path() == "/",
+            "The shared API URL must be a bare origin"
+        );
+        let client_ip_header = config
+            .client_ip_header
+            .map(|name| name.parse::<HeaderName>())
+            .transpose()
+            .context("Invalid proxy client IP header name")?;
+        ensure!(
+            api_url.scheme() != "https" || client_ip_header.is_some(),
+            "Set client_ip_header to the single client IP field overwritten by your HTTPS proxy"
+        );
+        provider_url(&config.issuer)?;
+        let introspection_url = provider_url(&config.introspection_url)?;
+        ensure!(
+            [
+                &config.audience,
+                &config.operator_subject,
+                &config.cli_client_id,
+                &config.introspection_client_id,
+                &introspection_secret,
+            ]
+            .into_iter()
+            .all(|value| !value.trim().is_empty()),
+            "Shared Workspaces requires an audience, an operator subject, and both client registrations"
+        );
+        let scopes = config
+            .scopes
+            .unwrap_or_else(|| vec!["openid".into(), "offline_access".into()]);
+        ensure!(
+            scopes.iter().any(|scope| scope == "openid")
+                && scopes.iter().all(|scope| !scope.is_empty()
+                    && scope
+                        .bytes()
+                        .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))),
+            "OIDC scopes must include openid and use valid OAuth scope characters"
+        );
+        Ok(Self {
+            public_profile: json!({
+                "apiUrl": api_url.origin().ascii_serialization(),
+                "oidcIssuer": config.issuer,
+                "clientId": config.cli_client_id,
+                "scopes": scopes,
+            }),
+            issuer: config.issuer,
+            audience: config.audience,
+            introspection_url,
+            introspection_client_id: config.introspection_client_id,
+            introspection_secret,
+            operator_subject: config.operator_subject,
+            introspection_slots: Arc::new(Semaphore::new(8)),
+            peer_budgets: Arc::new(Mutex::new(PeerBudgets {
+                entries: HashMap::new(),
+                next_cleanup: Instant::now() + PEER_WINDOW,
+            })),
+            cli_client_id: config.cli_client_id,
+            client_ip_header,
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()?,
+        })
+    }
+
+    fn client_ip(&self, socket_peer: SocketAddr, headers: &HeaderMap) -> Option<IpAddr> {
+        match &self.client_ip_header {
+            None => Some(socket_peer.ip().to_canonical()),
+            Some(name) if socket_peer.ip().to_canonical().is_loopback() => {
+                let mut values = headers.get_all(name).iter();
+                let ip = values.next()?.to_str().ok()?.parse::<IpAddr>().ok()?;
+                values.next().is_none().then(|| ip.to_canonical())
+            }
+            Some(_) => None,
+        }
+    }
+
+    async fn identify(&self, token: &str) -> Result<Option<Actor>> {
+        let status: TokenStatus = self
+            .client
+            .post(self.introspection_url.clone())
+            .basic_auth(
+                &self.introspection_client_id,
+                Some(&self.introspection_secret),
+            )
+            .form(&[("token", token), ("token_type_hint", "access_token")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let current_time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        if !status.active
+            || status.iss.as_deref() != Some(&self.issuer)
+            || status.client_id.as_deref() != Some(&self.cli_client_id)
+            || !status.aud.is_some_and(|aud| aud.includes(&self.audience))
+            || status.exp.is_none_or(|expiry| expiry <= current_time)
+            || !status
+                .token_type
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("bearer"))
+        {
+            return Ok(None);
+        }
+        Ok(status
+            .sub
+            .filter(|subject| !subject.is_empty())
+            .map(|subject| Actor::Account {
+                operator: subject == self.operator_subject,
+                issuer: self.issuer.clone(),
+                subject,
+            }))
+    }
+}
+
+pub(super) async fn profile(State(provider): State<Provider>) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(provider.public_profile),
+    )
+}
+
+fn valid_bearer(token: &str) -> bool {
+    let value = token.trim_end_matches('=');
+    !value.is_empty()
+        && token.len() <= 8192
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
+}
+
+pub(super) async fn authenticate(
+    State(provider): State<Provider>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let mut authorization = request.headers().get_all(header::AUTHORIZATION).iter();
+    let bearer = authorization
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && valid_bearer(token))
+        .map(|(_, token)| token);
+    if let Some(token) = bearer.filter(|_| authorization.next().is_none()) {
+        let Ok(permit) = provider.introspection_slots.try_acquire() else {
+            return participant_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Identity provider is busy. Try again.",
+            );
+        };
+        let Some(peer) = provider.client_ip(peer, request.headers()) else {
+            return participant_error(
+                StatusCode::BAD_REQUEST,
+                "Missing or invalid client IP from the configured proxy",
+            );
+        };
+        let peer_permit = provider
+            .peer_budgets
+            .lock()
+            .ok()
+            .and_then(|mut budgets| budgets.reserve(peer, Instant::now()));
+        let Some(peer_permit) = peer_permit else {
+            return participant_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many authentication requests from this client",
+            );
+        };
+        let identity = provider.identify(token).await;
+        drop(permit);
+        drop(peer_permit);
+        match identity {
+            Ok(Some(actor)) => {
+                request.extensions_mut().insert(actor);
+                return next.run(request).await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // INVARIANT: Only log status and error categories, never credentials or the provider response body.
+                if let Some(error) = error.downcast_ref::<reqwest::Error>() {
+                    tracing::warn!(
+                        status = error.status().map(|status| status.as_u16()),
+                        timeout = error.is_timeout(),
+                        connect = error.is_connect(),
+                        decode = error.is_decode(),
+                        "Workspace token introspection failed"
+                    );
+                } else {
+                    tracing::warn!("Cannot check the workspace access token expiration");
+                }
+                return participant_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Identity provider is unavailable",
+                );
+            }
+        }
+    }
+    let mut response = participant_error(
+        StatusCode::UNAUTHORIZED,
+        "Sign in to access shared Workspaces",
+    );
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        header::HeaderValue::from_static("Bearer"),
+    );
+    response
+}
+
+pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Router {
+    api_routes()
+        .route("/v1/workspaces/{workspace_id}/members", post(update_member))
+        .with_state(super::state(directory))
+        .layer(DefaultBodyLimit::max(4096))
+        .route_layer(middleware::from_fn_with_state(
+            provider.clone(),
+            authenticate,
+        ))
+        .route("/rua-cloud.json", get(profile).with_state(provider))
+        .layer(axum::middleware::from_fn(
+            |request: Request, next: Next| async move {
+                let mut response = next.run(request).await;
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_peer_cannot_take_another_peers_introspection_budget() -> Result<()> {
+        let now = Instant::now();
+        let first = "192.0.2.1".parse()?;
+        let second = "192.0.2.2".parse()?;
+        let mut limits = PeerBudgets {
+            entries: HashMap::new(),
+            next_cleanup: now + PEER_WINDOW,
+        };
+        let first_request = limits.reserve(first, now).context("first request")?;
+        let second_request = limits.reserve(first, now).context("second request")?;
+        assert!(limits.reserve(first, now).is_none());
+        assert!(limits.reserve(second, now).is_some());
+        drop((first_request, second_request));
+
+        for _ in 2..MAX_PEER_REQUESTS {
+            assert!(limits.reserve(first, now).is_some());
+        }
+        assert!(limits.reserve(first, now).is_none());
+        assert!(limits.reserve(second, now).is_some());
+        assert!(limits.reserve(first, now + PEER_WINDOW).is_some());
+        Ok(())
+    }
+}

@@ -21,7 +21,10 @@ organizer.
    by default and prints the API URL it saved. For another deployment,
    pass its dashboard or gateway origin with
    `--cloud-url` or set `RUA_CLOUD_URL`. The origin must serve
-   `/rua-cloud.json` with `apiUrl`, `authUrl`, and `clientId` fields.
+   `/rua-cloud.json` with `apiUrl` and `clientId`. Rua Cloud uses an
+   `authUrl` field for its hosted provider. A gateway that accepts access
+   tokens from another OpenID Connect provider can publish `oidcIssuer`
+   in its place. See [configuring CLI sign-in for a gateway](#configure-cli-sign-in-for-a-gateway).
    Run `rua auth logout` to clear the session.
 4. Back in the terminal, find your arm and controller:
 
@@ -131,6 +134,34 @@ Open http://127.0.0.1:8764/ in your browser, sign in, and choose your arm.
 Start by checking that the viewer shows current arm feedback. A model provider
 key in **Settings** is needed only if you want to run an agent. Already
 published camera feeds use the workspace's LiveKit project automatically.
+
+## Configure CLI sign-in for a gateway
+
+If your gateway already validates your provider's access tokens, publish
+`/rua-cloud.json` on the HTTPS origin users give to `rua auth login --cloud-url`.
+For example:
+
+```json
+{
+  "apiUrl": "https://rua.example.com",
+  "oidcIssuer": "https://identity.example.com/realms/rua",
+  "clientId": "rua-native",
+  "scopes": ["openid", "offline_access"]
+}
+```
+
+Copy the exact `issuer` from your provider metadata into `oidcIssuer`,
+including any trailing slash.
+
+Register a public native client at your provider with callback
+`http://127.0.0.1:8764/oauth/callback`. The provider must advertise S256 PKCE,
+the `none` token endpoint authentication method, and issuer identification
+in the authorization response. Request the scopes your provider needs to issue
+an expiring access token for the Rua gateway and a refresh token. If omitted,
+`scopes` defaults to `openid` and `offline_access`.
+
+This profile configures the CLI. The gateway must validate the access token
+and apply its own workspace permissions.
 
 ## Manage arm-scoped API keys
 

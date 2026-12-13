@@ -1,4 +1,8 @@
 mod dashboard;
+mod identity;
+
+use identity::Actor;
+pub(super) use identity::{Provider as WorkspaceIdentityProvider, routes as authenticated_routes};
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -12,14 +16,14 @@ use axum::http::{StatusCode, header, uri::Authority};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use hebbian_contracts::{
     AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, ControllerDescriptor,
     CreateWorkspaceRequest, CreateWorkspaceResponse, WorkspaceArmAssignment,
     WorkspaceArmAssignments, WorkspaceMembership, WorkspaceMemberships, WorkspaceRole,
     WorkspaceSummary,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
@@ -39,20 +43,29 @@ struct WorkspaceDatabase {
     initialized: Arc<OnceCell<()>>,
 }
 
-pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
+fn api_routes() -> Router<Workspaces> {
     Router::new()
         .route("/v1/workspaces", get(list).post(create))
         .route("/v1/arm-assignments", get(assignments))
         .route("/v1/workspaces/{workspace_id}/arms", post(assign))
+}
+
+fn state(directory: Directory) -> Workspaces {
+    Workspaces {
+        directory,
+        database: WorkspaceDatabase {
+            path: database_path(),
+            initialized: Arc::default(),
+        },
+    }
+}
+
+pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
+    api_routes()
         .merge(dashboard::routes())
-        .with_state(Workspaces {
-            directory,
-            database: WorkspaceDatabase {
-                path: database_path(),
-                initialized: Arc::default(),
-            },
-        })
+        .with_state(state(directory))
         .layer(DefaultBodyLimit::max(4096))
+        .layer(Extension(Actor::Local))
         .route_layer(middleware::from_fn_with_state(address, local_operator))
 }
 
@@ -131,6 +144,13 @@ fn initialize_database(path: &FilePath) -> Result<()> {
         CREATE TABLE IF NOT EXISTS arm_assignments (
             arm_id TEXT PRIMARY KEY NOT NULL,
             workspace_id TEXT NOT NULL REFERENCES workspaces(id)
+        );
+        CREATE TABLE IF NOT EXISTS workspace_memberships (
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+            issuer TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+            PRIMARY KEY (workspace_id, issuer, subject)
         );",
     )?;
     transaction.execute(
@@ -198,13 +218,107 @@ fn read_workspaces(database: &Connection) -> Result<Vec<WorkspaceSummary>> {
     Ok(workspaces)
 }
 
-async fn list(State(state): State<Workspaces>) -> Response {
-    use_database(state.database, |database| {
+fn account_memberships(
+    database: &Connection,
+    actor: &Actor,
+) -> Result<BTreeMap<String, WorkspaceRole>> {
+    let Actor::Account {
+        issuer,
+        subject,
+        operator: false,
+    } = actor
+    else {
+        return Ok(BTreeMap::new());
+    };
+    let mut query = database.prepare(
+        "SELECT workspace_id, role FROM workspace_memberships WHERE issuer = ?1 AND subject = ?2",
+    )?;
+    Ok(query
+        .query_map(params![issuer, subject], |row| {
+            let role = if row.get::<_, String>(1)? == "admin" {
+                WorkspaceRole::Admin
+            } else {
+                WorkspaceRole::Member
+            };
+            Ok((row.get(0)?, role))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateMember {
+    subject: String,
+    role: MembershipChange,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MembershipChange {
+    Admin,
+    Member,
+    Remove,
+}
+
+async fn update_member(
+    State(state): State<Workspaces>,
+    Extension(actor): Extension<Actor>,
+    Path(workspace): Path<Uuid>,
+    Json(input): Json<UpdateMember>,
+) -> Response {
+    let Actor::Account { issuer, .. } = &actor else {
+        return participant_error(StatusCode::FORBIDDEN, "Sign in to manage workspace members");
+    };
+    if input.subject.trim().is_empty() || input.subject.len() > 255 {
+        return participant_error(
+            StatusCode::BAD_REQUEST,
+            "Enter a valid identity provider subject",
+        );
+    }
+    let issuer = issuer.clone();
+    let workspace = workspace.to_string();
+    use_database(state.database, move |database| {
+        let transaction = Transaction::new_unchecked(database, TransactionBehavior::Immediate)?;
+        if !actor.is_operator() && !matches!(account_memberships(&transaction, &actor)?.get(&workspace), Some(WorkspaceRole::Admin)) {
+            return Ok(participant_error(StatusCode::FORBIDDEN, "Workspace administrator permission required"));
+        }
+        match input.role {
+            MembershipChange::Admin | MembershipChange::Member => {
+                let role = if matches!(input.role, MembershipChange::Admin) { "admin" } else { "member" };
+                let changed = transaction.execute(
+                    "INSERT INTO workspace_memberships (workspace_id, issuer, subject, role)
+                     SELECT id, ?2, ?3, ?4 FROM workspaces WHERE id = ?1
+                     ON CONFLICT (workspace_id, issuer, subject) DO UPDATE SET role = excluded.role",
+                    params![workspace, issuer, input.subject, role],
+                )?;
+                if changed == 0 {
+                    return Ok(participant_error(StatusCode::NOT_FOUND, "Workspace unavailable"));
+                }
+            }
+            MembershipChange::Remove => {
+                transaction.execute(
+                    "DELETE FROM workspace_memberships WHERE workspace_id = ?1 AND issuer = ?2 AND subject = ?3",
+                    params![workspace, issuer, input.subject],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }).await
+}
+
+async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
+    use_database(state.database, move |database| {
+        let memberships = account_memberships(database, &actor)?;
         let workspaces: Vec<_> = read_workspaces(database)?
             .into_iter()
-            .map(|workspace| WorkspaceMembership {
-                role: WorkspaceRole::Admin,
-                workspace,
+            .filter_map(|workspace| {
+                let role = if actor.is_operator() {
+                    WorkspaceRole::Admin
+                } else {
+                    *memberships.get(&workspace.id)?
+                };
+                Some(WorkspaceMembership { role, workspace })
             })
             .collect();
         Ok(Json(WorkspaceMemberships { workspaces }).into_response())
@@ -214,8 +328,15 @@ async fn list(State(state): State<Workspaces>) -> Response {
 
 async fn create(
     State(state): State<Workspaces>,
+    Extension(actor): Extension<Actor>,
     Json(input): Json<CreateWorkspaceRequest>,
 ) -> Response {
+    if !actor.is_operator() {
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "Instance operator permission required",
+        );
+    }
     create_workspace(state, input).await
 }
 
@@ -271,12 +392,19 @@ fn read_assignments(
         .collect())
 }
 
-async fn assignments(State(state): State<Workspaces>) -> Response {
+async fn assignments(
+    State(state): State<Workspaces>,
+    Extension(actor): Extension<Actor>,
+) -> Response {
     let Some((controllers, _)) = state.directory.topology() else {
         return maintenance();
     };
     use_database(state.database, move |database| {
-        let arms = read_assignments(database, &controllers)?;
+        let mut arms = read_assignments(database, &controllers)?;
+        if !actor.is_operator() {
+            let memberships = account_memberships(database, &actor)?;
+            arms.retain(|arm| memberships.contains_key(&arm.workspace_id));
+        }
         Ok(Json(WorkspaceArmAssignments { arms }).into_response())
     })
     .await
@@ -284,9 +412,16 @@ async fn assignments(State(state): State<Workspaces>) -> Response {
 
 async fn assign(
     State(state): State<Workspaces>,
+    Extension(actor): Extension<Actor>,
     Path(workspace): Path<Uuid>,
     Json(input): Json<AssignWorkspaceArmRequest>,
 ) -> Response {
+    if !actor.is_operator() {
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "Instance operator permission required",
+        );
+    }
     assign_arm(state, workspace, input).await
 }
 
