@@ -1,3 +1,5 @@
+mod dashboard;
+
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
@@ -11,6 +13,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hebbian_contracts::ControllerDescriptor;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -39,6 +42,14 @@ struct Workspace {
     name: String,
 }
 
+#[derive(Serialize)]
+struct AssignedArm {
+    id: String,
+    name: String,
+    controller_id: String,
+    workspace_id: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateWorkspace {
@@ -56,6 +67,7 @@ pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
         .route("/v1/workspaces", get(list).post(create))
         .route("/v1/arm-assignments", get(assignments))
         .route("/v1/workspaces/{workspace}/arms", post(assign))
+        .merge(dashboard::routes())
         .with_state(Workspaces {
             directory,
             database: WorkspaceDatabase {
@@ -196,27 +208,35 @@ fn workspace_unavailable() -> Response {
     )
 }
 
+fn read_workspaces(database: &Connection) -> Result<Vec<Workspace>> {
+    let mut statement = database.prepare("SELECT id, name FROM workspaces ORDER BY name, id")?;
+    let workspaces = statement
+        .query_map([], |row| {
+            Ok(Workspace {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(workspaces)
+}
+
 async fn list(State(state): State<Workspaces>) -> Response {
     use_database(state.database, |database| {
-        let mut statement =
-            database.prepare("SELECT id, name FROM workspaces ORDER BY name, id")?;
-        let workspaces = statement
-            .query_map([], |row| {
-                Ok(Workspace {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                })
-            })?
-            .map(|workspace| {
-                workspace.map(|workspace| json!({"role": "admin", "workspace": workspace}))
-            })
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let workspaces: Vec<_> = read_workspaces(database)?
+            .into_iter()
+            .map(|workspace| json!({"role": "admin", "workspace": workspace}))
+            .collect();
         Ok(Json(json!({"workspaces": workspaces})).into_response())
     })
     .await
 }
 
 async fn create(State(state): State<Workspaces>, Json(input): Json<CreateWorkspace>) -> Response {
+    create_workspace(state, input).await
+}
+
+async fn create_workspace(state: Workspaces, input: CreateWorkspace) -> Response {
     let name = input.name.trim().to_owned();
     if !(1..=80).contains(&name.chars().count()) {
         return participant_error(
@@ -239,31 +259,36 @@ async fn create(State(state): State<Workspaces>, Json(input): Json<CreateWorkspa
     .await
 }
 
+fn read_assignments(
+    database: &Connection,
+    controllers: &[ControllerDescriptor],
+) -> Result<Vec<AssignedArm>> {
+    let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
+    let assignments = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+    let default = DEFAULT_WORKSPACE.to_string();
+    Ok(controllers
+        .iter()
+        .flat_map(|controller| {
+            controller.arm_ids.iter().map(|arm_id| AssignedArm {
+                id: arm_id.clone(),
+                name: arm_id.clone(),
+                controller_id: controller.id.clone(),
+                workspace_id: assignments.get(arm_id).unwrap_or(&default).clone(),
+            })
+        })
+        .collect())
+}
+
 async fn assignments(State(state): State<Workspaces>) -> Response {
     let Some((controllers, _)) = state.directory.topology() else {
         return maintenance();
     };
     use_database(state.database, move |database| {
-        let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
-        let assignments = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-        let default = DEFAULT_WORKSPACE.to_string();
-        let arms = controllers
-            .iter()
-            .flat_map(|controller| {
-                controller.arm_ids.iter().map(|arm_id| {
-                    json!({
-                        "id": arm_id,
-                        "name": arm_id,
-                        "controller_id": controller.id,
-                        "workspace_id": assignments.get(arm_id).unwrap_or(&default)
-                    })
-                })
-            })
-            .collect::<Vec<_>>();
+        let arms = read_assignments(database, &controllers)?;
         Ok(Json(json!({"arms": arms})).into_response())
     })
     .await
@@ -274,6 +299,10 @@ async fn assign(
     Path(workspace): Path<Uuid>,
     Json(input): Json<AssignArm>,
 ) -> Response {
+    assign_arm(state, workspace, input).await
+}
+
+async fn assign_arm(state: Workspaces, workspace: Uuid, input: AssignArm) -> Response {
     let Some((controllers, _)) = state.directory.topology() else {
         return maintenance();
     };

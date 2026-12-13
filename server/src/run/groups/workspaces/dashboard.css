@@ -1,0 +1,159 @@
+:root {
+  color-scheme: light dark;
+  --canvas: #f2f5fa;
+  --surface: #ffffff;
+  --text: #17243b;
+  --muted: #47576f;
+  --line: #c7d2e2;
+  --accent: #2455bc;
+  --button-ink: #ffffff;
+  font-family: system-ui, sans-serif;
+  color: var(--text);
+  background: var(--canvas);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #141c2b;
+    --surface: #202b3f;
+    --text: #edf2fd;
+    --muted: #becbe1;
+    --line: #465674;
+    --accent: #a8c6ff;
+    --button-ink: #142340;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.masthead {
+  padding: 0.85rem max(1.25rem, calc((100% - 58rem) / 2));
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  font-size: 1.25rem;
+  font-weight: 750;
+}
+
+main {
+  width: min(58rem, calc(100% - 2.5rem));
+  margin: 2.5rem auto;
+}
+
+.heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.75rem;
+}
+
+h1,
+h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  font-size: clamp(2rem, 5vw, 2.75rem);
+  letter-spacing: -0.04em;
+}
+
+.create {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+input,
+select,
+button {
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  padding: 0.55rem 0.7rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+}
+
+select {
+  max-width: 16rem;
+}
+
+button {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.create button {
+  background: var(--accent);
+  color: var(--button-ink);
+  border-color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+section {
+  margin-top: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+}
+
+h2 {
+  padding: 0.9rem 1rem;
+  font-size: 1.1rem;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.arm,
+.empty {
+  padding: 0.85rem 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.arm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.arm span {
+  display: block;
+  font-size: 0.9rem;
+}
+
+.arm span,
+.empty {
+  color: var(--muted);
+}
+
+@media (max-width: 40rem) {
+  .heading,
+  .arm {
+    flex-direction: column;
+    align-items: start;
+  }
+}

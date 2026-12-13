@@ -150,6 +150,7 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
     )?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let database = directory.path().join("workspaces.sqlite3");
     let mut workspace = None;
@@ -217,16 +218,54 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
                 .send()
                 .await?;
             assert_eq!(invalid.status(), StatusCode::NOT_FOUND);
-            client
-                .post(destination)
-                .json(&json!({"arm_id": "left"}))
-                .send()
-                .await?
-                .error_for_status()?;
+            verify_workspace_dashboard(&client, &root, id).await?;
             workspace = Some(created["workspace_id"].clone());
         }
         server.kill().await?;
     }
+    Ok(())
+}
+
+async fn verify_workspace_dashboard(
+    client: &reqwest::Client,
+    root: &str,
+    id: &str,
+) -> anyhow::Result<()> {
+    use reqwest::StatusCode;
+
+    let dashboard_url = format!("{root}/workspaces");
+    let missing_origin = client
+        .post(&dashboard_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body("name=No+origin")
+        .send()
+        .await?;
+    assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
+    let created_from_dashboard = client
+        .post(&dashboard_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Origin", root)
+        .body("name=%3Cscript%3E")
+        .send()
+        .await?;
+    assert_eq!(created_from_dashboard.status(), StatusCode::SEE_OTHER);
+    let moved = client
+        .post(format!("{dashboard_url}/move"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Origin", root)
+        .body(format!("workspace_id={id}&arm_id=left"))
+        .send()
+        .await?;
+    assert_eq!(moved.status(), StatusCode::SEE_OTHER);
+    let page = client
+        .get(&dashboard_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(page.contains("<h2>&lt;script&gt;</h2>"));
+    assert!(page.contains("<h2>Lab</h2><ul><li class=\"arm\">"));
     Ok(())
 }
 

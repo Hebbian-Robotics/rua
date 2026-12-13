@@ -88,7 +88,11 @@ If several arms are registered, see [selecting a USB adapter](so101-manual-contr
 
 ## Local workspaces
 
-On a loopback server, `GET /v1/workspaces` lists workspaces and
+On a loopback server, open <http://127.0.0.1:8792/workspaces> to create
+workspaces and move arms between them. Use the address printed by your server
+if you chose a different port.
+
+For API clients, `GET /v1/workspaces` lists workspaces and
 `GET /v1/arm-assignments` lists configured arms with their current workspace.
 Arms appear in **Default** until moved. Create a workspace with
 `POST /v1/workspaces` and a JSON `name`, then move an arm with
