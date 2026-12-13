@@ -190,8 +190,11 @@ closes the stream and requests cancellation of that job.
 
 Shared viewers on LiveKit Cloud also lose their camera connection when their
 workspace access ends. Camera sessions require reauthorization at least once
-every ten minutes. For self-hosted LiveKit, shared viewers use authorized HTTP
-snapshots because LiveKit token revocation is a Cloud feature.
+every ten minutes. Keep the camera viewer journal beside the workspace
+database on persistent storage. A restarted server clears previously issued
+sessions before issuing new LiveKit grants. Use a single server process per
+journal. For self-hosted LiveKit, shared viewers use authorized HTTP snapshots
+because LiveKit token revocation is a Cloud feature.
 
 ## Optional viewer
 

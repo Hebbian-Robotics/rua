@@ -716,6 +716,7 @@ pub(super) fn mount(
             Directory(groups.clone()),
             identity,
             postgres,
+            recover_shared_camera_journal(runtime, capabilities)?,
         ));
     } else if !require_gateway_membership {
         let directory = Directory(groups.clone());
@@ -725,4 +726,19 @@ pub(super) fn mount(
         listener = listener.merge(directory.routes());
     }
     Ok((listener, groups))
+}
+
+fn recover_shared_camera_journal(
+    runtime: &Handle,
+    capabilities: &web::MediaCapabilities,
+) -> Result<Option<Arc<web::SharedCameraJournal>>> {
+    let web::MediaCapabilities::LiveKit { credentials, .. } = capabilities else {
+        return Ok(None);
+    };
+    if !credentials.supports_viewer_revocation() {
+        return Ok(None);
+    }
+    let path = workspaces::database_path()
+        .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
+    web::SharedCameraJournal::recover(runtime, &path, credentials.clone()).map(Some)
 }

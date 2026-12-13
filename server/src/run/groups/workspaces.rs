@@ -56,6 +56,7 @@ struct Workspaces {
     postgres: Option<PostgresCatalog>,
     event_sessions: Arc<session_limits::SessionLimits>,
     job_sessions: Arc<session_limits::SessionLimits>,
+    camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     camera_sessions: Arc<session_limits::SessionLimits>,
 }
 
@@ -120,6 +121,7 @@ fn state(directory: Directory) -> Workspaces {
         postgres: None,
         event_sessions: Arc::new(session_limits::SessionLimits::new(32, 4)),
         job_sessions: Arc::new(session_limits::SessionLimits::new(16, 4)),
+        camera_journal: None,
         camera_sessions: Arc::new(session_limits::SessionLimits::new(64, 8)),
         database: WorkspaceDatabase {
             path: database_path(),
@@ -138,7 +140,7 @@ pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
         .route_layer(middleware::from_fn_with_state(address, local_operator))
 }
 
-fn database_path() -> Option<PathBuf> {
+pub(super) fn database_path() -> Option<PathBuf> {
     std::env::var_os("RUA_WORKSPACE_DATABASE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)

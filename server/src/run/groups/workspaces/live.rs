@@ -18,7 +18,7 @@ use super::{Actor, Workspaces, catalog_failure, participant_error};
 use crate::run::groups::Group;
 
 const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
-const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(6);
+const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
     Router::new()
@@ -184,6 +184,12 @@ async fn controller_request(
             }));
     }
     if camera && let Some(access) = access.clone() {
+        let Some(journal) = access.state.camera_journal.clone() else {
+            return participant_error(
+                StatusCode::CONFLICT,
+                "Shared camera previews use HTTP snapshots on this instance",
+            );
+        };
         let capacity = Arc::clone(&access.permits);
         let authorization = SessionAuthorization::new(move || {
             let access = access.clone();
@@ -194,6 +200,7 @@ async fn controller_request(
             .insert(hebbian_rua_server::web::SharedCameraSession::new(
                 authorization,
                 capacity,
+                journal,
             ));
     }
     *request.uri_mut() = uri;
@@ -269,7 +276,7 @@ impl SharedControllerAccess {
         };
         let actor = match self
             .provider
-            .revalidate_api_credential(token, &self.state.database, control)
+            .revalidate_api_credential(token, &self.state.database)
             .await
         {
             Ok(Some(actor)) if !control || actor.can_control() => actor,
