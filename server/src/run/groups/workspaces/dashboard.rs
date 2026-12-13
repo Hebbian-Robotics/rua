@@ -130,8 +130,14 @@ fn render(
   <link rel="stylesheet" href="/workspaces/styles.css">
 </head>
 <body>
-  <header class="masthead"><span>Rua</span></header>
-  <main>
+  <div class="dashboard-shell">
+    <header class="dashboard-navigation">
+      <span class="dashboard-brand">Rua</span>
+      <nav aria-label="Rua">
+        <a href="/workspaces" aria-current="page">Workspaces</a>
+      </nav>
+    </header>
+    <main>
     <div class="heading">
       <h1>Workspaces</h1>
       <form method="post" action="/workspaces" class="create">
@@ -182,6 +188,6 @@ fn render(
         }
         html.push_str("</ul></section>");
     }
-    html.push_str("</main></body></html>");
+    html.push_str("</main></div></body></html>");
     Ok(html)
 }
