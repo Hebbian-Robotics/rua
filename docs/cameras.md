@@ -142,8 +142,8 @@ and which other groups can watch it. Add this entry to the server JSON alongside
 
 For a hosted server with `api_groups`, set a top-level
 `media_room_namespace` to a deployment-specific UUID to keep controller and
-shared camera rooms stable across server restarts. Use different UUIDs for
-staging and production. Rotate the namespace when changing workspace
+shared camera rooms stable across server restarts. Use a distinct UUID for
+each deployment. Rotate the namespace when changing workspace
 ownership or revoking room access, and reconnect publishers after rotation.
 
 The keys under `shared_cameras` are camera names. Any native or external RUA
