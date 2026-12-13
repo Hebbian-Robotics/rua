@@ -102,8 +102,9 @@ camera requests. Set
 `HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
 gateway, use its HTTPS URL and set `RUA_API_TOKEN` in the environment.
 
-With `RUA_API_TOKEN`, account commands use Rua Cloud unless you set
-`--api-url` or `RUA_API_URL` for another instance.
+With a production Rua Cloud account token in `RUA_API_TOKEN`, account commands
+use Rua Cloud by default. For other tokens, set `--api-url` or `RUA_API_URL`
+to the instance that issued the token.
 
 For a hosted workspace, list its robots and choose a personal alias. Use the
 workspace UUID and robot UUID from the hosted account API.

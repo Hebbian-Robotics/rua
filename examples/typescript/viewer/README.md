@@ -94,7 +94,7 @@ The release workflow publishes Linux x86-64 builds to
 
 ## Connect to an authenticated server
 
-To connect without the Rua CLI, put your API token in `.env` in the checkout
+To connect without the Rua CLI, put your production Rua Cloud account token in `.env` in the checkout
 where you start the viewer:
 
 ```dotenv
@@ -103,7 +103,8 @@ RUA_API_TOKEN=your-token
 
 Run `pnpm start:viewer`. It discovers the arms available to the token at
 `https://api.hebbianrobotics.com`. Add `--arm ARM_ID` to preselect an arm.
-To use a different instance, pass `--api-url ORIGIN` or set `RUA_API_URL`.
+For a staging, self-hosted, or opaque token, pass `--api-url ORIGIN` or set
+`RUA_API_URL` to its instance.
 To connect directly to a known controller without discovery, set
 `HEBBIAN_RUA_SERVER_URL` to its full URL.
 

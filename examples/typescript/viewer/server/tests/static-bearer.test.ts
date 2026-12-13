@@ -7,6 +7,25 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
+import { defaultApiUrlForToken } from "../src/cloud-connection.js";
+
+test("only a production account issuer selects Rua Cloud implicitly", () => {
+  const tokenWithIssuer = (iss: string) =>
+    `header.${Buffer.from(JSON.stringify({ iss })).toString("base64url")}.signature`;
+  expect(
+    defaultApiUrlForToken(
+      tokenWithIssuer("https://mybtjxwounfbatvdperz.supabase.co/auth/v1"),
+    ),
+  ).toBe("https://api.hebbianrobotics.com");
+  for (const token of [
+    "opaque-token",
+    tokenWithIssuer("https://self-hosted.example"),
+  ]) {
+    expect(() => defaultApiUrlForToken(token)).toThrow(
+      "Set --api-url or RUA_API_URL",
+    );
+  }
+});
 
 test("the viewer uses a token from .env without calling the Rua CLI", async () => {
   const token = "test-viewer-token";

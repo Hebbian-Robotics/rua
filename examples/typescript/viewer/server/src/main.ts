@@ -14,7 +14,7 @@ import {
 } from "./bearer-token-provider.js";
 import {
   cloudViewerConnection,
-  DEFAULT_RUA_CLOUD_API_URL,
+  defaultApiUrlForToken,
 } from "./cloud-connection.js";
 import { manualSessions } from "./manual-sessions.js";
 import { allowedViewerOrigins } from "./origins.js";
@@ -39,7 +39,7 @@ if (values.help) {
   console.log(`Usage: pnpm start:viewer [--api-url ORIGIN [--arm ID]]
 
 Use --api-url to open an assigned arm with your saved RUA CLI sign-in.
-Set RUA_API_TOKEN to connect directly to Rua Cloud. Use --api-url for a different instance.
+Set RUA_API_TOKEN to a production Rua Cloud account token to connect directly. Use --api-url for another instance.
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
 Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.
@@ -55,8 +55,8 @@ const apiToken =
 const explicitServerUrl = environment["HEBBIAN_RUA_SERVER_URL"];
 const apiUrl =
   values["api-url"] ??
-  (apiToken && !explicitServerUrl
-    ? (environment["RUA_API_URL"] ?? DEFAULT_RUA_CLOUD_API_URL)
+  (staticToken !== undefined && !explicitServerUrl
+    ? (environment["RUA_API_URL"] ?? defaultApiUrlForToken(staticToken))
     : undefined);
 if (values.arm !== undefined && apiUrl === undefined)
   throw new Error(
