@@ -45,9 +45,10 @@ Build the [server and controller from source](../docs/install-from-source.md) to
 Set `RUA_VERSION` to pin a release tag. The installer verifies the release
 archive and puts the command in `~/.local/bin` by default.
 
-On installer-managed builds, successful interactive commands check GitHub
-at most once per day and suggest the update command when a newer release is
-available. Run `rua update --check` to check immediately or
+On installer-managed builds, successful interactive commands check GitHub and
+suggest the update command when a newer release is ready for your platform. A
+successful lookup suppresses checks for 24 hours. A failed lookup retries after
+five minutes on the next successful interactive command. Run `rua update --check` to check immediately or
 `rua update` to install the latest release. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
 skip automatic checks. If you installed an older standalone build, rerun the
 installer once to enable these commands. Use your original installation method

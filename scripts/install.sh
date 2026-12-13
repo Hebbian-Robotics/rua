@@ -68,10 +68,7 @@ if [ ! -d "$destination" ]; then
     "$work/bundle/bin/rua" --version
     mv "$work/bundle" "$destination"
 fi
-# Record the shortcut for in-place upgrades of installer-managed bundles.
-# The private staging launcher and package managers never create this receipt.
-printf '%s\n' "$bin_directory" > "$work/bin-directory"
-mv "$work/bin-directory" "$destination/.rua-bin-directory"
+: > "$destination/.rua-standalone-install"
 ln -sfn "$destination/bin/rua" "$bin_directory/rua"
 printf 'Installed RUA at %s.\n' "$bin_directory/rua"
 case ":$PATH:" in
