@@ -56,6 +56,14 @@ The `binary_commit` field always reports the build-time value or `null`, regardl
 of the deployment revision.
 
 
+## Build artifacts for staging
+
+The [staging artifact workflow](../.github/workflows/build-staging.yml) runs
+on pushes to `main`. It builds Linux x86-64 and ARM64 server and media bundles
+and standalone CLIs for both Linux architectures and Apple Silicon. The
+archives identify the source commit and expire after seven days. To rebuild
+artifacts for the current `main` commit, run the workflow manually on `main`.
+
 ## Configure Trusted Publishing
 
 Register a GitHub Actions trusted publisher for each package. Use GitHub owner

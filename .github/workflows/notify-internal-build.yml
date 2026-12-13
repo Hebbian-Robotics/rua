@@ -1,17 +1,30 @@
 name: Notify internal build
 on:
-  push:
+  workflow_run:
+    workflows: [Build RUA staging artifacts]
+    types: [completed]
     branches: [main]
 
 permissions: {}
 
 jobs:
   dispatch:
-    if: github.repository == 'Hebbian-Robotics/rua' && vars.RUA_BUILD_REPOSITORY != ''
+    if: >-
+      github.repository == 'Hebbian-Robotics/rua' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      vars.RUA_BUILD_REPOSITORY != ''
     runs-on: ubuntu-latest
     steps:
       - name: Send the source revision to the internal workflow
         env:
           GH_TOKEN: ${{ secrets.RUA_BUILD_DISPATCH_TOKEN }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
           BUILD_REPOSITORY: ${{ vars.RUA_BUILD_REPOSITORY }}
-        run: gh workflow run build-rua.yml --repo "$BUILD_REPOSITORY" --ref main -f "source_sha=$GITHUB_SHA"
+        run: |
+          main_ref=$(git ls-remote --exit-code https://github.com/Hebbian-Robotics/rua.git refs/heads/main)
+          if [[ "${main_ref%%$'\t'*}" != "$SOURCE_SHA" ]]; then
+            echo "Main has advanced beyond $SOURCE_SHA."
+            exit 0
+          fi
+          gh workflow run build-rua.yml --repo "$BUILD_REPOSITORY" --ref main -f "source_sha=$SOURCE_SHA"

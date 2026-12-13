@@ -129,18 +129,10 @@ jobs:
           with Path(os.environ["GITHUB_OUTPUT"]).open("a") as outputs:
               print(f"wheel={wheel}", file=outputs)
           PYTHON
-      - name: Repair Linux libraries
-        if: runner.os == 'Linux'
+      - name: Repair wheel libraries
         env:
           RELEASE_WHEEL: ${{ steps.release-wheel.outputs.wheel }}
-        run: |
-          uvx --with patchelf auditwheel repair --plat "manylinux_2_39_$(uname -m)" --wheel-dir dist/repaired "$RELEASE_WHEEL"
-      - name: Bundle macOS libraries
-        if: runner.os == 'macOS'
-        env:
-          RELEASE_WHEEL: ${{ steps.release-wheel.outputs.wheel }}
-        run: |
-          uvx --from delocate delocate-wheel --require-archs "$(uname -m)" --wheel-dir dist/repaired "$RELEASE_WHEEL"
+        run: bash scripts/repair-cli-wheel.sh "$RELEASE_WHEEL" dist/repaired
       - name: Package and smoke test the standalone CLI
         shell: bash
         run: |
