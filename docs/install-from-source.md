@@ -15,8 +15,6 @@ git clone https://github.com/Hebbian-Robotics/rua.git
 cd rua
 ```
 
-To match a published release, use the tag from the [release page](https://github.com/Hebbian-Robotics/rua/releases/latest).
-
 ## Prepare the checkout
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and

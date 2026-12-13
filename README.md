@@ -75,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/i
 ```
 
 See the [CLI installation guide](cli/README.md#install-and-run-the-cli) for
-Windows and version pinning. For an assigned arm, follow the
+Windows and other installation methods. For an assigned arm, follow the
 [RUA Cloud Quickstart](docs/cloud-quickstart.md) to sign in and connect.
 
 ## How it works

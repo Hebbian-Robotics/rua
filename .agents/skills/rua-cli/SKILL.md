@@ -16,8 +16,7 @@ in the terminal. Keep callback URLs and tokens out of chat and logs.
 Choose the requested workspace and robot before interpreting arm names.
 When several robots match, ask which to use.
 
-The CLI version should match the server. See the
-[CLI installation guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#install-and-run-the-cli).
+See the [CLI installation guide](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#install-and-run-the-cli).
 
 `rua state` provides a starting snapshot with arm names and current state.
 `rua describe` provides geometry, frames, and cameras.
