@@ -581,12 +581,17 @@ fn unauthorized() -> Response {
     response
 }
 
-pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Router {
+pub(in super::super) fn routes(
+    directory: Directory,
+    provider: Provider,
+    camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
+) -> Router {
     let dashboard = provider
         .browser
         .as_ref()
         .map(|_| browser::routes(directory.clone(), provider.clone()));
-    let state = super::state(directory);
+    let mut state = super::state(directory);
+    state.camera_journal = camera_journal;
     let discovery = super::discovery::routes()
         .merge(super::live::routes(provider.clone()))
         .merge(inventory_routes())

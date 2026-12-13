@@ -1,4 +1,5 @@
 use super::*;
+use prost::Message;
 
 #[derive(prost::Message)]
 struct RemoveParticipantRequest {
@@ -41,12 +42,32 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
         }
     });
     let capacity = Arc::new(tokio::sync::Semaphore::new(2));
+    let database = tempfile::tempdir()?;
+    let database_path = database.path().join("workspaces.sqlite3");
+    let runtime = tokio::runtime::Handle::current();
+    let previous_process =
+        SharedCameraJournal::recover(&runtime, &database_path, credentials.clone())?;
+    previous_process
+        .record(
+            "previous-session".into(),
+            BTreeSet::from(["previous-room".into()]),
+        )
+        .await?;
+    drop(previous_process);
+    let recovered = SharedCameraJournal::recover(&runtime, &database_path, credentials.clone())?;
+    let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await?
+        .context("LiveKit did not receive the recovered viewer removal")?;
+    let removal = RemoveParticipantRequest::decode(body)?;
+    assert_eq!(removal.identity, "previous-session");
+    assert_eq!(removal.room, "previous-room");
     let viewer = SharedCameraSession::new(
         authorization,
         Arc::new([
             capacity.clone().try_acquire_owned()?,
             capacity.clone().try_acquire_owned()?,
         ]),
+        recovered,
     );
     let identity = "workspace-viewer-fixture";
     let rooms = BTreeSet::from(["test-controller".to_owned(), "test-shared".to_owned()]);

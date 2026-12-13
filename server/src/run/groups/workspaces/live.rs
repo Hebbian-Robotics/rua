@@ -187,6 +187,12 @@ async fn controller_request(
             }));
     }
     if camera && let Some(access) = access.clone() {
+        let Some(journal) = access.state.camera_journal.clone() else {
+            return participant_error(
+                StatusCode::CONFLICT,
+                "Shared camera previews use HTTP snapshots on this instance",
+            );
+        };
         let capacity = Arc::clone(&access.permits);
         let authorization = SessionAuthorization::new(move || {
             let access = access.clone();
@@ -197,6 +203,7 @@ async fn controller_request(
             .insert(hebbian_rua_server::web::SharedCameraSession::new(
                 authorization,
                 capacity,
+                journal,
             ));
     }
     *request.uri_mut() = uri;
