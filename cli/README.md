@@ -27,46 +27,35 @@ as described below.
 
 ## Install and run the CLI
 
-Use a CLI version matching the server. For an assigned arm, continue with
-[cloud sign-in](../docs/cloud-quickstart.md#connect-with-the-cli) after installing.
+For an assigned arm, continue with [cloud sign-in](../docs/cloud-quickstart.md#connect-with-the-cli)
+after installing.
 
-### Standalone CLI on Linux and macOS
+### Linux and macOS
 
-The standalone archive contains the RUA client for Linux amd64, Linux ARM64, and Apple Silicon.
-Install a release that provides standalone archives:
+The installer supports Linux amd64, Linux ARM64, and macOS on Apple Silicon.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh | sh
 ```
 
-Build the [server and controller from source](../docs/install-from-source.md) to host your own robot. Rerun the installer to update the standalone CLI.
-Set `RUA_VERSION` to pin a release tag. The installer verifies the release
-archive and puts the command in `~/.local/bin` by default.
+The installer verifies the archive and puts `rua` in `~/.local/bin` by default.
 
-On installer-managed builds, successful interactive commands check GitHub and
-suggest the update command when a newer release is ready for your platform. A
-successful lookup suppresses checks for 24 hours. A failed lookup retries after
-five minutes on the next successful interactive command. Run `rua update --check` to check immediately or
-`rua update` to install the latest release. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
-skip automatic checks. If you installed an older standalone build, rerun the
-installer once to enable these commands. Use your original installation method
-for Windows, Python wheel, Cargo, and source installs. The `rua-staging`
-launcher continues to select the build deployed on staging.
+Run `rua update --check` to check for updates or
+`rua update` to update immediately. Set `HEBBIAN_NO_UPDATE_CHECK=1` to
+skip automatic checks.
 
-### Native Windows client
+### Windows
 
-On native Windows x64, download `rua-client-windows-amd64.zip` from the
-[GitHub release](https://github.com/Hebbian-Robotics/rua/releases) matching
-your RUA server version. In PowerShell, run:
+On Windows x64, download `rua-client-windows-amd64.zip` from the
+[latest GitHub release](https://github.com/Hebbian-Robotics/rua/releases/latest).
+In PowerShell, run:
 
 ```powershell
 Expand-Archive -Path .\rua-client-windows-amd64.zip -DestinationPath .\rua-client
-.\rua-client\rua.exe --server http://192.168.1.10:8792 state
+.\rua-client\rua.exe --help
 ```
 
-Replace the example address with your server URL. Add the extracted folder
-to your Windows PATH to run `rua` from any directory. See
-[Windows with WSL2](../docs/windows-wsl.md) for running the server.
+Add the extracted folder to your Windows PATH to run `rua` from any directory.
 
 ### Other installation methods
 
@@ -82,11 +71,10 @@ command. Choose the command that fits how you want to use it.
 | Build and install the CLI from a RUA checkout | `cargo install --locked --path sdk` |
 | Run the CLI directly from a RUA checkout | `cargo run --locked -p hebbian-rua --bin rua -- --help` |
 
-Run the checkout commands from the repository root. To match a specific server
-release, use `hebbian-rua==VERSION` in the uv install or `uvx --from` command, or
-add `--version VERSION` to the published Cargo install command.
-
 ### Run against a local server
+
+Build the [server and controller from source](../docs/install-from-source.md)
+to host your own robot. On Windows, use [WSL2](../docs/windows-wsl.md) to run the server.
 
 ```sh
 rua --help
