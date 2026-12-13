@@ -2,10 +2,12 @@ mod dashboard;
 mod discovery;
 mod identity;
 mod live;
+mod postgres;
 mod tokens;
 
 use identity::Actor;
 pub(super) use identity::{Provider as WorkspaceIdentityProvider, routes as authenticated_routes};
+use postgres::PostgresCatalog;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
@@ -32,12 +34,25 @@ use uuid::Uuid;
 
 use super::{Directory, maintenance, participant_error};
 
+pub(super) fn hosted_catalog(
+    runtime: &tokio::runtime::Handle,
+    identity: Option<&WorkspaceIdentityProvider>,
+) -> Result<Option<PostgresCatalog>> {
+    let postgres = PostgresCatalog::configured(runtime)?;
+    anyhow::ensure!(
+        postgres.is_none() || identity.is_some_and(WorkspaceIdentityProvider::uses_supabase),
+        "The hosted workspace catalog requires the Supabase identity verifier"
+    );
+    Ok(postgres)
+}
+
 const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_54dd_05b0);
 
 #[derive(Clone)]
 struct Workspaces {
     directory: Directory,
     database: WorkspaceDatabase,
+    postgres: Option<PostgresCatalog>,
     camera_sessions: Arc<CameraSessions>,
 }
 
@@ -46,7 +61,49 @@ struct CameraSessions {
     accounts: Mutex<HashMap<(String, String), Weak<Semaphore>>>,
 }
 
+#[derive(Default)]
+struct CatalogView {
+    workspaces: Vec<WorkspaceMembership>,
+    arms: Vec<WorkspaceArmAssignment>,
+    unassigned: Vec<WorkspaceArmAssignment>,
+}
+
 impl Workspaces {
+    fn can_create(&self, actor: &Actor) -> bool {
+        match &self.postgres {
+            Some(_) => matches!(actor, Actor::Account { .. }),
+            None => actor.is_operator(),
+        }
+    }
+
+    async fn catalog(
+        &self,
+        actor: Actor,
+        controllers: &[ControllerDescriptor],
+    ) -> Result<CatalogView> {
+        if let Some(postgres) = &self.postgres {
+            return postgres.view(&actor, controllers).await;
+        }
+        let controllers = controllers.to_vec();
+        run_database_operation(self.database.clone(), move |database| {
+            let transaction = database.unchecked_transaction()?;
+            let workspaces = visible_workspaces(&transaction, &actor)?;
+            let mut arms = read_assignments(&transaction, &controllers)?;
+            arms.retain(|arm| {
+                workspaces
+                    .iter()
+                    .any(|membership| membership.workspace.id == arm.workspace_id)
+            });
+            transaction.commit()?;
+            Ok(CatalogView {
+                workspaces,
+                arms,
+                unassigned: Vec::new(),
+            })
+        })
+        .await
+    }
+
     fn reserve_camera_viewer(&self, actor: &Actor) -> Option<[OwnedSemaphorePermit; 2]> {
         let (issuer, subject) = match actor {
             Actor::Account {
@@ -96,6 +153,7 @@ fn inventory_routes() -> Router<Workspaces> {
 fn state(directory: Directory) -> Workspaces {
     Workspaces {
         directory,
+        postgres: None,
         camera_sessions: Arc::new(CameraSessions {
             total: Arc::new(Semaphore::new(64)),
             accounts: Mutex::default(),
@@ -358,6 +416,21 @@ async fn change_member(
             "Enter a valid identity provider subject",
         );
     }
+    if let Some(postgres) = &state.postgres {
+        let (Some(caller), Ok(subject)) = (
+            postgres::account_subject(&actor),
+            Uuid::parse_str(&input.subject),
+        ) else {
+            return participant_error(StatusCode::BAD_REQUEST, "Enter a valid Supabase account ID");
+        };
+        return match postgres
+            .change_member(caller, actor.is_operator(), workspace, subject, input.role)
+            .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(error) => postgres::refused_write(&error),
+        };
+    }
     let issuer = issuer.clone();
     let workspace = workspace.to_string();
     use_database(state.database, move |database| {
@@ -406,11 +479,13 @@ fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<Worksp
 }
 
 async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    use_database(state.database, move |database| {
-        let workspaces = visible_workspaces(database, &actor)?;
-        Ok(Json(WorkspaceMemberships { workspaces }).into_response())
-    })
-    .await
+    match state.catalog(actor, &[]).await {
+        Ok(view) => Json(WorkspaceMemberships {
+            workspaces: view.workspaces,
+        })
+        .into_response(),
+        Err(error) => catalog_failure(&error),
+    }
 }
 
 async fn create(
@@ -418,22 +493,39 @@ async fn create(
     Extension(actor): Extension<Actor>,
     Json(input): Json<CreateWorkspaceRequest>,
 ) -> Response {
-    if !actor.is_operator() {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Instance operator permission required",
-        );
-    }
-    create_workspace(state, input).await
+    create_workspace(state, actor, input).await
 }
 
-async fn create_workspace(state: Workspaces, input: CreateWorkspaceRequest) -> Response {
+async fn create_workspace(
+    state: Workspaces,
+    actor: Actor,
+    input: CreateWorkspaceRequest,
+) -> Response {
+    if !state.can_create(&actor) {
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "Your account cannot create a workspace",
+        );
+    }
     let name = input.name.trim().to_owned();
     if !(1..=80).contains(&name.chars().count()) {
         return participant_error(
             StatusCode::BAD_REQUEST,
             "Enter a workspace name of 1 to 80 characters",
         );
+    }
+    if let Some(postgres) = &state.postgres {
+        let Some(caller) = postgres::account_subject(&actor) else {
+            return participant_error(StatusCode::FORBIDDEN, "Sign in to create a workspace");
+        };
+        return match postgres.create(caller, &name).await {
+            Ok(workspace_id) => (
+                StatusCode::CREATED,
+                Json(CreateWorkspaceResponse { workspace_id }),
+            )
+                .into_response(),
+            Err(error) => postgres::refused_write(&error),
+        };
     }
     use_database(state.database, move |database| {
         let workspace = Uuid::new_v4();
@@ -479,19 +571,9 @@ fn read_assignments(
         .collect())
 }
 
-fn visible_arm_assignments(
-    database: &Connection,
-    actor: &Actor,
-    controllers: &[ControllerDescriptor],
-) -> Result<Vec<WorkspaceArmAssignment>> {
-    let transaction = database.unchecked_transaction()?;
-    let mut arms = read_assignments(&transaction, controllers)?;
-    if !actor.is_operator() {
-        let memberships = account_memberships(&transaction, actor)?;
-        arms.retain(|arm| memberships.contains_key(&arm.workspace_id));
-    }
-    transaction.commit()?;
-    Ok(arms)
+fn catalog_failure(error: &anyhow::Error) -> Response {
+    tracing::error!(%error, "Workspace catalog read failed");
+    workspace_unavailable()
 }
 
 async fn assignments(
@@ -501,11 +583,10 @@ async fn assignments(
     let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
-    use_database(state.database, move |database| {
-        let arms = visible_arm_assignments(database, &actor, &controllers)?;
-        Ok(Json(WorkspaceArmAssignments { arms }).into_response())
-    })
-    .await
+    match state.catalog(actor, &controllers).await {
+        Ok(view) => Json(WorkspaceArmAssignments { arms: view.arms }).into_response(),
+        Err(error) => catalog_failure(&error),
+    }
 }
 
 async fn assign(
@@ -520,11 +601,12 @@ async fn assign(
             "Instance operator permission required",
         );
     }
-    assign_arm(state, workspace, input).await
+    assign_arm(state, actor, workspace, input).await
 }
 
 async fn assign_arm(
     state: Workspaces,
+    actor: Actor,
     workspace: Uuid,
     input: AssignWorkspaceArmRequest,
 ) -> Response {
@@ -536,6 +618,15 @@ async fn assign_arm(
         .any(|controller| controller.arm_ids.contains(&input.arm_id))
     {
         return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
+    }
+    if let Some(postgres) = &state.postgres {
+        let Some(caller) = postgres::account_subject(&actor) else {
+            return participant_error(StatusCode::FORBIDDEN, "Sign in to assign an arm");
+        };
+        return match postgres.assign(caller, workspace, &input.arm_id).await {
+            Ok(()) => Json(AssignWorkspaceArmResponse { assigned: true }).into_response(),
+            Err(error) => postgres::refused_write(&error),
+        };
     }
     use_database(state.database, move |database| {
         let workspace_id = workspace.to_string();

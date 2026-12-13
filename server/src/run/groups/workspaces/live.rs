@@ -14,10 +14,7 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tower::ServiceExt;
 
 use super::identity::{Provider, request_bearer};
-use super::{
-    Actor, Workspaces, maintenance, participant_error, run_database_operation,
-    visible_arm_assignments, workspace_unavailable,
-};
+use super::{Actor, Workspaces, catalog_failure, maintenance, participant_error};
 use crate::run::groups::Group;
 
 const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
@@ -215,24 +212,16 @@ async fn authorized_group(
     let Some(controller) = controllers.iter().find(|item| item.id == controller_id) else {
         return Err(controller_unavailable());
     };
-    let arms = controller.arm_ids.clone();
-    let actor = actor.clone();
-    let authorized = run_database_operation(state.database.clone(), move |database| {
-        let visible: HashSet<_> = visible_arm_assignments(database, &actor, &controllers)?
-            .into_iter()
-            .map(|arm| arm.id)
-            .collect();
-        Ok(!arms.is_empty() && arms.iter().all(|arm| visible.contains(arm)))
-    })
-    .await;
-    match authorized {
-        Ok(true) => state.directory.group(controller_id).ok_or_else(maintenance),
-        Ok(false) => Err(controller_unavailable()),
-        Err(error) => {
-            tracing::error!(%error, "Could not check shared controller access");
-            Err(workspace_unavailable())
-        }
+    let view = state
+        .catalog(actor.clone(), &controllers)
+        .await
+        .map_err(|error| catalog_failure(&error))?;
+    let visible: HashSet<_> = view.arms.into_iter().map(|arm| arm.id).collect();
+    if controller.arm_ids.is_empty() || !controller.arm_ids.iter().all(|arm| visible.contains(arm))
+    {
+        return Err(controller_unavailable());
     }
+    state.directory.group(controller_id).ok_or_else(maintenance)
 }
 
 #[derive(Clone)]

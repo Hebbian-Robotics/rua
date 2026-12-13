@@ -13,8 +13,8 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{
-    Actor, MembershipChange, UpdateMember, Workspaces, assign_arm, change_member, create_workspace,
-    maintenance, participant_error, read_assignments, use_database, visible_workspaces,
+    Actor, CatalogView, MembershipChange, UpdateMember, Workspaces, assign_arm, catalog_failure,
+    change_member, create_workspace, maintenance, participant_error,
 };
 
 const PAGE: &str = "/workspaces";
@@ -59,24 +59,21 @@ async fn render_page(
     let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
-    use_database(state.database, move |database| {
-        let transaction = database.unchecked_transaction()?;
-        let workspaces = visible_workspaces(&transaction, &actor)?;
-        let mut arms = read_assignments(&transaction, &controllers)?;
-        arms.retain(|arm| {
-            workspaces
-                .iter()
-                .any(|membership| membership.workspace.id == arm.workspace_id)
-        });
-        transaction.commit()?;
-        Ok((
-            status,
-            [(header::CONTENT_SECURITY_POLICY, CSP)],
-            Html(render(&workspaces, &arms, &actor, error)?),
-        )
-            .into_response())
-    })
-    .await
+    let view = match state.catalog(actor.clone(), &controllers).await {
+        Ok(view) => view,
+        Err(error) => return catalog_failure(&error),
+    };
+    let html = match render(
+        &view,
+        &actor,
+        state.can_create(&actor),
+        state.postgres.is_none(),
+        error,
+    ) {
+        Ok(html) => html,
+        Err(error) => return catalog_failure(&error.into()),
+    };
+    (status, [(header::CONTENT_SECURITY_POLICY, CSP)], Html(html)).into_response()
 }
 
 pub(super) async fn styles() -> impl IntoResponse {
@@ -123,13 +120,7 @@ async fn create(
     if let Some(refusal) = reject_missing_origin(&headers) {
         return refusal;
     }
-    if !actor.is_operator() {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Instance operator permission required",
-        );
-    }
-    let response = create_workspace(state.clone(), input).await;
+    let response = create_workspace(state.clone(), actor.clone(), input).await;
     form_response(
         state,
         actor,
@@ -156,6 +147,7 @@ async fn move_arm(
     }
     let response = assign_arm(
         state.clone(),
+        actor.clone(),
         input.workspace_id,
         AssignWorkspaceArmRequest {
             arm_id: input.arm_id,
@@ -209,11 +201,17 @@ pub(super) fn escape(value: &str) -> String {
 }
 
 fn render(
-    workspaces: &[WorkspaceMembership],
-    arms: &[WorkspaceArmAssignment],
+    view: &CatalogView,
     actor: &Actor,
+    can_create: bool,
+    can_move_assigned_arms: bool,
     error: Option<&str>,
 ) -> Result<String, std::fmt::Error> {
+    let CatalogView {
+        workspaces,
+        arms,
+        unassigned,
+    } = view;
     let mut html = String::from(
         r#"<!doctype html>
 <html lang="en">
@@ -240,7 +238,7 @@ fn render(
     if signed_in {
         html.push_str(r#"<a href="/workspaces/api-tokens">API tokens</a><form method="post" action="/workspaces/sign-out"><button type="submit">Sign out</button></form>"#);
     }
-    if actor.is_operator() {
+    if can_create {
         html.push_str(r#"<form method="post" action="/workspaces" class="create" aria-labelledby="workspace-name-label">
         <label id="workspace-name-label" for="workspace-name">Workspace name</label>
         <div class="controls">
@@ -250,13 +248,7 @@ fn render(
       </form>"#);
     }
     html.push_str("</div>");
-    if let Some(error) = error {
-        let error = escape(error);
-        write!(
-            html,
-            r#"<p class="form-error" role="alert" tabindex="-1" autofocus>{error}</p>"#
-        )?;
-    }
+    render_form_error(&mut html, error)?;
     if workspaces.is_empty() {
         html.push_str("<p>No workspaces are assigned to your account.</p>");
     }
@@ -278,7 +270,7 @@ fn render(
                 html,
                 r#"<li class="arm"><div><strong>{arm_name}</strong><span>Controller {controller}</span></div>"#,
             )?;
-            if actor.is_operator() && workspaces.len() > 1 {
+            if can_move_assigned_arms && actor.is_operator() && workspaces.len() > 1 {
                 write!(
                     html,
                     r#"<form method="post" action="/workspaces/move" class="move-arm" aria-label="Move {arm_name}">
@@ -307,8 +299,52 @@ fn render(
         }
         html.push_str("</section>");
     }
+    render_unassigned_arms(&mut html, unassigned, workspaces)?;
     html.push_str("</main></div></body></html>");
     Ok(html)
+}
+
+fn render_form_error(html: &mut String, error: Option<&str>) -> std::fmt::Result {
+    if let Some(error) = error {
+        let error = escape(error);
+        write!(
+            html,
+            r#"<p class="form-error" role="alert" tabindex="-1" autofocus>{error}</p>"#
+        )?;
+    }
+    Ok(())
+}
+
+fn render_unassigned_arms(
+    html: &mut String,
+    arms: &[WorkspaceArmAssignment],
+    workspaces: &[WorkspaceMembership],
+) -> std::fmt::Result {
+    if arms.is_empty() || workspaces.is_empty() {
+        return Ok(());
+    }
+    html.push_str(r#"<section><h2>Unassigned arms</h2><ul role="list">"#);
+    for arm in arms {
+        let arm_id = escape(&arm.id);
+        let name = escape(&arm.name);
+        write!(
+            html,
+            r#"<li class="arm"><strong>{name}</strong>
+<form method="post" action="/workspaces/move" class="move-arm">
+<input type="hidden" name="arm_id" value="{arm_id}">
+<label for="destination-{arm_id}">Destination workspace for {name}</label>
+<select id="destination-{arm_id}" name="workspace_id" required>
+<option value="" selected disabled>Choose a workspace</option>"#
+        )?;
+        for membership in workspaces {
+            let id = escape(&membership.workspace.id);
+            let name = escape(&membership.workspace.name);
+            write!(html, r#"<option value="{id}">{name}</option>"#)?;
+        }
+        html.push_str(r#"</select><button type="submit">Assign arm</button></form></li>"#);
+    }
+    html.push_str("</ul></section>");
+    Ok(())
 }
 
 fn render_members_form(html: &mut String, workspace_id: &str) -> std::fmt::Result {

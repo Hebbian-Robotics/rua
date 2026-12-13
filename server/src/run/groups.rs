@@ -623,6 +623,7 @@ pub(super) fn mount(
                 .all(|deployment| deployment.groups.len() == 1),
         "Shared Workspaces requires an api_groups entry for each controller when serving multiple controllers"
     );
+    let postgres = workspaces::hosted_catalog(runtime, identity.as_ref())?;
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
@@ -702,6 +703,7 @@ pub(super) fn mount(
         listener = listener.merge(workspaces::authenticated_routes(
             Directory(groups.clone()),
             identity,
+            postgres,
         ));
     } else if !require_gateway_membership {
         let directory = Directory(groups.clone());

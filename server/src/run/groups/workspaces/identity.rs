@@ -345,6 +345,10 @@ impl Provider {
         }
     }
 
+    pub(in super::super) fn uses_supabase(&self) -> bool {
+        matches!(self.verifier, Verifier::Supabase(_))
+    }
+
     fn requires_callback_issuer(&self) -> bool {
         matches!(self.verifier, Verifier::Introspection { .. })
     }
@@ -587,12 +591,17 @@ fn unauthorized() -> Response {
     response
 }
 
-pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Router {
+pub(in super::super) fn routes(
+    directory: Directory,
+    provider: Provider,
+    postgres: Option<super::PostgresCatalog>,
+) -> Router {
+    let mut state = super::state(directory);
+    state.postgres = postgres;
     let dashboard = provider
         .browser
         .as_ref()
-        .map(|_| browser::routes(directory.clone(), provider.clone()));
-    let state = super::state(directory);
+        .map(|_| browser::routes(state.clone(), provider.clone()));
     let discovery = super::discovery::routes()
         .merge(super::live::routes(provider.clone()))
         .merge(inventory_routes())

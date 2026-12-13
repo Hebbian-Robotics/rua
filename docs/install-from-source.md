@@ -179,6 +179,12 @@ set the CLI and browser client IDs in the same shared configuration. Configure
 the browser callback at `https://YOUR_API_ORIGIN/workspaces/callback` and use
 the browser secret environment variable described above.
 
+For Rua Cloud, set `RUA_WORKSPACE_POSTGRES_URL` to the restricted workspace
+runtime login against the existing Supabase project. Apply the hosted
+workspace catalog migration first. The shared dashboard and controller
+authorization then use the existing workspace and arm tables. Keep
+`RUA_WORKSPACE_DATABASE` on persistent storage for account API tokens.
+
 Shared mode serves workspace inventory, membership, arm feedback, and
 controller commands and events. Controller-wide access requires permission to
 every arm on that controller. Event streams and submitted jobs periodically
