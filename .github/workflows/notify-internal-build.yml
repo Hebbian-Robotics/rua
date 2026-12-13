@@ -30,13 +30,17 @@ jobs:
             git init --quiet "$comparison_repository"
             git -C "$comparison_repository" fetch --quiet --depth=1 --filter=blob:none \
               "$source_repository" "$SOURCE_SHA" "$main_sha"
-            # Keep these exclusions in sync with the artifact workflow's push filter.
-            build_changes=$(git -C "$comparison_repository" diff --name-only --no-renames \
-              "$SOURCE_SHA" "$main_sha" -- . ':(exclude,glob)**/*.md' ':(exclude,glob)docs/**' \
-              ':(exclude,glob).github/ISSUE_TEMPLATE/**' ':(exclude,literal).markdownlint-cli2.jsonc')
-            if [[ -n "$build_changes" ]]; then
+            changed_paths="$RUNNER_TEMP/rua-changed-paths"
+            git -C "$comparison_repository" diff --name-only --no-renames -z \
+              "$SOURCE_SHA" "$main_sha" > "$changed_paths"
+            # Keep these patterns in sync with the artifact workflow's push filter.
+            while IFS= read -r -d '' changed_path; do
+              case "$changed_path" in
+                THIRD_PARTY_NOTICES.md|licenses/media-notices.md) ;;
+                *.md|docs/*|.github/ISSUE_TEMPLATE/*|.markdownlint-cli2.jsonc) continue ;;
+              esac
               echo "Main has build changes beyond $SOURCE_SHA."
               exit 0
-            fi
+            done < "$changed_paths"
           fi
           gh workflow run build-rua.yml --repo "$BUILD_REPOSITORY" --ref main -f "source_sha=$SOURCE_SHA"
