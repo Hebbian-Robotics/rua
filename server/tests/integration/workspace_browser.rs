@@ -221,7 +221,8 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
         .await?;
     assert!(after_removal.contains("No workspaces are assigned to your account."));
     verify_account_token_removal(client, page, session, &token).await?;
-    verify_sign_out(client, page, session).await
+    verify_sign_out(client, page, session).await?;
+    verify_token_request_budget(client, page).await
 }
 
 async fn create_account_token(
@@ -267,6 +268,15 @@ async fn create_account_token(
         .json()
         .await?;
     assert_eq!(arms, json!([{"id":"left","controller_id":"main"}]));
+    let assignments: serde_json::Value = client
+        .get(page.replace("/workspaces", "/v1/arm-assignments"))
+        .bearer_auth(&token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(assignments["arms"][0]["id"], "left");
     assert_eq!(
         client
             .post(workspaces_url)
@@ -328,6 +338,37 @@ async fn verify_account_token_removal(
             .await?
             .status(),
         StatusCode::UNAUTHORIZED
+    );
+    Ok(())
+}
+
+async fn verify_token_request_budget(client: &Client, page: &str) -> anyhow::Result<()> {
+    let arms = page.replace("/workspaces", "/v1/arms");
+    let forged = format!("rua_account_{}", "0".repeat(64));
+    let mut response_status = StatusCode::UNAUTHORIZED;
+    for _ in 0..33 {
+        response_status = client
+            .get(&arms)
+            .header("x-rua-client-ip", "192.0.2.2")
+            .bearer_auth(&forged)
+            .send()
+            .await?
+            .status();
+        if response_status == StatusCode::TOO_MANY_REQUESTS {
+            break;
+        }
+        assert_eq!(response_status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(response_status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        client
+            .get(arms)
+            .header("x-rua-client-ip", "192.0.2.3")
+            .bearer_auth(&forged)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED,
     );
     Ok(())
 }

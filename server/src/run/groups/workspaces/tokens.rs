@@ -23,17 +23,17 @@ pub(super) fn routes() -> Router<Workspaces> {
         .route("/workspaces/api-tokens/revoke", post(revoke))
 }
 
-pub(super) fn identify(database: &Connection, token: &str) -> anyhow::Result<Option<Actor>> {
-    let Some(secret) = token.strip_prefix(PREFIX) else {
-        return Ok(None);
-    };
-    if secret.len() != 64 || !secret.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Ok(None);
-    }
+pub(super) fn token_digest(token: &str) -> Option<[u8; 32]> {
+    let secret = token.strip_prefix(PREFIX)?;
+    (secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| Sha256::digest(token.as_bytes()).into())
+}
+
+pub(super) fn identify(database: &Connection, digest: [u8; 32]) -> anyhow::Result<Option<Actor>> {
     Ok(database
         .query_row(
             "SELECT issuer, subject FROM account_api_tokens WHERE digest = ?1 AND expires_at > unixepoch()",
-            [Sha256::digest(token.as_bytes()).as_slice()],
+            [digest.as_slice()],
             |row| Ok(Actor::ApiToken { issuer: row.get(0)?, subject: row.get(1)? }),
         )
         .optional()?)

@@ -48,8 +48,11 @@ struct WorkspaceDatabase {
 fn api_routes() -> Router<Workspaces> {
     Router::new()
         .route("/v1/workspaces", get(list).post(create))
-        .route("/v1/arm-assignments", get(assignments))
         .route("/v1/workspaces/{workspace_id}/arms", post(assign))
+}
+
+fn inventory_routes() -> Router<Workspaces> {
+    Router::new().route("/v1/arm-assignments", get(assignments))
 }
 
 fn state(directory: Directory) -> Workspaces {
@@ -64,6 +67,7 @@ fn state(directory: Directory) -> Workspaces {
 
 pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
     api_routes()
+        .merge(inventory_routes())
         .merge(dashboard::routes())
         .with_state(state(directory))
         .layer(DefaultBodyLimit::max(4096))

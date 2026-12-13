@@ -19,8 +19,8 @@ use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{
-    Directory, WorkspaceDatabase, api_routes, participant_error, run_database_operation, tokens,
-    update_member, workspace_unavailable,
+    Directory, WorkspaceDatabase, api_routes, inventory_routes, participant_error,
+    run_database_operation, tokens, update_member, workspace_unavailable,
 };
 
 #[derive(Clone)]
@@ -408,9 +408,15 @@ async fn authenticate(
             match credentials.as_ref() {
                 ApiCredentials::SignIn => Ok(None),
                 ApiCredentials::SignInOrApiToken(database) => {
-                    let token = token.to_owned();
+                    let Some(digest) = tokens::token_digest(token) else {
+                        return unauthorized();
+                    };
+                    let (_global, _peer) = match provider.reserve(peer, request.headers()) {
+                        Ok(permits) => permits,
+                        Err(response) => return response,
+                    };
                     run_database_operation(database.clone(), move |database| {
-                        tokens::identify(database, &token)
+                        tokens::identify(database, digest)
                     })
                     .await
                     .map_err(|error| {
@@ -433,6 +439,10 @@ async fn authenticate(
             Err(refusal) => return refusal,
         }
     }
+    unauthorized()
+}
+
+fn unauthorized() -> Response {
     let mut response = participant_error(
         StatusCode::UNAUTHORIZED,
         "Sign in to access shared Workspaces",
@@ -450,13 +460,15 @@ pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Rout
         .as_ref()
         .map(|_| browser::routes(directory.clone(), provider.clone()));
     let state = super::state(directory);
-    let discovery = super::discovery::routes().route_layer(middleware::from_fn_with_state(
-        (
-            provider.clone(),
-            Arc::new(ApiCredentials::SignInOrApiToken(state.database.clone())),
-        ),
-        authenticate,
-    ));
+    let discovery = super::discovery::routes()
+        .merge(inventory_routes())
+        .route_layer(middleware::from_fn_with_state(
+            (
+                provider.clone(),
+                Arc::new(ApiCredentials::SignInOrApiToken(state.database.clone())),
+            ),
+            authenticate,
+        ));
     let api = api_routes()
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
         .layer(DefaultBodyLimit::max(4096))
