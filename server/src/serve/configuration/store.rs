@@ -209,7 +209,17 @@ fn file(directory: &Path, group: &str) -> PathBuf {
     directory.join(format!("{group}.json"))
 }
 
-fn lock_group(directory: &Path, group: &str) -> Result<File> {
+struct GroupLock(File);
+
+impl Drop for GroupLock {
+    fn drop(&mut self) {
+        // WHY: A concurrent fork can briefly inherit the descriptor before exec.
+        // Release the lock when this writer exits even if that copy is still open.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_group(directory: &Path, group: &str) -> Result<GroupLock> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -220,7 +230,7 @@ fn lock_group(directory: &Path, group: &str) -> Result<File> {
         .open(directory.join(format!(".{group}.lock")))?;
     lock.try_lock()
         .context("Another writer is updating this configuration")?;
-    Ok(lock)
+    Ok(GroupLock(lock))
 }
 
 fn write_revision(directory: &Path, group: &str, revision: &ConfigurationRevision) -> Result<()> {
