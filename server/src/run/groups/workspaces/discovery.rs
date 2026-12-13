@@ -26,21 +26,10 @@ async fn controllers(
         Err(error) => return catalog_failure(&error),
     };
     // INVARIANT: Controller-wide discovery requires access to the entire arm set.
+    // Controller routes address runtime roles. Catalog IDs belong to /v1/arms.
     let visible: Vec<_> = controllers
         .into_iter()
         .filter(|controller| view.includes_controller(controller))
-        .map(|mut controller| {
-            controller.arm_ids = view
-                .arms
-                .iter()
-                .filter(|arm| {
-                    arm.assignment.controller_id.as_deref() == Some(controller.id.as_str())
-                })
-                .map(|arm| arm.assignment.id.clone())
-                .collect();
-            controller.arm_ids.sort_unstable();
-            controller
-        })
         .collect();
     Json(visible).into_response()
 }
