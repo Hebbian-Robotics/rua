@@ -50,7 +50,7 @@ it stays under manual control. See [recording](../../../docs/recording.md#start-
 
 For RUA Cloud, follow the [terminal agent connection steps](../../../docs/cloud-quickstart.md#run-a-terminal-agent)
 to set `HEBBIAN_RUA_SERVER_URL` to your controller URL and export a fresh
-`HEBBIAN_RUA_BEARER_TOKEN` from `rua auth token`. The example uses that token
+`RUA_API_TOKEN` from `rua auth token`. The example uses that token
 for the run. For another authenticated gateway, use its HTTPS URL and the
 credential supplied by its administrator.
 

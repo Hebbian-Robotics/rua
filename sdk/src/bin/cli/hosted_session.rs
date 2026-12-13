@@ -243,11 +243,10 @@ pub(super) fn logout() -> Result<()> {
 pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, String)> {
     let requested_origin = api_origin.map(parse_origin).transpose()?;
     if let Some(token) = crate::read_bearer_token()? {
-        let origin = requested_origin.ok_or_else(|| {
-            Error::Connection(
-                "Set --api-url or RUA_API_URL when using an explicit bearer token".into(),
-            )
-        })?;
+        let origin = match requested_origin {
+            Some(origin) => origin,
+            None => parse_origin("https://api.hebbianrobotics.com")?,
+        };
         return Ok((origin, token));
     }
     resolve_saved_account(requested_origin.as_ref()).await

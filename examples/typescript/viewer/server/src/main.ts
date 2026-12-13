@@ -8,8 +8,14 @@ import { csrf } from "hono/csrf";
 import { proxy } from "hono/proxy";
 import { API_KEY_VARIABLES } from "../../../agent/src/providers/types.js";
 import { configuredProviders } from "../../../agent/src/run.js";
-import { createBearerTokenProvider } from "./bearer-token-provider.js";
-import { cloudViewerConnection } from "./cloud-connection.js";
+import {
+  createBearerTokenProvider,
+  staticBearerTokenProvider,
+} from "./bearer-token-provider.js";
+import {
+  cloudViewerConnection,
+  DEFAULT_RUA_CLOUD_API_URL,
+} from "./cloud-connection.js";
 import { manualSessions } from "./manual-sessions.js";
 import { allowedViewerOrigins } from "./origins.js";
 import { RunManager } from "./run-manager.js";
@@ -33,19 +39,33 @@ if (values.help) {
   console.log(`Usage: pnpm start:viewer [--api-url ORIGIN [--arm ID]]
 
 Use --api-url to open an assigned arm with your saved RUA CLI sign-in.
+Set RUA_API_TOKEN to connect directly to Rua Cloud. Use --api-url for a different instance.
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
 Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.
 Configure LiveKit on the server for live camera previews.`);
   process.exit(0);
 }
-if (values.arm !== undefined && values["api-url"] === undefined)
-  throw new Error("--arm requires --api-url.");
 const environment = process.env;
-const cloudConnection =
-  values["api-url"] === undefined
+const staticToken = environment["RUA_API_TOKEN"];
+const apiToken =
+  staticToken === undefined
     ? undefined
-    : await cloudViewerConnection(values["api-url"], values.arm, environment);
+    : staticBearerTokenProvider(staticToken);
+const explicitServerUrl = environment["HEBBIAN_RUA_SERVER_URL"];
+const apiUrl =
+  values["api-url"] ??
+  (apiToken && !explicitServerUrl
+    ? (environment["RUA_API_URL"] ?? DEFAULT_RUA_CLOUD_API_URL)
+    : undefined);
+if (values.arm !== undefined && apiUrl === undefined)
+  throw new Error(
+    "--arm requires --api-url or RUA_API_TOKEN with controller discovery.",
+  );
+const cloudConnection =
+  apiUrl === undefined
+    ? undefined
+    : await cloudViewerConnection(apiUrl, values.arm, environment, apiToken);
 
 const port = Number(environment["AGENT_PORT"] ?? 8793);
 const host = environment["AGENT_HOST"] ?? "127.0.0.1";
@@ -53,17 +73,15 @@ const credentialCommand =
   cloudConnection?.credentialCommand ??
   environment["HEBBIAN_RUA_BEARER_COMMAND"];
 const serverUrl =
-  cloudConnection?.serverUrl ??
-  environment["HEBBIAN_RUA_SERVER_URL"] ??
-  "http://127.0.0.1:8792";
-const bearerToken = credentialCommand
-  ? createBearerTokenProvider(credentialCommand)
-  : undefined;
+  cloudConnection?.serverUrl ?? explicitServerUrl ?? "http://127.0.0.1:8792";
+const bearerToken =
+  apiToken ??
+  (credentialCommand === undefined
+    ? undefined
+    : createBearerTokenProvider(credentialCommand));
 if (bearerToken) {
   if (host !== "127.0.0.1")
-    throw new Error(
-      "The viewer with a credential command must listen on 127.0.0.1",
-    );
+    throw new Error("The authenticated viewer must listen on 127.0.0.1");
   const upstream = new URL(serverUrl);
   if (
     upstream.protocol !== "https:" &&
@@ -73,7 +91,7 @@ if (bearerToken) {
     )
   )
     throw new Error(
-      "The credential command requires HTTPS or a loopback HTTP server.",
+      "Viewer authentication requires HTTPS or a loopback HTTP server.",
     );
 }
 const auth = bearerToken ? { bearerToken } : {};

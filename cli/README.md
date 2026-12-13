@@ -100,7 +100,10 @@ These examples use `arm`, the name assigned by native SO-101 setup. Run
 `--server` (default `http://127.0.0.1:8792`) is the server URL, including for
 camera requests. Set
 `HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
-gateway, use its HTTPS URL and set `HEBBIAN_RUA_BEARER_TOKEN` in the environment.
+gateway, use its HTTPS URL and set `RUA_API_TOKEN` in the environment.
+
+With `RUA_API_TOKEN`, account commands use Rua Cloud unless you set
+`--api-url` or `RUA_API_URL` for another instance.
 
 For a hosted workspace, list its robots and choose a personal alias. Use the
 workspace UUID and robot UUID from the hosted account API.

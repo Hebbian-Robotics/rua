@@ -94,14 +94,31 @@ The release workflow publishes Linux x86-64 builds to
 
 ## Connect to an authenticated server
 
-Set `HEBBIAN_RUA_SERVER_URL` to the server base URL. For bearer authentication,
-set `HEBBIAN_RUA_BEARER_COMMAND` to a JSON array containing a trusted local
+To connect without the Rua CLI, put your API token in `.env` in the checkout
+where you start the viewer:
+
+```dotenv
+RUA_API_TOKEN=your-token
+```
+
+Run `pnpm start:viewer`. It discovers the arms available to the token at
+`https://api.hebbianrobotics.com`. Add `--arm ARM_ID` to preselect an arm.
+To use a different instance, pass `--api-url ORIGIN` or set `RUA_API_URL`.
+To connect directly to a known controller without discovery, set
+`HEBBIAN_RUA_SERVER_URL` to its full URL.
+
+Keep `.env` out of version control. If your token expires, replace it and
+restart the viewer. The viewer backend sends the token to the configured
+server over HTTPS or loopback HTTP. The browser does not receive the token.
+
+For credentials that need automatic refresh, set
+`HEBBIAN_RUA_BEARER_COMMAND` to a JSON array containing a trusted local
 executable and its arguments. The viewer runs it without a shell. It must return
 a JSON object containing `access_token` and `expires_at` (Unix seconds) on
 standard output. The viewer checks the command periodically and can keep using
 an unexpired credential while a refresh is in progress. Credentials stay in the
 viewer backend and are sent only to the configured server origin. The viewer
-listens on `127.0.0.1` in this mode.
+listens on `127.0.0.1` in either authentication mode. `RUA_API_TOKEN` takes precedence over the credential command and saved CLI login.
 
 For an authenticated container on Linux, use host networking and mount the
 credential command into the container. Open the same local viewer URL.
