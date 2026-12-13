@@ -10,6 +10,9 @@ cargo add hebbian-rua
 Library users can disable the default `cli` feature to avoid the CLI dependencies.
 To install the command separately, see the [CLI guide](../cli/README.md#install-and-run-the-cli).
 
+For a local source checkout, add the SDK as a path dependency with
+`cargo add --path /path/to/rua/sdk`.
+
 Start the RUA server with [your SO-101 connected](../docs/getting-started.md).
 To try an agent first, use the [runnable examples](../examples/python/README.md);
 they do not require implementing a model loop or custom formatter.
