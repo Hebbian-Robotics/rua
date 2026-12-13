@@ -1,3 +1,5 @@
+mod browser;
+
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -46,6 +48,7 @@ struct Configuration {
     introspection_url: String,
     introspection_client_id: String,
     operator_subject: String,
+    browser_client_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -62,6 +65,7 @@ pub(in super::super) struct Provider {
     peer_budgets: Arc<Mutex<PeerBudgets>>,
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
+    browser: Option<Arc<browser::Browser>>,
 }
 
 #[derive(Deserialize)]
@@ -207,6 +211,20 @@ impl Provider {
                         .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))),
             "OIDC scopes must include openid and use valid OAuth scope characters"
         );
+        let browser = config
+            .browser_client_id
+            .map(|client_id| {
+                ensure!(
+                    client_id != config.cli_client_id
+                        && client_id != config.introspection_client_id,
+                    "Register a separate confidential client for browser sign-in"
+                );
+                let secret = std::env::var("RUA_WORKSPACE_BROWSER_SECRET")
+                    .context("Set RUA_WORKSPACE_BROWSER_SECRET")?;
+                browser::Browser::new(&api_url, client_id, secret, &scopes, &config.issuer)
+                    .map(Arc::new)
+            })
+            .transpose()?;
         Ok(Self {
             public_profile: json!({
                 "apiUrl": api_url.origin().ascii_serialization(),
@@ -227,6 +245,7 @@ impl Provider {
             })),
             cli_client_id: config.cli_client_id,
             client_ip_header,
+            browser,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
@@ -246,7 +265,7 @@ impl Provider {
         }
     }
 
-    async fn identify(&self, token: &str) -> Result<Option<Actor>> {
+    async fn identify(&self, token: &str, client_id: &str) -> Result<Option<Actor>> {
         let status: TokenStatus = self
             .client
             .post(self.introspection_url.clone())
@@ -263,7 +282,7 @@ impl Provider {
         let current_time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         if !status.active
             || status.iss.as_deref() != Some(&self.issuer)
-            || status.client_id.as_deref() != Some(&self.cli_client_id)
+            || status.client_id.as_deref() != Some(client_id)
             || !status.aud.is_some_and(|aud| aud.includes(&self.audience))
             || status.exp.is_none_or(|expiry| expiry <= current_time)
             || !status
@@ -280,6 +299,66 @@ impl Provider {
                 issuer: self.issuer.clone(),
                 subject,
             }))
+    }
+    async fn check_token(
+        &self,
+        socket_peer: SocketAddr,
+        headers: &HeaderMap,
+        token: &str,
+        client_id: &str,
+    ) -> std::result::Result<Option<Actor>, Response> {
+        let (_global, _peer) = self.reserve(socket_peer, headers)?;
+        self.identify(token, client_id).await.map_err(|error| {
+            // INVARIANT: Only log status and error categories, never credentials or the provider response body.
+            if let Some(error) = error.downcast_ref::<reqwest::Error>() {
+                tracing::warn!(
+                    status = error.status().map(|status| status.as_u16()),
+                    timeout = error.is_timeout(),
+                    connect = error.is_connect(),
+                    decode = error.is_decode(),
+                    "Workspace token introspection failed"
+                );
+            } else {
+                tracing::warn!("Cannot check the workspace access token expiration");
+            }
+            participant_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Identity provider is unavailable",
+            )
+        })
+    }
+
+    fn reserve(
+        &self,
+        socket_peer: SocketAddr,
+        headers: &HeaderMap,
+    ) -> std::result::Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), Response> {
+        let peer = self.client_ip(socket_peer, headers).ok_or_else(|| {
+            participant_error(
+                StatusCode::BAD_REQUEST,
+                "Missing or invalid client IP from the configured proxy",
+            )
+        })?;
+        let global = Arc::clone(&self.introspection_slots)
+            .try_acquire_owned()
+            .map_err(|_| {
+                participant_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Identity provider is busy. Try again.",
+                )
+            })?;
+        let peer_permit = self
+            .peer_budgets
+            .lock()
+            .ok()
+            .and_then(|mut budgets| budgets.reserve(peer, Instant::now()))
+            .ok_or_else(|| {
+                participant_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many authentication requests from this client",
+                )
+            })?;
+        Ok((global, peer_permit))
     }
 }
 
@@ -313,56 +392,16 @@ pub(super) async fn authenticate(
         .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && valid_bearer(token))
         .map(|(_, token)| token);
     if let Some(token) = bearer.filter(|_| authorization.next().is_none()) {
-        let Ok(permit) = provider.introspection_slots.try_acquire() else {
-            return participant_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Identity provider is busy. Try again.",
-            );
-        };
-        let Some(peer) = provider.client_ip(peer, request.headers()) else {
-            return participant_error(
-                StatusCode::BAD_REQUEST,
-                "Missing or invalid client IP from the configured proxy",
-            );
-        };
-        let peer_permit = provider
-            .peer_budgets
-            .lock()
-            .ok()
-            .and_then(|mut budgets| budgets.reserve(peer, Instant::now()));
-        let Some(peer_permit) = peer_permit else {
-            return participant_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many authentication requests from this client",
-            );
-        };
-        let identity = provider.identify(token).await;
-        drop(permit);
-        drop(peer_permit);
-        match identity {
+        match provider
+            .check_token(peer, request.headers(), token, &provider.cli_client_id)
+            .await
+        {
             Ok(Some(actor)) => {
                 request.extensions_mut().insert(actor);
                 return next.run(request).await;
             }
             Ok(None) => {}
-            Err(error) => {
-                // INVARIANT: Only log status and error categories, never credentials or the provider response body.
-                if let Some(error) = error.downcast_ref::<reqwest::Error>() {
-                    tracing::warn!(
-                        status = error.status().map(|status| status.as_u16()),
-                        timeout = error.is_timeout(),
-                        connect = error.is_connect(),
-                        decode = error.is_decode(),
-                        "Workspace token introspection failed"
-                    );
-                } else {
-                    tracing::warn!("Cannot check the workspace access token expiration");
-                }
-                return participant_error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Identity provider is unavailable",
-                );
-            }
+            Err(refusal) => return refusal,
         }
     }
     let mut response = participant_error(
@@ -377,7 +416,11 @@ pub(super) async fn authenticate(
 }
 
 pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Router {
-    api_routes()
+    let dashboard = provider
+        .browser
+        .as_ref()
+        .map(|_| browser::routes(directory.clone(), provider.clone()));
+    let api = api_routes()
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
         .with_state(super::state(directory))
         .layer(DefaultBodyLimit::max(4096))
@@ -385,7 +428,8 @@ pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Rout
             provider.clone(),
             authenticate,
         ))
-        .route("/rua-cloud.json", get(profile).with_state(provider))
+        .route("/rua-cloud.json", get(profile).with_state(provider));
+    api.merge(dashboard.unwrap_or_default())
         .layer(axum::middleware::from_fn(
             |request: Request, next: Next| async move {
                 let mut response = next.run(request).await;

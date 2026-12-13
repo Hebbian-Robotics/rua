@@ -1165,7 +1165,11 @@ fn launch_server(
     Ok(server_command(root, directory, server_config).spawn()?)
 }
 
-fn server_command(root: &Path, directory: &Path, server_config: &Path) -> tokio::process::Command {
+pub(super) fn server_command(
+    root: &Path,
+    directory: &Path,
+    server_config: &Path,
+) -> tokio::process::Command {
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
     server
         .current_dir(root)
