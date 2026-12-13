@@ -103,6 +103,10 @@ pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
             get(controller_request),
         )
         .route(
+            "/v1/controllers/{controller}/media/local-cameras",
+            get(controller_request),
+        )
+        .route(
             "/v1/controllers/{controller}/media/status",
             get(controller_request),
         )
