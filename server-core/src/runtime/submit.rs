@@ -17,7 +17,6 @@ use super::{
 type SubmissionGenerations =
     BTreeMap<String, hebbian_rua_controller::motion_authority::GenerationTicket>;
 
-/// Rechecks the credential and resource permission during a shared job.
 #[derive(Clone)]
 pub struct JobAuthorization(
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>,
