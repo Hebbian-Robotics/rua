@@ -1,19 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { z } from "zod";
+import {
+  type WorkspaceArmAssignmentsSchemaType,
+  type WorkspaceMembershipsSchemaType,
+  workspaceArmAssignmentsSchema,
+  workspaceMembershipsSchema,
+} from "hebbian-rua";
 import { serverJson } from "../../api.js";
 
-const workspaceList = z.object({
-  workspaces: z.array(
-    z.object({ workspace: z.object({ id: z.string(), name: z.string() }) }),
-  ),
-});
-const assignmentList = z.object({
-  arms: z.array(z.object({ id: z.string(), workspace_id: z.string() })),
-});
-
 interface ArmWorkspaceInventory {
-  workspaces: z.infer<typeof workspaceList>["workspaces"];
-  assignments: z.infer<typeof assignmentList>["arms"];
+  workspaces: WorkspaceMembershipsSchemaType["workspaces"];
+  assignments: WorkspaceArmAssignmentsSchemaType["arms"];
 }
 
 interface ArmGroup {
@@ -59,8 +55,8 @@ export function useArmWorkspaceInventory(enabled: boolean) {
         serverJson("/api/arm-assignments", { signal }),
       ]);
       return {
-        workspaces: workspaceList.parse(workspaces).workspaces,
-        assignments: assignmentList.parse(assignments).arms,
+        workspaces: workspaceMembershipsSchema.parse(workspaces).workspaces,
+        assignments: workspaceArmAssignmentsSchema.parse(assignments).arms,
       };
     },
   });

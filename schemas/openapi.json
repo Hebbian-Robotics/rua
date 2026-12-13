@@ -761,6 +761,31 @@
         ],
         "type": "object"
       },
+      "AssignWorkspaceArmRequest": {
+        "additionalProperties": false,
+        "description": "Move an arm to the workspace identified by the request path.",
+        "properties": {
+          "arm_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "arm_id"
+        ],
+        "type": "object"
+      },
+      "AssignWorkspaceArmResponse": {
+        "description": "Confirms that the arm is assigned to the requested workspace.",
+        "properties": {
+          "assigned": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "assigned"
+        ],
+        "type": "object"
+      },
       "BasePose": {
         "additionalProperties": false,
         "description": "A fixed placement of an arm's base: a position, and a turn about the world's\nvertical axis.",
@@ -2230,6 +2255,31 @@
             "type": "object"
           }
         ]
+      },
+      "CreateWorkspaceRequest": {
+        "additionalProperties": false,
+        "description": "Create a workspace with a display name.",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "CreateWorkspaceResponse": {
+        "description": "The stable ID of the newly created workspace.",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id"
+        ],
+        "type": "object"
       },
       "DesiredConfiguration": {
         "description": "The immutable representation used for a strong configuration entity tag.",
@@ -6818,6 +6868,103 @@
             "type": "object"
           }
         ]
+      },
+      "WorkspaceArmAssignment": {
+        "description": "An arm's assignment to an accessible workspace.",
+        "properties": {
+          "controller_id": {
+            "description": "The local server includes the controller ID. Hosted discovery may resolve it separately.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "workspace_id"
+        ],
+        "type": "object"
+      },
+      "WorkspaceArmAssignments": {
+        "description": "Arms assigned to the current operator's accessible workspaces.",
+        "properties": {
+          "arms": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceArmAssignment"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "arms"
+        ],
+        "type": "object"
+      },
+      "WorkspaceMembership": {
+        "description": "A workspace together with the current operator's role.",
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/WorkspaceRole"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceSummary"
+          }
+        },
+        "required": [
+          "workspace",
+          "role"
+        ],
+        "type": "object"
+      },
+      "WorkspaceMemberships": {
+        "description": "The workspaces the current operator can access.",
+        "properties": {
+          "workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceMembership"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "workspaces"
+        ],
+        "type": "object"
+      },
+      "WorkspaceRole": {
+        "description": "The current operator's access within a workspace.",
+        "enum": [
+          "admin",
+          "member"
+        ],
+        "type": "string"
+      },
+      "WorkspaceSummary": {
+        "description": "A workspace available to the current operator.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -9101,6 +9248,44 @@
         },
         "summary": "Download a trace by its listed ID as gzip-compressed bytes.",
         "x-sdk": true,
+        "x-server": "server"
+      }
+    },
+    "/v1/arm-assignments": {
+      "get": {
+        "operationId": "list_arm_assignments",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceArmAssignments"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List arms and their workspace assignments.",
+        "x-sdk": false,
         "x-server": "server"
       }
     },
@@ -12368,6 +12553,148 @@
           }
         },
         "summary": "Return the running server's package version and source revision.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/workspaces": {
+      "get": {
+        "operationId": "list_workspaces",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceMemberships"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List the workspaces accessible to the current operator.",
+        "x-sdk": false,
+        "x-server": "server"
+      },
+      "post": {
+        "operationId": "create_workspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkspaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateWorkspaceResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Create a workspace.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/workspaces/{workspace_id}/arms": {
+      "post": {
+        "operationId": "assign_workspace_arm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignWorkspaceArmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignWorkspaceArmResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Move an arm to a workspace.",
         "x-sdk": false,
         "x-server": "server"
       }

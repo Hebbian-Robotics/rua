@@ -1,12 +1,14 @@
 use hebbian_contracts::{
-    ArmDescriptor, CameraListing, CameraPublishRequest, CommandAnswer, CommandRecord,
-    CommandSubmissionRequest, CompilationOutcome, CompiledJob, ControllerDescriptor,
-    ControllerPairingCode, ControllerStatus, Job, JobCameraHistory, JobRun, LiveRun,
+    ArmDescriptor, AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, CameraListing,
+    CameraPublishRequest, CommandAnswer, CommandRecord, CommandSubmissionRequest,
+    CompilationOutcome, CompiledJob, ControllerDescriptor, ControllerPairingCode, ControllerStatus,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, Job, JobCameraHistory, JobRun, LiveRun,
     MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
     PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
     ReconnectRequest, RecordingStatus, Recordings, RobotState, RoomAccess, RunEvent,
     RunSpansRequest, ServerCapabilities, ServerInstance, ServerMessage, ServerVersion,
-    SimPlantContract, SubmitJobRunRequest, TraceFile,
+    SimPlantContract, SubmitJobRunRequest, TraceFile, WorkspaceArmAssignments,
+    WorkspaceMemberships,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -42,6 +44,7 @@ fn schema_json<T: JsonSchema>() -> String {
 
 enum Reply {
     Json(SchemaOf),
+    Created(SchemaOf),
     File(&'static [&'static str]),
     NoContent,
 }
@@ -159,6 +162,42 @@ fn routes() -> Vec<Route> {
             "The configured arm's URDF as robot.urdf, or a referenced mesh (asset may contain slashes).",
             None,
             Reply::File(&["application/xml", "application/octet-stream"]),
+            false,
+        ),
+        route(
+            "list_workspaces",
+            "get",
+            "/v1/workspaces",
+            "List the workspaces accessible to the current operator.",
+            None,
+            Reply::Json(schema_of::<WorkspaceMemberships>),
+            false,
+        ),
+        route(
+            "create_workspace",
+            "post",
+            "/v1/workspaces",
+            "Create a workspace.",
+            Some(schema_of::<CreateWorkspaceRequest>),
+            Reply::Created(schema_of::<CreateWorkspaceResponse>),
+            false,
+        ),
+        route(
+            "list_arm_assignments",
+            "get",
+            "/v1/arm-assignments",
+            "List arms and their workspace assignments.",
+            None,
+            Reply::Json(schema_of::<WorkspaceArmAssignments>),
+            false,
+        ),
+        route(
+            "assign_workspace_arm",
+            "post",
+            "/v1/workspaces/{workspace_id}/arms",
+            "Move an arm to a workspace.",
+            Some(schema_of::<AssignWorkspaceArmRequest>),
+            Reply::Json(schema_of::<AssignWorkspaceArmResponse>),
             false,
         ),
         route(
@@ -724,6 +763,9 @@ fn response(reply: &Reply, generator: &mut SchemaGenerator) -> Value {
     match reply {
         Reply::Json(schema) => {
             json!({"200": {"description": "OK", "content": {"application/json": {"schema": schema(generator)}}}})
+        }
+        Reply::Created(schema) => {
+            json!({"201": {"description": "Created", "content": {"application/json": {"schema": schema(generator)}}}})
         }
         Reply::File(media_types) => {
             let content: Map<String, Value> = media_types
