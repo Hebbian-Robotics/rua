@@ -17,6 +17,8 @@ organizer.
    rua auth login
    ```
 
+   On SSH or a headless machine, [finish sign-in from another browser](#sign-in-from-a-remote-machine).
+
    The CLI reads the production profile from `https://app.hebbianrobotics.com`
    by default and prints the API URL it saved. For another deployment,
    pass its dashboard or gateway origin with
@@ -63,17 +65,19 @@ workspaces have the same name, use the UUID shown by `rua workspaces list`.
 
 ### Sign in from a remote machine
 
-If you run the CLI over SSH and use the browser on your own computer, open
-the SSH session from that computer with the sign-in callback port forwarded:
+Run `rua auth login` in an interactive terminal on the remote machine. You
+can use a regular SSH session without port forwarding.
 
-```sh
-ssh -o ExitOnForwardFailure=yes -L 127.0.0.1:8764:127.0.0.1:8764 USER@REMOTE_HOST
-```
+1. Open the printed sign-in URL in your local browser and approve access.
+2. If the browser cannot reach `127.0.0.1`, copy the **entire URL** from its
+   address bar, including the query after `/oauth/callback?`.
+3. Paste it directly into the waiting CLI prompt and press Enter. Input is
+   hidden. The URL contains a one-time authorization code. Keep it private
+   and out of shell commands.
 
-In that SSH session, run the `rua auth login` command from step 3. Open the
-sign-in URL printed by the CLI in your local browser and approve access. Keep
-SSH open until the CLI confirms sign-in. The session is saved on the remote
-machine, where you can continue with `rua arms list`.
+The CLI waits up to five minutes for either the browser or the pasted URL.
+If the browser completes sign-in automatically, skip the paste. The session is
+saved on the remote machine, where you can continue with `rua arms list`.
 
 ## Run a terminal agent
 

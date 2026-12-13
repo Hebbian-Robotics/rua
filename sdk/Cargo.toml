@@ -14,7 +14,7 @@ name = "hebbian_rua"
 
 [features]
 default = ["cli"]
-cli = ["dep:axum", "dep:clap", "dep:oauth2", "dep:open", "dep:semver", "dep:tempfile"]
+cli = ["dep:axum", "dep:clap", "dep:crossterm", "dep:oauth2", "tokio/signal", "dep:open", "dep:semver", "dep:tempfile"]
 
 [[bin]]
 name = "rua"
@@ -26,6 +26,7 @@ doc = false
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"], optional = true }
 backon = { version = "1.6.0", default-features = false, features = ["std"] }
 clap = { version = "4.6.9", features = ["derive", "env"], optional = true }
+crossterm = { version = "0.29", default-features = false, features = ["event-stream", "windows"], optional = true }
 base64 = "0.22"
 hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.2.2", path = "../contracts" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
