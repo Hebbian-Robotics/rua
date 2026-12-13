@@ -1,0 +1,22 @@
+/* Shared design tokens for the Rua dashboard and example viewer. */
+:root {
+  font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--canvas);
+
+  --canvas: light-dark(#f4f3f0, #1c1c1c);
+  --surface: light-dark(#fbfaf8, #282828);
+  --surface-muted: light-dark(#f0eeea, #343434);
+  --field: light-dark(#fdfcfb, #222222);
+  --ink: light-dark(#383530, #dfdfdf);
+  --muted: light-dark(#59554e, #b0b0b0);
+  --line: light-dark(#dedbd5, #454545);
+  --input-edge: light-dark(#85817a, #7e7e7e);
+  --accent: light-dark(#625e57, #c7c7c7);
+  --accent-hover: light-dark(#56534e, #d9d9d9);
+  --accent-on: light-dark(#faf9f7, #252525);
+  --accent-soft: light-dark(#e8e6e1, #444444);
+  --focus: light-dark(#58544c, #bdbdbd);
+  --danger: light-dark(#ae263b, #ff8b9a);
+  --danger-soft: light-dark(#f8e5e8, #3d2c2e);
+}
