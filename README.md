@@ -48,6 +48,16 @@ for setup, SDK guides and the server reference.
 
 ## Get started
 
+From your project directory, install the RUA skills for your coding agent:
+
+```sh
+npx skills add Hebbian-Robotics/rua
+```
+
+Ask your agent to start with [`rua-setup`](.agents/skills/rua-setup/SKILL.md)
+to connect to an assigned arm or set up your own SO-101. Codex already
+discovers the skills when you open this checkout.
+
 | I want to | Start here |
 | --- | --- |
 | Connect to an arm already assigned to you | [RUA Cloud Quickstart](docs/cloud-quickstart.md) for CLI sign-in, live feedback, and the viewer |
@@ -57,16 +67,6 @@ for setup, SDK guides and the server reference.
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
 
 Public packages provide the client SDKs and CLI. To host an arm, [build the server, controller and media companion from source](docs/install-from-source.md).
-
-Codex discovers the RUA skills when you open this checkout as a local project.
-To use the [`rua-setup` skill](.agents/skills/rua-setup/SKILL.md) from another
-project, install it there:
-
-```sh
-npx skills add Hebbian-Robotics/rua --skill rua-setup
-```
-
-Then ask the agent to connect to your assigned arm or help set up your own SO-101.
 
 ## Install the RUA CLI
 
@@ -88,13 +88,8 @@ Windows and version pinning. For an assigned arm, follow the
 | TypeScript | `pnpm add hebbian-rua` | [TypeScript SDK](typescript-client/README.md) for browsers and Node.js |
 | Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async robot access |
 
-For coding-agent help using these APIs in your application, use the
-[`rua-sdk` skill](.agents/skills/rua-sdk/SKILL.md). To use it from another project,
-install it there:
-
-```sh
-npx skills add Hebbian-Robotics/rua --skill rua-sdk
-```
+Use the [`rua-sdk` skill](.agents/skills/rua-sdk/SKILL.md) for coding-agent help
+with these APIs. It comes with the [RUA skills](#get-started).
 
 The [Python agent example](examples/python/agent_quickstart.py) runs this model turn.
 

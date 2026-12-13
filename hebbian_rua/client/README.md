@@ -3,6 +3,10 @@
 Use the RUA Python SDK to read robot state and camera observations, send
 commands and execute jobs through the RUA server.
 
+Use the [`rua-sdk` skill](../../.agents/skills/rua-sdk/SKILL.md) for
+coding-agent help with this SDK. It comes with the
+[RUA skills](../../README.md#get-started).
+
 ## Install
 
 The [`hebbian-rua` wheel on PyPI](https://pypi.org/project/hebbian-rua/) includes

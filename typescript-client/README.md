@@ -8,6 +8,10 @@ The SDK manages its Effect runtime internally.
 Use the [motion unit converters](../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
+Use the [`rua-sdk` skill](../.agents/skills/rua-sdk/SKILL.md) for
+coding-agent help with this SDK. It comes with the
+[RUA skills](../README.md#get-started).
+
 ## Read robot state
 
 Use Node.js 24 and the pnpm version pinned in the root `package.json`.

@@ -107,6 +107,10 @@ After [source setup](../docs/install-from-source.md#prepare-the-checkout), run
 `cargo test --locked -p hebbian-rua-server --test sdk` for SDK and CLI tests
 against the simulated SO-101.
 
+Use the [`rua-sdk` skill](../.agents/skills/rua-sdk/SKILL.md) for
+coding-agent help with this SDK. It comes with the
+[RUA skills](../README.md#get-started).
+
 ## Connect through an authenticated gateway
 
 For RUA Cloud, get the controller URL and token from the
