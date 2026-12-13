@@ -237,7 +237,15 @@ async fn watch_shared_viewer(
             revoke_shared_viewer(&credentials, &room, &identity, join_deadline).await;
         });
     }
-    while removals.join_next().await.is_some() {}
+    if tokio::time::timeout(Duration::from_secs(90), async {
+        while removals.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        tracing::error!("LiveKit did not confirm viewer revocation before the retry deadline");
+    }
+    drop(removals);
     drop(viewer);
 }
 
@@ -648,6 +656,16 @@ mod tests {
         headers
     }
 
+    #[derive(prost::Message)]
+    struct RemoveParticipantRequest {
+        #[prost(string, tag = "1")]
+        room: String,
+        #[prost(string, tag = "2")]
+        identity: String,
+        #[prost(int64, tag = "3")]
+        revoke_token_ts: i64,
+    }
+
     #[tokio::test]
     async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> anyhow::Result<()>
     {
@@ -697,19 +715,26 @@ mod tests {
         ));
         tokio::time::timeout(Duration::from_secs(3), first_check.notified()).await?;
         assert!(received.try_recv().is_err());
+        let revoked_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
         allowed.store(false, std::sync::atomic::Ordering::Release);
         let mut requests = Vec::new();
         for _ in 0..rooms.len() {
             let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
                 .await?
                 .context("LiveKit did not receive viewer removal")?;
-            let payload = String::from_utf8_lossy(&body).into_owned();
-            assert!(payload.contains(identity));
-            requests.push(payload);
+            let removal: RemoveParticipantRequest = prost::Message::decode(body)?;
+            assert_eq!(removal.identity, identity);
+            let cutoff = u128::try_from(removal.revoke_token_ts)?;
+            assert!(cutoff >= revoked_at.as_millis());
+            assert!(
+                cutoff
+                    <= std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_millis()
+            );
+            requests.push(removal.room);
         }
-        for room in rooms {
-            assert!(requests.iter().any(|payload| payload.contains(&room)));
-        }
+        assert_eq!(requests.into_iter().collect::<BTreeSet<_>>(), rooms);
         tokio::time::timeout(Duration::from_secs(5), watcher).await??;
         assert_eq!(capacity.available_permits(), 2);
         server.abort();
