@@ -3,16 +3,16 @@ import { groupArmChoices } from "../src/features/control/workspace-arm-choices.j
 
 describe("the viewer's arm choices", () => {
   test("groups connected arms by workspace without adding offline arms", () => {
-    const inventory = {
+    const inventory: NonNullable<Parameters<typeof groupArmChoices>[1]> = {
       workspaces: [
-        { workspace: { id: "default", name: "Default" } },
-        { workspace: { id: "lab", name: "Lab" } },
-        { workspace: { id: "empty", name: "Empty" } },
+        { role: "admin", workspace: { id: "default", name: "Default" } },
+        { role: "admin", workspace: { id: "lab", name: "Lab" } },
+        { role: "admin", workspace: { id: "empty", name: "Empty" } },
       ],
       assignments: [
-        { id: "left", workspace_id: "lab" },
-        { id: "right", workspace_id: "default" },
-        { id: "offline", workspace_id: "empty" },
+        { id: "left", name: "left", workspace_id: "lab" },
+        { id: "right", name: "right", workspace_id: "default" },
+        { id: "offline", name: "offline", workspace_id: "empty" },
       ],
     };
     expect(groupArmChoices(["left", "right", "unassigned"], inventory)).toEqual(

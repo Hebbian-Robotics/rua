@@ -8,6 +8,7 @@ mod server_message;
 pub mod server_sent_events;
 mod server_status;
 mod telemetry;
+mod workspaces;
 
 pub use backoff::*;
 pub use configuration::*;
@@ -18,3 +19,4 @@ pub use server_api::*;
 pub use server_message::*;
 pub use server_status::*;
 pub use telemetry::*;
+pub use workspaces::*;
