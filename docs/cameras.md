@@ -172,8 +172,7 @@ macOS. Store it in the deployment secrets and configure both sides:
 
 1. Set `RUA_CAMERA_PUBLISH_ISSUER_TOKEN` in the RUA server environment, including
    for a hosted server that serves only one arm.
-2. Set the same value as `CAMERA_PUBLISH_ISSUER_TOKEN` in the RUA Hosted gateway.
-   For a custom gateway, check the user's arm assignment, then send the issuer
+2. Configure the gateway to check the user's arm assignment, then send the issuer
    credential as `Authorization: Bearer <issuer-credential>` when forwarding
    `POST /media/camera-publish-token`. Replace the user's authorization header.
 3. Restart the server and apply the gateway configuration before trying

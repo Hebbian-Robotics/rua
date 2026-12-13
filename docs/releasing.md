@@ -24,8 +24,7 @@ uv run --no-sync rua-dev check-release-versions --tag "$release_tag"
 
 [Regenerate and verify affected contracts](development.md#generated-contracts-and-sdks).
 Before tagging, check the installation and quickstart examples against the
-candidate. Remove instructions for retired workflows and run the
-[documentation checks](../CONTRIBUTING.md#documentation).
+candidate and run the [documentation checks](../CONTRIBUTING.md#documentation).
 
 The release-triggered [Publish](../.github/workflows/publish.yml) workflow builds
 Linux x86-64 and ARM64 wheels (glibc 2.39+) and a macOS Apple Silicon wheel. It
