@@ -185,6 +185,11 @@ every arm on that controller. Event streams and submitted jobs periodically
 recheck their credential and workspace membership. When access ends, the server
 closes the stream and requests cancellation of that job.
 
+Shared viewers on LiveKit Cloud also lose their camera connection when their
+workspace access ends. Camera sessions require reauthorization at least once
+every ten minutes. For self-hosted LiveKit, shared viewers use authorized HTTP
+snapshots because LiveKit token revocation is a Cloud feature.
+
 ## Optional viewer
 
 ### Build the viewer

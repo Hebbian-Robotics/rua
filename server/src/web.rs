@@ -6,17 +6,18 @@ mod controller;
 
 pub use controller::{ControllerScope, TelemetrySource};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 
 use crate::recording::{RecordingConfiguration, RecordingManager, SharedRecordingNotice};
 use crate::web_types::{Refusal, ServedArms, refusal};
@@ -25,8 +26,13 @@ use hebbian_contracts::{
     SharedCameraAccess,
 };
 use hebbian_rua_controller::control_link::LinkHandle;
-use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime, confirm_assignment};
-use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
+use hebbian_rua_core::runtime::{
+    AssignmentCheck, JobRuntime, SessionAuthorization, confirm_assignment,
+};
+use server_access::{
+    CameraLifetime, Credentials, SHARED_VIEWER_JOIN_WINDOW, ViewerRemoval, WatcherRole,
+    new_room_name,
+};
 use subtle::ConstantTimeEq;
 
 pub const DEFAULT_PHONE_PAGE_URL: &str = "https://hebbian-robotics.github.io/livekit-cameras/";
@@ -133,26 +139,130 @@ fn credentials(access: &Access) -> Result<&Credentials, Refusal> {
     }
 }
 
-async fn create_token(State(access): State<Arc<Access>>) -> Result<Response, Refusal> {
+#[derive(Clone)]
+pub struct SharedCameraSession {
+    authorization: SessionAuthorization,
+    _capacity: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
+}
+
+impl SharedCameraSession {
+    #[must_use]
+    pub fn new(
+        authorization: SessionAuthorization,
+        capacity: [tokio::sync::OwnedSemaphorePermit; 2],
+    ) -> Self {
+        Self {
+            authorization,
+            _capacity: Arc::new(capacity),
+        }
+    }
+}
+
+async fn create_token(
+    State(access): State<Arc<Access>>,
+    session: Option<Extension<SharedCameraSession>>,
+) -> Result<Response, Refusal> {
     let credentials = credentials(&access)?;
-    let mut granted = credentials
-        .watcher_access(&access.room, WatcherRole::Viewer)
-        .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let viewer = session.map(|Extension(viewer)| viewer);
+    if viewer.is_some() && !credentials.supports_viewer_revocation() {
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            "Shared camera previews use HTTP snapshots on this instance",
+        ));
+    }
+    let identity = format!("workspace-viewer-{}", uuid::Uuid::new_v4().simple());
+    let subscribe = |room: &str| {
+        if viewer.is_some() {
+            credentials.revocable_viewer_access(room, &identity)
+        } else {
+            credentials.watcher_access(room, WatcherRole::Viewer)
+        }
+        .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+    };
+    let mut granted = subscribe(&access.room)?;
     for (name, camera) in &access.shared_cameras {
-        let subscription = credentials
-            .watcher_access(&camera.room, WatcherRole::Viewer)
-            .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let subscription = subscribe(&camera.room)?;
         granted.shared_cameras.push(SharedCameraAccess {
             name: name.clone(),
             server_url: subscription.server_url,
             token: subscription.token,
         });
     }
+    if let Some(viewer) = viewer {
+        let rooms = std::iter::once(access.room.clone())
+            .chain(
+                access
+                    .shared_cameras
+                    .values()
+                    .map(|camera| camera.room.clone()),
+            )
+            .collect::<std::collections::BTreeSet<_>>();
+        tokio::spawn(watch_shared_viewer(
+            credentials.clone(),
+            viewer,
+            rooms,
+            identity,
+        ));
+    }
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(granted),
     )
         .into_response())
+}
+
+async fn watch_shared_viewer(
+    credentials: Credentials,
+    viewer: SharedCameraSession,
+    rooms: BTreeSet<String>,
+    identity: String,
+) {
+    let now = tokio::time::Instant::now();
+    let join_deadline = now + SHARED_VIEWER_JOIN_WINDOW;
+    let deadline = now + Duration::from_mins(10);
+    while matches!(
+        tokio::time::timeout_at(deadline, viewer.authorization.is_valid()).await,
+        Ok(true)
+    ) {
+        tokio::time::sleep_until(
+            (tokio::time::Instant::now() + Duration::from_secs(2)).min(deadline),
+        )
+        .await;
+    }
+    let mut removals = tokio::task::JoinSet::new();
+    for room in rooms {
+        let credentials = credentials.clone();
+        let identity = identity.clone();
+        removals.spawn(async move {
+            revoke_shared_viewer(&credentials, &room, &identity, join_deadline).await;
+        });
+    }
+    while removals.join_next().await.is_some() {}
+    drop(viewer);
+}
+
+async fn revoke_shared_viewer(
+    credentials: &Credentials,
+    room: &str,
+    identity: &str,
+    join_deadline: tokio::time::Instant,
+) {
+    loop {
+        match credentials.revoke_viewer(room, identity).await {
+            Ok(ViewerRemoval::Revoked) => return,
+            Ok(ViewerRemoval::NotConnected) if tokio::time::Instant::now() >= join_deadline => {
+                return;
+            }
+            Ok(ViewerRemoval::NotConnected) => {
+                // WHY: A just-issued viewer can still join until the initial token expires.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(_) => {
+                tracing::warn!("Could not confirm LiveKit viewer removal. Retrying.");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
 }
 
 fn authorize_camera_publishing(
@@ -539,6 +649,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> anyhow::Result<()>
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let credentials = Credentials::from_values([
+            Some(format!("http://{}", listener.local_addr()?)),
+            Some("fixture-key".into()),
+            Some("fixture-secret".into()),
+        ])?;
+        let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let routes = Router::new().route(
+            "/twirp/livekit.RoomService/RemoveParticipant",
+            post(move |body: axum::body::Bytes| {
+                let sender = sender.clone();
+                async move {
+                    let _ = sender.send(body);
+                    Vec::<u8>::new()
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let first_check = Arc::new(tokio::sync::Notify::new());
+        let authorization = SessionAuthorization::new({
+            let allowed = Arc::clone(&allowed);
+            let first_check = Arc::clone(&first_check);
+            move || {
+                first_check.notify_one();
+                std::future::ready(allowed.load(std::sync::atomic::Ordering::Acquire))
+            }
+        });
+        let capacity = Arc::new(tokio::sync::Semaphore::new(2));
+        let viewer = SharedCameraSession::new(
+            authorization,
+            [
+                capacity.clone().try_acquire_owned()?,
+                capacity.clone().try_acquire_owned()?,
+            ],
+        );
+        let identity = "workspace-viewer-fixture";
+        let rooms = BTreeSet::from(["test-controller".to_owned(), "test-shared".to_owned()]);
+        let watcher = tokio::spawn(watch_shared_viewer(
+            credentials,
+            viewer,
+            rooms.clone(),
+            identity.into(),
+        ));
+        tokio::time::timeout(Duration::from_secs(3), first_check.notified()).await?;
+        assert!(received.try_recv().is_err());
+        allowed.store(false, std::sync::atomic::Ordering::Release);
+        let mut requests = Vec::new();
+        for _ in 0..rooms.len() {
+            let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
+                .await?
+                .context("LiveKit did not receive viewer removal")?;
+            let payload = String::from_utf8_lossy(&body).into_owned();
+            assert!(payload.contains(identity));
+            requests.push(payload);
+        }
+        for room in rooms {
+            assert!(requests.iter().any(|payload| payload.contains(&room)));
+        }
+        tokio::time::timeout(Duration::from_secs(5), watcher).await??;
+        assert_eq!(capacity.available_permits(), 2);
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn hosted_camera_publishing_refuses_loopback_without_the_issuer_credential()
     -> anyhow::Result<()> {
         let issuer = uuid::Uuid::new_v4();
@@ -719,7 +897,9 @@ mod tests {
                     .collect(),
                 phone_page_url: String::new(),
             });
-            let response = create_token(State(access.clone())).await.into_response();
+            let response = create_token(State(access.clone()), None)
+                .await
+                .into_response();
             assert_eq!(response.status(), StatusCode::OK);
             let body = axum::body::to_bytes(response.into_body(), 8192).await?;
             let grants: RoomAccess = serde_json::from_slice(&body)?;

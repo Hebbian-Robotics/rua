@@ -18,17 +18,21 @@ type SubmissionGenerations =
     BTreeMap<String, hebbian_rua_controller::motion_authority::GenerationTicket>;
 
 #[derive(Clone)]
-pub struct JobAuthorization(
+pub struct SessionAuthorization(
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>,
 );
 
-impl JobAuthorization {
+impl SessionAuthorization {
     pub fn new<Check, Outcome>(check: Check) -> Self
     where
         Check: Fn() -> Outcome + Send + Sync + 'static,
         Outcome: Future<Output = bool> + Send + 'static,
     {
         Self(Arc::new(move || Box::pin(check())))
+    }
+
+    pub async fn is_valid(&self) -> bool {
+        (self.0)().await
     }
 }
 
@@ -54,7 +58,7 @@ impl JobRuntime {
     pub async fn submit_authorized_job(
         self: &Arc<Self>,
         mut request: SubmitJobRunRequest,
-        authorization: Option<JobAuthorization>,
+        authorization: Option<SessionAuthorization>,
     ) -> Result<String, JobError> {
         self.require_server_instance(&request.server_instance_id)?;
         let id = OperationId::try_from(request.request_id.as_str())?;
@@ -146,7 +150,7 @@ async fn run_submission(
     request: Arc<SubmitJobRunRequest>,
     cancellation: tokio::sync::watch::Sender<bool>,
     generations: Result<SubmissionGenerations, JobError>,
-    authorization: Option<JobAuthorization>,
+    authorization: Option<SessionAuthorization>,
     completion: SubmissionCompletion<String, JobError>,
 ) {
     let shared_job = authorization.is_some();
@@ -182,14 +186,14 @@ async fn run_submission(
 }
 
 async fn monitor_authorization(
-    authorization: JobAuthorization,
+    authorization: SessionAuthorization,
     cancellation: tokio::sync::watch::Sender<bool>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        if !(authorization.0)().await {
+        if !authorization.is_valid().await {
             cancellation.send_replace(true);
             return;
         }

@@ -7,10 +7,10 @@ mod tokens;
 use identity::Actor;
 pub(super) use identity::{Provider as WorkspaceIdentityProvider, routes as authenticated_routes};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -27,7 +27,7 @@ use hebbian_contracts::{
     WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 use super::{Directory, maintenance, participant_error};
@@ -38,6 +38,43 @@ const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_
 struct Workspaces {
     directory: Directory,
     database: WorkspaceDatabase,
+    camera_sessions: Arc<CameraSessions>,
+}
+
+struct CameraSessions {
+    total: Arc<Semaphore>,
+    accounts: Mutex<HashMap<(String, String), Weak<Semaphore>>>,
+}
+
+impl Workspaces {
+    fn reserve_camera_viewer(&self, actor: &Actor) -> Option<[OwnedSemaphorePermit; 2]> {
+        let (issuer, subject) = match actor {
+            Actor::Account {
+                issuer, subject, ..
+            }
+            | Actor::ApiToken {
+                issuer, subject, ..
+            } => (issuer, subject),
+            Actor::Local => return None,
+        };
+        let total = self
+            .camera_sessions
+            .total
+            .clone()
+            .try_acquire_owned()
+            .ok()?;
+        let mut accounts = self.camera_sessions.accounts.lock().ok()?;
+        accounts.retain(|_, capacity| capacity.strong_count() != 0);
+        let capacity = accounts
+            .entry((issuer.clone(), subject.clone()))
+            .or_default();
+        let account = capacity.upgrade().unwrap_or_else(|| {
+            let semaphore = Arc::new(Semaphore::new(8));
+            *capacity = Arc::downgrade(&semaphore);
+            semaphore
+        });
+        Some([total, account.try_acquire_owned().ok()?])
+    }
 }
 
 #[derive(Clone)]
@@ -59,6 +96,10 @@ fn inventory_routes() -> Router<Workspaces> {
 fn state(directory: Directory) -> Workspaces {
     Workspaces {
         directory,
+        camera_sessions: Arc::new(CameraSessions {
+            total: Arc::new(Semaphore::new(64)),
+            accounts: Mutex::default(),
+        }),
         database: WorkspaceDatabase {
             path: database_path(),
             initialized: Arc::default(),

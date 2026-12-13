@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use hebbian_rua_core::runtime::JobAuthorization;
+use hebbian_rua_core::runtime::SessionAuthorization;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tower::ServiceExt;
 
@@ -101,6 +101,10 @@ pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
             get(controller_request),
         )
         .route(
+            "/v1/controllers/{controller}/media/access-token",
+            get(controller_request),
+        )
+        .route(
             "/v1/controllers/{controller}/media/status",
             get(controller_request),
         )
@@ -145,7 +149,21 @@ async fn controller_request(
             "Controller control permission required",
         );
     }
-    let access = (streaming || submission).then(|| SharedControllerAccess {
+    let camera = uri.path() == "/media/access-token";
+    let camera_capacity = if camera {
+        match state.reserve_camera_viewer(&actor) {
+            Some(capacity) => Some(capacity),
+            None => {
+                return participant_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Camera session capacity reached",
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let access = (streaming || submission || camera).then(|| SharedControllerAccess {
         state,
         provider,
         headers: request.headers().clone(),
@@ -157,10 +175,22 @@ async fn controller_request(
     if submission && let Some(access) = access.clone() {
         request
             .extensions_mut()
-            .insert(JobAuthorization::new(move || {
+            .insert(SessionAuthorization::new(move || {
                 let access = access.clone();
                 async move { access.still_authorized(true).await }
             }));
+    }
+    if let (Some(capacity), Some(access)) = (camera_capacity, access.clone()) {
+        let authorization = SessionAuthorization::new(move || {
+            let access = access.clone();
+            async move { access.still_authorized(false).await }
+        });
+        request
+            .extensions_mut()
+            .insert(hebbian_rua_server::web::SharedCameraSession::new(
+                authorization,
+                capacity,
+            ));
     }
     *request.uri_mut() = uri;
     let Ok(response) = group.routes().oneshot(request).await;

@@ -1,14 +1,24 @@
 mod cli_credentials;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hebbian_contracts::{PhoneInvite, RoomAccess};
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
-    services::room::{CreateRoomOptions, RoomClient},
+    services::{
+        ServerError, ServerErrorCode, ServiceError,
+        room::{CreateRoomOptions, RemoveParticipantOptions, RoomClient},
+    },
 };
 
 const VARIABLES: [&str; 3] = ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"];
+
+pub const SHARED_VIEWER_JOIN_WINDOW: Duration = Duration::from_secs(30);
+
+pub enum ViewerRemoval {
+    Revoked,
+    NotConnected,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
@@ -217,16 +227,75 @@ impl Credentials {
         )
     }
 
+    #[must_use]
+    pub fn supports_viewer_revocation(&self) -> bool {
+        url::Url::parse(&self.url).is_ok_and(|url| {
+            url.scheme() == "wss"
+                && url
+                    .domain()
+                    .is_some_and(|domain| domain.ends_with(".livekit.cloud"))
+        })
+    }
+
+    pub fn revocable_viewer_access(
+        &self,
+        room: &str,
+        identity: &str,
+    ) -> Result<RoomAccess, AccessError> {
+        self.subscribe(room, identity, SHARED_VIEWER_JOIN_WINDOW)
+    }
+
+    pub async fn revoke_viewer(
+        &self,
+        room: &str,
+        identity: &str,
+    ) -> Result<ViewerRemoval, AccessError> {
+        let client = RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret);
+        let revoke_token_ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|time| i64::try_from(time.as_millis()).ok())
+            .unwrap_or_default();
+        let removed = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.remove_participant_with_options(
+                room,
+                identity,
+                RemoveParticipantOptions { revoke_token_ts },
+            ),
+        )
+        .await
+        .map_err(|_| AccessError::Timeout)?;
+        match removed {
+            Ok(()) => Ok(ViewerRemoval::Revoked),
+            Err(ServiceError::Twirp(ServerError::Twirp(code)))
+                if code.code == ServerErrorCode::NOT_FOUND =>
+            {
+                Ok(ViewerRemoval::NotConnected)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn watcher_access(&self, room: &str, role: WatcherRole) -> Result<RoomAccess, AccessError> {
         let identity = format!(
             "{}-{}",
             role.name(),
             &uuid::Uuid::new_v4().simple().to_string()[..8]
         );
+        self.subscribe(room, &identity, role.duration())
+    }
+
+    fn subscribe(
+        &self,
+        room: &str,
+        identity: &str,
+        lifetime: Duration,
+    ) -> Result<RoomAccess, AccessError> {
         self.room_access(
             room,
-            &identity,
-            role.duration(),
+            identity,
+            lifetime,
             VideoGrants {
                 can_publish: Some(false),
                 can_publish_data: Some(false),
