@@ -1736,6 +1736,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "flate2",
+ "futures-util",
  "hdrhistogram",
  "hebbian-rua",
  "hebbian-rua-contracts",

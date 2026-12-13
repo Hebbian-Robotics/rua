@@ -177,35 +177,44 @@ async fn observe_arms(runtime: &JobRuntime, arms: &mut [WorkspaceRobotArm]) -> F
         return feedback;
     };
     let mut capabilities = runtime.arm_capabilities().unwrap_or_default();
-    let deadline = tokio::time::Instant::now() + OBSERVATION_BUDGET;
-    for arm in arms {
+    // INVARIANT: Start every observation before waiting on a stalled arm.
+    let observations = arms.iter_mut().map(|arm| {
         arm.capabilities = capabilities.remove(&arm.role);
-        let Some(link) = links.get(&arm.role) else {
-            continue;
-        };
-        let Ok(Some(observation)) = tokio::time::timeout_at(deadline, link.view()).await else {
-            continue;
-        };
-        let Some(sample) = observation.sample else {
-            continue;
-        };
-        arm.mode = Some(sample.mode);
-        arm.feedback_age_ms = observation
-            .sample_age
-            .map(|age| u64::try_from(age.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
-        arm.feedback_fresh = sample.mode != ArmMode::Disconnected
-            && observation
+        let link = links.get(&arm.role);
+        async move {
+            let link = link?;
+            let observation = tokio::time::timeout(OBSERVATION_BUDGET, link.view())
+                .await
+                .ok()??;
+            let sample = observation.sample?;
+            arm.mode = Some(sample.mode);
+            arm.feedback_age_ms = observation
                 .sample_age
-                .is_some_and(|age| age <= MAX_LIVE_FEEDBACK_AGE);
-        feedback.blocked |= sample.mode == ArmMode::Faulted
-            || sample.active_trip.is_some()
-            || sample.fault.is_some()
-            || sample.recovery_issue.is_some()
-            || !link.interlocks().0.is_empty()
-            || arm.capabilities.is_none();
-        feedback.busy |= sample.mode == ArmMode::Moving
-            || sample.active_command.is_some()
-            || observation.active_record.is_some();
+                .map(|age| u64::try_from(age.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
+            arm.feedback_fresh = sample.mode != ArmMode::Disconnected
+                && observation
+                    .sample_age
+                    .is_some_and(|age| age <= MAX_LIVE_FEEDBACK_AGE);
+            Some(Feedback {
+                blocked: sample.mode == ArmMode::Faulted
+                    || sample.active_trip.is_some()
+                    || sample.fault.is_some()
+                    || sample.recovery_issue.is_some()
+                    || !link.interlocks().0.is_empty()
+                    || arm.capabilities.is_none(),
+                busy: sample.mode == ArmMode::Moving
+                    || sample.active_command.is_some()
+                    || observation.active_record.is_some(),
+            })
+        }
+    });
+    for observed in futures_util::future::join_all(observations)
+        .await
+        .into_iter()
+        .flatten()
+    {
+        feedback.blocked |= observed.blocked;
+        feedback.busy |= observed.busy;
     }
     feedback
 }

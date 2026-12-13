@@ -541,10 +541,6 @@ impl Provider {
         workspaces: Option<&Workspaces>,
     ) -> std::result::Result<Option<Actor>, Response> {
         let ip = self.client_ip(peer, headers).ok_or_else(invalid_peer)?;
-        // INVARIANT: Check revocation in the catalog on every use of a scoped key.
-        if token.starts_with("rua_key_") || tokens::is_api_token(token) {
-            return self.verify_api_credential(token, workspaces).await;
-        }
         let key = (ip, Sha256::digest(token.as_bytes()).into());
         // WHY: A viewer fetches model assets, state and history together. Charge
         // the peer for one identity lookup per burst. Never cache catalog grants.
@@ -552,6 +548,7 @@ impl Provider {
             .recent
             .get_with(key, async { Arc::new(OnceCell::new()) })
             .await;
+        let mut checked_here = false;
         let actor = recent
             .get_or_try_init(|| async {
                 let _verification = self.reserve(peer, headers)?;
@@ -559,6 +556,7 @@ impl Provider {
                     .verify_api_credential(token, workspaces)
                     .await?
                     .ok_or_else(unauthorized)?;
+                checked_here = true;
                 Ok::<_, Response>(verified)
             })
             .await?;
@@ -569,7 +567,11 @@ impl Provider {
                     .is_ok_and(|now| now.as_secs() < *expires_at);
                 Ok(unexpired.then(|| actor.clone()))
             }
-            Actor::ApiToken { .. } | Actor::Local => Ok(None),
+            // INVARIANT: A cache hit for a scoped key saves only the new-credential
+            // budget. Request admission still bounds every live revocation check.
+            Actor::ApiToken { .. } if checked_here => Ok(Some(actor.clone())),
+            Actor::ApiToken { .. } => self.verify_api_credential(token, workspaces).await,
+            Actor::Local => Ok(None),
         }
     }
 
