@@ -19,8 +19,8 @@ use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{
-    Directory, WorkspaceDatabase, api_routes, participant_error, run_database_operation, tokens,
-    update_member, workspace_unavailable,
+    Directory, WorkspaceDatabase, api_routes, inventory_routes, participant_error,
+    run_database_operation, tokens, update_member, workspace_unavailable,
 };
 
 #[derive(Clone)]
@@ -425,9 +425,12 @@ impl Provider {
         let Some(database) = database else {
             return Ok(None);
         };
-        let token = token.to_owned();
+        let Some(digest) = tokens::token_digest(token) else {
+            return Ok(None);
+        };
+        let (_global, _peer) = self.reserve(peer, headers)?;
         run_database_operation(database.clone(), move |database| {
-            tokens::identify(database, &token)
+            tokens::identify(database, digest)
         })
         .await
         .map_err(|error| {
@@ -479,6 +482,7 @@ pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Rout
     let state = super::state(directory);
     let discovery = super::discovery::routes()
         .merge(super::live::routes(provider.clone()))
+        .merge(inventory_routes())
         .route_layer(middleware::from_fn_with_state(
             (
                 provider.clone(),
