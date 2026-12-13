@@ -523,6 +523,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_oidc_sessions_refresh_with_the_discovered_provider() -> Result<()> {
+        use axum::Form;
+        use std::collections::HashMap;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|error| Error::Connection(error.to_string()))?;
+        let origin = format!(
+            "http://{}",
+            listener
+                .local_addr()
+                .map_err(|error| Error::Connection(error.to_string()))?
+        );
+        let issuer = format!("{origin}/realms/rua");
+        let metadata = serde_json::json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{origin}/authorize"),
+            "token_endpoint": format!("{origin}/token"),
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_response_iss_parameter_supported": true,
+            "token_endpoint_auth_methods_supported": ["none"]
+        });
+        let mut wrong_issuer = metadata.clone();
+        wrong_issuer["issuer"] = serde_json::json!("https://wrong.example");
+        let router = Router::new()
+            .route(
+                "/realms/rua/.well-known/openid-configuration",
+                routing::get(move || async move { Json(metadata) }),
+            )
+            .route(
+                "/mismatch/.well-known/openid-configuration",
+                routing::get(move || async move { Json(wrong_issuer) }),
+            )
+            .route(
+                "/token",
+                routing::post(|Form(fields): Form<HashMap<String, String>>| async move {
+                    assert_eq!(
+                        fields.get("client_id").map(String::as_str),
+                        Some("rua-native")
+                    );
+                    assert_eq!(
+                        fields.get("grant_type").map(String::as_str),
+                        Some("refresh_token")
+                    );
+                    assert_eq!(
+                        fields.get("refresh_token").map(String::as_str),
+                        Some("previous")
+                    );
+                    Json(serde_json::json!({
+                        "access_token": "updated",
+                        "token_type": "bearer",
+                        "expires_in": 3600
+                    }))
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let provider = oauth::discover_oidc(issuer, vec!["openid".into()]).await?;
+        let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
+        let api_origin = parse_origin("https://api.example.com")?;
+        SessionStore::lock(directory.path())?.write(&Session {
+            api_origin: HostedOrigin(api_origin.clone()),
+            discovery_origin: None,
+            auth_origin: None,
+            oidc: Some(provider),
+            client_id: "rua-native".into(),
+            access_token: "expired".into(),
+            refresh_token: "previous".into(),
+            expires_at: 1,
+        })?;
+
+        let bearer = saved_bearer(directory.path().into(), Some(&api_origin), false)
+            .await?
+            .expect("the saved OIDC session refreshes successfully");
+        assert_eq!(bearer.access_token, "updated");
+        let saved = SessionStore::read(&directory.path().join("cloud-session.json"))?
+            .expect("the refreshed session is saved");
+        assert_eq!(saved.access_token, "updated");
+        assert_eq!(saved.refresh_token, "previous");
+        assert!(saved.oidc.is_some());
+        let mismatch =
+            oauth::discover_oidc(format!("{origin}/mismatch"), vec!["openid".into()]).await;
+        server.abort();
+        assert!(mismatch.is_err_and(|error| error.to_string().contains("issuer does not match")));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn active_arm_requests_use_the_valid_token_during_refresh() -> Result<()> {
         let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
         let listener = TcpListener::bind("127.0.0.1:0")
