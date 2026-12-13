@@ -508,6 +508,20 @@ impl Directory {
         tagged_response(render(controllers), revision)
     }
 
+    fn group(&self, controller_id: &str) -> Option<Arc<Group>> {
+        self.0
+            .iter()
+            .find(|group| {
+                group.current.try_read().is_ok_and(|current| {
+                    current.as_ref().is_some_and(|installed| {
+                        installed.api.topology.len() == 1
+                            && installed.api.topology[0].id == controller_id
+                    })
+                })
+            })
+            .cloned()
+    }
+
     fn topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
         let mut controllers = Vec::new();
         let mut revision = None;
@@ -658,7 +672,7 @@ pub(super) fn mount(
         groups.push(group);
     }
     if let Some(identity) = identity {
-        // INVARIANT: Shared identity uses explicit discovery and feedback routes, without a runtime fallback.
+        // INVARIANT: Shared identity only exposes explicitly authorized runtime routes.
         listener = listener.merge(workspaces::authenticated_routes(
             Directory(groups.clone()),
             identity,

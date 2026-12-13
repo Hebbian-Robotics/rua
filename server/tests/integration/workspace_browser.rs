@@ -184,6 +184,7 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
     assert!(updated.contains("Controller main"));
     assert!(updated.contains("Manage members"));
     let token = create_account_token(client, page, session, &workspaces_url).await?;
+    let mut events = open_controller_events(client, page, &token).await?;
     let grant = client
         .post(format!("{page}/members"))
         .header("Cookie", session)
@@ -220,8 +221,33 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
         .text()
         .await?;
     assert!(after_removal.contains("No workspaces are assigned to your account."));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while events.chunk().await?.is_some() {}
+        anyhow::Ok(())
+    })
+    .await??;
     verify_account_token_removal(client, page, session, &token).await?;
     verify_sign_out(client, page, session).await
+}
+
+async fn open_controller_events(
+    client: &Client,
+    page: &str,
+    token: &str,
+) -> anyhow::Result<reqwest::Response> {
+    let url = page.replace("/workspaces", "/v1/controllers/main/events");
+    let mut stream = client
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?;
+    let snapshot = stream
+        .chunk()
+        .await?
+        .context("Controller did not send a snapshot")?;
+    assert!(String::from_utf8_lossy(&snapshot).contains("event: snapshot"));
+    Ok(stream)
 }
 
 async fn create_account_token(
@@ -235,7 +261,7 @@ async fn create_account_token(
         .post(&token_page)
         .header("Cookie", session)
         .header("Origin", PUBLIC_ORIGIN)
-        .form(&[("label", "<automation>")])
+        .form(&[("label", "<automation>"), ("scope", "read")])
         .send()
         .await?
         .error_for_status()?
@@ -257,6 +283,16 @@ async fn create_account_token(
         .text()
         .await?;
     assert!(!listing.contains(&token));
+    assert_eq!(
+        client
+            .post(page.replace("/workspaces", "/v1/controllers/main/commands"))
+            .bearer_auth(&token)
+            .json(&json!({}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN,
+    );
     let arms_url = page.replace("/workspaces", "/v1/arms");
     let arms: serde_json::Value = client
         .get(arms_url)

@@ -1,6 +1,7 @@
 mod dashboard;
 mod discovery;
 mod identity;
+mod live;
 mod tokens;
 
 use identity::Actor;
@@ -160,11 +161,24 @@ fn initialize_database(path: &FilePath) -> Result<()> {
             subject TEXT NOT NULL,
             label TEXT NOT NULL,
             digest BLOB NOT NULL UNIQUE,
+            scope TEXT NOT NULL DEFAULT 'read' CHECK (scope IN ('read', 'control')),
             expires_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS account_api_tokens_owner
         ON account_api_tokens (issuer, subject, expires_at);",
     )?;
+    let has_token_scope = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('account_api_tokens') WHERE name = 'scope')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_token_scope {
+        transaction.execute(
+            "ALTER TABLE account_api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read'
+                CHECK (scope IN ('read', 'control'))",
+            [],
+        )?;
+    }
     transaction.execute(
         "INSERT OR IGNORE INTO workspaces (id, name) VALUES (?1, 'Default')",
         [DEFAULT_WORKSPACE.to_string()],
@@ -240,7 +254,9 @@ fn account_memberships(
             subject,
             operator: false,
         }
-        | Actor::ApiToken { issuer, subject } => (issuer, subject),
+        | Actor::ApiToken {
+            issuer, subject, ..
+        } => (issuer, subject),
         Actor::Local | Actor::Account { operator: true, .. } => return Ok(BTreeMap::new()),
     };
     let mut query = database.prepare(

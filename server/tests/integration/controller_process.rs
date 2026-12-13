@@ -347,7 +347,11 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
         profile,
         json!({"apiUrl": "https://rua.example", "oidcIssuer": issuer, "clientId": "rua-native", "scopes": ["openid", "offline_access", "rua-api"]})
     );
-    for path in ["/state", "/v1/controllers/main/state", "/workspaces"] {
+    for path in [
+        "/state",
+        "/v1/controllers/main/history/changes",
+        "/workspaces",
+    ] {
         assert_eq!(
             client
                 .get(format!("{root}{path}"))
@@ -562,6 +566,7 @@ async fn verify_shared_discovery(
     for (path, expected) in [("/v1/controllers", controllers), ("/v1/arms", json!(arms))] {
         let response = client
             .get(format!("{root}{path}"))
+            .header("x-rua-client-ip", "192.0.2.2")
             .bearer_auth("teammate")
             .send()
             .await?
@@ -570,9 +575,24 @@ async fn verify_shared_discovery(
             .await?;
         assert_eq!(response, expected);
     }
+    let controller = client
+        .get(format!("{root}/v1/controllers/main/state"))
+        .header("x-rua-client-ip", "192.0.2.2")
+        .bearer_auth("teammate")
+        .send()
+        .await?;
+    assert_eq!(
+        controller.status(),
+        if visible_arms.len() == 2 {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    );
     for arm in ["left", "right"] {
         let feedback = client
             .get(format!("{root}/v1/arms/{arm}/state"))
+            .header("x-rua-client-ip", "192.0.2.2")
             .bearer_auth("teammate")
             .send()
             .await?;

@@ -229,6 +229,7 @@ fn render(
       <span class="dashboard-brand">Rua</span>
       <nav aria-label="Rua">
         <a href="/workspaces" aria-current="page">Workspaces</a>
+        <a href="https://github.com/Hebbian-Robotics/rua/blob/main/examples/typescript/viewer/README.md#connect-to-an-authenticated-server">Example viewer</a>
       </nav>
     </header>
     <main>

@@ -29,6 +29,7 @@ pub(super) enum Actor {
     ApiToken {
         issuer: String,
         subject: String,
+        scope: tokens::TokenScope,
     },
     Account {
         issuer: String,
@@ -40,6 +41,12 @@ pub(super) enum Actor {
 impl Actor {
     pub(super) fn is_operator(&self) -> bool {
         matches!(self, Self::Local | Self::Account { operator: true, .. })
+    }
+    pub(super) fn can_control(&self) -> bool {
+        match self {
+            Self::Local | Self::Account { .. } => true,
+            Self::ApiToken { scope, .. } => *scope == tokens::TokenScope::Control,
+        }
     }
 }
 
@@ -390,40 +397,60 @@ enum ApiCredentials {
     SignInOrApiToken(WorkspaceDatabase),
 }
 
+pub(super) fn request_bearer(headers: &HeaderMap) -> Option<&str> {
+    let mut authorization = headers.get_all(header::AUTHORIZATION).iter();
+    let token = authorization
+        .next()?
+        .to_str()
+        .ok()?
+        .split_once(' ')
+        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && valid_bearer(token))
+        .map(|(_, token)| token)?;
+    authorization.next().is_none().then_some(token)
+}
+
+impl Provider {
+    pub(super) async fn identify_api_credential(
+        &self,
+        peer: SocketAddr,
+        headers: &HeaderMap,
+        token: &str,
+        database: Option<&WorkspaceDatabase>,
+    ) -> std::result::Result<Option<Actor>, Response> {
+        if !token.starts_with(tokens::PREFIX) {
+            return self
+                .check_token(peer, headers, token, &self.cli_client_id)
+                .await;
+        }
+        let Some(database) = database else {
+            return Ok(None);
+        };
+        let token = token.to_owned();
+        run_database_operation(database.clone(), move |database| {
+            tokens::identify(database, &token)
+        })
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "Could not identify account API token");
+            workspace_unavailable()
+        })
+    }
+}
+
 async fn authenticate(
     State((provider, credentials)): State<(Provider, Arc<ApiCredentials>)>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let mut authorization = request.headers().get_all(header::AUTHORIZATION).iter();
-    let bearer = authorization
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && valid_bearer(token))
-        .map(|(_, token)| token);
-    if let Some(token) = bearer.filter(|_| authorization.next().is_none()) {
-        let authentication = if token.starts_with(tokens::PREFIX) {
-            match credentials.as_ref() {
-                ApiCredentials::SignIn => Ok(None),
-                ApiCredentials::SignInOrApiToken(database) => {
-                    let token = token.to_owned();
-                    run_database_operation(database.clone(), move |database| {
-                        tokens::identify(database, &token)
-                    })
-                    .await
-                    .map_err(|error| {
-                        tracing::error!(%error, "Could not identify account API token");
-                        workspace_unavailable()
-                    })
-                }
-            }
-        } else {
-            provider
-                .check_token(peer, request.headers(), token, &provider.cli_client_id)
-                .await
+    if let Some(token) = request_bearer(request.headers()) {
+        let database = match credentials.as_ref() {
+            ApiCredentials::SignIn => None,
+            ApiCredentials::SignInOrApiToken(database) => Some(database),
         };
+        let authentication = provider
+            .identify_api_credential(peer, request.headers(), token, database)
+            .await;
         match authentication {
             Ok(Some(actor)) => {
                 request.extensions_mut().insert(actor);
@@ -450,13 +477,15 @@ pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Rout
         .as_ref()
         .map(|_| browser::routes(directory.clone(), provider.clone()));
     let state = super::state(directory);
-    let discovery = super::discovery::routes().route_layer(middleware::from_fn_with_state(
-        (
-            provider.clone(),
-            Arc::new(ApiCredentials::SignInOrApiToken(state.database.clone())),
-        ),
-        authenticate,
-    ));
+    let discovery = super::discovery::routes()
+        .merge(super::live::routes(provider.clone()))
+        .route_layer(middleware::from_fn_with_state(
+            (
+                provider.clone(),
+                Arc::new(ApiCredentials::SignInOrApiToken(state.database.clone())),
+            ),
+            authenticate,
+        ));
     let api = api_routes()
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
         .layer(DefaultBodyLimit::max(4096))

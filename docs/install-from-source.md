@@ -159,16 +159,16 @@ in the dashboard using the subject supplied by the identity provider.
 Sessions expire with the token or after one hour, whichever comes first.
 
 Use **API tokens** in the signed-in dashboard to create or revoke a personal
-token for discovery and feedback. Copy the token when it is created and set
+token with read-only or control access. Copy the token when it is created and set
 `RUA_API_TOKEN` and `RUA_API_URL` for your instance. Tokens expire after 90
 days. They follow your current workspace memberships and cannot manage
 workspaces, membership, or other credentials.
 
-Shared mode serves workspace inventory, membership, and individual arm
-feedback. A signed-in account can list and read arms in its workspaces.
-Controller discovery requires access to every arm on that controller.
-Shared controller commands and streaming remain available through the
-existing Rua Cloud gateway while their authorization is being implemented.
+Shared mode serves workspace inventory, membership, arm feedback, and
+controller commands and events. Controller-wide access requires permission to
+every arm on that controller. Event streams and submitted jobs periodically
+recheck their credential and workspace membership. When access ends, the server
+closes the stream and requests cancellation of that job.
 
 ## Optional viewer
 
