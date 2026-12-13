@@ -24,8 +24,7 @@ uv run --no-sync rua-dev check-release-versions --tag "$release_tag"
 
 [Regenerate and verify affected contracts](development.md#generated-contracts-and-sdks).
 Before tagging, check the installation and quickstart examples against the
-candidate. Remove instructions for retired workflows and run the
-[documentation checks](../CONTRIBUTING.md#documentation).
+candidate and run the [documentation checks](../CONTRIBUTING.md#documentation).
 
 The release-triggered [Publish](../.github/workflows/publish.yml) workflow builds
 Linux x86-64 and ARM64 wheels (glibc 2.39+) and a macOS Apple Silicon wheel. It
@@ -73,27 +72,6 @@ wheel. If the artifacts are unavailable, Publish builds them from the tagged
 source. Artifacts expire after seven days. To rebuild artifacts for the current
 `main` commit, run the artifact workflow manually on `main`.
 
-## Configure Trusted Publishing
-
-Register a GitHub Actions trusted publisher for each package. Use GitHub owner
-`Hebbian-Robotics`, repository `rua`, and workflow filename `publish.yml` for
-every registration.
-
-| Registry | Packages | GitHub environment |
-| --- | --- | --- |
-| PyPI | `hebbian-rua` | `pypi` |
-| npm | `hebbian-rua` | `sdk-release` |
-| crates.io | `hebbian-rua`, `hebbian-rua-contracts` | `sdk-release` |
-
-Enable direct publishing in the npm registration. See the
-[PyPI](https://docs.pypi.org/trusted-publishers/adding-a-publisher/),
-[npm](https://docs.npmjs.com/trusted-publishers), and
-[crates.io](https://crates.io/docs/trusted-publishing) setup guides.
-
-The registry upload jobs use GitHub-hosted runners. npm requires them for
-Trusted Publishing, and
-[PyPA recommends them for its publishing action](https://github.com/pypa/gh-action-pypi-publish#non-goals).
-
 ## Publish an approved release
 
 Publish the GitHub release with the matching `v<version>` tag on the intended
@@ -114,14 +92,6 @@ The [Publish workflow](../.github/workflows/publish.yml) opens a pull request
 to update the Python example pins and lockfiles after the wheel is available on
 PyPI. The Python validation lane checks that both example pins agree.
 The TypeScript examples use the checkout's [workspace SDK](../pnpm-workspace.yaml).
-The release workflow starts the `Check` workflow on the generated pull request's
-branch and enables squash auto-merge. Review and approve the pull request.
+The pull request starts the `Check` workflow, and the release workflow enables
+squash auto-merge. Review and approve the pull request.
 GitHub merges it once the required checks pass and the approval is in place.
-
-### Legacy server packages
-
-After verifying clean client-only installs from each registry, yank
-[PyPI releases](https://pypi.org/project/hebbian-rua/#history) 0.1.11 through
-0.1.14. Their wheels bundle `hebbian-rua-server`. Check for any remaining
-server images or release assets before retiring them. Preserve client-only
-SDK packages and source tags.

@@ -107,7 +107,7 @@ the server regardless of case and follow the same naming rules as controller gro
 ID uses the current group name.
 
 Root inventory covers the whole server. Group inventory covers only that
-controller. On Cloud, restrict the origin to the authenticated gateway and
+controller. When using a gateway, restrict the origin to that gateway and
 set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to disable root inventory and
 require the gateway's expected arm set on canonical controller routes.
 
