@@ -68,7 +68,7 @@ impl SharedCameraJournal {
             let journal = Arc::clone(&journal);
             runtime.spawn(async move {
                 let join_deadline = tokio::time::Instant::now() + SHARED_VIEWER_JOIN_WINDOW;
-                // A single unavailable room can retry indefinitely. Start every
+                // WHY: A single unavailable room can retry indefinitely. Start every
                 // identity immediately and retire each grant independently.
                 let mut recoveries = tokio::task::JoinSet::new();
                 for (identity, rooms) in grants {
