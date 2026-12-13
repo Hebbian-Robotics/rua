@@ -1,11 +1,12 @@
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
-use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -13,7 +14,7 @@ use axum::{Json, Router};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{Directory, api_routes, participant_error, update_member};
 
@@ -40,6 +41,7 @@ struct Configuration {
     issuer: String,
     audience: String,
     cli_client_id: String,
+    client_ip_header: Option<String>,
     scopes: Option<Vec<String>>,
     introspection_url: String,
     introspection_client_id: String,
@@ -57,6 +59,9 @@ pub(in super::super) struct Provider {
     operator_subject: String,
     client: Client,
     introspection_slots: Arc<Semaphore>,
+    peer_budgets: Arc<Mutex<PeerBudgets>>,
+    cli_client_id: String,
+    client_ip_header: Option<HeaderName>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +88,52 @@ struct TokenStatus {
     sub: Option<String>,
     exp: Option<u64>,
     token_type: Option<String>,
+    client_id: Option<String>,
+}
+
+const PEER_WINDOW: Duration = Duration::from_secs(5);
+const MAX_PEERS: usize = 4096;
+const MAX_PEER_REQUESTS: usize = 32;
+
+struct PeerBudget {
+    window_start: Instant,
+    requests: usize,
+    slots: Arc<Semaphore>,
+}
+
+struct PeerBudgets {
+    entries: HashMap<IpAddr, PeerBudget>,
+    next_cleanup: Instant,
+}
+
+impl PeerBudgets {
+    fn reserve(&mut self, peer: IpAddr, now: Instant) -> Option<OwnedSemaphorePermit> {
+        if now >= self.next_cleanup {
+            self.entries.retain(|_, budget| {
+                now.duration_since(budget.window_start) < PEER_WINDOW
+                    || budget.slots.available_permits() != 2
+            });
+            self.next_cleanup = now + PEER_WINDOW;
+        }
+        if self.entries.len() >= MAX_PEERS && !self.entries.contains_key(&peer) {
+            return None;
+        }
+        let budget = self.entries.entry(peer).or_insert_with(|| PeerBudget {
+            window_start: now,
+            requests: 0,
+            slots: Arc::new(Semaphore::new(2)),
+        });
+        if now.duration_since(budget.window_start) >= PEER_WINDOW {
+            budget.window_start = now;
+            budget.requests = 0;
+        }
+        if budget.requests >= MAX_PEER_REQUESTS {
+            return None;
+        }
+        let permit = Arc::clone(&budget.slots).try_acquire_owned().ok()?;
+        budget.requests += 1;
+        Some(permit)
+    }
 }
 
 fn provider_url(value: &str) -> Result<Url> {
@@ -121,6 +172,15 @@ impl Provider {
         ensure!(
             api_url.path() == "/",
             "The shared API URL must be a bare origin"
+        );
+        let client_ip_header = config
+            .client_ip_header
+            .map(|name| name.parse::<HeaderName>())
+            .transpose()
+            .context("Invalid proxy client IP header name")?;
+        ensure!(
+            api_url.scheme() != "https" || client_ip_header.is_some(),
+            "Set client_ip_header to the single client IP field overwritten by your HTTPS proxy"
         );
         provider_url(&config.issuer)?;
         let introspection_url = provider_url(&config.introspection_url)?;
@@ -161,11 +221,29 @@ impl Provider {
             introspection_secret,
             operator_subject: config.operator_subject,
             introspection_slots: Arc::new(Semaphore::new(8)),
+            peer_budgets: Arc::new(Mutex::new(PeerBudgets {
+                entries: HashMap::new(),
+                next_cleanup: Instant::now() + PEER_WINDOW,
+            })),
+            cli_client_id: config.cli_client_id,
+            client_ip_header,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
                 .build()?,
         })
+    }
+
+    fn client_ip(&self, socket_peer: SocketAddr, headers: &HeaderMap) -> Option<IpAddr> {
+        match &self.client_ip_header {
+            None => Some(socket_peer.ip().to_canonical()),
+            Some(name) if socket_peer.ip().to_canonical().is_loopback() => {
+                let mut values = headers.get_all(name).iter();
+                let ip = values.next()?.to_str().ok()?.parse::<IpAddr>().ok()?;
+                values.next().is_none().then(|| ip.to_canonical())
+            }
+            Some(_) => None,
+        }
     }
 
     async fn identify(&self, token: &str) -> Result<Option<Actor>> {
@@ -185,6 +263,7 @@ impl Provider {
         let current_time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         if !status.active
             || status.iss.as_deref() != Some(&self.issuer)
+            || status.client_id.as_deref() != Some(&self.cli_client_id)
             || !status.aud.is_some_and(|aud| aud.includes(&self.audience))
             || status.exp.is_none_or(|expiry| expiry <= current_time)
             || !status
@@ -222,6 +301,7 @@ fn valid_bearer(token: &str) -> bool {
 
 pub(super) async fn authenticate(
     State(provider): State<Provider>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -239,8 +319,26 @@ pub(super) async fn authenticate(
                 "Identity provider is busy. Try again.",
             );
         };
+        let Some(peer) = provider.client_ip(peer, request.headers()) else {
+            return participant_error(
+                StatusCode::BAD_REQUEST,
+                "Missing or invalid client IP from the configured proxy",
+            );
+        };
+        let peer_permit = provider
+            .peer_budgets
+            .lock()
+            .ok()
+            .and_then(|mut budgets| budgets.reserve(peer, Instant::now()));
+        let Some(peer_permit) = peer_permit else {
+            return participant_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many authentication requests from this client",
+            );
+        };
         let identity = provider.identify(token).await;
         drop(permit);
+        drop(peer_permit);
         match identity {
             Ok(Some(actor)) => {
                 request.extensions_mut().insert(actor);
@@ -298,4 +396,33 @@ pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Rout
                 response
             },
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_peer_cannot_take_another_peers_introspection_budget() -> Result<()> {
+        let now = Instant::now();
+        let first = "192.0.2.1".parse()?;
+        let second = "192.0.2.2".parse()?;
+        let mut limits = PeerBudgets {
+            entries: HashMap::new(),
+            next_cleanup: now + PEER_WINDOW,
+        };
+        let first_request = limits.reserve(first, now).context("first request")?;
+        let second_request = limits.reserve(first, now).context("second request")?;
+        assert!(limits.reserve(first, now).is_none());
+        assert!(limits.reserve(second, now).is_some());
+        drop((first_request, second_request));
+
+        for _ in 2..MAX_PEER_REQUESTS {
+            assert!(limits.reserve(first, now).is_some());
+        }
+        assert!(limits.reserve(first, now).is_none());
+        assert!(limits.reserve(second, now).is_some());
+        assert!(limits.reserve(first, now + PEER_WINDOW).is_some());
+        Ok(())
+    }
 }

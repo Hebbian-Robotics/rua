@@ -119,18 +119,22 @@ a JSON configuration file:
   "scopes": ["openid", "offline_access", "rua-api"],
   "introspection_url": "https://identity.example.com/realms/rua/protocol/openid-connect/token/introspect",
   "introspection_client_id": "rua-server",
+  "client_ip_header": "x-rua-client-ip",
   "operator_subject": "YOUR_OPERATOR_SUBJECT"
 }
 ```
 
 Set `RUA_WORKSPACE_INTROSPECTION_SECRET` to the confidential introspection
 client's secret. Configure the provider to return the token issuer, audience,
-subject, expiry, and bearer token type in its introspection response. Register
+subject, expiry, OAuth client ID, and bearer token type in its introspection response. Register
 the public CLI client using the
 [CLI sign-in guide](cloud-quickstart.md#configure-cli-sign-in-for-a-gateway).
 Set `scopes` to the scopes that issue a token for your configured audience.
 The default scopes are `openid` and `offline_access`. The server publishes
-its CLI profile at `/rua-cloud.json`.
+its CLI profile at `/rua-cloud.json`. Configure the HTTPS reverse proxy to overwrite
+`client_ip_header` with a single client IP derived from the proxy's trusted
+connection information. Keep the Rua port on loopback and route external
+requests through that proxy so callers cannot supply their own client IP.
 
 The configured operator can create workspaces, move arms, and grant
 membership. To grant access, send `POST /v1/workspaces/{workspace_id}/members`

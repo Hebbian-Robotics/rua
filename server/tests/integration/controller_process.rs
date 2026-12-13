@@ -308,6 +308,7 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
         "scopes": ["openid", "offline_access", "rua-api"],
             "introspection_url": format!("{issuer}/introspect"),
             "introspection_client_id": "rua-server",
+            "client_ip_header": "x-rua-client-ip",
             "operator_subject": "operator"
         }))?,
     )?;
@@ -323,6 +324,10 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
     let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
     let root = tls::wait_for_http_address(&mut output).await?;
     let client = reqwest::Client::builder()
+        .default_headers(reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::HeaderName::from_static("x-rua-client-ip"),
+            reqwest::header::HeaderValue::from_static("192.0.2.1"),
+        )]))
         .timeout(Duration::from_secs(5))
         .build()?;
     verify_shared_rejects_invalid_tokens(&client, &format!("{root}/v1/workspaces")).await?;
@@ -366,6 +371,7 @@ async fn verify_shared_rejects_invalid_tokens(
 
     for token in [
         "wrong-issuer",
+        "wrong-client",
         "wrong-audience",
         "expired",
         "inactive",
@@ -507,12 +513,13 @@ async fn workspace_test_identity() -> anyhow::Result<String> {
         let token = fields["token"].as_str();
             assert!(token.len() < 128 && !token.contains(' '));
         Json(json!({
-            "active": matches!(token, "operator" | "teammate" | "wrong-issuer" | "wrong-audience" | "expired" | "refresh"),
+            "active": matches!(token, "operator" | "teammate" | "wrong-issuer" | "wrong-client" | "wrong-audience" | "expired" | "refresh"),
             "iss": if token == "wrong-issuer" { "https://other.example" } else { &expected_issuer },
             "aud": [if token == "wrong-audience" { "unrelated" } else { "rua-api" }],
             "sub": if token == "operator" { "operator" } else { "teammate" },
             "exp": if token == "expired" { 1 } else { expiry },
-            "token_type": if token == "refresh" { "Refresh" } else { "Bearer" }
+            "token_type": if token == "refresh" { "Refresh" } else { "Bearer" },
+            "client_id": if token == "wrong-client" { "unrelated-client" } else { "rua-native" }
         }))
     }));
     tokio::spawn(async move { axum::serve(listener, router).await });
