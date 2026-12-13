@@ -7,11 +7,10 @@ use std::process::{Command as ProcessCommand, ExitCode};
 use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
+use self_update::backends::github::Update;
+use self_update::update::ReleaseAsset;
 use semver::Version;
-use serde::Deserialize;
 
-const LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/Hebbian-Robotics/rua/releases/latest";
 const INSTALL_GUIDE: &str =
     "https://github.com/Hebbian-Robotics/rua/tree/main/cli#install-and-run-the-cli";
 const CHECK_INTERVAL: Duration = Duration::from_hours(24);
@@ -62,39 +61,28 @@ impl StandaloneInstall {
     }
 }
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    assets: Vec<ReleaseAsset>,
-}
-
-#[derive(Deserialize)]
-struct ReleaseAsset {
-    name: String,
-    state: String,
-}
-
-impl Release {
-    fn installable_version(&self, archive: &str) -> Result<Version, String> {
-        let version = self
-            .tag_name
-            .strip_prefix('v')
-            .and_then(|version| Version::parse(version).ok())
-            .filter(|version| version.pre.is_empty() && version.build.is_empty())
-            .ok_or_else(|| format!("Unexpected public release tag {:?}", self.tag_name))?;
-        for required_asset in [archive, &format!("{archive}.sha256")] {
-            if !self
-                .assets
-                .iter()
-                .any(|asset| asset.name == required_asset && asset.state == "uploaded")
-            {
-                return Err(format!(
-                    "RUA v{version} is missing {required_asset}. Try checking again later."
-                ));
-            }
+fn installable_version(
+    version: &str,
+    assets: &[ReleaseAsset],
+    archive: &str,
+) -> Result<Version, String> {
+    let version = Version::parse(version)
+        .ok()
+        .filter(|version| version.pre.is_empty() && version.build.is_empty())
+        .ok_or_else(|| format!("Unexpected public release version {version:?}"))?;
+    // WHY: GitHub supplies content digests for completed uploads. Require both exact
+    // filenames so an incomplete release never triggers an update notification.
+    for required_asset in [archive, &format!("{archive}.sha256")] {
+        if !assets.iter().any(|asset| {
+            asset.name() == required_asset
+                && asset.digest().is_some_and(|digest| !digest.is_empty())
+        }) {
+            return Err(format!(
+                "RUA v{version} is missing {required_asset}. Try checking again later."
+            ));
         }
-        Ok(version)
     }
+    Ok(version)
 }
 
 fn platform_archive() -> Result<&'static str, String> {
@@ -108,20 +96,20 @@ fn platform_archive() -> Result<&'static str, String> {
 
 async fn latest_version(timeout: Duration) -> Result<Version, String> {
     let archive = platform_archive()?;
-    let release = reqwest::Client::builder()
+    let releases = Update::configure()
+        .repo_owner("Hebbian-Robotics")
+        .repo_name("rua")
+        .tag_prefix("v")
+        .bin_name("rua")
+        .current_version(env!("CARGO_PKG_VERSION"))
         .timeout(timeout)
-        .user_agent(concat!("rua/", env!("CARGO_PKG_VERSION")))
-        .build()
+        .build_async()
         .map_err(|error| error.to_string())?
-        .get(LATEST_RELEASE_URL)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| error.to_string())?
-        .json::<Release>()
+        .get_latest_release_async()
         .await
         .map_err(|error| error.to_string())?;
-    release.installable_version(archive)
+    let release = releases.latest().ok_or("No public release found.")?;
+    installable_version(release.version(), release.assets(), archive)
 }
 
 fn newer_than_installed(version: &Version) -> bool {
@@ -332,26 +320,19 @@ mod tests {
     #[test]
     fn release_requires_both_uploaded_platform_assets() -> Result<(), String> {
         let archive = "rua-linux-amd64.tar.gz";
-        let mut release = Release {
-            tag_name: "v1.2.3".to_owned(),
-            assets: vec![ReleaseAsset {
-                name: archive.to_owned(),
-                state: "uploaded".to_owned(),
-            }],
-        };
-        assert!(release.installable_version(archive).is_err());
-        release.assets.push(ReleaseAsset {
-            name: format!("{archive}.sha256"),
-            state: "starter".to_owned(),
-        });
-        assert!(release.installable_version(archive).is_err());
-        release.assets[1].state = "uploaded".to_owned();
-        assert_eq!(release.installable_version(archive)?, Version::new(1, 2, 3));
-        assert!(
-            release
-                .installable_version("rua-macos-arm64.tar.gz")
-                .is_err()
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let mut assets = vec![ReleaseAsset::new(archive, "").with_digest(&digest)];
+        assert!(installable_version("1.2.3", &assets, archive).is_err());
+        let checksum = ReleaseAsset::new(format!("{archive}.sha256"), "");
+        assets.push(checksum.clone());
+        assert!(installable_version("1.2.3", &assets, archive).is_err());
+        assets[1] = checksum.with_digest(digest);
+        assert_eq!(
+            installable_version("1.2.3", &assets, archive)?,
+            Version::new(1, 2, 3)
         );
+        assert!(installable_version("1.2.3", &assets, "rua-macos-arm64.tar.gz").is_err());
+        assert!(installable_version("1.2.3-rc.1", &assets, archive).is_err());
         Ok(())
     }
 }
