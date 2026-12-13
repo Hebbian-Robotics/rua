@@ -344,6 +344,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn next_writer_can_lock_after_previous_writer_leaves_a_duplicate_descriptor() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let writer = lock_group(directory.path(), "pair")?;
+        let inherited_descriptor = writer.0.try_clone()?;
+
+        assert!(lock_group(directory.path(), "pair").is_err());
+        drop(writer);
+        let next_writer = lock_group(directory.path(), "pair")?;
+        drop(inherited_descriptor);
+        drop(next_writer);
+
+        Ok(())
+    }
+
+    #[test]
     fn stale_write_does_not_undo_a_commit_after_restart() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::Local(directory.path().to_owned());
