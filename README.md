@@ -68,6 +68,18 @@ npx skills add Hebbian-Robotics/rua --skill rua-setup
 
 Then ask the agent to connect to your assigned arm or help set up your own SO-101.
 
+## Install the RUA CLI
+
+On Linux (amd64 or ARM64) and Apple Silicon macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/install.sh | sh
+```
+
+See the [CLI installation guide](cli/README.md#install-and-run-the-cli) for
+Windows and version pinning. For an assigned arm, follow the
+[RUA Cloud Quickstart](docs/cloud-quickstart.md) to sign in and connect.
+
 ## Build an agent
 
 | SDK | Install | Guide |
@@ -129,12 +141,6 @@ observations and execution.
 - [SO-101 manual control](docs/so101-manual-control.md) and [calibration tools](docs/so101-calibration.md)
 
 See [architecture](docs/architecture.md) for component boundaries.
-
-## Install the RUA CLI
-
-Install the [standalone CLI or native Windows client](cli/README.md#install-and-run-the-cli).
-For an assigned arm, follow the [RUA Cloud Quickstart](docs/cloud-quickstart.md)
-to sign in and connect.
 
 ## Python package
 
