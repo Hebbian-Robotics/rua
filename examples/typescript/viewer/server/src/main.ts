@@ -9,6 +9,7 @@ import { proxy } from "hono/proxy";
 import { API_KEY_VARIABLES } from "../../../agent/src/providers/types.js";
 import { configuredProviders } from "../../../agent/src/run.js";
 import { createBearerTokenProvider } from "./bearer-token-provider.js";
+import { cloudViewerConnection } from "./cloud-connection.js";
 import { manualSessions } from "./manual-sessions.js";
 import { allowedViewerOrigins } from "./origins.js";
 import { RunManager } from "./run-manager.js";
@@ -24,22 +25,37 @@ try {
 const { values } = parseArgs({
   options: {
     help: { type: "boolean", short: "h" },
+    "api-url": { type: "string" },
+    arm: { type: "string" },
   },
 });
 if (values.help) {
-  console.log(`Usage: pnpm start:viewer
+  console.log(`Usage: pnpm start:viewer [--api-url ORIGIN [--arm ID]]
+
+Use --api-url to open an assigned arm with your saved RUA CLI sign-in.
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
 Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.
 Configure LiveKit on the server for live camera previews.`);
   process.exit(0);
 }
+if (values.arm !== undefined && values["api-url"] === undefined)
+  throw new Error("--arm requires --api-url.");
 const environment = process.env;
+const cloudConnection =
+  values["api-url"] === undefined
+    ? undefined
+    : await cloudViewerConnection(values["api-url"], values.arm, environment);
+
 const port = Number(environment["AGENT_PORT"] ?? 8793);
 const host = environment["AGENT_HOST"] ?? "127.0.0.1";
-const credentialCommand = environment["HEBBIAN_RUA_BEARER_COMMAND"];
+const credentialCommand =
+  cloudConnection?.credentialCommand ??
+  environment["HEBBIAN_RUA_BEARER_COMMAND"];
 const serverUrl =
-  environment["HEBBIAN_RUA_SERVER_URL"] ?? "http://127.0.0.1:8792";
+  cloudConnection?.serverUrl ??
+  environment["HEBBIAN_RUA_SERVER_URL"] ??
+  "http://127.0.0.1:8792";
 const bearerToken = credentialCommand
   ? createBearerTokenProvider(credentialCommand)
   : undefined;
