@@ -23,7 +23,7 @@ fn probe(address: SocketAddr, path: &str, token: &str) -> (u16, Option<String>) 
         .unwrap();
     write!(
         stream,
-        "PATCH {path} HTTP/1.1\r\nHost: server.local\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        "PATCH {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     )
     .unwrap();
     let mut response = String::new();
@@ -178,6 +178,10 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
     registered.extend(registered_paths(&read("server/src/recording.rs"), ""));
     registered.extend(registered_paths(&read("recordings/src/routes.rs"), ""));
     registered.extend(registered_paths(&read("server/src/run/groups.rs"), ""));
+    registered.extend(registered_paths(
+        &read("server/src/run/groups/workspaces.rs"),
+        "",
+    ));
     registered.extend(registered_paths(
         &read("server/src/run/management.rs"),
         "/v1/controllers/{controller_id}",

@@ -13,10 +13,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hebbian_contracts::ControllerDescriptor;
+use hebbian_contracts::{
+    AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, ControllerDescriptor,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, WorkspaceArmAssignment,
+    WorkspaceArmAssignments, WorkspaceMembership, WorkspaceMemberships, WorkspaceRole,
+    WorkspaceSummary,
+};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
@@ -36,37 +39,11 @@ struct WorkspaceDatabase {
     initialized: Arc<OnceCell<()>>,
 }
 
-#[derive(Serialize)]
-struct Workspace {
-    id: String,
-    name: String,
-}
-
-#[derive(Serialize)]
-struct AssignedArm {
-    id: String,
-    name: String,
-    controller_id: String,
-    workspace_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateWorkspace {
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AssignArm {
-    arm_id: String,
-}
-
 pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
     Router::new()
         .route("/v1/workspaces", get(list).post(create))
         .route("/v1/arm-assignments", get(assignments))
-        .route("/v1/workspaces/{workspace}/arms", post(assign))
+        .route("/v1/workspaces/{workspace_id}/arms", post(assign))
         .merge(dashboard::routes())
         .with_state(Workspaces {
             directory,
@@ -208,11 +185,11 @@ fn workspace_unavailable() -> Response {
     )
 }
 
-fn read_workspaces(database: &Connection) -> Result<Vec<Workspace>> {
+fn read_workspaces(database: &Connection) -> Result<Vec<WorkspaceSummary>> {
     let mut statement = database.prepare("SELECT id, name FROM workspaces ORDER BY name, id")?;
     let workspaces = statement
         .query_map([], |row| {
-            Ok(Workspace {
+            Ok(WorkspaceSummary {
                 id: row.get(0)?,
                 name: row.get(1)?,
             })
@@ -225,18 +202,24 @@ async fn list(State(state): State<Workspaces>) -> Response {
     use_database(state.database, |database| {
         let workspaces: Vec<_> = read_workspaces(database)?
             .into_iter()
-            .map(|workspace| json!({"role": "admin", "workspace": workspace}))
+            .map(|workspace| WorkspaceMembership {
+                role: WorkspaceRole::Admin,
+                workspace,
+            })
             .collect();
-        Ok(Json(json!({"workspaces": workspaces})).into_response())
+        Ok(Json(WorkspaceMemberships { workspaces }).into_response())
     })
     .await
 }
 
-async fn create(State(state): State<Workspaces>, Json(input): Json<CreateWorkspace>) -> Response {
+async fn create(
+    State(state): State<Workspaces>,
+    Json(input): Json<CreateWorkspaceRequest>,
+) -> Response {
     create_workspace(state, input).await
 }
 
-async fn create_workspace(state: Workspaces, input: CreateWorkspace) -> Response {
+async fn create_workspace(state: Workspaces, input: CreateWorkspaceRequest) -> Response {
     let name = input.name.trim().to_owned();
     if !(1..=80).contains(&name.chars().count()) {
         return participant_error(
@@ -252,7 +235,9 @@ async fn create_workspace(state: Workspaces, input: CreateWorkspace) -> Response
         )?;
         Ok((
             StatusCode::CREATED,
-            Json(json!({"workspace_id": workspace})),
+            Json(CreateWorkspaceResponse {
+                workspace_id: workspace.to_string(),
+            }),
         )
             .into_response())
     })
@@ -262,7 +247,7 @@ async fn create_workspace(state: Workspaces, input: CreateWorkspace) -> Response
 fn read_assignments(
     database: &Connection,
     controllers: &[ControllerDescriptor],
-) -> Result<Vec<AssignedArm>> {
+) -> Result<Vec<WorkspaceArmAssignment>> {
     let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
     let assignments = statement
         .query_map([], |row| {
@@ -273,12 +258,15 @@ fn read_assignments(
     Ok(controllers
         .iter()
         .flat_map(|controller| {
-            controller.arm_ids.iter().map(|arm_id| AssignedArm {
-                id: arm_id.clone(),
-                name: arm_id.clone(),
-                controller_id: controller.id.clone(),
-                workspace_id: assignments.get(arm_id).unwrap_or(&default).clone(),
-            })
+            controller
+                .arm_ids
+                .iter()
+                .map(|arm_id| WorkspaceArmAssignment {
+                    id: arm_id.clone(),
+                    name: arm_id.clone(),
+                    controller_id: Some(controller.id.clone()),
+                    workspace_id: assignments.get(arm_id).unwrap_or(&default).clone(),
+                })
         })
         .collect())
 }
@@ -289,7 +277,7 @@ async fn assignments(State(state): State<Workspaces>) -> Response {
     };
     use_database(state.database, move |database| {
         let arms = read_assignments(database, &controllers)?;
-        Ok(Json(json!({"arms": arms})).into_response())
+        Ok(Json(WorkspaceArmAssignments { arms }).into_response())
     })
     .await
 }
@@ -297,12 +285,16 @@ async fn assignments(State(state): State<Workspaces>) -> Response {
 async fn assign(
     State(state): State<Workspaces>,
     Path(workspace): Path<Uuid>,
-    Json(input): Json<AssignArm>,
+    Json(input): Json<AssignWorkspaceArmRequest>,
 ) -> Response {
     assign_arm(state, workspace, input).await
 }
 
-async fn assign_arm(state: Workspaces, workspace: Uuid, input: AssignArm) -> Response {
+async fn assign_arm(
+    state: Workspaces,
+    workspace: Uuid,
+    input: AssignWorkspaceArmRequest,
+) -> Response {
     let Some((controllers, _)) = state.directory.topology() else {
         return maintenance();
     };
@@ -333,7 +325,7 @@ async fn assign_arm(state: Workspaces, workspace: Uuid, input: AssignArm) -> Res
              ON CONFLICT (arm_id) DO UPDATE SET workspace_id = excluded.workspace_id",
             params![input.arm_id, workspace_id],
         )?;
-        Ok(Json(json!({"assigned": true})).into_response())
+        Ok(Json(AssignWorkspaceArmResponse { assigned: true }).into_response())
     })
     .await
 }

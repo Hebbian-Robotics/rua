@@ -131,6 +131,22 @@ class ArmRecoveryIssue(BaseModel):
     motors_without_torque: list[MotorsWithoutTorqueItem]
 
 
+class AssignWorkspaceArmRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm_id: str
+
+
+class AssignWorkspaceArmResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    assigned: bool
+
+
 class BasePose(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -496,6 +512,22 @@ class ControllerStatus6(BaseModel):
     phase: Literal["waiting_for_guard"] = "waiting_for_guard"
     reason: str
     reports: list[str]
+
+
+class CreateWorkspaceRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: str
+
+
+class CreateWorkspaceResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    workspace_id: str
 
 
 class EffectiveMotionLimits(BaseModel):
@@ -1685,6 +1717,44 @@ class JointsWaypoint(BaseModel):
     kind: Literal["joints"] = "joints"
 
 
+class WorkspaceArmAssignment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller_id: Annotated[
+        str | None,
+        Field(
+            description="The local server includes the controller ID. Hosted discovery may resolve it separately."
+        ),
+    ] = None
+    id: str
+    name: str
+    workspace_id: str
+
+
+class WorkspaceArmAssignments(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: list[WorkspaceArmAssignment]
+
+
+class WorkspaceRole(StrEnum):
+    admin = "admin"
+    member = "member"
+
+
+class WorkspaceSummary(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    id: str
+    name: str
+
+
 class AgentHistoryPayload2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2326,6 +2396,23 @@ class PoseWaypoint(BaseModel):
         Field(description="A tool orientation as a client gives it."),
     ]
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+
+
+class WorkspaceMembership(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    role: WorkspaceRole
+    workspace: WorkspaceSummary
+
+
+class WorkspaceMemberships(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    workspaces: list[WorkspaceMembership]
 
 
 class Achieved(BaseModel):

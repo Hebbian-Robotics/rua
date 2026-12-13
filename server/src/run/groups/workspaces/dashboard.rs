@@ -5,12 +5,15 @@ use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use hebbian_contracts::{
+    AssignWorkspaceArmRequest, CreateWorkspaceRequest, WorkspaceArmAssignment, WorkspaceSummary,
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{
-    AssignArm, AssignedArm, CreateWorkspace, Workspace, Workspaces, assign_arm, create_workspace,
-    maintenance, participant_error, read_assignments, read_workspaces, use_database,
+    Workspaces, assign_arm, create_workspace, maintenance, participant_error, read_assignments,
+    read_workspaces, use_database,
 };
 
 const PAGE: &str = "/workspaces";
@@ -76,7 +79,7 @@ fn reject_missing_origin(headers: &HeaderMap) -> Option<Response> {
 async fn create(
     State(state): State<Workspaces>,
     headers: HeaderMap,
-    Form(input): Form<CreateWorkspace>,
+    Form(input): Form<CreateWorkspaceRequest>,
 ) -> Response {
     if let Some(refusal) = reject_missing_origin(&headers) {
         return refusal;
@@ -96,7 +99,7 @@ async fn move_arm(
         assign_arm(
             state,
             input.workspace_id,
-            AssignArm {
+            AssignWorkspaceArmRequest {
                 arm_id: input.arm_id,
             },
         )
@@ -113,7 +116,10 @@ fn escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn render(workspaces: &[Workspace], arms: &[AssignedArm]) -> Result<String, std::fmt::Error> {
+fn render(
+    workspaces: &[WorkspaceSummary],
+    arms: &[WorkspaceArmAssignment],
+) -> Result<String, std::fmt::Error> {
     let mut html = String::from(
         r#"<!doctype html>
 <html lang="en">
@@ -150,7 +156,7 @@ fn render(workspaces: &[Workspace], arms: &[AssignedArm]) -> Result<String, std:
         for arm in assigned {
             let arm_name = escape(&arm.name);
             let arm_id = escape(&arm.id);
-            let controller = escape(&arm.controller_id);
+            let controller = escape(arm.controller_id.as_deref().unwrap_or_default());
             write!(
                 html,
                 r#"<li class="arm"><div><strong>{arm_name}</strong><span>Controller {controller}</span></div>"#,

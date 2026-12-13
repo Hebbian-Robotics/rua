@@ -900,6 +900,32 @@ export const armStateSchema = z
 
 export type ArmStateSchemaType = z.infer<typeof armStateSchema>;
 
+/**
+ * Move an arm to the workspace identified by the request path.
+ */
+export const assignWorkspaceArmRequestSchema = z
+  .strictObject({
+    arm_id: z.string(),
+  })
+  .describe("Move an arm to the workspace identified by the request path.");
+
+export type AssignWorkspaceArmRequestSchemaType = z.infer<
+  typeof assignWorkspaceArmRequestSchema
+>;
+
+/**
+ * Confirms that the arm is assigned to the requested workspace.
+ */
+export const assignWorkspaceArmResponseSchema = z
+  .object({
+    assigned: z.boolean(),
+  })
+  .describe("Confirms that the arm is assigned to the requested workspace.");
+
+export type AssignWorkspaceArmResponseSchemaType = z.infer<
+  typeof assignWorkspaceArmResponseSchema
+>;
+
 export const cameraBindingSchema = z.strictObject({
   port: z
     .string()
@@ -1511,6 +1537,32 @@ export const controllerPairingCodeSchema = z
 
 export type ControllerPairingCodeSchemaType = z.infer<
   typeof controllerPairingCodeSchema
+>;
+
+/**
+ * Create a workspace with a display name.
+ */
+export const createWorkspaceRequestSchema = z
+  .strictObject({
+    name: z.string(),
+  })
+  .describe("Create a workspace with a display name.");
+
+export type CreateWorkspaceRequestSchemaType = z.infer<
+  typeof createWorkspaceRequestSchema
+>;
+
+/**
+ * The stable ID of the newly created workspace.
+ */
+export const createWorkspaceResponseSchema = z
+  .object({
+    workspace_id: z.string(),
+  })
+  .describe("The stable ID of the newly created workspace.");
+
+export type CreateWorkspaceResponseSchemaType = z.infer<
+  typeof createWorkspaceResponseSchema
 >;
 
 /**
@@ -3182,3 +3234,89 @@ export const traceFileSchema = z
   .describe("One trace file, as `GET /traces` lists it.");
 
 export type TraceFileSchemaType = z.infer<typeof traceFileSchema>;
+
+/**
+ * An arm's assignment to an accessible workspace.
+ */
+export const workspaceArmAssignmentSchema = z
+  .object({
+    controller_id: z
+      .string()
+      .nullish()
+      .describe(
+        "The local server includes the controller ID. Hosted discovery may resolve it separately.",
+      ),
+    id: z.string(),
+    name: z.string(),
+    workspace_id: z.string(),
+  })
+  .describe("An arm's assignment to an accessible workspace.");
+
+export type WorkspaceArmAssignmentSchemaType = z.infer<
+  typeof workspaceArmAssignmentSchema
+>;
+
+/**
+ * Arms assigned to the current operator's accessible workspaces.
+ */
+export const workspaceArmAssignmentsSchema = z
+  .object({
+    arms: z.array(workspaceArmAssignmentSchema),
+  })
+  .describe("Arms assigned to the current operator's accessible workspaces.");
+
+export type WorkspaceArmAssignmentsSchemaType = z.infer<
+  typeof workspaceArmAssignmentsSchema
+>;
+
+/**
+ * The current operator's access within a workspace.
+ */
+export const workspaceRoleSchema = z
+  .enum(["admin", "member"])
+  .describe("The current operator's access within a workspace.");
+
+export type WorkspaceRoleSchemaType = z.infer<typeof workspaceRoleSchema>;
+
+/**
+ * A workspace available to the current operator.
+ */
+export const workspaceSummarySchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+  })
+  .describe("A workspace available to the current operator.");
+
+export type WorkspaceSummarySchemaType = z.infer<typeof workspaceSummarySchema>;
+
+/**
+ * A workspace together with the current operator's role.
+ */
+export const workspaceMembershipSchema = z
+  .object({
+    role: workspaceRoleSchema.describe(
+      "The current operator's access within a workspace.",
+    ),
+    workspace: workspaceSummarySchema.describe(
+      "A workspace available to the current operator.",
+    ),
+  })
+  .describe("A workspace together with the current operator's role.");
+
+export type WorkspaceMembershipSchemaType = z.infer<
+  typeof workspaceMembershipSchema
+>;
+
+/**
+ * The workspaces the current operator can access.
+ */
+export const workspaceMembershipsSchema = z
+  .object({
+    workspaces: z.array(workspaceMembershipSchema),
+  })
+  .describe("The workspaces the current operator can access.");
+
+export type WorkspaceMembershipsSchemaType = z.infer<
+  typeof workspaceMembershipsSchema
+>;
