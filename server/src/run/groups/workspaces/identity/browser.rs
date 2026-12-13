@@ -247,7 +247,7 @@ async fn begin(
     if !browser.same_origin(&headers) {
         return participant_error(StatusCode::FORBIDDEN, "Open sign-in from your Rua instance");
     }
-    let Ok((_global, _peer)) = provider.reserve(peer, &headers) else {
+    let Ok(_verification) = provider.reserve(peer, &headers) else {
         return participant_error(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many sign-in attempts. Try again.",
@@ -346,7 +346,7 @@ async fn callback(
         return Redirect::to(SIGN_IN).into_response();
     };
     let reservation = provider.reserve(peer, &headers);
-    let Ok((global, peer_permit)) = reservation else {
+    let Ok([global, peer_permit]) = reservation else {
         return participant_error(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many sign-in attempts. Try again.",

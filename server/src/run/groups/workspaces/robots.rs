@@ -216,6 +216,12 @@ pub(super) async fn set_alias(
     Path((workspace, robot)): Path<(Uuid, Uuid)>,
     Json(input): Json<SetRobotAliasRequest>,
 ) -> Response {
+    if !actor.can_control() || matches!(&actor, Actor::ApiToken { arm: Some(_), .. }) {
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "Use a signed-in account or an account token with control permission to set an alias",
+        );
+    }
     let alias = input.alias;
     if alias.is_empty()
         || alias.len() > 64

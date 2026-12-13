@@ -158,10 +158,6 @@ fn api_routes() -> Router<Workspaces> {
     Router::new()
         .route("/v1/workspaces", post(create))
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
-        .route(
-            "/v1/workspaces/{workspace_id}/robots/{robot_id}/alias",
-            post(robots::set_alias),
-        )
         .route("/v1/workspaces/{workspace_id}/arms", post(assign))
 }
 
@@ -169,6 +165,10 @@ fn inventory_routes() -> Router<Workspaces> {
     Router::new()
         .route("/v1/workspaces", get(list))
         .route("/v1/workspaces/{workspace_id}/robots", get(robots::list))
+        .route(
+            "/v1/workspaces/{workspace_id}/robots/{robot_id}/alias",
+            post(robots::set_alias),
+        )
         .route("/v1/arm-assignments", get(assignments))
 }
 

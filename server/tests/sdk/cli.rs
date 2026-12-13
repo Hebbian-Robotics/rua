@@ -877,7 +877,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
             }
         }
     };
-    // A different loopback origin may accept anonymous requests. It must never
+    // INVARIANT: A different loopback origin may accept anonymous requests. It must never
     // receive or refresh credentials for the saved origin.
     let wrong_origin = format!("http://localhost:{}/", address.port());
     let anonymous = run(&["arms", "list", "--api-url", &wrong_origin]).await;
