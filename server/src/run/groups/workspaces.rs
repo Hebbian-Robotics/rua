@@ -266,6 +266,15 @@ async fn update_member(
     Path(workspace): Path<Uuid>,
     Json(input): Json<UpdateMember>,
 ) -> Response {
+    change_member(state, actor, workspace, input).await
+}
+
+async fn change_member(
+    state: Workspaces,
+    actor: Actor,
+    workspace: Uuid,
+    input: UpdateMember,
+) -> Response {
     let Actor::Account { issuer, .. } = &actor else {
         return participant_error(StatusCode::FORBIDDEN, "Sign in to manage workspace members");
     };
@@ -307,20 +316,24 @@ async fn update_member(
     }).await
 }
 
+fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<WorkspaceMembership>> {
+    let memberships = account_memberships(database, actor)?;
+    Ok(read_workspaces(database)?
+        .into_iter()
+        .filter_map(|workspace| {
+            let role = if actor.is_operator() {
+                WorkspaceRole::Admin
+            } else {
+                *memberships.get(&workspace.id)?
+            };
+            Some(WorkspaceMembership { role, workspace })
+        })
+        .collect())
+}
+
 async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
     use_database(state.database, move |database| {
-        let memberships = account_memberships(database, &actor)?;
-        let workspaces: Vec<_> = read_workspaces(database)?
-            .into_iter()
-            .filter_map(|workspace| {
-                let role = if actor.is_operator() {
-                    WorkspaceRole::Admin
-                } else {
-                    *memberships.get(&workspace.id)?
-                };
-                Some(WorkspaceMembership { role, workspace })
-            })
-            .collect();
+        let workspaces = visible_workspaces(database, &actor)?;
         Ok(Json(WorkspaceMemberships { workspaces }).into_response())
     })
     .await

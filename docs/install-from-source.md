@@ -143,8 +143,23 @@ of `member` or `admin`. Send `remove` as the role to revoke membership.
 Workspace administrators can manage members of their own workspace. Other
 accounts see only their assigned workspaces and arms.
 
-This mode serves workspace inventory and membership. Browser sign-in and
-robot control are available through their existing deployment modes while
+To enable browser sign-in at `/workspaces`, add `browser_client_id` to the
+configuration and set `RUA_WORKSPACE_BROWSER_SECRET` to that client's
+secret. Register the HTTPS callback `/workspaces/callback` on your public
+Rua origin. Use a confidential client that supports `client_secret_post`,
+S256 PKCE, issuer identification in the authorization response, and an
+authorization endpoint on the issuer origin. The browser client must receive
+tokens for the same configured API audience. Keep cookies and query strings
+from sign-in callbacks out of reverse-proxy access logs.
+
+The browser signs in to the provider and stores an opaque session cookie.
+Rua keeps the access token on the server and verifies it when opening the
+dashboard or submitting a change. Workspace administrators can manage access
+in the dashboard using the subject supplied by the identity provider.
+Sessions expire with the token or after one hour, whichever comes first.
+
+This mode serves workspace inventory and membership. Shared controller
+operation is available through the existing Rua Cloud gateway while Rua's
 shared controller authorization is being implemented.
 
 ## Optional viewer

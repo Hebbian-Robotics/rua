@@ -1,0 +1,291 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Fixtures and their expected response fields must exist"
+)]
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::{Form, Json, Router, routing};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use reqwest::{Client, Response, StatusCode, Url};
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+const PUBLIC_ORIGIN: &str = "https://rua.example";
+
+#[tokio::test]
+async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow::Result<()> {
+    let fixture = identity_provider().await?;
+    let instance = tempfile::tempdir()?;
+    let config = instance.path().join("server.json");
+    let provider_config = instance.path().join("oidc.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "arms": {"left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
+            "controllers": {"main": {"arms": ["left"], "deployment": {"mode": "stand_in"}}}
+        }))?,
+    )?;
+    std::fs::write(
+        &provider_config,
+        serde_json::to_vec(&json!({
+            "api_url": PUBLIC_ORIGIN,
+            "issuer": fixture,
+            "audience": "rua-api",
+            "cli_client_id": "rua-native",
+            "browser_client_id": "rua-browser",
+            "introspection_url": format!("{fixture}/introspect"),
+            "introspection_client_id": "rua-server",
+            "client_ip_header": "x-rua-client-ip",
+            "operator_subject": "operator"
+        }))?,
+    )?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut server = super::controller_process::server_command(&checkout, instance.path(), &config)
+        .env("RUA_WORKSPACE_OIDC_CONFIG", &provider_config)
+        .env("RUA_WORKSPACE_INTROSPECTION_SECRET", "introspection-secret")
+        .env("RUA_WORKSPACE_BROWSER_SECRET", "browser-secret")
+        .env(
+            "RUA_WORKSPACE_DATABASE",
+            instance.path().join("workspaces.sqlite3"),
+        )
+        .spawn()?;
+    let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+    let base = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(line) = output.next_line().await? {
+            if let Some(base) = line.strip_prefix("HTTP on ") {
+                return Ok(base.to_owned());
+            }
+        }
+        anyhow::bail!("Server did not announce its address")
+    })
+    .await??;
+
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::HeaderName::from_static("x-rua-client-ip"),
+            reqwest::header::HeaderValue::from_static("192.0.2.1"),
+        )]))
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let page = format!("{base}/workspaces");
+    let anonymous = client.get(&page).send().await?;
+    assert_eq!(anonymous.headers()["location"], "/workspaces/sign-in");
+    let start = format!("{base}/workspaces/sign-in");
+    assert_eq!(
+        client.post(&start).send().await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    let session = login(&client, &base, &fixture).await?;
+    verify_signed_in(&client, &page, &session).await?;
+    server.kill().await?;
+    Ok(())
+}
+
+async fn login(client: &Client, base: &str, issuer: &str) -> anyhow::Result<String> {
+    let start = format!("{base}/workspaces/sign-in");
+    let redirect = client
+        .post(start)
+        .header("Origin", PUBLIC_ORIGIN)
+        .send()
+        .await?;
+    assert_eq!(redirect.status(), StatusCode::SEE_OTHER);
+    let pending = cookie(&redirect, "__Host-rua-sign-in");
+    let authorization = Url::parse(redirect.headers()["location"].to_str()?)?;
+    assert_eq!(authorization.path(), "/authorize");
+    let query: HashMap<_, _> = authorization.query_pairs().into_owned().collect();
+    assert_eq!(query["code_challenge_method"], "S256");
+    assert_eq!(
+        query["redirect_uri"],
+        "https://rua.example/workspaces/callback"
+    );
+    let callback = format!("{base}/workspaces/callback");
+    let complete = |callback_cookie: &str, issuer: &str| {
+        client
+            .get(&callback)
+            .header("Cookie", callback_cookie)
+            .query(&[
+                ("state", query["state"].as_str()),
+                ("code", query["code_challenge"].as_str()),
+                ("iss", issuer),
+            ])
+    };
+    assert_eq!(
+        complete("", issuer).send().await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        complete(&pending, "https://other.example")
+            .send()
+            .await?
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let response = complete(&pending, issuer).send().await?;
+    assert_eq!(response.headers()["location"], "/workspaces");
+    assert_eq!(
+        complete(&pending, issuer).send().await?.status(),
+        StatusCode::BAD_REQUEST
+    );
+    Ok(cookie(&response, "__Host-rua-session"))
+}
+
+async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow::Result<()> {
+    let dashboard = client
+        .get(page)
+        .header("Cookie", session)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(dashboard.contains("No workspaces are assigned to your account."));
+    assert!(!dashboard.contains("Create workspace"));
+    let workspaces_url = page.replace("/workspaces", "/v1/workspaces");
+    let catalog: serde_json::Value = client
+        .get(&workspaces_url)
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let default_workspace = catalog["workspaces"][0]["workspace"]["id"]
+        .as_str()
+        .unwrap();
+    client
+        .post(format!("{workspaces_url}/{default_workspace}/members"))
+        .bearer_auth("operator-cli")
+        .json(&json!({"subject":"teammate","role":"admin"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let updated = client
+        .get(page)
+        .header("Cookie", session)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(updated.contains("Controller main"));
+    assert!(updated.contains("Manage members"));
+    let grant = client
+        .post(format!("{page}/members"))
+        .header("Cookie", session)
+        .header("Origin", PUBLIC_ORIGIN)
+        .form(&[
+            ("workspace_id", default_workspace),
+            ("subject", "new-member"),
+            ("role", "member"),
+        ])
+        .send()
+        .await?;
+    assert_eq!(grant.status(), StatusCode::SEE_OTHER);
+    let forbidden = client
+        .post(page)
+        .header("Cookie", session)
+        .header("Origin", PUBLIC_ORIGIN)
+        .form(&[("name", "Unexpected")])
+        .send()
+        .await?;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    client
+        .post(format!("{workspaces_url}/{default_workspace}/members"))
+        .bearer_auth("operator-cli")
+        .json(&json!({"subject":"teammate","role":"remove"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let after_removal = client
+        .get(page)
+        .header("Cookie", session)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(after_removal.contains("No workspaces are assigned to your account."));
+    verify_sign_out(client, page, session).await
+}
+
+async fn verify_sign_out(client: &Client, page: &str, session: &str) -> anyhow::Result<()> {
+    let cross_site = client
+        .post(format!("{page}/sign-out"))
+        .header("Cookie", session)
+        .header("Origin", "https://other.example")
+        .send()
+        .await?;
+    assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+    let logout = client
+        .post(format!("{page}/sign-out"))
+        .header("Cookie", session)
+        .header("Origin", PUBLIC_ORIGIN)
+        .send()
+        .await?;
+    assert_eq!(logout.headers()["location"], "/workspaces/sign-in");
+    assert_eq!(
+        client
+            .get(page)
+            .header("Cookie", session)
+            .send()
+            .await?
+            .headers()["location"],
+        "/workspaces/sign-in"
+    );
+    Ok(())
+}
+
+fn cookie(response: &Response, name: &str) -> String {
+    let header = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|header| header.to_str().unwrap())
+        .find(|header| header.starts_with(&format!("{name}=")))
+        .unwrap();
+    for attribute in ["Path=/", "Secure", "HttpOnly", "SameSite=Lax"] {
+        assert!(header.split("; ").any(|part| part == attribute));
+    }
+    header.split(';').next().unwrap().to_owned()
+}
+
+async fn identity_provider() -> anyhow::Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}", listener.local_addr()?);
+    let metadata = json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["client_secret_post"],
+        "authorization_response_iss_parameter_supported": true
+    });
+    let introspection_issuer = issuer.clone();
+    let expiration = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 600;
+    let router = Router::new()
+        .route("/.well-known/openid-configuration", routing::get(move || async move { Json(metadata) }))
+        .route("/token", routing::post(|Form(form): Form<HashMap<String, String>>| async move {
+            assert_eq!(form["client_id"], "rua-browser");
+            assert_eq!(form["client_secret"], "browser-secret");
+            assert_eq!(form["grant_type"], "authorization_code");
+            assert_eq!(form["code"], URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())));
+            Json(json!({"access_token":"browser-test-token", "expires_in":600, "token_type":"Bearer"}))
+        }))
+        .route("/introspect", routing::post(move |Form(form): Form<HashMap<String, String>>| async move {
+            let browser = form["token"] == "browser-test-token";
+            let operator = form["token"] == "operator-cli";
+            Json(json!({
+                "active": browser || operator, "iss": introspection_issuer, "aud": "rua-api",
+                "sub": if browser { "teammate" } else { "operator" },
+                "exp": expiration, "token_type": "Bearer",
+                "client_id": if browser { "rua-browser" } else { "rua-native" }
+            }))
+        }));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    Ok(issuer)
+}
