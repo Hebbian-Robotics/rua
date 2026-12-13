@@ -9,8 +9,8 @@ For optional container deployment on Linux, see [Build a RUA container image](..
 ## Check out a release
 
 If you already have the revision you want, [prepare that checkout](#prepare-the-checkout).
-For a fresh installation, choose a tag from [RUA releases](https://github.com/Hebbian-Robotics/rua/releases)
-and substitute it for `RELEASE_TAG`. Use the guides and examples from that tag.
+For a fresh installation, open the [latest RUA release](https://github.com/Hebbian-Robotics/rua/releases/latest)
+and substitute its tag for `RELEASE_TAG`. Use the guides and examples from that tag.
 
 ```sh
 git clone --branch RELEASE_TAG https://github.com/Hebbian-Robotics/rua.git
