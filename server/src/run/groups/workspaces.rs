@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -13,6 +14,7 @@ use axum::{Json, Router};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::{Directory, maintenance, participant_error};
@@ -22,7 +24,13 @@ const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_
 #[derive(Clone)]
 struct Workspaces {
     directory: Directory,
-    database_path: Option<PathBuf>,
+    database: WorkspaceDatabase,
+}
+
+#[derive(Clone)]
+struct WorkspaceDatabase {
+    path: Option<PathBuf>,
+    initialized: Arc<OnceCell<()>>,
 }
 
 #[derive(Serialize)]
@@ -50,7 +58,10 @@ pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
         .route("/v1/workspaces/{workspace}/arms", post(assign))
         .with_state(Workspaces {
             directory,
-            database_path: database_path(),
+            database: WorkspaceDatabase {
+                path: database_path(),
+                initialized: Arc::default(),
+            },
         })
         .layer(DefaultBodyLimit::max(4096))
         .route_layer(middleware::from_fn_with_state(address, local_operator))
@@ -114,16 +125,14 @@ async fn local_operator(
     response
 }
 
-fn open_database(path: &FilePath) -> Result<Connection> {
+fn initialize_database(path: &FilePath) -> Result<()> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         std::fs::create_dir_all(parent)?;
     }
-    let mut database = Connection::open(path)?;
-    database.busy_timeout(Duration::from_secs(5))?;
-    database.pragma_update(None, "foreign_keys", true)?;
+    let mut database = open_database(path)?;
     let transaction = database.transaction()?;
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
@@ -140,29 +149,44 @@ fn open_database(path: &FilePath) -> Result<Connection> {
         [DEFAULT_WORKSPACE.to_string()],
     )?;
     transaction.commit()?;
+    Ok(())
+}
+
+fn open_database(path: &FilePath) -> Result<Connection> {
+    let database = Connection::open(path)?;
+    database.busy_timeout(Duration::from_secs(5))?;
+    database.pragma_update(None, "foreign_keys", true)?;
     Ok(database)
 }
 
 async fn use_database(
-    path: Option<PathBuf>,
+    database: WorkspaceDatabase,
     operation: impl FnOnce(&Connection) -> Result<Response> + Send + 'static,
 ) -> Response {
-    let result = tokio::task::spawn_blocking(move || {
-        let path = path.context("Set RUA_WORKSPACE_DATABASE to a local database path")?;
-        operation(&open_database(&path)?)
-    })
-    .await;
-    match result {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => {
+    match run_database_operation(database, operation).await {
+        Ok(response) => response,
+        Err(error) => {
             tracing::error!(%error, "Workspace database operation failed");
             workspace_unavailable()
         }
-        Err(error) => {
-            tracing::error!(%error, "Workspace database task failed");
-            workspace_unavailable()
-        }
     }
+}
+
+async fn run_database_operation(
+    database: WorkspaceDatabase,
+    operation: impl FnOnce(&Connection) -> Result<Response> + Send + 'static,
+) -> Result<Response> {
+    let path = database
+        .path
+        .context("Set RUA_WORKSPACE_DATABASE to a local database path")?;
+    database
+        .initialized
+        .get_or_try_init(|| async {
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || initialize_database(&path)).await?
+        })
+        .await?;
+    tokio::task::spawn_blocking(move || operation(&open_database(&path)?)).await?
 }
 
 fn workspace_unavailable() -> Response {
@@ -173,7 +197,7 @@ fn workspace_unavailable() -> Response {
 }
 
 async fn list(State(state): State<Workspaces>) -> Response {
-    use_database(state.database_path, |database| {
+    use_database(state.database, |database| {
         let mut statement =
             database.prepare("SELECT id, name FROM workspaces ORDER BY name, id")?;
         let workspaces = statement
@@ -200,7 +224,7 @@ async fn create(State(state): State<Workspaces>, Json(input): Json<CreateWorkspa
             "Enter a workspace name of 1 to 80 characters",
         );
     }
-    use_database(state.database_path, move |database| {
+    use_database(state.database, move |database| {
         let workspace = Uuid::new_v4();
         database.execute(
             "INSERT INTO workspaces (id, name) VALUES (?1, ?2)",
@@ -219,7 +243,7 @@ async fn assignments(State(state): State<Workspaces>) -> Response {
     let Some((controllers, _)) = state.directory.topology() else {
         return maintenance();
     };
-    use_database(state.database_path, move |database| {
+    use_database(state.database, move |database| {
         let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
         let assignments = statement
             .query_map([], |row| {
@@ -259,7 +283,7 @@ async fn assign(
     {
         return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
     }
-    use_database(state.database_path, move |database| {
+    use_database(state.database, move |database| {
         let workspace_id = workspace.to_string();
         if database
             .query_row(
