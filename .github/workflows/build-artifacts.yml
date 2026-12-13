@@ -3,6 +3,15 @@ name: Build RUA artifacts
 on:
   push:
     branches: [main]
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - '!.github/ISSUE_TEMPLATE/**'
+      - '!.markdownlint-cli2.jsonc'
+      # Runtime bundles include these notices.
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'licenses/media-notices.md'
   workflow_dispatch:
 
 permissions:
