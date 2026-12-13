@@ -115,7 +115,7 @@ async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor
         return forbidden();
     };
     use_database(state.database, move |database| {
-        page(database, &issuer, &subject, None)
+        page(database, &issuer, &subject, TokenPage::Listing)
     })
     .await
 }
@@ -133,13 +133,10 @@ async fn create(
         return forbidden();
     };
     let label = input.label.trim().to_owned();
-    if !(1..=80).contains(&label.chars().count()) {
-        return participant_error(
-            StatusCode::BAD_REQUEST,
-            "Enter a token name of 1 to 80 characters",
-        );
-    }
     use_database(state.database, move |database| {
+        if !(1..=80).contains(&label.chars().count()) {
+            return page(database, &issuer, &subject, TokenPage::InvalidLabel);
+        }
         let token = format!(
             "{}{}{}",
             token_issuer.prefix(),
@@ -162,13 +159,12 @@ async fn create(
                 ACTIVE_LIMIT
             ],
         )?;
-        if inserted == 0 {
-            return Ok(participant_error(
-                StatusCode::CONFLICT,
-                "Revoke an existing API token before creating another",
-            ));
-        }
-        page(database, &issuer, &subject, Some(&token))
+        let outcome = if inserted == 0 {
+            TokenPage::LimitReached
+        } else {
+            TokenPage::Issued(&token)
+        };
+        page(database, &issuer, &subject, outcome)
     })
     .await
 }
@@ -194,11 +190,19 @@ async fn revoke(
     .await
 }
 
+#[derive(Clone, Copy)]
+enum TokenPage<'a> {
+    Listing,
+    Issued(&'a str),
+    InvalidLabel,
+    LimitReached,
+}
+
 fn page(
     database: &Connection,
     issuer: &str,
     subject: &str,
-    new_token: Option<&str>,
+    outcome: TokenPage<'_>,
 ) -> anyhow::Result<Response> {
     let mut html = String::from(
         r#"<!doctype html>
@@ -208,10 +212,28 @@ fn page(
 <nav aria-label="Rua"><a href="/workspaces">Workspaces</a><a href="/workspaces/api-tokens" aria-current="page">API tokens</a></nav></header>
 <main><h1>API tokens</h1><p>Tokens follow your current workspaces and expire after 90 days.</p>"#,
     );
-    if let Some(token) = new_token {
+    let (status, error) = match outcome {
+        TokenPage::Listing => (StatusCode::OK, None),
+        TokenPage::Issued(token) => {
+            write!(
+                html,
+                r#"<p role="status">Copy this token now. It is shown once.</p><label for="new-token">New API token</label><input id="new-token" readonly value="{token}">"#,
+            )?;
+            (StatusCode::OK, None)
+        }
+        TokenPage::InvalidLabel => (
+            StatusCode::BAD_REQUEST,
+            Some("Enter a token name of 1 to 80 characters"),
+        ),
+        TokenPage::LimitReached => (
+            StatusCode::CONFLICT,
+            Some("Revoke an existing API token before creating another"),
+        ),
+    };
+    if let Some(error) = error {
         write!(
             html,
-            r#"<p role="status">Copy this token now. It is shown once.</p><label for="new-token">New API token</label><input id="new-token" readonly value="{token}">"#,
+            r#"<p class="form-error" role="alert" tabindex="-1" autofocus>{error}</p>"#
         )?;
     }
     html.push_str(r#"<form method="post" action="/workspaces/api-tokens"><label for="token-label">Token name</label>
@@ -234,6 +256,7 @@ fn page(
     }
     html.push_str("</ul></main></div></body></html>");
     Ok((
+        status,
         [(header::CONTENT_SECURITY_POLICY, dashboard::CSP)],
         Html(html),
     )
