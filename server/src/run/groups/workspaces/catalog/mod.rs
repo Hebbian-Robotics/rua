@@ -153,9 +153,17 @@ impl Catalog {
         controllers: &[ControllerDescriptor],
     ) -> Response {
         let database = match &self.0 {
-            Backend::BuiltIn(database) => database.clone(),
-            Backend::Hosted(postgres) => {
+            Backend::BuiltIn(database) if actor.is_operator() => database.clone(),
+            // INVARIANT: Hosted hardware allocation is authorized by the catalog's
+            // organizer grant in the same transaction as the assignment.
+            Backend::Hosted(postgres) if matches!(actor, Actor::Account { .. }) => {
                 return postgres.assign_arm_as(&actor, workspace, input).await;
+            }
+            _ => {
+                return participant_error(
+                    StatusCode::FORBIDDEN,
+                    "An instance operator or signed-in inventory organizer must assign the arm",
+                );
             }
         };
         if !controllers

@@ -148,8 +148,12 @@ its CLI profile at `/rua-cloud.json`. Configure the HTTPS reverse proxy to overw
 connection information. Keep the Rua port on loopback and route external
 requests through that proxy so callers cannot supply their own client IP.
 
-The configured operator can create workspaces, move arms, and grant
-membership. To grant access, send `POST /v1/workspaces/{workspace_id}/members`
+With the built-in catalog, the configured operator can create workspaces,
+move arms and grant membership. With the hosted catalog, a signed-in
+organizer allocates unassigned hardware. Workspace administrators manage
+membership and redeem purchase claims. API tokens cannot assign hardware.
+
+To grant access, send `POST /v1/workspaces/{workspace_id}/members`
 with a JSON `subject` from the configured identity provider and a `role`
 of `member` or `admin`. Send `remove` as the role to revoke membership.
 Workspace administrators can manage members of their own workspace. Other

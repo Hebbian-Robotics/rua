@@ -527,21 +527,6 @@ async fn assign(
     Path(workspace): Path<Uuid>,
     Json(input): Json<AssignWorkspaceArmRequest>,
 ) -> Response {
-    if !actor.is_operator() {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Instance operator permission required",
-        );
-    }
-    assign_arm(state, actor, workspace, input).await
-}
-
-async fn assign_arm(
-    state: Workspaces,
-    actor: Actor,
-    workspace: Uuid,
-    input: AssignWorkspaceArmRequest,
-) -> Response {
     let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };

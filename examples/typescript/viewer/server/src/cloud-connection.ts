@@ -1,8 +1,7 @@
-import { execFile } from "node:child_process";
 import { createInterface } from "node:readline/promises";
-import { promisify } from "node:util";
+import { createRuaClient } from "hebbian-rua";
+import { createBearerTokenProvider } from "./bearer-token-provider.js";
 
-const run = promisify(execFile);
 const RUA_CLOUD_API_URL = "https://api.hebbianrobotics.com";
 const RUA_CLOUD_ISSUER = "https://mybtjxwounfbatvdperz.supabase.co/auth/v1";
 
@@ -52,24 +51,13 @@ export async function cloudViewerConnection(
     );
   const apiUrl = origin.origin;
   const executable = environment["RUA_EXECUTABLE"] ?? "rua";
-  const response: unknown = bearerToken
-    ? await discoverWithApiToken(apiUrl, bearerToken)
-    : await discoverWithCli(apiUrl, executable, environment);
-  if (!Array.isArray(response)) throw new Error("Invalid controller list.");
-  const arms = response.flatMap((controller: unknown) => {
-    const { id: controllerId, arm_ids: armIds } = object(controller);
-    if (
-      typeof controllerId !== "string" ||
-      !/^[A-Za-z0-9_-]+$/.test(controllerId) ||
-      !Array.isArray(armIds)
-    )
-      throw new Error("Invalid assigned controller.");
-    return armIds.map((id) => {
-      if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id))
-        throw new Error("Invalid assigned arm.");
-      return { id, controllerId };
-    });
-  });
+  const credential =
+    bearerToken ??
+    createBearerTokenProvider(
+      JSON.stringify([executable, "auth", "token", "--api-url", apiUrl]),
+    );
+  const directory = createRuaClient(apiUrl, { bearerToken: credential });
+  const arms = await discoverArms(directory, apiUrl, bearerToken !== undefined);
   if (arms.length === 0)
     throw new Error(
       "This account has no assigned arms. Ask your workspace administrator to assign one.",
@@ -92,57 +80,51 @@ export async function cloudViewerConnection(
       terminal.close();
     }
   }
-  const arm = arms.find(({ id }) => id === selectedArm);
+  const matches = arms.filter(({ id }) => id === selectedArm);
+  if (matches.length > 1)
+    throw new Error(
+      "That arm ID is ambiguous. Choose a unique assigned arm ID.",
+    );
+  const [arm] = matches;
   if (!arm)
     throw new Error("That arm is not assigned to the signed-in account.");
 
   return {
     serverUrl: `${apiUrl}/v1/controllers/${arm.controllerId}`,
-    credentialCommand: bearerToken
-      ? undefined
-      : JSON.stringify([executable, "auth", "token", "--api-url", apiUrl]),
+    bearerToken: credential,
   };
 }
 
-async function discoverWithCli(
+async function discoverArms(
+  directory: ReturnType<typeof createRuaClient>,
   apiUrl: string,
-  executable: string,
-  environment: NodeJS.ProcessEnv,
-): Promise<unknown> {
-  const cliEnvironment = { ...environment };
-  delete cliEnvironment["RUA_API_TOKEN"];
-  const { stdout } = await run(
-    executable,
-    ["arms", "controllers", "--api-url", apiUrl],
-    { env: cliEnvironment, timeout: 20_000 },
-  ).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT")
-      throw new Error(
-        "Install the RUA CLI and put 'rua' on PATH before opening an assigned arm.",
-      );
-    throw new Error(
-      `Could not list assigned controllers at ${apiUrl}. Sign in with 'rua auth login' for this instance and retry.`,
-    );
-  });
-  return JSON.parse(stdout);
-}
-
-async function discoverWithApiToken(
-  apiUrl: string,
-  bearerToken: () => Promise<string>,
-): Promise<unknown> {
-  const response = await fetch(`${apiUrl}/v1/controllers`, {
-    headers: { Authorization: `Bearer ${await bearerToken()}` },
-    redirect: "error",
-    signal: AbortSignal.timeout(20_000),
-  }).catch(() => {
-    throw new Error(
-      `Could not reach the Rua controller directory at ${apiUrl}.`,
-    );
-  });
-  if (!response.ok)
-    throw new Error(
-      `Could not list assigned controllers at ${apiUrl}. Check that your API token has access to this instance.`,
-    );
-  return response.json();
+  staticToken: boolean,
+) {
+  try {
+    // WHY: Arm IDs are stable across moves. Controller arm_ids are local roles
+    // and a partial assignment can grant feedback without controller access.
+    const [arms, controllers] = await Promise.all([
+      directory.listArms(),
+      directory.listControllers(),
+    ]);
+    const available = new Set(controllers.map(({ id }) => id));
+    return arms
+      .filter(({ controller_id }) => available.has(controller_id))
+      .map(({ id, controller_id }) => {
+        if (
+          ![id, controller_id].every((value) => /^[A-Za-z0-9_-]+$/.test(value))
+        )
+          throw new Error("Invalid arm or controller identifier.");
+        return { id, controllerId: controller_id };
+      });
+  } catch (cause) {
+    const next = staticToken
+      ? "Check that your API token has access to this instance."
+      : "Install the RUA CLI and sign in with 'rua auth login' for this instance.";
+    throw new Error(`Could not list assigned arms at ${apiUrl}. ${next}`, {
+      cause,
+    });
+  } finally {
+    directory.close();
+  }
 }
