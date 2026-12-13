@@ -21,7 +21,7 @@ use super::{
 use crate::run::groups::Group;
 
 const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
-const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(6);
+const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(10);
 
 pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
     Router::new()
@@ -280,7 +280,7 @@ impl SharedControllerAccess {
         };
         let actor = match self
             .provider
-            .revalidate_api_credential(token, &self.state.database, control)
+            .revalidate_api_credential(token, &self.state.database)
             .await
         {
             Ok(Some(actor)) if !control || actor.can_control() => actor,
