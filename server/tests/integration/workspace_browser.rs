@@ -19,6 +19,15 @@ const PUBLIC_ORIGIN: &str = "https://rua.example";
 
 #[tokio::test]
 async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow::Result<()> {
+    exercise_browser_sign_in(false).await
+}
+
+#[tokio::test]
+async fn shared_routes_coexist_with_protected_controller_management() -> anyhow::Result<()> {
+    exercise_browser_sign_in(true).await
+}
+
+async fn exercise_browser_sign_in(hosted_management: bool) -> anyhow::Result<()> {
     let fixture = identity_provider().await?;
     let instance = tempfile::tempdir()?;
     let config = instance.path().join("server.json");
@@ -45,7 +54,19 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
         }))?,
     )?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut server = super::controller_process::server_command(&checkout, instance.path(), &config)
+    let mut command =
+        super::controller_process::server_command(&checkout, instance.path(), &config);
+    if hosted_management {
+        command
+            .arg("--configuration-directory")
+            .arg(instance.path().join("configurations"))
+            .env(
+                "RUA_MANAGEMENT_TOKEN",
+                "management-fixture-token-for-local-tests",
+            )
+            .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
+    }
+    let mut server = command
         .env("RUA_WORKSPACE_OIDC_CONFIG", &provider_config)
         .env("RUA_WORKSPACE_INTROSPECTION_SECRET", "introspection-secret")
         .env("RUA_WORKSPACE_BROWSER_SECRET", "browser-secret")
@@ -60,12 +81,18 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
             if let Some(base) = line.strip_prefix("HTTP on ") {
                 return Ok(base.to_owned());
             }
+            eprintln!("{line}");
         }
         anyhow::bail!("Server did not announce its address")
     })
     .await??;
 
     let client = workspace_client("192.0.2.1")?;
+    if hosted_management {
+        verify_management_auth(&base).await?;
+        server.kill().await?;
+        return Ok(());
+    }
     let page = format!("{base}/workspaces");
     let anonymous = client.get(&page).send().await?;
     assert_eq!(anonymous.headers()["location"], "/workspaces/sign-in");
@@ -81,6 +108,44 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
     let session = login(&client, &base, &fixture).await?;
     verify_signed_in(&client, &page, &session).await?;
     server.kill().await?;
+    Ok(())
+}
+
+async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
+    let client = workspace_client("192.0.2.5")?;
+    let configuration = format!("{base}/v1/controllers/main/configuration");
+    let request = || {
+        client
+            .get(&configuration)
+            .header("x-rua-expected-controller-arms", r#"["left"]"#)
+    };
+    assert_eq!(request().send().await?.status(), StatusCode::UNAUTHORIZED);
+    request()
+        .bearer_auth("management-fixture-token-for-local-tests")
+        .send()
+        .await?
+        .error_for_status()?;
+    let state = format!("{base}/v1/controllers/main/state");
+    assert_eq!(
+        client.get(&state).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    client
+        .get(state)
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?;
+    let history = format!("{base}/v1/controllers/main/history/changes");
+    assert!(
+        !client
+            .get(history)
+            .bearer_auth("operator-cli")
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
     Ok(())
 }
 

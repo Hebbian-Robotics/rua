@@ -12,7 +12,35 @@ use uuid::Uuid;
 
 use super::{Actor, Workspaces, dashboard, participant_error, use_database};
 
-pub(super) const PREFIX: &str = "rua_account_";
+const INSTANCE_PREFIX: &str = "rua_account_";
+const CLOUD_PREFIX: &str = "rua_cloud_account_";
+
+#[derive(Clone, Copy)]
+pub(super) enum TokenIssuer {
+    Instance,
+    Cloud,
+}
+
+impl TokenIssuer {
+    pub(super) fn for_origin(origin: &reqwest::Url) -> Self {
+        if origin.as_str() == "https://api.hebbianrobotics.com/" {
+            Self::Cloud
+        } else {
+            Self::Instance
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Instance => INSTANCE_PREFIX,
+            Self::Cloud => CLOUD_PREFIX,
+        }
+    }
+}
+
+pub(super) fn is_api_token(token: &str) -> bool {
+    token.starts_with(INSTANCE_PREFIX) || token.starts_with(CLOUD_PREFIX)
+}
 const PAGE: &str = "/workspaces/api-tokens";
 const LIFETIME_SECONDS: i64 = 90 * 24 * 60 * 60;
 const ACTIVE_LIMIT: i64 = 20;
@@ -33,16 +61,19 @@ impl TokenScope {
     }
 }
 
-pub(super) fn routes() -> Router<Workspaces> {
+pub(super) fn routes(issuer: TokenIssuer) -> Router<Workspaces> {
     Router::new()
         .route(PAGE, get(list).post(create))
         .route("/workspaces/api-tokens/revoke", post(revoke))
+        .layer(Extension(issuer))
 }
 
-pub(super) fn token_digest(token: &str) -> Option<[u8; 32]> {
-    let secret = token.strip_prefix(PREFIX)?;
-    (secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| Sha256::digest(token.as_bytes()).into())
+impl TokenIssuer {
+    pub(super) fn digest(self, token: &str) -> Option<[u8; 32]> {
+        let secret = token.strip_prefix(self.prefix())?;
+        (secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| Sha256::digest(token.as_bytes()).into())
+    }
 }
 
 pub(super) fn identify(database: &Connection, digest: [u8; 32]) -> anyhow::Result<Option<Actor>> {
@@ -92,6 +123,7 @@ async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor
 async fn create(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
+    Extension(token_issuer): Extension<TokenIssuer>,
     Form(input): Form<NewToken>,
 ) -> Response {
     let Actor::Account {
@@ -106,7 +138,8 @@ async fn create(
             return page(database, &issuer, &subject, TokenPage::InvalidLabel);
         }
         let token = format!(
-            "{PREFIX}{}{}",
+            "{}{}{}",
+            token_issuer.prefix(),
             Uuid::new_v4().simple(),
             Uuid::new_v4().simple()
         );

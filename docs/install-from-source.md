@@ -167,6 +167,18 @@ workspaces, membership, or other credentials.
 For multiple controllers, define an `api_groups` entry for each controller.
 Separate API groups keep controller-wide access scoped to the correct arms.
 
+### Use Supabase Auth for shared Workspaces
+
+Set `"verifier": "supabase"` in the shared identity configuration. Use the
+project's Auth issuer, ending in `/auth/v1`, and the `authenticated` audience.
+The shared server verifies OAuth access tokens through the project's OAuth
+UserInfo endpoint. The Supabase user's UUID is the workspace subject.
+
+Register separate Supabase OAuth clients for the CLI and the dashboard, and
+set the CLI and browser client IDs in the same shared configuration. Configure
+the browser callback at `https://YOUR_API_ORIGIN/workspaces/callback` and use
+the browser secret environment variable described above.
+
 Shared mode serves workspace inventory, membership, arm feedback, and
 controller commands and events. Controller-wide access requires permission to
 every arm on that controller. Event streams and submitted jobs periodically

@@ -59,13 +59,14 @@ struct Metadata {
     token_endpoint: String,
     code_challenge_methods_supported: Vec<String>,
     token_endpoint_auth_methods_supported: Vec<String>,
+    #[serde(default)]
     authorization_response_iss_parameter_supported: bool,
 }
 
 #[derive(Deserialize)]
 struct Callback {
     state: Uuid,
-    iss: String,
+    iss: Option<String>,
     code: Option<String>,
 }
 
@@ -123,17 +124,17 @@ impl Browser {
                 .error_for_status()?.json().await?;
             ensure!(
                 metadata.issuer == provider.issuer
-                    && metadata.authorization_response_iss_parameter_supported
+                    && (!provider.requires_callback_issuer() || metadata.authorization_response_iss_parameter_supported)
                     && metadata.code_challenge_methods_supported.iter().any(|method| method == "S256")
                     && metadata.token_endpoint_auth_methods_supported.iter().any(|method| method == "client_secret_post"),
                 "Browser OIDC requires exact issuer matching, issuer identification, S256 PKCE, and client_secret_post"
             );
             let authorization = provider_url(&metadata.authorization_endpoint)?;
             ensure!(authorization.origin() == issuer_origin, "The authorization endpoint must share the issuer origin");
-            Ok(Endpoints {
-                authorization,
-                token: provider_url(&metadata.token_endpoint)?,
-            })
+            let token = provider_url(&metadata.token_endpoint)?;
+            ensure!(provider.requires_callback_issuer() || token.origin() == issuer_origin,
+                "The Supabase token endpoint must share the issuer origin");
+            Ok(Endpoints { authorization, token })
         }).await
     }
 
@@ -317,7 +318,11 @@ async fn callback(
     let Some(browser) = provider.browser.as_deref() else {
         return unavailable();
     };
-    if input.iss != provider.issuer || cookie_id(&headers, PENDING_COOKIE) != Some(input.state) {
+    let issuer_matches = input.iss.as_deref().map_or_else(
+        || !provider.requires_callback_issuer(),
+        |issuer| issuer == provider.issuer,
+    );
+    if !issuer_matches || cookie_id(&headers, PENDING_COOKIE) != Some(input.state) {
         return participant_error(
             StatusCode::BAD_REQUEST,
             "This callback does not match your Rua sign-in",
@@ -463,7 +468,7 @@ async fn sign_out(State(provider): State<Provider>, headers: HeaderMap) -> Respo
 
 pub(super) fn routes(directory: Directory, provider: Provider) -> Router {
     dashboard::actions()
-        .merge(tokens::routes())
+        .merge(tokens::routes(provider.token_issuer))
         .with_state(state(directory))
         .layer(DefaultBodyLimit::max(4096))
         .route_layer(middleware::from_fn_with_state(

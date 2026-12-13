@@ -17,7 +17,11 @@ test("only a production account issuer selects Rua Cloud implicitly", () => {
       tokenWithIssuer("https://mybtjxwounfbatvdperz.supabase.co/auth/v1"),
     ),
   ).toBe("https://api.hebbianrobotics.com");
+  expect(defaultApiUrlForToken(`rua_cloud_account_${"a".repeat(64)}`)).toBe(
+    "https://api.hebbianrobotics.com",
+  );
   for (const token of [
+    `rua_account_${"a".repeat(64)}`,
     "opaque-token",
     tokenWithIssuer("https://self-hosted.example"),
   ]) {
