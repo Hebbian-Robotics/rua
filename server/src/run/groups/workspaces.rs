@@ -2,6 +2,7 @@ mod dashboard;
 mod discovery;
 mod identity;
 mod live;
+mod session_limits;
 mod tokens;
 
 use identity::Actor;
@@ -38,6 +39,8 @@ const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_
 struct Workspaces {
     directory: Directory,
     database: WorkspaceDatabase,
+    event_sessions: Arc<session_limits::SessionLimits>,
+    job_sessions: Arc<session_limits::SessionLimits>,
 }
 
 #[derive(Clone)]
@@ -59,6 +62,8 @@ fn inventory_routes() -> Router<Workspaces> {
 fn state(directory: Directory) -> Workspaces {
     Workspaces {
         directory,
+        event_sessions: Arc::new(session_limits::SessionLimits::new(32)),
+        job_sessions: Arc::new(session_limits::SessionLimits::new(16)),
         database: WorkspaceDatabase {
             path: database_path(),
             initialized: Arc::default(),

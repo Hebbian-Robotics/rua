@@ -255,7 +255,7 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
     let token = create_account_token(client, page, session, &workspaces_url).await?;
     verify_revoked_control_token_cancels_job(&workspace_client("192.0.2.4")?, page, session)
         .await?;
-    let mut events = open_controller_events(client, page, &token).await?;
+    let mut events = open_controller_events_with_budget(page, &token).await?;
     let grant = client
         .post(format!("{page}/members"))
         .header("Cookie", session)
@@ -446,6 +446,31 @@ async fn submit_slow_job(
         .error_for_status()?
         .json()
         .await?)
+}
+
+async fn open_controller_events_with_budget(
+    page: &str,
+    token: &str,
+) -> anyhow::Result<reqwest::Response> {
+    let client = workspace_client("192.0.2.8")?;
+    let first = open_controller_events(&client, page, token).await?;
+    let mut other_streams = Vec::new();
+    for _ in 0..3 {
+        other_streams.push(open_controller_events(&client, page, token).await?);
+    }
+    let other_peer = workspace_client("192.0.2.9")?;
+    let url = page.replace("/workspaces", "/v1/controllers/main/events");
+    assert_eq!(
+        other_peer
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    drop(other_streams);
+    Ok(first)
 }
 
 async fn open_controller_events(
