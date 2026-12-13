@@ -164,6 +164,9 @@ token with read-only or control access. Copy the token when it is created and se
 days. They follow your current workspace memberships and cannot manage
 workspaces, membership, or other credentials.
 
+For multiple controllers, define an `api_groups` entry for each controller.
+Separate API groups keep controller-wide access scoped to the correct arms.
+
 Shared mode serves workspace inventory, membership, arm feedback, and
 controller commands and events. Controller-wide access requires permission to
 every arm on that controller. Event streams and submitted jobs periodically

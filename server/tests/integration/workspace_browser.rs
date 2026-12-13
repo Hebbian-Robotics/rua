@@ -274,6 +274,9 @@ async fn verify_revoked_control_token_cancels_job(
         .await?;
     enable_test_controller(client, &controller, token, &instance.id).await?;
     let job_id = submit_slow_job(client, &controller, token, &instance.id).await?;
+    exhaust_token_request_budget(client, page, "192.0.2.4").await?;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let client = workspace_client("192.0.2.5")?;
     let running: hebbian_contracts::JobRun = client
         .get(format!("{controller}/job-runs/{job_id}"))
         .bearer_auth(token)
@@ -528,13 +531,21 @@ async fn verify_account_token_removal(
 }
 
 async fn verify_token_request_budget(client: &Client, page: &str) -> anyhow::Result<()> {
+    exhaust_token_request_budget(client, page, "192.0.2.2").await
+}
+
+async fn exhaust_token_request_budget(
+    client: &Client,
+    page: &str,
+    peer: &'static str,
+) -> anyhow::Result<()> {
     let arms = page.replace("/workspaces", "/v1/arms");
     let forged = format!("rua_account_{}", "0".repeat(64));
     let mut response_status = StatusCode::UNAUTHORIZED;
     for _ in 0..33 {
         response_status = client
             .get(&arms)
-            .header("x-rua-client-ip", "192.0.2.2")
+            .header("x-rua-client-ip", peer)
             .bearer_auth(&forged)
             .send()
             .await?

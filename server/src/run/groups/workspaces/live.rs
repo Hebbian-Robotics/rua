@@ -132,7 +132,6 @@ async fn controller_request(
     let access = (streaming || submission).then(|| SharedControllerAccess {
         state,
         provider,
-        peer,
         headers: request.headers().clone(),
         controller: controller.clone(),
     });
@@ -194,7 +193,6 @@ async fn authorized_group(
 struct SharedControllerAccess {
     state: Workspaces,
     provider: Provider,
-    peer: SocketAddr,
     headers: HeaderMap,
     controller: String,
 }
@@ -206,7 +204,7 @@ impl SharedControllerAccess {
         };
         let Ok(Some(actor)) = self
             .provider
-            .identify_api_credential(self.peer, &self.headers, token, Some(&self.state.database))
+            .revalidate_api_credential(token, &self.state.database)
             .await
         else {
             return false;

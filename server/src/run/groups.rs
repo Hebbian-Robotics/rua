@@ -605,6 +605,13 @@ pub(super) fn mount(
         identity.is_none() || (!require_gateway_membership && management.is_none()),
         "Shared Workspaces cannot run alongside the hosted gateway or controller management"
     );
+    anyhow::ensure!(
+        identity.is_none()
+            || deployments
+                .iter()
+                .all(|deployment| deployment.groups.len() == 1),
+        "Shared Workspaces requires an api_groups entry for each controller when serving multiple controllers"
+    );
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
