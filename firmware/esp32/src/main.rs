@@ -1,4 +1,5 @@
 mod platform;
+mod status_led;
 mod uart;
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -25,6 +26,7 @@ use prost::Message;
 
 use crate::{
     platform::{ASSET_DIRECTORY, AssetVolume, Settings},
+    status_led::{StatusLed, StatusLedState},
     uart::FeetechUart,
 };
 
@@ -47,8 +49,18 @@ fn run_controller() -> Result<()> {
         &esp_idf_hal::usb_serial::config::Config::new(),
     )?;
     let _console = BlockingStdIo::usb_serial(console)?;
+    let status_led = match StatusLed::start(peripherals.pins.gpio21) {
+        Ok(status_led) => status_led,
+        Err(error) => {
+            eprintln!("Status LED unavailable: {error:#}");
+            None
+        }
+    };
     let mut storage = EspNvs::new(nvs.clone(), "rua", true)?;
     let mut settings = Settings::load(&storage)?;
+    if let Some(status_led) = &status_led {
+        status_led.set(StatusLedState::Connecting);
+    }
     let _wifi = settings.connect_wifi(peripherals.modem, nvs)?;
     let _clock = platform::synchronize_clock()?;
     let _assets = AssetVolume::mount()?;
@@ -122,5 +134,8 @@ fn run_controller() -> Result<()> {
         vec![name.clone()],
         configuration_id,
     ))?;
+    if let Some(status_led) = &status_led {
+        status_led.set(StatusLedState::Online);
+    }
     run_arm_session(socket, instance, name, configuration, plant)
 }
