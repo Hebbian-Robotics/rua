@@ -61,7 +61,9 @@ jobs:
           if-no-files-found: error
       - name: Install macOS wheel build dependencies
         if: runner.os == 'macOS'
-        run: brew install ffmpeg
+        run: |
+          brew update
+          brew install ffmpeg
       - name: Build and smoke-test the standalone CLI
         run: bash scripts/build-staging-cli.sh "$RUNNER_TEMP/standalone"
       - name: Upload the standalone CLI
