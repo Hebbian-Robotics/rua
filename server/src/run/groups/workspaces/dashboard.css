@@ -1,42 +1,5 @@
-/* WHY: Match the example viewer's neutral theme and shadcn-style controls
- * while keeping this server-rendered dashboard independent of its build. */
 :root {
-  color-scheme: light;
-  --canvas: #f4f3f0;
-  --surface: #fbfaf8;
-  --surface-muted: #f0eeea;
-  --field: #fdfcfb;
-  --ink: #383530;
-  --muted: #59554e;
-  --line: #dedbd5;
-  --input-edge: #85817a;
-  --accent: #625e57;
-  --accent-hover: #56534e;
-  --accent-on: #faf9f7;
-  --accent-soft: #e8e6e1;
-  --focus: #58544c;
-  font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif;
-  color: var(--ink);
-  background: var(--canvas);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --canvas: #1c1c1c;
-    --surface: #282828;
-    --surface-muted: #343434;
-    --field: #222222;
-    --ink: #dfdfdf;
-    --muted: #b0b0b0;
-    --line: #454545;
-    --input-edge: #7e7e7e;
-    --accent: #c7c7c7;
-    --accent-hover: #d9d9d9;
-    --accent-on: #252525;
-    --accent-soft: #444444;
-    --focus: #bdbdbd;
-  }
+  color-scheme: light dark;
 }
 
 * {
@@ -117,6 +80,25 @@ h1 {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.move-arm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+.move-destination {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.form-error {
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 input,
@@ -236,6 +218,7 @@ ul {
   input,
   select,
   button {
-    min-height: 2.75rem;
+    min-height: 3rem;
+    font-size: 1rem;
   }
 }
