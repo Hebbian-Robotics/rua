@@ -21,6 +21,10 @@ that the server owns through completion, cancellation, or a safety stop. The bro
 model, connects directly to LiveKit for live video, and decodes recordings
 served through the example backend. The server owns capture and storage.
 
+When the example connects to a local Rua instance with workspaces, the
+**Selected arm** menu groups available arms by workspace. Use the product
+dashboard at `/workspaces` on that Rua instance to change assignments.
+
 For a controller with several arms, select **Agent** before enabling the arms.
 Enable each arm you plan to use from **Selected arm**. **Arms for this run**
 defaults to the enabled arms. You can change that selection without changing

@@ -18,7 +18,9 @@
       "*.json",
       "examples/typescript/viewer/server/**/*.ts",
       "examples/typescript/viewer/shared/**/*.ts",
-      "scripts/*.ts"
+      "scripts/*.ts",
+      "server/src/run/groups/workspaces/*.css",
+      "ui/theme.css"
     ]
   },
   "formatter": {

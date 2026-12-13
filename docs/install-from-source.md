@@ -86,6 +86,24 @@ cargo run --locked -p hebbian-rua-server -- serve
 
 If several arms are registered, see [selecting a USB adapter](so101-manual-control.md#automatically-select-a-registered-so-101).
 
+## Local workspaces
+
+On a loopback server, open <http://127.0.0.1:8792/workspaces> to create
+workspaces and move arms between them. Use the address printed by your server
+if you chose a different port.
+
+For API clients, `GET /v1/workspaces` lists workspaces and
+`GET /v1/arm-assignments` lists configured arms with their current workspace.
+Arms appear in **Default** until moved. Create a workspace with
+`POST /v1/workspaces` and a JSON `name`, then move an arm with
+`POST /v1/workspaces/{workspace_id}/arms` and a JSON `arm_id`.
+
+The database lives at `~/.local/share/rua/workspaces.sqlite3` by default.
+Rua honors `XDG_DATA_HOME` and accepts `RUA_WORKSPACE_DATABASE` for a specific
+database file. Give each independent local instance its own file.
+These routes are available on loopback servers outside gateway membership
+mode. Local workspace assignments organize arms for the local operator.
+
 ## Optional viewer
 
 ### Build the viewer

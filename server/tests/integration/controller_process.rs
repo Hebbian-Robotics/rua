@@ -132,6 +132,154 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
     Ok(())
 }
 
+#[tokio::test]
+async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<()> {
+    use reqwest::StatusCode;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let directory = tempfile::tempdir()?;
+    let config = directory.path().join("server.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "arms": {"left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
+            "controllers": {"main": {"arms": ["left"], "deployment": {"mode": "stand_in"}}}
+        }))?,
+    )?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let database = directory.path().join("workspaces.sqlite3");
+    let mut workspace = None;
+    for _ in 0..2 {
+        let runtime = tempfile::tempdir()?;
+        let mut server = server_command(&checkout, runtime.path(), &config)
+            .env("RUA_WORKSPACE_DATABASE", &database)
+            .spawn()?;
+        let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+        let root = tls::wait_for_http_address(&mut output).await?;
+        let workspaces_url = format!("{root}/v1/workspaces");
+        let assignments_url = format!("{root}/v1/arm-assignments");
+        let workspaces: Value = client
+            .get(&workspaces_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let assigned: Value = client
+            .get(&assignments_url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(assigned["arms"][0]["id"], "left");
+        if let Some(expected) = &workspace {
+            assert_eq!(&assigned["arms"][0]["workspace_id"], expected);
+            assert!(
+                workspaces["workspaces"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|membership| {
+                        membership["workspace"]["id"] == *expected
+                            && membership["workspace"]["name"] == "Lab"
+                    })
+            );
+        } else {
+            assert_eq!(workspaces["workspaces"][0]["workspace"]["name"], "Default");
+            assert_eq!(
+                assigned["arms"][0]["workspace_id"],
+                workspaces["workspaces"][0]["workspace"]["id"]
+            );
+            let response = client
+                .post(&workspaces_url)
+                .header("Origin", "https://elsewhere.example")
+                .json(&json!({"name": "Cross-origin"}))
+                .send()
+                .await?;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let created = client
+                .post(&workspaces_url)
+                .json(&json!({"name": " Lab "}))
+                .send()
+                .await?;
+            assert_eq!(created.status(), StatusCode::CREATED);
+            let created: Value = created.json().await?;
+            let id = created["workspace_id"].as_str().unwrap();
+            let destination = format!("{workspaces_url}/{id}/arms");
+            let invalid = client
+                .post(&destination)
+                .json(&json!({"arm_id": "missing"}))
+                .send()
+                .await?;
+            assert_eq!(invalid.status(), StatusCode::NOT_FOUND);
+            verify_workspace_dashboard(&client, &root, id).await?;
+            workspace = Some(created["workspace_id"].clone());
+        }
+        server.kill().await?;
+    }
+    Ok(())
+}
+
+async fn verify_workspace_dashboard(
+    client: &reqwest::Client,
+    root: &str,
+    id: &str,
+) -> anyhow::Result<()> {
+    use reqwest::StatusCode;
+
+    let dashboard_url = format!("{root}/workspaces");
+    let missing_origin = client
+        .post(&dashboard_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body("name=No+origin")
+        .send()
+        .await?;
+    assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
+    let invalid_name = client
+        .post(&dashboard_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Origin", root)
+        .body("name=+")
+        .send()
+        .await?;
+    assert_eq!(invalid_name.status(), StatusCode::BAD_REQUEST);
+    let page = invalid_name.text().await?;
+    assert!(page.contains("Enter a workspace name of 1 to 80 characters."));
+    assert!(page.contains("role=\"alert\""));
+    let created_from_dashboard = client
+        .post(&dashboard_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Origin", root)
+        .body("name=%3Cscript%3E")
+        .send()
+        .await?;
+    assert_eq!(created_from_dashboard.status(), StatusCode::SEE_OTHER);
+    let moved = client
+        .post(format!("{dashboard_url}/move"))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Origin", root)
+        .body(format!("workspace_id={id}&arm_id=left"))
+        .send()
+        .await?;
+    assert_eq!(moved.status(), StatusCode::SEE_OTHER);
+    let page = client
+        .get(&dashboard_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(page.contains("<h2>&lt;script&gt;</h2>"));
+    assert!(page.contains("<h2>Lab</h2><ul role=\"list\"><li class=\"arm\">"));
+    Ok(())
+}
+
 #[test]
 fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
