@@ -15,6 +15,8 @@ use crate::oauth::{self, SessionTokens};
 #[derive(Serialize, Deserialize)]
 struct Session {
     api_origin: HostedOrigin,
+    #[serde(default)]
+    discovery_origin: Option<HostedOrigin>,
     auth_origin: HostedOrigin,
     client_id: Uuid,
     access_token: String,
@@ -176,17 +178,19 @@ async fn discover_login_profile(origin: &Url) -> Result<CloudLoginProfile> {
         .map_err(profile_error)
 }
 
-pub(super) async fn login(api_origin: &str) -> Result<Url> {
+pub(super) async fn login(discovery_origin: &str) -> Result<Url> {
+    let discovery_origin = parse_origin(discovery_origin)?;
     let CloudLoginProfile {
         api_url: api_origin,
         auth_url: auth_origin,
         client_id,
-    } = discover_login_profile(&parse_origin(api_origin)?).await?;
+    } = discover_login_profile(&discovery_origin).await?;
     let directory = session_directory()?;
     let tokens = oauth::sign_in(&auth_origin.0, client_id).await?;
     let expires_at = now()?.saturating_add(tokens.expires_in);
     SessionStore::lock(&directory)?.write(&Session {
         api_origin: api_origin.clone(),
+        discovery_origin: Some(HostedOrigin(discovery_origin)),
         auth_origin,
         client_id,
         access_token: tokens.access_token,
@@ -214,7 +218,7 @@ pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, St
 }
 
 pub(super) async fn resolve_saved_account(required_origin: Option<&Url>) -> Result<(Url, String)> {
-    let session = saved_bearer(required_origin)
+    let session = saved_bearer(session_directory()?, required_origin, true)
         .await?
         .ok_or_else(sign_in_required)?;
     Ok((session.origin, session.access_token))
@@ -235,7 +239,7 @@ pub(super) async fn signed_in_robot_origin(server_url: &str) -> Result<Option<Ur
         return Ok(None);
     }
     url.set_path("/");
-    Ok(saved_bearer(Some(&url))
+    Ok(saved_bearer(session_directory()?, Some(&url), false)
         .await?
         .map(|session| session.origin))
 }
@@ -260,7 +264,7 @@ impl From<Session> for SavedBearer {
 
 pub(super) async fn account_token(api_origin: &str) -> Result<(String, u64)> {
     let origin = parse_origin(api_origin)?;
-    let session = saved_bearer(Some(&origin))
+    let session = saved_bearer(session_directory()?, Some(&origin), true)
         .await?
         .ok_or_else(sign_in_required)?;
     Ok((session.access_token, session.expires_at))
@@ -297,7 +301,7 @@ impl RobotSession {
         let task = refresh.get_or_insert_with(|| {
             tokio::spawn(refresh_saved_bearer(
                 self.directory.clone(),
-                Some(self.origin.clone()),
+                self.origin.clone(),
             ))
         });
         // WHY: Arm requests can use the current token while it is valid.
@@ -324,25 +328,35 @@ fn sign_in_required() -> Error {
     Error::Connection("Run rua auth login to use this hosted RUA API".into())
 }
 
-async fn saved_bearer(required_origin: Option<&Url>) -> Result<Option<SavedBearer>> {
-    let directory = session_directory()?;
+async fn saved_bearer(
+    directory: PathBuf,
+    required_origin: Option<&Url>,
+    allow_discovery_origin: bool,
+) -> Result<Option<SavedBearer>> {
     let Some(session) = SessionStore::read(&directory.join("cloud-session.json"))? else {
         return Ok(None);
     };
-    if required_origin.is_some_and(|origin| origin != &session.api_origin.0) {
+    if required_origin.is_some_and(|origin| {
+        origin != &session.api_origin.0
+            && !(allow_discovery_origin
+                && session
+                    .discovery_origin
+                    .as_ref()
+                    .is_some_and(|discovery| origin == &discovery.0))
+    }) {
         return Ok(None);
     }
     if session.expires_at > now()?.saturating_add(REFRESH_WINDOW_SECONDS) {
         return Ok(Some(session.into()));
     }
-    tokio::spawn(refresh_saved_bearer(directory, required_origin.cloned()))
+    tokio::spawn(refresh_saved_bearer(directory, session.api_origin.0))
         .await
         .map_err(|error| Error::Connection(format!("RUA sign-in refresh: {error}")))?
 }
 
 async fn refresh_saved_bearer(
     directory: PathBuf,
-    required_origin: Option<Url>,
+    required_origin: Url,
 ) -> Result<Option<SavedBearer>> {
     let store = tokio::task::spawn_blocking(move || SessionStore::lock(&directory))
         .await
@@ -350,10 +364,7 @@ async fn refresh_saved_bearer(
     let Some(mut session) = SessionStore::read(&store.path)? else {
         return Ok(None);
     };
-    if required_origin
-        .as_ref()
-        .is_some_and(|origin| origin != &session.api_origin.0)
-    {
+    if required_origin != session.api_origin.0 {
         return Ok(None);
     }
     if session.expires_at <= now()?.saturating_add(REFRESH_WINDOW_SECONDS) {
@@ -380,6 +391,97 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn discovery_origin_selects_the_saved_api_for_account_commands() -> Result<()> {
+        let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
+        let api_origin = parse_origin("https://api.example.com")?;
+        let dashboard_origin = parse_origin("https://dashboard.example.com")?;
+        SessionStore::lock(directory.path())?.write(&Session {
+            api_origin: HostedOrigin(api_origin.clone()),
+            discovery_origin: Some(HostedOrigin(dashboard_origin.clone())),
+            auth_origin: HostedOrigin(parse_origin("https://auth.example.com")?),
+            client_id: Uuid::new_v4(),
+            access_token: "account-token".into(),
+            refresh_token: "refresh-token".into(),
+            expires_at: now()? + 3600,
+        })?;
+        let saved = saved_bearer(directory.path().into(), Some(&dashboard_origin), true)
+            .await?
+            .expect("the discovery origin selects the signed-in account");
+        assert_eq!(saved.origin, api_origin);
+        assert_eq!(saved.access_token, "account-token");
+        assert!(
+            saved_bearer(directory.path().into(), Some(&dashboard_origin), false)
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn discovery_requires_an_allowed_profile_from_the_requested_origin() -> Result<()> {
+        use axum::http::StatusCode;
+        use axum::response::{IntoResponse, Redirect};
+
+        let valid_profile = serde_json::json!({
+            "apiUrl": "https://api.example.com",
+            "authUrl": "https://auth.example.com",
+            "clientId": "36aab30b-eb3f-4e3d-b1ed-67c85cce6618"
+        });
+        let redirect_profile = valid_profile.clone();
+        let mut invalid_origin = valid_profile.clone();
+        invalid_origin["apiUrl"] = serde_json::json!("https://api.example.com/path");
+        for (response, expected_api) in [
+            (
+                Json(valid_profile).into_response(),
+                Some("https://api.example.com/"),
+            ),
+            (Json(invalid_origin).into_response(), None),
+            (Json(serde_json::json!({})).into_response(), None),
+            (StatusCode::SERVICE_UNAVAILABLE.into_response(), None),
+            (
+                Redirect::temporary("/redirected-profile").into_response(),
+                None,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|error| io_error(&error))?;
+            let origin = parse_origin(&format!(
+                "http://{}",
+                listener.local_addr().map_err(|error| io_error(&error))?
+            ))?;
+            let response = Arc::new(Mutex::new(Some(response)));
+            let redirect_profile = redirect_profile.clone();
+            let app = Router::new()
+                .route(
+                    "/rua-cloud.json",
+                    routing::get(move || async move {
+                        response.lock().await.take().expect("one discovery request")
+                    }),
+                )
+                .route(
+                    "/redirected-profile",
+                    routing::get(move || async move { Json(redirect_profile) }),
+                );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await });
+            let result = discover_login_profile(&origin).await;
+            server.abort();
+            if let Some(expected_api) = expected_api {
+                let profile = result?;
+                assert_eq!(profile.api_url.0.as_str(), expected_api);
+                assert_eq!(profile.auth_url.0.as_str(), "https://auth.example.com/");
+                assert_eq!(
+                    profile.client_id.to_string(),
+                    "36aab30b-eb3f-4e3d-b1ed-67c85cce6618"
+                );
+            } else {
+                assert!(result.is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn active_arm_requests_use_the_valid_token_during_refresh() -> Result<()> {
         let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -391,6 +493,7 @@ mod tests {
         ))?;
         SessionStore::lock(directory.path())?.write(&Session {
             api_origin: HostedOrigin(origin.clone()),
+            discovery_origin: None,
             auth_origin: HostedOrigin(origin.clone()),
             client_id: Uuid::new_v4(),
             access_token: "current".into(),
