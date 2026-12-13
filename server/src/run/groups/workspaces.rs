@@ -1,4 +1,5 @@
 mod dashboard;
+mod discovery;
 mod identity;
 
 use identity::Actor;
@@ -181,10 +182,10 @@ async fn use_database(
     }
 }
 
-async fn run_database_operation(
+async fn run_database_operation<T: Send + 'static>(
     database: WorkspaceDatabase,
-    operation: impl FnOnce(&Connection) -> Result<Response> + Send + 'static,
-) -> Result<Response> {
+    operation: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let path = database
         .path
         .context("Set RUA_WORKSPACE_DATABASE to a local database path")?;
@@ -405,6 +406,21 @@ fn read_assignments(
         .collect())
 }
 
+fn visible_arm_assignments(
+    database: &Connection,
+    actor: &Actor,
+    controllers: &[ControllerDescriptor],
+) -> Result<Vec<WorkspaceArmAssignment>> {
+    let transaction = database.unchecked_transaction()?;
+    let mut arms = read_assignments(&transaction, controllers)?;
+    if !actor.is_operator() {
+        let memberships = account_memberships(&transaction, actor)?;
+        arms.retain(|arm| memberships.contains_key(&arm.workspace_id));
+    }
+    transaction.commit()?;
+    Ok(arms)
+}
+
 async fn assignments(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
@@ -413,11 +429,7 @@ async fn assignments(
         return maintenance();
     };
     use_database(state.database, move |database| {
-        let mut arms = read_assignments(database, &controllers)?;
-        if !actor.is_operator() {
-            let memberships = account_memberships(database, &actor)?;
-            arms.retain(|arm| memberships.contains_key(&arm.workspace_id));
-        }
+        let arms = visible_arm_assignments(database, &actor, &controllers)?;
         Ok(Json(WorkspaceArmAssignments { arms }).into_response())
     })
     .await

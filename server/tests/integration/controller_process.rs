@@ -342,12 +342,7 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
         profile,
         json!({"apiUrl": "https://rua.example", "oidcIssuer": issuer, "clientId": "rua-native", "scopes": ["openid", "offline_access", "rua-api"]})
     );
-    for path in [
-        "/state",
-        "/v1/controllers/main/state",
-        "/v1/arms/left/state",
-        "/workspaces",
-    ] {
+    for path in ["/state", "/v1/controllers/main/state", "/workspaces"] {
         assert_eq!(
             client
                 .get(format!("{root}{path}"))
@@ -479,6 +474,7 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
             .status(),
         StatusCode::FORBIDDEN
     );
+    verify_shared_discovery(client, root, StatusCode::OK).await?;
     client
         .post(members)
         .bearer_auth("operator")
@@ -494,6 +490,37 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
             .await?,
         json!({"arms":[]})
     );
+    verify_shared_discovery(client, root, StatusCode::NOT_FOUND).await?;
+    Ok(())
+}
+
+async fn verify_shared_discovery(
+    client: &reqwest::Client,
+    root: &str,
+    state_status: reqwest::StatusCode,
+) -> anyhow::Result<()> {
+    use serde_json::{Value, json};
+    let allowed = state_status.is_success();
+    for (path, authorized) in [
+        ("/v1/controllers", json!([{"id":"main","arm_ids":["left"]}])),
+        ("/v1/arms", json!([{"id":"left","controller_id":"main"}])),
+    ] {
+        let response = client
+            .get(format!("{root}{path}"))
+            .bearer_auth("teammate")
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(response, if allowed { authorized } else { json!([]) });
+    }
+    let feedback = client
+        .get(format!("{root}/v1/arms/left/state"))
+        .bearer_auth("teammate")
+        .send()
+        .await?;
+    assert_eq!(feedback.status(), state_status);
     Ok(())
 }
 

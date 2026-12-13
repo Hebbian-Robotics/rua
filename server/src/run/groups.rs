@@ -658,7 +658,7 @@ pub(super) fn mount(
         groups.push(group);
     }
     if let Some(identity) = identity {
-        // INVARIANT: Shared identity currently covers workspace inventory only.
+        // INVARIANT: Shared identity uses explicit discovery and feedback routes, without a runtime fallback.
         listener = listener.merge(workspaces::authenticated_routes(
             Directory(groups.clone()),
             identity,

@@ -421,6 +421,7 @@ pub(in super::super) fn routes(directory: Directory, provider: Provider) -> Rout
         .as_ref()
         .map(|_| browser::routes(directory.clone(), provider.clone()));
     let api = api_routes()
+        .merge(super::discovery::routes())
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
         .with_state(super::state(directory))
         .layer(DefaultBodyLimit::max(4096))

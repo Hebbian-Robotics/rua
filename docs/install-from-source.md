@@ -158,9 +158,11 @@ dashboard or submitting a change. Workspace administrators can manage access
 in the dashboard using the subject supplied by the identity provider.
 Sessions expire with the token or after one hour, whichever comes first.
 
-This mode serves workspace inventory and membership. Shared controller
-operation is available through the existing Rua Cloud gateway while Rua's
-shared controller authorization is being implemented.
+Shared mode serves workspace inventory, membership, and individual arm
+feedback. A signed-in account can list and read arms in its workspaces.
+Controller discovery requires access to every arm on that controller.
+Shared controller commands and streaming remain available through the
+existing Rua Cloud gateway while their authorization is being implemented.
 
 ## Optional viewer
 
