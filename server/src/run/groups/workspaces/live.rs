@@ -225,7 +225,7 @@ async fn authorized_group(
     {
         return Err(controller_unavailable());
     }
-    state.directory.group(controller_id).ok_or_else(maintenance)
+    Ok(group)
 }
 
 #[derive(Clone)]
