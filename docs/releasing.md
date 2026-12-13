@@ -15,8 +15,14 @@ source commit. Public standalone archives contain the client CLI. Python wheels 
 
 Choose a new version for the wheel, SDKs, and container tags. Update the release package
 manifests, the contracts dependency version in `sdk/Cargo.toml`, and the
-lockfiles. Run `uv run --locked rua-dev check-release-versions --tag "$release_tag"`
-with the planned tag. [Regenerate and verify affected contracts](development.md#generated-contracts-and-sdks).
+lockfiles. Check the planned tag with the tooling environment.
+
+```bash
+uv sync --locked --package rua-dev --no-dev --no-install-package hebbian-rua
+uv run --no-sync rua-dev check-release-versions --tag "$release_tag"
+```
+
+[Regenerate and verify affected contracts](development.md#generated-contracts-and-sdks).
 Before tagging, check the installation and quickstart examples against the
 candidate. Remove instructions for retired workflows and run the
 [documentation checks](../CONTRIBUTING.md#documentation).
@@ -60,9 +66,12 @@ of the deployment revision.
 
 The [artifact workflow](../.github/workflows/build-artifacts.yml) runs
 on pushes to `main`. It builds Linux x86-64 and ARM64 server and media bundles
-and standalone CLIs for both Linux architectures and Apple Silicon. The
-archives identify the source commit and expire after seven days. To rebuild
-artifacts for the current `main` commit, run the workflow manually on `main`.
+and builds the CLI independently for both Linux architectures and Apple Silicon.
+Publish reuses the standalone archive and its CLI-only wheel from the tagged
+commit. The CLI-only wheel supplies the binary bundled into the Python release
+wheel. If the artifacts are unavailable, Publish builds them from the tagged
+source. Artifacts expire after seven days. To rebuild artifacts for the current
+`main` commit, run the artifact workflow manually on `main`.
 
 ## Configure Trusted Publishing
 

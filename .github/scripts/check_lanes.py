@@ -55,6 +55,7 @@ PYTHON_LANES = {"comments", "python"}
 
 FILE_LANES = {
     ".github/actionlint.yaml": {"release_workflow"},
+    ".github/workflows/build-artifacts.yml": {"release_workflow"},
     ".github/workflows/publish.yml": {"release_workflow", "wheel"},
     "tooling/build-native-executable.sh": {"release_workflow"},
     "deploy/container/build-image.sh": {"release_workflow"},
@@ -66,6 +67,8 @@ FILE_LANES = {
     | {"contracts"},
     "examples/typescript/viewer/shared/recording-status-schema.ts": VIEWER_LANES
     | {"contracts"},
+    "scripts/build-standalone-cli.sh": {"release_workflow"},
+    "scripts/find-release-cli-artifacts.sh": {"release_workflow"},
     "scripts/build-client.ts": TYPESCRIPT_SDK_LANES,
     "scripts/check-client-package.ts": TYPESCRIPT_SDK_LANES,
     "scripts/lint-json-examples.ts": TYPESCRIPT_LANES | {"documentation"},

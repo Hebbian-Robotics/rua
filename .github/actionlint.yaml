@@ -18,4 +18,6 @@ self-hosted-runner:
     - nscloud-macos-sequoia-arm64-6x14-with-cache
     - nscloud-cache-tag-rua-artifacts-linux-amd64
     - nscloud-cache-tag-rua-artifacts-linux-arm64
-    - nscloud-cache-tag-rua-artifacts-macos-arm64
+    - nscloud-cache-tag-rua-artifacts-cli-linux-amd64
+    - nscloud-cache-tag-rua-artifacts-cli-linux-arm64
+    - nscloud-cache-tag-rua-artifacts-cli-macos-arm64
