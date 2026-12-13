@@ -3,6 +3,23 @@
 Your application owns the model loop. The server compiles and tracks jobs,
 controllers run the motor cycles, and the media companion handles cameras.
 
+## Workspaces and robots
+
+A workspace groups people and the robots they can use. One person can belong
+to several workspaces. A robot has a stable ID and a controller that manages
+one or more arms. A two-arm robot accepts a coordinated job. Two independent
+robots accept separate jobs even if their controllers run on the same machine.
+
+Clients use the [workspace API](write-your-own-loop.md#choose-a-robot-in-a-workspace)
+for discovery. Membership determines what a caller can see. The server checks
+authorization again when handling requests. Offline robots remain discoverable,
+so an agent can distinguish unavailable hardware from missing access.
+
+A local server can keep its workspace catalog in SQLite. A shared installation
+can use a PostgreSQL catalog and an identity provider. Running locally requires
+no cloud account. A deployment can manage host placement, hardware inventory
+and sign-up separately from the API clients use to operate robots.
+
 ## Job system, compiler and runtime
 
 The server owns [job execution](control-model.md#jobs). Agents, scripts and

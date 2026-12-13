@@ -20,7 +20,9 @@ then select the matching release of the guide and examples.
 - [TypeScript](https://github.com/Hebbian-Robotics/rua/blob/main/typescript-client/README.md)
 - [Rust](https://github.com/Hebbian-Robotics/rua/blob/main/sdk/README.md)
 
-Start with a read-only state call.
+For a server with multiple robots, [inspect the workspace](https://github.com/Hebbian-Robotics/rua/blob/main/docs/write-your-own-loop.md#choose-a-robot-in-a-workspace)
+and choose the intended robot. Keep all arms belonging to one controller
+on the same client. Start with a read-only state call.
 
 Rely on server-side joint limits, interlocks, revision checks, and
 [modeled geometry guards](https://github.com/Hebbian-Robotics/rua/blob/main/docs/control-invariants.md#geometry-guards)

@@ -1,3 +1,7 @@
+mod prompt;
+#[cfg(all(test, unix))]
+mod terminal_tests;
+
 use std::future::IntoFuture as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -290,6 +294,20 @@ fn parse_callback_query(
     .flatten()
 }
 
+fn parse_pasted_callback(
+    input: &str,
+    expected_state: &CsrfToken,
+    expected_issuer: Option<&str>,
+) -> Option<Callback> {
+    // WHY: URL parsers normalize alternate host spellings, userinfo and dot segments.
+    // Require the literal registered redirect before decoding any response parameters.
+    let query = input.strip_prefix(CALLBACK_URL)?.strip_prefix('?')?;
+    if query.contains('#') || query.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    parse_callback_query(query, expected_state, expected_issuer)
+}
+
 async fn receive_callback(
     State(pending): State<Arc<PendingSignIn>>,
     RawQuery(query): RawQuery,
@@ -328,13 +346,14 @@ async fn wait_for_callback(
 ) -> Result<AuthorizationCode> {
     let (callback, outcome) = oneshot::channel();
     let (stop, shutdown) = oneshot::channel::<()>();
+    let pending = Arc::new(PendingSignIn {
+        state,
+        issuer,
+        callback: Mutex::new(Some(callback)),
+    });
     let app = Router::new()
         .route(CALLBACK_PATH, routing::get(receive_callback))
-        .with_state(Arc::new(PendingSignIn {
-            state,
-            issuer,
-            callback: Mutex::new(Some(callback)),
-        }));
+        .with_state(Arc::clone(&pending));
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown.await;
@@ -342,9 +361,11 @@ async fn wait_for_callback(
         .into_future();
     tokio::pin!(server);
     let outcome = tokio::select! {
-        result = tokio::time::timeout(CALLBACK_TIMEOUT, outcome) => result
-            .map_err(|_| Error::Timeout("browser sign-in"))?
+        () = tokio::time::sleep(CALLBACK_TIMEOUT) => return Err(Error::Timeout("browser sign-in")),
+        _ = tokio::signal::ctrl_c() => Callback::Denied,
+        result = outcome => result
             .map_err(|_| Error::Connection("RUA sign-in callback stopped".into()))?,
+        callback = prompt::wait_for_paste(&pending) => callback,
         result = &mut server => {
             return Err(Error::Connection(format!("RUA sign-in callback stopped: {result:?}")));
         }
@@ -399,6 +420,39 @@ mod tests {
         let code = callback.await.unwrap()?;
         assert_eq!(code.secret(), "ok");
         Ok(())
+    }
+
+    #[test]
+    fn pasted_callbacks_require_the_exact_redirect_and_current_authorization() {
+        let state = CsrfToken::new("pending".into());
+        let issuer = Some("https://issuer.example/realm");
+        let parse = |input: &str| parse_pasted_callback(input, &state, issuer);
+        let query = "code=secret%2Bvalue&state=pending&iss=https%3A%2F%2Fissuer.example%2Frealm";
+        let valid = format!("{CALLBACK_URL}?{query}");
+        assert!(
+            matches!(parse(&valid), Some(Callback::Code(code)) if code.secret() == "secret+value")
+        );
+        for redirect in [
+            "/oauth/callback",
+            "https://127.0.0.1:8764/oauth/callback",
+            "http://localhost:8764/oauth/callback",
+            "http://127.1:8764/oauth/callback",
+            "http://user@127.0.0.1:8764/oauth/callback",
+            "http://@127.0.0.1:8764/oauth/callback",
+            "http://127.0.0.1:8765/oauth/callback",
+            "http://127.0.0.1:8764/other/../oauth/callback",
+            "http://127.0.0.1:8764/oauth/callback/",
+        ] {
+            assert!(parse(&format!("{redirect}?{query}")).is_none());
+        }
+        for rejected in [
+            format!("{valid}#fragment"),
+            format!("{valid}&code=other"),
+            valid.replace("pending", "expired"),
+            valid.replace("issuer.example", "other.example"),
+        ] {
+            assert!(parse(&rejected).is_none());
+        }
     }
 
     #[test]

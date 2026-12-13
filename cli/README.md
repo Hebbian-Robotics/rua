@@ -109,18 +109,21 @@ With a production Rua Cloud account token in `RUA_API_TOKEN`, account commands
 use Rua Cloud by default. For other tokens, set `--api-url` or `RUA_API_URL`
 to the instance that issued the token.
 
-For a hosted workspace, list its robots and choose a personal alias. Use the
-workspace UUID and robot UUID from the hosted account API.
+To choose an assigned robot, [sign in](../docs/cloud-quickstart.md#connect-with-the-cli)
+and inspect the robots your workspace can access. Use the workspace name or
+UUID and the robot ID from the results. The optional alias is personal to you
+in that workspace.
 
 ```sh
-rua arms robots --workspace WORKSPACE_UUID
-rua arms alias --workspace WORKSPACE_UUID --robot ROBOT_UUID monet
-rua --workspace WORKSPACE_UUID --robot monet state
+rua workspaces list
+rua arms robots --workspace Lab
+rua arms alias --workspace Lab --robot ROBOT_ID picker
+rua --workspace Lab --robot picker state
 ```
 
-The alias belongs to your account within that workspace. A robot UUID or its
-current location label also selects the robot. Sign in with `rua auth login`
-first, or provide `--server` and an account bearer token.
+`--robot` accepts a UUID, an alias or the current location label. Use the UUID
+in automation that should follow the same robot after a move. When connecting
+from another machine, see [remote sign-in](../docs/cloud-quickstart.md#sign-in-from-a-remote-machine).
 
 The CLI emits the concise model view with millimetres and degrees. Use
 `--raw` for full server output in native units. Gripper opening runs from
@@ -160,6 +163,7 @@ rua auth
   token
   logout
   keys  list | create | revoke
+rua workspaces  list | create | assign-arm | invite | set-member | remove-member
 rua arms  list | controllers | robots | alias
 rua help [COMMAND]...
 ```

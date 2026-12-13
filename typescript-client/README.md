@@ -8,6 +8,9 @@ The SDK manages its Effect runtime internally.
 Use the [motion unit converters](../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
+For a server with several robots, [discover the robots in your workspace](../docs/write-your-own-loop.md#choose-a-robot-in-a-workspace)
+before connecting to a controller.
+
 Use the [`rua-sdk` skill](../.agents/skills/rua-sdk/SKILL.md) for
 coding-agent help with this SDK. It comes with the
 [RUA skills](../README.md#get-started).
