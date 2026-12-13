@@ -69,12 +69,11 @@ const cloudConnection =
 
 const port = Number(environment["AGENT_PORT"] ?? 8793);
 const host = environment["AGENT_HOST"] ?? "127.0.0.1";
-const credentialCommand =
-  cloudConnection?.credentialCommand ??
-  environment["HEBBIAN_RUA_BEARER_COMMAND"];
+const credentialCommand = environment["HEBBIAN_RUA_BEARER_COMMAND"];
 const serverUrl =
   cloudConnection?.serverUrl ?? explicitServerUrl ?? "http://127.0.0.1:8792";
 const bearerToken =
+  cloudConnection?.bearerToken ??
   apiToken ??
   (credentialCommand === undefined
     ? undefined

@@ -218,7 +218,13 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
                 .send()
                 .await?;
             assert_eq!(invalid.status(), StatusCode::NOT_FOUND);
-            verify_workspace_dashboard(&client, &root, id).await?;
+            let assigned = client
+                .post(&destination)
+                .json(&json!({"arm_id": "left"}))
+                .send()
+                .await?;
+            assert_eq!(assigned.status(), StatusCode::OK);
+            verify_workspace_dashboard(&client, &root).await?;
             workspace = Some(created["workspace_id"].clone());
         }
         server.kill().await?;
@@ -226,48 +232,18 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
     Ok(())
 }
 
-async fn verify_workspace_dashboard(
-    client: &reqwest::Client,
-    root: &str,
-    id: &str,
-) -> anyhow::Result<()> {
+async fn verify_workspace_dashboard(client: &reqwest::Client, root: &str) -> anyhow::Result<()> {
     use reqwest::StatusCode;
 
     let dashboard_url = format!("{root}/workspaces");
-    let missing_origin = client
-        .post(&dashboard_url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body("name=No+origin")
-        .send()
-        .await?;
-    assert_eq!(missing_origin.status(), StatusCode::FORBIDDEN);
-    let invalid_name = client
+    let browser_write = client
         .post(&dashboard_url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("Origin", root)
-        .body("name=+")
+        .body("name=Unexpected")
         .send()
         .await?;
-    assert_eq!(invalid_name.status(), StatusCode::BAD_REQUEST);
-    let page = invalid_name.text().await?;
-    assert!(page.contains("Enter a workspace name of 1 to 80 characters."));
-    assert!(page.contains("role=\"alert\""));
-    let created_from_dashboard = client
-        .post(&dashboard_url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Origin", root)
-        .body("name=%3Cscript%3E")
-        .send()
-        .await?;
-    assert_eq!(created_from_dashboard.status(), StatusCode::SEE_OTHER);
-    let moved = client
-        .post(format!("{dashboard_url}/move"))
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Origin", root)
-        .body(format!("workspace_id={id}&arm_id=left"))
-        .send()
-        .await?;
-    assert_eq!(moved.status(), StatusCode::SEE_OTHER);
+    assert_eq!(browser_write.status(), StatusCode::METHOD_NOT_ALLOWED);
     let page = client
         .get(&dashboard_url)
         .send()
@@ -275,8 +251,9 @@ async fn verify_workspace_dashboard(
         .error_for_status()?
         .text()
         .await?;
-    assert!(page.contains("<h2>&lt;script&gt;</h2>"));
     assert!(page.contains("<h2>Lab</h2><ul role=\"list\"><li class=\"arm\">"));
+    assert!(!page.contains("Create workspace"));
+    assert!(!page.contains("Move arm"));
     Ok(())
 }
 
@@ -347,7 +324,11 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
         profile,
         json!({"apiUrl": "https://rua.example", "oidcIssuer": issuer, "clientId": "rua-native", "scopes": ["openid", "offline_access", "rua-api"]})
     );
-    for path in ["/state", "/v1/controllers/main/state", "/workspaces"] {
+    for path in [
+        "/state",
+        "/v1/controllers/main/history/changes",
+        "/workspaces",
+    ] {
         assert_eq!(
             client
                 .get(format!("{root}{path}"))
@@ -562,6 +543,7 @@ async fn verify_shared_discovery(
     for (path, expected) in [("/v1/controllers", controllers), ("/v1/arms", json!(arms))] {
         let response = client
             .get(format!("{root}{path}"))
+            .header("x-rua-client-ip", "192.0.2.2")
             .bearer_auth("teammate")
             .send()
             .await?
@@ -570,9 +552,24 @@ async fn verify_shared_discovery(
             .await?;
         assert_eq!(response, expected);
     }
+    let controller = client
+        .get(format!("{root}/v1/controllers/main/state"))
+        .header("x-rua-client-ip", "192.0.2.2")
+        .bearer_auth("teammate")
+        .send()
+        .await?;
+    assert_eq!(
+        controller.status(),
+        if visible_arms.len() == 2 {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    );
     for arm in ["left", "right"] {
         let feedback = client
             .get(format!("{root}/v1/arms/{arm}/state"))
+            .header("x-rua-client-ip", "192.0.2.2")
             .bearer_auth("teammate")
             .send()
             .await?;

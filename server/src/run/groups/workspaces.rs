@@ -1,8 +1,12 @@
+mod catalog;
 mod dashboard;
 mod discovery;
 mod identity;
+mod live;
+mod session_limits;
 mod tokens;
 
+use catalog::Catalog;
 use identity::Actor;
 pub(super) use identity::{Provider as WorkspaceIdentityProvider, routes as authenticated_routes};
 
@@ -20,23 +24,106 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, ControllerDescriptor,
-    CreateWorkspaceRequest, CreateWorkspaceResponse, WorkspaceArmAssignment,
-    WorkspaceArmAssignments, WorkspaceMembership, WorkspaceMemberships, WorkspaceRole,
-    WorkspaceSummary,
+    AssignWorkspaceArmRequest, ControllerDescriptor, CreateWorkspaceRequest,
+    WorkspaceArmAssignment, WorkspaceArmAssignments, WorkspaceMembership, WorkspaceMemberships,
+    WorkspaceRole, WorkspaceSummary,
 };
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::{Directory, maintenance, participant_error};
 
+pub(super) fn configured_catalog(
+    runtime: &tokio::runtime::Handle,
+    identity: Option<&WorkspaceIdentityProvider>,
+) -> Result<WorkspaceStores> {
+    let credentials = database();
+    let backend = std::env::var("RUA_WORKSPACE_CATALOG");
+    let url = std::env::var_os("RUA_WORKSPACE_POSTGRES_URL");
+    let catalog = match backend.as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("built-in") if url.is_none() => {
+            Catalog::built_in(credentials.clone())
+        }
+        Ok("hosted-postgres") => {
+            // INVARIANT: Cloud account IDs may only come from the corresponding account verifier.
+            anyhow::ensure!(
+                identity.is_some_and(WorkspaceIdentityProvider::uses_supabase),
+                "The hosted-postgres workspace adapter requires the Supabase identity verifier"
+            );
+            Catalog::hosted(runtime, url.context("Set RUA_WORKSPACE_POSTGRES_URL")?)?
+        }
+        Err(std::env::VarError::NotPresent) | Ok("built-in") => anyhow::bail!(
+            "Set RUA_WORKSPACE_CATALOG=hosted-postgres to use RUA_WORKSPACE_POSTGRES_URL"
+        ),
+        _ => anyhow::bail!("Set RUA_WORKSPACE_CATALOG to built-in or hosted-postgres"),
+    };
+    Ok(WorkspaceStores {
+        catalog,
+        credentials,
+    })
+}
+
 const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_54dd_05b0);
+
+pub(super) struct WorkspaceStores {
+    catalog: Catalog,
+    credentials: WorkspaceDatabase,
+}
+
+impl WorkspaceStores {
+    fn built_in() -> Self {
+        let credentials = database();
+        let catalog = Catalog::built_in(credentials.clone());
+        Self {
+            catalog,
+            credentials,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Workspaces {
     directory: Directory,
     database: WorkspaceDatabase,
+    catalog: Catalog,
+    event_sessions: Arc<session_limits::SessionLimits>,
+    job_sessions: Arc<session_limits::SessionLimits>,
+    camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
+    camera_sessions: Arc<session_limits::SessionLimits>,
+}
+
+#[derive(Default)]
+struct CatalogView {
+    workspaces: Vec<WorkspaceMembership>,
+    arms: Vec<CatalogArm>,
+}
+
+struct CatalogArm {
+    assignment: WorkspaceArmAssignment,
+    server_arm: String,
+}
+
+impl CatalogView {
+    fn includes_controller(&self, controller: &ControllerDescriptor) -> bool {
+        !controller.arm_ids.is_empty()
+            && controller.arm_ids.iter().all(|server_arm| {
+                self.arms.iter().any(|arm| {
+                    arm.assignment.controller_id.as_deref() == Some(controller.id.as_str())
+                        && &arm.server_arm == server_arm
+                })
+            })
+    }
+}
+
+impl Workspaces {
+    async fn catalog(
+        &self,
+        actor: Actor,
+        controllers: &[ControllerDescriptor],
+    ) -> Result<CatalogView> {
+        self.catalog.view(actor, controllers).await
+    }
 }
 
 #[derive(Clone)]
@@ -55,13 +142,22 @@ fn inventory_routes() -> Router<Workspaces> {
     Router::new().route("/v1/arm-assignments", get(assignments))
 }
 
-fn state(directory: Directory) -> Workspaces {
+fn database() -> WorkspaceDatabase {
+    WorkspaceDatabase {
+        path: database_path(),
+        initialized: Arc::default(),
+    }
+}
+
+fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
     Workspaces {
         directory,
-        database: WorkspaceDatabase {
-            path: database_path(),
-            initialized: Arc::default(),
-        },
+        database: stores.credentials,
+        catalog: stores.catalog,
+        event_sessions: Arc::new(session_limits::SessionLimits::new(32, 4)),
+        job_sessions: Arc::new(session_limits::SessionLimits::new(16, 4)),
+        camera_journal: None,
+        camera_sessions: Arc::new(session_limits::SessionLimits::new(64, 8)),
     }
 }
 
@@ -69,13 +165,13 @@ pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
     api_routes()
         .merge(inventory_routes())
         .merge(dashboard::routes())
-        .with_state(state(directory))
+        .with_state(state(directory, WorkspaceStores::built_in()))
         .layer(DefaultBodyLimit::max(4096))
         .layer(Extension(Actor::Local))
         .route_layer(middleware::from_fn_with_state(address, local_operator))
 }
 
-fn database_path() -> Option<PathBuf> {
+pub(super) fn database_path() -> Option<PathBuf> {
     std::env::var_os("RUA_WORKSPACE_DATABASE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
@@ -164,11 +260,24 @@ fn initialize_database(path: &FilePath) -> Result<()> {
             subject TEXT NOT NULL,
             label TEXT NOT NULL,
             digest BLOB NOT NULL UNIQUE,
+            scope TEXT NOT NULL DEFAULT 'read' CHECK (scope IN ('read', 'control')),
             expires_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS account_api_tokens_owner
         ON account_api_tokens (issuer, subject, expires_at);",
     )?;
+    let has_token_scope = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('account_api_tokens') WHERE name = 'scope')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_token_scope {
+        transaction.execute(
+            "ALTER TABLE account_api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'read'
+                CHECK (scope IN ('read', 'control'))",
+            [],
+        )?;
+    }
     transaction.execute(
         "INSERT OR IGNORE INTO workspaces (id, name) VALUES (?1, 'Default')",
         [DEFAULT_WORKSPACE.to_string()],
@@ -244,7 +353,9 @@ fn account_memberships(
             subject,
             operator: false,
         }
-        | Actor::ApiToken { issuer, subject } => (issuer, subject),
+        | Actor::ApiToken {
+            issuer, subject, ..
+        } => (issuer, subject),
         Actor::Local | Actor::Account { operator: true, .. } => return Ok(BTreeMap::new()),
     };
     let mut query = database.prepare(
@@ -302,35 +413,10 @@ async fn change_member(
         );
     }
     let issuer = issuer.clone();
-    let workspace = workspace.to_string();
-    use_database(state.database, move |database| {
-        let transaction = Transaction::new_unchecked(database, TransactionBehavior::Immediate)?;
-        if !actor.is_operator() && !matches!(account_memberships(&transaction, &actor)?.get(&workspace), Some(WorkspaceRole::Admin)) {
-            return Ok(participant_error(StatusCode::FORBIDDEN, "Workspace administrator permission required"));
-        }
-        match input.role {
-            MembershipChange::Admin | MembershipChange::Member => {
-                let role = if matches!(input.role, MembershipChange::Admin) { "admin" } else { "member" };
-                let changed = transaction.execute(
-                    "INSERT INTO workspace_memberships (workspace_id, issuer, subject, role)
-                     SELECT id, ?2, ?3, ?4 FROM workspaces WHERE id = ?1
-                     ON CONFLICT (workspace_id, issuer, subject) DO UPDATE SET role = excluded.role",
-                    params![workspace, issuer, input.subject, role],
-                )?;
-                if changed == 0 {
-                    return Ok(participant_error(StatusCode::NOT_FOUND, "Workspace unavailable"));
-                }
-            }
-            MembershipChange::Remove => {
-                transaction.execute(
-                    "DELETE FROM workspace_memberships WHERE workspace_id = ?1 AND issuer = ?2 AND subject = ?3",
-                    params![workspace, issuer, input.subject],
-                )?;
-            }
-        }
-        transaction.commit()?;
-        Ok(StatusCode::NO_CONTENT.into_response())
-    }).await
+    state
+        .catalog
+        .change_member(actor, issuer, workspace, input)
+        .await
 }
 
 fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<WorkspaceMembership>> {
@@ -349,11 +435,13 @@ fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<Worksp
 }
 
 async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    use_database(state.database, move |database| {
-        let workspaces = visible_workspaces(database, &actor)?;
-        Ok(Json(WorkspaceMemberships { workspaces }).into_response())
-    })
-    .await
+    match state.catalog(actor, &[]).await {
+        Ok(view) => Json(WorkspaceMemberships {
+            workspaces: view.workspaces,
+        })
+        .into_response(),
+        Err(error) => catalog_failure(&error),
+    }
 }
 
 async fn create(
@@ -361,16 +449,20 @@ async fn create(
     Extension(actor): Extension<Actor>,
     Json(input): Json<CreateWorkspaceRequest>,
 ) -> Response {
-    if !actor.is_operator() {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Instance operator permission required",
-        );
-    }
-    create_workspace(state, input).await
+    create_workspace(state, actor, input).await
 }
 
-async fn create_workspace(state: Workspaces, input: CreateWorkspaceRequest) -> Response {
+async fn create_workspace(
+    state: Workspaces,
+    actor: Actor,
+    input: CreateWorkspaceRequest,
+) -> Response {
+    if !state.catalog.can_create(&actor) {
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "Your account cannot create a workspace",
+        );
+    }
     let name = input.name.trim().to_owned();
     if !(1..=80).contains(&name.chars().count()) {
         return participant_error(
@@ -378,21 +470,7 @@ async fn create_workspace(state: Workspaces, input: CreateWorkspaceRequest) -> R
             "Enter a workspace name of 1 to 80 characters",
         );
     }
-    use_database(state.database, move |database| {
-        let workspace = Uuid::new_v4();
-        database.execute(
-            "INSERT INTO workspaces (id, name) VALUES (?1, ?2)",
-            params![workspace.to_string(), name],
-        )?;
-        Ok((
-            StatusCode::CREATED,
-            Json(CreateWorkspaceResponse {
-                workspace_id: workspace.to_string(),
-            }),
-        )
-            .into_response())
-    })
-    .await
+    state.catalog.create_workspace(actor, name).await
 }
 
 fn read_assignments(
@@ -422,33 +500,25 @@ fn read_assignments(
         .collect())
 }
 
-fn visible_arm_assignments(
-    database: &Connection,
-    actor: &Actor,
-    controllers: &[ControllerDescriptor],
-) -> Result<Vec<WorkspaceArmAssignment>> {
-    let transaction = database.unchecked_transaction()?;
-    let mut arms = read_assignments(&transaction, controllers)?;
-    if !actor.is_operator() {
-        let memberships = account_memberships(&transaction, actor)?;
-        arms.retain(|arm| memberships.contains_key(&arm.workspace_id));
-    }
-    transaction.commit()?;
-    Ok(arms)
+fn catalog_failure(error: &anyhow::Error) -> Response {
+    tracing::error!(%error, "Workspace catalog read failed");
+    workspace_unavailable()
 }
 
 async fn assignments(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
-    use_database(state.database, move |database| {
-        let arms = visible_arm_assignments(database, &actor, &controllers)?;
-        Ok(Json(WorkspaceArmAssignments { arms }).into_response())
-    })
-    .await
+    match state.catalog(actor, &controllers).await {
+        Ok(view) => Json(WorkspaceArmAssignments {
+            arms: view.arms.into_iter().map(|arm| arm.assignment).collect(),
+        })
+        .into_response(),
+        Err(error) => catalog_failure(&error),
+    }
 }
 
 async fn assign(
@@ -457,51 +527,11 @@ async fn assign(
     Path(workspace): Path<Uuid>,
     Json(input): Json<AssignWorkspaceArmRequest>,
 ) -> Response {
-    if !actor.is_operator() {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Instance operator permission required",
-        );
-    }
-    assign_arm(state, workspace, input).await
-}
-
-async fn assign_arm(
-    state: Workspaces,
-    workspace: Uuid,
-    input: AssignWorkspaceArmRequest,
-) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
-    if !controllers
-        .iter()
-        .any(|controller| controller.arm_ids.contains(&input.arm_id))
-    {
-        return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
-    }
-    use_database(state.database, move |database| {
-        let workspace_id = workspace.to_string();
-        if database
-            .query_row(
-                "SELECT id FROM workspaces WHERE id = ?1",
-                [&workspace_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .is_none()
-        {
-            return Ok(participant_error(
-                StatusCode::NOT_FOUND,
-                "Workspace unavailable",
-            ));
-        }
-        database.execute(
-            "INSERT INTO arm_assignments (arm_id, workspace_id) VALUES (?1, ?2)
-             ON CONFLICT (arm_id) DO UPDATE SET workspace_id = excluded.workspace_id",
-            params![input.arm_id, workspace_id],
-        )?;
-        Ok(Json(AssignWorkspaceArmResponse { assigned: true }).into_response())
-    })
-    .await
+    state
+        .catalog
+        .assign_arm(actor, workspace, input, &controllers)
+        .await
 }

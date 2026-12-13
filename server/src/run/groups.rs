@@ -23,6 +23,7 @@ use super::{ApiDeployment, ControllerActivation, Management, RunningApi, managem
 use crate::media::MediaSupervisor;
 
 pub(super) struct Group {
+    controller_id: Option<String>,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
     pub(super) shutdown_requested: Arc<AtomicBool>,
@@ -508,6 +509,45 @@ impl Directory {
         tagged_response(render(controllers), revision)
     }
 
+    fn workspace_controller(
+        &self,
+        controller_id: &str,
+    ) -> Result<Option<(Arc<Group>, ControllerDescriptor)>, Response> {
+        let Some(group) = self
+            .0
+            .iter()
+            .find(|group| group.controller_id.as_deref() == Some(controller_id))
+        else {
+            return Ok(None);
+        };
+        let current = group.current.try_read().map_err(|_| maintenance())?;
+        let mut controller = current
+            .as_ref()
+            .and_then(|active| active.api.topology.first())
+            .cloned()
+            .ok_or_else(maintenance)?;
+        if let Some((management, name)) = &group.source {
+            controller.arm_ids = management.provisioned_arms(name);
+            controller.arm_ids.sort_unstable();
+        }
+        Ok(Some((Arc::clone(group), controller)))
+    }
+
+    fn workspace_topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
+        let (mut controllers, revision) = self.topology()?;
+        for group in &self.0 {
+            if let Some((management, id)) = &group.source
+                && let Some(controller) = controllers
+                    .iter_mut()
+                    .find(|controller| controller.id == *id)
+            {
+                controller.arm_ids = management.provisioned_arms(id).into_iter().collect();
+                controller.arm_ids.sort_unstable();
+            }
+        }
+        Some((controllers, revision))
+    }
+
     fn topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
         let mut controllers = Vec::new();
         let mut revision = None;
@@ -549,6 +589,15 @@ async fn arm_state(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    scoped_arm_state(directory, &id, &id, &headers).await
+}
+
+async fn scoped_arm_state(
+    directory: Directory,
+    server_arm: &str,
+    public_arm: &str,
+    headers: &HeaderMap,
+) -> Response {
     let mut unavailable = false;
     for group in directory.0 {
         let Ok(current) = group.current.try_read() else {
@@ -559,16 +608,16 @@ async fn arm_state(
             unavailable = true;
             continue;
         };
-        let Some(link) = active.api.controllers.links.get(&id) else {
+        let Some(link) = active.api.controllers.links.get(server_arm) else {
             continue;
         };
         let revision = active.revision.as_ref().map(|applied| applied.revision);
-        if !expected_revision_matches(&headers, revision) {
+        if !expected_revision_matches(headers, revision) {
             return participant_error(StatusCode::CONFLICT, "Controller revision changed");
         }
         let handle = link.handle();
         drop(current);
-        let state = runtime::arm_state(&id, &handle).await;
+        let state = runtime::arm_state(public_arm, &handle).await;
         return tagged_response(Json(state).into_response(), revision);
     }
     if unavailable {
@@ -588,9 +637,13 @@ pub(super) fn mount(
 ) -> Result<(Router, Vec<Arc<Group>>)> {
     let identity = workspaces::WorkspaceIdentityProvider::from_environment(address)?;
     anyhow::ensure!(
-        identity.is_none() || (!require_gateway_membership && management.is_none()),
-        "Shared Workspaces cannot run alongside the hosted gateway or controller management"
+        identity.is_none()
+            || deployments
+                .iter()
+                .all(|deployment| deployment.groups.len() == 1),
+        "Shared Workspaces requires an api_groups entry for each controller when serving multiple controllers"
     );
+    let workspace_stores = workspaces::configured_catalog(runtime, identity.as_ref())?;
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
@@ -620,6 +673,7 @@ pub(super) fn mount(
         let telemetry =
             web::TelemetrySource::new(address, controller.as_ref().map(|(_, scope)| scope.clone()));
         let group = Arc::new(Group {
+            controller_id: id.clone(),
             current: RwLock::new(None),
             maintenance: Arc::default(),
             shutdown_requested: Arc::clone(shutdown_requested),
@@ -639,16 +693,24 @@ pub(super) fn mount(
             .transpose()?;
         let pending = Installed::start(&group, deployment, revision, None)?;
         let participant_routes = group.routes();
-        if identity.is_none()
-            && let Some((id, scope)) = controller
-        {
-            let mut routes = participant_routes
-                .clone()
-                .merge(Directory(vec![group.clone()]).routes());
+        if let Some((id, scope)) = controller {
+            let mut routes = if identity.is_none() {
+                participant_routes
+                    .clone()
+                    .merge(Directory(vec![group.clone()]).routes())
+            } else {
+                Router::new()
+            };
             if let Some(store) = management {
                 routes = routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
             }
-            listener = scope.nest(listener, routes, require_gateway_membership);
+            // INVARIANT: Shared mode retains the protected fleet management routes.
+            // Participant traffic can only reach the explicit workspace routes.
+            if identity.is_none() {
+                listener = scope.nest(listener, routes, require_gateway_membership);
+            } else if management.is_some() {
+                listener = scope.nest_management(listener, routes, require_gateway_membership);
+            }
         }
         if identity.is_none() && !scoped_only {
             listener = listener.fallback_service(participant_routes);
@@ -658,10 +720,12 @@ pub(super) fn mount(
         groups.push(group);
     }
     if let Some(identity) = identity {
-        // INVARIANT: Shared identity uses explicit discovery and feedback routes, without a runtime fallback.
+        // INVARIANT: Shared identity only exposes explicitly authorized runtime routes.
         listener = listener.merge(workspaces::authenticated_routes(
             Directory(groups.clone()),
             identity,
+            workspace_stores,
+            recover_shared_camera_journal(runtime, capabilities)?,
         ));
     } else if !require_gateway_membership {
         let directory = Directory(groups.clone());
@@ -671,4 +735,19 @@ pub(super) fn mount(
         listener = listener.merge(directory.routes());
     }
     Ok((listener, groups))
+}
+
+fn recover_shared_camera_journal(
+    runtime: &Handle,
+    capabilities: &web::MediaCapabilities,
+) -> Result<Option<Arc<web::SharedCameraJournal>>> {
+    let web::MediaCapabilities::LiveKit { credentials, .. } = capabilities else {
+        return Ok(None);
+    };
+    if !credentials.supports_viewer_revocation() {
+        return Ok(None);
+    }
+    let path = workspaces::database_path()
+        .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
+    web::SharedCameraJournal::recover(runtime, &path, credentials.clone()).map(Some)
 }

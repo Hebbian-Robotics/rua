@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hebbian_contracts::{JobProgram, SubmitJobRunRequest};
 use tracing::Instrument as _;
@@ -13,6 +16,25 @@ use super::{
 
 type SubmissionGenerations =
     BTreeMap<String, hebbian_rua_controller::motion_authority::GenerationTicket>;
+
+#[derive(Clone)]
+pub struct SessionAuthorization(
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>,
+);
+
+impl SessionAuthorization {
+    pub fn new<Check, Outcome>(check: Check) -> Self
+    where
+        Check: Fn() -> Outcome + Send + Sync + 'static,
+        Outcome: Future<Output = bool> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(check())))
+    }
+
+    pub async fn is_valid(&self) -> bool {
+        (self.0)().await
+    }
+}
 
 impl JobRuntime {
     // INVARIANT: A stop or a controller replacement during compilation, camera
@@ -28,7 +50,15 @@ impl JobRuntime {
 
     pub async fn submit_job(
         self: &Arc<Self>,
+        request: SubmitJobRunRequest,
+    ) -> Result<String, JobError> {
+        self.submit_authorized_job(request, None).await
+    }
+
+    pub async fn submit_authorized_job(
+        self: &Arc<Self>,
         mut request: SubmitJobRunRequest,
+        authorization: Option<SessionAuthorization>,
     ) -> Result<String, JobError> {
         self.require_server_instance(&request.server_instance_id)?;
         let id = OperationId::try_from(request.request_id.as_str())?;
@@ -75,17 +105,15 @@ impl JobRuntime {
                             outcome,
                             JobError::Internal("Job worker failed; outcome is unknown".into()),
                             |completion| {
-                                let worker = async move {
-                                    let result = execute_recorded_submission(
-                                        runtime,
-                                        id,
-                                        &submission,
-                                        cancellation,
-                                        generations,
-                                    )
-                                    .await;
-                                    completion.publish(result);
-                                };
+                                let worker = run_submission(
+                                    runtime,
+                                    id,
+                                    submission,
+                                    cancellation,
+                                    generations,
+                                    authorization,
+                                    completion,
+                                );
                                 tokio::spawn(worker.instrument(span));
                             },
                         ))
@@ -112,6 +140,62 @@ impl JobRuntime {
                 Err(error)
             }
             Err(error) => Err(error),
+        }
+    }
+}
+
+async fn run_submission(
+    runtime: Arc<JobRuntime>,
+    id: OperationId,
+    request: Arc<SubmitJobRunRequest>,
+    cancellation: tokio::sync::watch::Sender<bool>,
+    generations: Result<SubmissionGenerations, JobError>,
+    authorization: Option<SessionAuthorization>,
+    completion: SubmissionCompletion<String, JobError>,
+) {
+    let shared_job = authorization.is_some();
+    let work_cancellation = cancellation.clone();
+    let work = async move {
+        let result = execute_recorded_submission(
+            Arc::clone(&runtime),
+            id,
+            &request,
+            work_cancellation.clone(),
+            generations,
+        )
+        .await;
+        let job_id = result.as_ref().ok().filter(|_| shared_job).cloned();
+        completion.publish(result);
+        if let Some(job_id) = job_id {
+            while let Ok(None) = runtime
+                .wait_job_run_completion(&job_id, Duration::from_secs(60))
+                .await
+            {}
+            work_cancellation.send_replace(true);
+        }
+    };
+    let Some(authorization) = authorization else {
+        work.await;
+        return;
+    };
+    tokio::pin!(work);
+    tokio::select! {
+        () = &mut work => {}
+        () = monitor_authorization(authorization, cancellation) => work.await,
+    }
+}
+
+async fn monitor_authorization(
+    authorization: SessionAuthorization,
+    cancellation: tokio::sync::watch::Sender<bool>,
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if !authorization.is_valid().await {
+            cancellation.send_replace(true);
+            return;
         }
     }
 }

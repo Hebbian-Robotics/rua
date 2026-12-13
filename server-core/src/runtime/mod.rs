@@ -15,6 +15,7 @@ mod state;
 mod step_preparation;
 mod submissions;
 mod submit;
+pub use submit::SessionAuthorization;
 
 use std::collections::BTreeMap;
 use std::path::Path;

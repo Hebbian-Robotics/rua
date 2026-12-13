@@ -19,6 +19,15 @@ const PUBLIC_ORIGIN: &str = "https://rua.example";
 
 #[tokio::test]
 async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow::Result<()> {
+    exercise_browser_sign_in(false).await
+}
+
+#[tokio::test]
+async fn shared_routes_coexist_with_protected_controller_management() -> anyhow::Result<()> {
+    exercise_browser_sign_in(true).await
+}
+
+async fn exercise_browser_sign_in(hosted_management: bool) -> anyhow::Result<()> {
     let fixture = identity_provider().await?;
     let instance = tempfile::tempdir()?;
     let config = instance.path().join("server.json");
@@ -45,7 +54,19 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
         }))?,
     )?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut server = super::controller_process::server_command(&checkout, instance.path(), &config)
+    let mut command =
+        super::controller_process::server_command(&checkout, instance.path(), &config);
+    if hosted_management {
+        command
+            .arg("--configuration-directory")
+            .arg(instance.path().join("configurations"))
+            .env(
+                "RUA_MANAGEMENT_TOKEN",
+                "management-fixture-token-for-local-tests",
+            )
+            .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
+    }
+    let mut server = command
         .env("RUA_WORKSPACE_OIDC_CONFIG", &provider_config)
         .env("RUA_WORKSPACE_INTROSPECTION_SECRET", "introspection-secret")
         .env("RUA_WORKSPACE_BROWSER_SECRET", "browser-secret")
@@ -60,19 +81,18 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
             if let Some(base) = line.strip_prefix("HTTP on ") {
                 return Ok(base.to_owned());
             }
+            eprintln!("{line}");
         }
         anyhow::bail!("Server did not announce its address")
     })
     .await??;
 
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .default_headers(reqwest::header::HeaderMap::from_iter([(
-            reqwest::header::HeaderName::from_static("x-rua-client-ip"),
-            reqwest::header::HeaderValue::from_static("192.0.2.1"),
-        )]))
-        .timeout(Duration::from_secs(5))
-        .build()?;
+    let client = workspace_client("192.0.2.1")?;
+    if hosted_management {
+        verify_management_auth(&base).await?;
+        server.kill().await?;
+        return Ok(());
+    }
     let page = format!("{base}/workspaces");
     let anonymous = client.get(&page).send().await?;
     assert_eq!(anonymous.headers()["location"], "/workspaces/sign-in");
@@ -89,6 +109,55 @@ async fn browser_sign_in_enforces_workspace_membership_and_sign_out() -> anyhow:
     verify_signed_in(&client, &page, &session).await?;
     server.kill().await?;
     Ok(())
+}
+
+async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
+    let client = workspace_client("192.0.2.5")?;
+    let configuration = format!("{base}/v1/controllers/main/configuration");
+    let request = || {
+        client
+            .get(&configuration)
+            .header("x-rua-expected-controller-arms", r#"["left"]"#)
+    };
+    assert_eq!(request().send().await?.status(), StatusCode::UNAUTHORIZED);
+    request()
+        .bearer_auth("management-fixture-token-for-local-tests")
+        .send()
+        .await?
+        .error_for_status()?;
+    let state = format!("{base}/v1/controllers/main/state");
+    assert_eq!(
+        client.get(&state).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    client
+        .get(state)
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?;
+    let history = format!("{base}/v1/controllers/main/history/changes");
+    assert!(
+        !client
+            .get(history)
+            .bearer_auth("operator-cli")
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
+    Ok(())
+}
+
+fn workspace_client(peer: &'static str) -> reqwest::Result<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::HeaderName::from_static("x-rua-client-ip"),
+            reqwest::header::HeaderValue::from_static(peer),
+        )]))
+        .timeout(Duration::from_secs(5))
+        .build()
 }
 
 async fn login(client: &Client, base: &str, issuer: &str) -> anyhow::Result<String> {
@@ -182,28 +251,27 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
         .text()
         .await?;
     assert!(updated.contains("Controller main"));
-    assert!(updated.contains("Manage members"));
+    for label in [
+        "Manage members",
+        "Create workspace",
+        "Move arm",
+        "Assign arm",
+    ] {
+        assert!(!updated.contains(label));
+    }
+    assert!(updated.contains("API tokens"));
     let token = create_account_token(client, page, session, &workspaces_url).await?;
-    let grant = client
-        .post(format!("{page}/members"))
-        .header("Cookie", session)
-        .header("Origin", PUBLIC_ORIGIN)
-        .form(&[
-            ("workspace_id", default_workspace),
-            ("subject", "new-member"),
-            ("role", "member"),
-        ])
-        .send()
+    verify_revoked_control_token_cancels_job(&workspace_client("192.0.2.4")?, page, session)
         .await?;
-    assert_eq!(grant.status(), StatusCode::SEE_OTHER);
-    let forbidden = client
+    let mut events = open_controller_events_with_budget(page, &token).await?;
+    let mutation = client
         .post(page)
         .header("Cookie", session)
         .header("Origin", PUBLIC_ORIGIN)
         .form(&[("name", "Unexpected")])
         .send()
         .await?;
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(mutation.status(), StatusCode::METHOD_NOT_ALLOWED);
     client
         .post(format!("{workspaces_url}/{default_workspace}/members"))
         .bearer_auth("operator-cli")
@@ -220,9 +288,205 @@ async fn verify_signed_in(client: &Client, page: &str, session: &str) -> anyhow:
         .text()
         .await?;
     assert!(after_removal.contains("No workspaces are assigned to your account."));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while events.chunk().await?.is_some() {}
+        anyhow::Ok(())
+    })
+    .await??;
     verify_account_token_removal(client, page, session, &token).await?;
     verify_sign_out(client, page, session).await?;
     verify_token_request_budget(client, page).await
+}
+
+async fn verify_revoked_control_token_cancels_job(
+    client: &Client,
+    page: &str,
+    session: &str,
+) -> anyhow::Result<()> {
+    let token_page = format!("{page}/api-tokens");
+    let issued = client
+        .post(&token_page)
+        .header("Cookie", session)
+        .header("Origin", PUBLIC_ORIGIN)
+        .form(&[("label", "job-monitor"), ("scope", "control")])
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let token = issued
+        .split_once(r#"id="new-token" readonly value=""#)
+        .and_then(|(_, rest)| rest.split('"').next())
+        .context("Control token was not displayed")?;
+    let token_id = issued
+        .split("<li>")
+        .find(|row| row.contains("job-monitor ·"))
+        .and_then(|row| row.split_once(r#"name="id" value=""#))
+        .and_then(|(_, rest)| rest.split('"').next())
+        .context("Control token revoke form was not displayed")?;
+    let controller = page.replace("/workspaces", "/v1/controllers/main");
+    let instance: hebbian_contracts::ServerInstance = client
+        .get(format!("{controller}/instance"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    enable_test_controller(client, &controller, token, &instance.id).await?;
+    let job_id = submit_slow_job(client, &controller, token, &instance.id).await?;
+    exhaust_token_request_budget(client, page, "192.0.2.4").await?;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let client = workspace_client("192.0.2.5")?;
+    let running: hebbian_contracts::JobRun = client
+        .get(format!("{controller}/job-runs/{job_id}"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(running.phase.is_active(), "{:?}", running.phase);
+    assert_eq!(
+        client
+            .post(format!("{token_page}/revoke"))
+            .header("Cookie", session)
+            .header("Origin", PUBLIC_ORIGIN)
+            .form(&[("id", token_id)])
+            .send()
+            .await?
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let finished: hebbian_contracts::JobRun = client
+        .get(format!("{controller}/job-runs/{job_id}/completion"))
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        matches!(
+            finished.phase,
+            hebbian_contracts::JobRunPhase::Canceled { .. }
+                | hebbian_contracts::JobRunPhase::Stopped {
+                    failure: hebbian_contracts::ExecutionFailure::Cancellation { .. }
+                }
+        ),
+        "{:?}",
+        finished.phase
+    );
+    Ok(())
+}
+
+async fn enable_test_controller(
+    client: &Client,
+    controller: &str,
+    token: &str,
+    instance: &str,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let enabled = client
+                .post(format!("{controller}/commands"))
+                .bearer_auth(token)
+                .json(&json!({
+                    "operation_id": uuid::Uuid::new_v4().to_string(),
+                    "server_instance_id": instance,
+                    "arm": "left",
+                    "command": { "kind": "enable" },
+                }))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<hebbian_contracts::CommandAnswer>()
+                .await?;
+            match enabled {
+                hebbian_contracts::CommandAnswer::Accepted { .. } => return Ok(()),
+                hebbian_contracts::CommandAnswer::Refused {
+                    reason: hebbian_contracts::RejectionReason::NotEnabled,
+                    ..
+                } => {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                refusal @ hebbian_contracts::CommandAnswer::Refused { .. } => {
+                    anyhow::bail!("Controller did not enable: {refusal:?}")
+                }
+            }
+        }
+    })
+    .await?
+}
+
+async fn submit_slow_job(
+    client: &Client,
+    controller: &str,
+    token: &str,
+    instance: &str,
+) -> anyhow::Result<String> {
+    let steps: Vec<_> = (0..20).map(|step| json!({
+        "arms": {"left": {"kind":"gripper", "gripper_opening": if step % 2 == 0 { 0.1 } else { 0.9 }, "max_joint_speed": 0.15}}
+    })).collect();
+    Ok(client
+        .post(format!("{controller}/job-runs"))
+        .bearer_auth(token)
+        .json(&json!({
+            "request_id": uuid::Uuid::new_v4().to_string(),
+            "server_instance_id": instance,
+            "purpose": "Verify cancellation when control is revoked",
+            "program": {"kind": "source", "job": {"steps": steps}},
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+async fn open_controller_events_with_budget(
+    page: &str,
+    token: &str,
+) -> anyhow::Result<reqwest::Response> {
+    let client = workspace_client("192.0.2.8")?;
+    let first = open_controller_events(&client, page, token).await?;
+    let mut other_streams = Vec::new();
+    for _ in 0..3 {
+        other_streams.push(open_controller_events(&client, page, token).await?);
+    }
+    let other_peer = workspace_client("192.0.2.9")?;
+    let url = page.replace("/workspaces", "/v1/controllers/main/events");
+    assert_eq!(
+        other_peer
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    drop(other_streams);
+    Ok(first)
+}
+
+async fn open_controller_events(
+    client: &Client,
+    page: &str,
+    token: &str,
+) -> anyhow::Result<reqwest::Response> {
+    let url = page.replace("/workspaces", "/v1/controllers/main/events");
+    let mut stream = client
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?;
+    let snapshot = stream
+        .chunk()
+        .await?
+        .context("Controller did not send a snapshot")?;
+    assert!(String::from_utf8_lossy(&snapshot).contains("event: snapshot"));
+    Ok(stream)
 }
 
 async fn create_account_token(
@@ -236,7 +500,7 @@ async fn create_account_token(
         .post(&token_page)
         .header("Cookie", session)
         .header("Origin", PUBLIC_ORIGIN)
-        .form(&[("label", "   ")])
+        .form(&[("label", "   "), ("scope", "read")])
         .send()
         .await?;
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
@@ -252,7 +516,7 @@ async fn create_account_token(
         .post(&token_page)
         .header("Cookie", session)
         .header("Origin", PUBLIC_ORIGIN)
-        .form(&[("label", "<automation>")])
+        .form(&[("label", "<automation>"), ("scope", "read")])
         .send()
         .await?
         .error_for_status()?
@@ -274,6 +538,16 @@ async fn create_account_token(
         .text()
         .await?;
     assert!(!listing.contains(&token));
+    assert_eq!(
+        client
+            .post(page.replace("/workspaces", "/v1/controllers/main/commands"))
+            .bearer_auth(&token)
+            .json(&json!({}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN,
+    );
     let arms_url = page.replace("/workspaces", "/v1/arms");
     let arms: serde_json::Value = client
         .get(arms_url)
@@ -359,13 +633,21 @@ async fn verify_account_token_removal(
 }
 
 async fn verify_token_request_budget(client: &Client, page: &str) -> anyhow::Result<()> {
+    exhaust_token_request_budget(client, page, "192.0.2.2").await
+}
+
+async fn exhaust_token_request_budget(
+    client: &Client,
+    page: &str,
+    peer: &'static str,
+) -> anyhow::Result<()> {
     let arms = page.replace("/workspaces", "/v1/arms");
     let forged = format!("rua_account_{}", "0".repeat(64));
     let mut response_status = StatusCode::UNAUTHORIZED;
     for _ in 0..33 {
         response_status = client
             .get(&arms)
-            .header("x-rua-client-ip", "192.0.2.2")
+            .header("x-rua-client-ip", peer)
             .bearer_auth(&forged)
             .send()
             .await?

@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -7,10 +5,7 @@ use axum::routing::get;
 use axum::{Extension, Json, Router};
 use hebbian_contracts::ArmDescriptor;
 
-use super::{
-    Actor, Workspaces, maintenance, participant_error, run_database_operation, use_database,
-    visible_arm_assignments, workspace_unavailable,
-};
+use super::{Actor, Directory, Workspaces, catalog_failure, maintenance, participant_error};
 
 pub(super) fn routes() -> Router<Workspaces> {
     Router::new()
@@ -23,41 +18,42 @@ async fn controllers(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
 ) -> Response {
-    let Some((mut controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
-    use_database(state.database, move |database| {
-        let visible: HashSet<_> = visible_arm_assignments(database, &actor, &controllers)?
-            .into_iter()
-            .map(|arm| arm.id)
-            .collect();
-        // INVARIANT: Controller-wide discovery requires access to the entire arm set.
-        controllers.retain(|controller| {
-            !controller.arm_ids.is_empty()
-                && controller.arm_ids.iter().all(|id| visible.contains(id))
-        });
-        Ok(Json(controllers).into_response())
-    })
-    .await
+    let view = match state.catalog(actor, &controllers).await {
+        Ok(view) => view,
+        Err(error) => return catalog_failure(&error),
+    };
+    // INVARIANT: Controller-wide discovery requires access to the entire arm set.
+    // Controller routes address runtime roles. Catalog IDs belong to /v1/arms.
+    let visible: Vec<_> = controllers
+        .into_iter()
+        .filter(|controller| view.includes_controller(controller))
+        .collect();
+    Json(visible).into_response()
 }
 
 async fn arms(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
-    use_database(state.database, move |database| {
-        let arms: Vec<_> = visible_arm_assignments(database, &actor, &controllers)?
-            .into_iter()
-            .filter_map(|arm| {
-                arm.controller_id.map(|controller_id| ArmDescriptor {
-                    id: arm.id,
-                    controller_id,
-                })
+    let view = match state.catalog(actor, &controllers).await {
+        Ok(view) => view,
+        Err(error) => return catalog_failure(&error),
+    };
+    let arms: Vec<_> = view
+        .arms
+        .into_iter()
+        .map(|arm| arm.assignment)
+        .filter_map(|arm| {
+            arm.controller_id.map(|controller_id| ArmDescriptor {
+                id: arm.id,
+                controller_id,
             })
-            .collect();
-        Ok(Json(arms).into_response())
-    })
-    .await
+        })
+        .collect();
+    Json(arms).into_response()
 }
 
 async fn feedback(
@@ -66,22 +62,33 @@ async fn feedback(
     Path(arm): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let Some((controllers, _)) = state.directory.topology() else {
+    let Some((controllers, _)) = state.directory.workspace_topology() else {
         return maintenance();
     };
-    let requested = arm.clone();
-    let permission = run_database_operation(state.database, move |database| {
-        Ok(visible_arm_assignments(database, &actor, &controllers)?
-            .iter()
-            .any(|visible| visible.id == requested))
-    })
-    .await;
-    match permission {
-        Ok(true) => super::super::arm_state(State(state.directory), Path(arm), headers).await,
-        Ok(false) => participant_error(StatusCode::NOT_FOUND, "Arm unavailable"),
-        Err(error) => {
-            tracing::error!(%error, "Could not check shared arm feedback access");
-            workspace_unavailable()
-        }
-    }
+    let view = match state.catalog(actor, &controllers).await {
+        Ok(view) => view,
+        Err(error) => return catalog_failure(&error),
+    };
+    let Some(arm) = view
+        .arms
+        .into_iter()
+        .find(|visible| visible.assignment.id == arm)
+    else {
+        return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
+    };
+    let Some(controller) = arm.assignment.controller_id else {
+        return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
+    };
+    let group = match state.directory.workspace_controller(&controller) {
+        Ok(Some((group, _))) => group,
+        Ok(None) => return participant_error(StatusCode::NOT_FOUND, "Arm unavailable"),
+        Err(response) => return response,
+    };
+    super::super::scoped_arm_state(
+        Directory(vec![group]),
+        &arm.server_arm,
+        &arm.assignment.id,
+        &headers,
+    )
+    .await
 }

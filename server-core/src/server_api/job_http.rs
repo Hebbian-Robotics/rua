@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use hebbian_contracts::{CompilationOutcome, CompiledJob, Job, SubmitJobRunRequest};
 
 use super::http::{HttpFailure, OPERATION_WAIT, request_status};
 use super::http_state::ServerHttpState;
-use crate::runtime::{JobCompilation, JobError};
+use crate::runtime::{JobCompilation, JobError, SessionAuthorization};
 
 impl From<JobError> for HttpFailure {
     fn from(error: JobError) -> Self {
@@ -83,11 +83,12 @@ pub(super) async fn inspect_compiled_job(
 
 pub(super) async fn submit_job(
     State(server): State<Arc<ServerHttpState>>,
+    authorization: Option<Extension<SessionAuthorization>>,
     Json(request): Json<SubmitJobRunRequest>,
 ) -> Result<Json<String>, HttpFailure> {
     server
         .runtime
-        .submit_job(request)
+        .submit_authorized_job(request, authorization.map(|Extension(guard)| guard))
         .await
         .map(Json)
         .map_err(HttpFailure::from)

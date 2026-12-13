@@ -12,29 +12,80 @@ use uuid::Uuid;
 
 use super::{Actor, Workspaces, dashboard, participant_error, use_database};
 
-pub(super) const PREFIX: &str = "rua_account_";
+const INSTANCE_PREFIX: &str = "rua_account_";
+const CLOUD_PREFIX: &str = "rua_cloud_account_";
+
+#[derive(Clone, Copy)]
+pub(super) enum TokenIssuer {
+    Instance,
+    Cloud,
+}
+
+impl TokenIssuer {
+    pub(super) fn for_origin(origin: &reqwest::Url) -> Self {
+        if origin.as_str() == "https://api.hebbianrobotics.com/" {
+            Self::Cloud
+        } else {
+            Self::Instance
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Instance => INSTANCE_PREFIX,
+            Self::Cloud => CLOUD_PREFIX,
+        }
+    }
+}
+
+pub(super) fn is_api_token(token: &str) -> bool {
+    token.starts_with(INSTANCE_PREFIX) || token.starts_with(CLOUD_PREFIX)
+}
 const PAGE: &str = "/workspaces/api-tokens";
 const LIFETIME_SECONDS: i64 = 90 * 24 * 60 * 60;
 const ACTIVE_LIMIT: i64 = 20;
 
-pub(super) fn routes() -> Router<Workspaces> {
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TokenScope {
+    Read,
+    Control,
+}
+
+impl TokenScope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Control => "control",
+        }
+    }
+}
+
+pub(super) fn routes(issuer: TokenIssuer) -> Router<Workspaces> {
     Router::new()
         .route(PAGE, get(list).post(create))
         .route("/workspaces/api-tokens/revoke", post(revoke))
+        .layer(Extension(issuer))
 }
 
-pub(super) fn token_digest(token: &str) -> Option<[u8; 32]> {
-    let secret = token.strip_prefix(PREFIX)?;
-    (secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| Sha256::digest(token.as_bytes()).into())
+impl TokenIssuer {
+    pub(super) fn digest(self, token: &str) -> Option<[u8; 32]> {
+        let secret = token.strip_prefix(self.prefix())?;
+        (secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| Sha256::digest(token.as_bytes()).into())
+    }
 }
 
 pub(super) fn identify(database: &Connection, digest: [u8; 32]) -> anyhow::Result<Option<Actor>> {
     Ok(database
         .query_row(
-            "SELECT issuer, subject FROM account_api_tokens WHERE digest = ?1 AND expires_at > unixepoch()",
+            "SELECT issuer, subject, scope FROM account_api_tokens WHERE digest = ?1 AND expires_at > unixepoch()",
             [digest.as_slice()],
-            |row| Ok(Actor::ApiToken { issuer: row.get(0)?, subject: row.get(1)? }),
+            |row| Ok(Actor::ApiToken {
+                issuer: row.get(0)?,
+                subject: row.get(1)?,
+                scope: if row.get::<_, String>(2)? == "control" { TokenScope::Control } else { TokenScope::Read },
+            }),
         )
         .optional()?)
 }
@@ -43,6 +94,7 @@ pub(super) fn identify(database: &Connection, digest: [u8; 32]) -> anyhow::Resul
 #[serde(deny_unknown_fields)]
 struct NewToken {
     label: String,
+    scope: TokenScope,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +123,7 @@ async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor
 async fn create(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
+    Extension(token_issuer): Extension<TokenIssuer>,
     Form(input): Form<NewToken>,
 ) -> Response {
     let Actor::Account {
@@ -85,21 +138,23 @@ async fn create(
             return page(database, &issuer, &subject, TokenPage::InvalidLabel);
         }
         let token = format!(
-            "{PREFIX}{}{}",
+            "{}{}{}",
+            token_issuer.prefix(),
             Uuid::new_v4().simple(),
             Uuid::new_v4().simple()
         );
         let inserted = database.execute(
-            "INSERT INTO account_api_tokens (id, issuer, subject, label, digest, expires_at)
-             SELECT ?1, ?2, ?3, ?4, ?5, unixepoch() + ?6
+            "INSERT INTO account_api_tokens (id, issuer, subject, label, digest, scope, expires_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, unixepoch() + ?7
              WHERE (SELECT count(*) FROM account_api_tokens
-                    WHERE issuer = ?2 AND subject = ?3 AND expires_at > unixepoch()) < ?7",
+                    WHERE issuer = ?2 AND subject = ?3 AND expires_at > unixepoch()) < ?8",
             params![
                 Uuid::new_v4().to_string(),
                 issuer,
                 subject,
                 label,
                 Sha256::digest(token.as_bytes()).as_slice(),
+                input.scope.as_str(),
                 LIFETIME_SECONDS,
                 ACTIVE_LIMIT
             ],
@@ -155,7 +210,7 @@ fn page(
 <title>API tokens · Rua</title><link rel="stylesheet" href="/workspaces/styles.css"></head>
 <body><div class="dashboard-shell"><header class="dashboard-navigation"><span class="dashboard-brand">Rua</span>
 <nav aria-label="Rua"><a href="/workspaces">Workspaces</a><a href="/workspaces/api-tokens" aria-current="page">API tokens</a></nav></header>
-<main><h1>API tokens</h1><p>Tokens read the arms in your current workspaces and expire after 90 days.</p>"#,
+<main><h1>API tokens</h1><p>Tokens follow your current workspaces and expire after 90 days.</p>"#,
     );
     let (status, error) = match outcome {
         TokenPage::Listing => (StatusCode::OK, None),
@@ -182,9 +237,9 @@ fn page(
         )?;
     }
     html.push_str(r#"<form method="post" action="/workspaces/api-tokens"><label for="token-label">Token name</label>
-<div class="controls"><input id="token-label" name="label" maxlength="80" required><button>Create API token</button></div></form><ul role="list">"#);
+<div class="controls"><input id="token-label" name="label" maxlength="80" required><label for="token-scope">Access</label><select id="token-scope" name="scope"><option value="read">Read only</option><option value="control">Read and control</option></select><button>Create API token</button></div></form><ul role="list">"#);
     let mut tokens = database.prepare(
-        "SELECT id, label, date(expires_at, 'unixepoch') FROM account_api_tokens
+        "SELECT id, label, date(expires_at, 'unixepoch'), scope FROM account_api_tokens
          WHERE issuer = ?1 AND subject = ?2 AND expires_at > unixepoch() ORDER BY expires_at, id",
     )?;
     let mut rows = tokens.query(params![issuer, subject])?;
@@ -192,10 +247,11 @@ fn page(
         let id = dashboard::escape(&row.get::<_, String>(0)?);
         let label = dashboard::escape(&row.get::<_, String>(1)?);
         let expires = dashboard::escape(&row.get::<_, String>(2)?);
+        let scope = dashboard::escape(&row.get::<_, String>(3)?);
         write!(
             html,
             r#"<li><form method="post" action="/workspaces/api-tokens/revoke"><input type="hidden" name="id" value="{id}">
-<span>{label} · Expires {expires} UTC</span><button>Revoke</button></form></li>"#
+<span>{label} · {scope} · Expires {expires} UTC</span><button>Revoke</button></form></li>"#
         )?;
     }
     html.push_str("</ul></main></div></body></html>");

@@ -3,20 +3,25 @@
 // report camera availability rather than blocking server request handling.
 
 mod controller;
+mod workspace_camera_journal;
+pub use workspace_camera_journal::SharedCameraJournal;
+#[cfg(test)]
+mod workspace_camera_tests;
 
 pub use controller::{ControllerScope, TelemetrySource};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, uri::Authority};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 
 use crate::recording::{RecordingConfiguration, RecordingManager, SharedRecordingNotice};
 use crate::web_types::{Refusal, ServedArms, refusal};
@@ -25,8 +30,13 @@ use hebbian_contracts::{
     SharedCameraAccess,
 };
 use hebbian_rua_controller::control_link::LinkHandle;
-use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime, confirm_assignment};
-use server_access::{CameraLifetime, Credentials, WatcherRole, new_room_name};
+use hebbian_rua_core::runtime::{
+    AssignmentCheck, JobRuntime, SessionAuthorization, confirm_assignment,
+};
+use server_access::{
+    CameraLifetime, Credentials, SHARED_VIEWER_JOIN_WINDOW, ViewerRemoval, WatcherRole,
+    new_room_name,
+};
 use subtle::ConstantTimeEq;
 
 pub const DEFAULT_PHONE_PAGE_URL: &str = "https://hebbian-robotics.github.io/livekit-cameras/";
@@ -133,26 +143,198 @@ fn credentials(access: &Access) -> Result<&Credentials, Refusal> {
     }
 }
 
-async fn create_token(State(access): State<Arc<Access>>) -> Result<Response, Refusal> {
+#[derive(Clone)]
+pub struct SharedCameraSession {
+    authorization: SessionAuthorization,
+    _capacity: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
+    journal: Arc<SharedCameraJournal>,
+}
+
+impl SharedCameraSession {
+    #[must_use]
+    pub fn new(
+        authorization: SessionAuthorization,
+        capacity: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
+        journal: Arc<SharedCameraJournal>,
+    ) -> Self {
+        Self {
+            authorization,
+            _capacity: capacity,
+            journal,
+        }
+    }
+}
+
+async fn create_token(
+    State(access): State<Arc<Access>>,
+    session: Option<Extension<SharedCameraSession>>,
+) -> Result<Response, Refusal> {
     let credentials = credentials(&access)?;
-    let mut granted = credentials
-        .watcher_access(&access.room, WatcherRole::Viewer)
-        .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let viewer = session.map(|Extension(viewer)| viewer);
+    if viewer.is_some() && !credentials.supports_viewer_revocation() {
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            "Shared camera previews use HTTP snapshots on this instance",
+        ));
+    }
+    let identity = format!("workspace-viewer-{}", uuid::Uuid::new_v4().simple());
+    let subscribe = |room: &str| {
+        if viewer.is_some() {
+            credentials.revocable_viewer_access(room, &identity)
+        } else {
+            credentials.watcher_access(room, WatcherRole::Viewer)
+        }
+        .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+    };
+    let mut granted = subscribe(&access.room)?;
     for (name, camera) in &access.shared_cameras {
-        let subscription = credentials
-            .watcher_access(&camera.room, WatcherRole::Viewer)
-            .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let subscription = subscribe(&camera.room)?;
         granted.shared_cameras.push(SharedCameraAccess {
             name: name.clone(),
             server_url: subscription.server_url,
             token: subscription.token,
         });
     }
+    if let Some(viewer) = viewer {
+        let rooms = std::iter::once(access.room.clone())
+            .chain(
+                access
+                    .shared_cameras
+                    .values()
+                    .map(|camera| camera.room.clone()),
+            )
+            .collect::<std::collections::BTreeSet<_>>();
+        let (recorded, ready) = tokio::sync::oneshot::channel();
+        let credentials = credentials.clone();
+        // INVARIANT: The task owns both the durable grant and its cleanup even
+        // if the HTTP request is dropped while journaling the grant.
+        tokio::spawn(async move {
+            let result = viewer.journal.record(identity.clone(), rooms.clone()).await;
+            let saved = result.is_ok();
+            let response_waiting = recorded.send(result).is_ok();
+            if saved && response_waiting {
+                watch_shared_viewer(credentials, viewer, rooms, identity).await;
+            } else if saved {
+                viewer.journal.finish(identity).await;
+            }
+        });
+        if !matches!(ready.await, Ok(Ok(()))) {
+            return Err(refusal(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Shared camera session recovery is unavailable",
+            ));
+        }
+    }
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(granted),
     )
         .into_response())
+}
+
+async fn watch_shared_viewer(
+    credentials: Credentials,
+    viewer: SharedCameraSession,
+    rooms: BTreeSet<String>,
+    identity: String,
+) {
+    let now = tokio::time::Instant::now();
+    let join_deadline = now + SHARED_VIEWER_JOIN_WINDOW;
+    let deadline = now + Duration::from_mins(10);
+    let mut next_connection_check = join_deadline;
+    while matches!(
+        tokio::time::timeout_at(deadline, viewer.authorization.is_valid()).await,
+        Ok(true)
+    ) {
+        let now = tokio::time::Instant::now();
+        if now >= next_connection_check {
+            if matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    all_viewer_rooms_disconnected(&credentials, &rooms, &identity),
+                )
+                .await,
+                Ok(true)
+            ) {
+                break;
+            }
+            next_connection_check = now + Duration::from_secs(15);
+        }
+        tokio::time::sleep_until(
+            (tokio::time::Instant::now() + Duration::from_secs(2)).min(deadline),
+        )
+        .await;
+    }
+    revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
+    viewer.journal.finish(identity).await;
+}
+
+async fn all_viewer_rooms_disconnected(
+    credentials: &Credentials,
+    rooms: &BTreeSet<String>,
+    identity: &str,
+) -> bool {
+    for room in rooms {
+        if !matches!(
+            credentials.viewer_connected(room, identity).await,
+            Ok(false)
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+async fn revoke_viewer_rooms(
+    credentials: &Credentials,
+    rooms: &BTreeSet<String>,
+    identity: &str,
+    join_deadline: tokio::time::Instant,
+) {
+    loop {
+        let mut removals = tokio::task::JoinSet::new();
+        for room in rooms {
+            let room = room.clone();
+            let credentials = credentials.clone();
+            let identity = identity.to_owned();
+            removals.spawn(async move {
+                revoke_shared_viewer(&credentials, &room, &identity, join_deadline).await;
+            });
+        }
+        let mut completed = true;
+        while let Some(result) = removals.join_next().await {
+            completed &= result.is_ok();
+        }
+        if completed {
+            return;
+        }
+        tracing::error!("A LiveKit viewer removal task exited unexpectedly. Retrying.");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+
+async fn revoke_shared_viewer(
+    credentials: &Credentials,
+    room: &str,
+    identity: &str,
+    join_deadline: tokio::time::Instant,
+) {
+    loop {
+        match credentials.revoke_viewer(room, identity).await {
+            Ok(ViewerRemoval::Revoked) => return,
+            Ok(ViewerRemoval::NotConnected) if tokio::time::Instant::now() >= join_deadline => {
+                return;
+            }
+            Ok(ViewerRemoval::NotConnected) => {
+                // WHY: A just-issued viewer can still join until the initial token expires.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(_) => {
+                tracing::warn!("Could not confirm LiveKit viewer removal. Retrying.");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
 }
 
 fn authorize_camera_publishing(
@@ -719,7 +901,9 @@ mod tests {
                     .collect(),
                 phone_page_url: String::new(),
             });
-            let response = create_token(State(access.clone())).await.into_response();
+            let response = create_token(State(access.clone()), None)
+                .await
+                .into_response();
             assert_eq!(response.status(), StatusCode::OK);
             let body = axum::body::to_bytes(response.into_body(), 8192).await?;
             let grants: RoomAccess = serde_json::from_slice(&body)?;

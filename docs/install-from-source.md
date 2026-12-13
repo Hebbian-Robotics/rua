@@ -85,15 +85,30 @@ If several arms are registered, see [selecting a USB adapter](so101-manual-contr
 
 ## Local workspaces
 
-On a loopback server, open <http://127.0.0.1:8792/workspaces> to create
-workspaces and move arms between them. Use the address printed by your server
-if you chose a different port.
+On a loopback server, open <http://127.0.0.1:8792/workspaces> to see workspace
+and arm assignments. Use the address printed by your server if you chose a
+different port. Use the API for workspace and assignment changes.
 
-For API clients, `GET /v1/workspaces` lists workspaces and
-`GET /v1/arm-assignments` lists configured arms with their current workspace.
-Arms appear in **Default** until moved. Create a workspace with
-`POST /v1/workspaces` and a JSON `name`, then move an arm with
-`POST /v1/workspaces/{workspace_id}/arms` and a JSON `arm_id`.
+Arms appear in **Default** until assigned elsewhere. To organize them from
+the CLI, select your local API origin:
+
+```sh
+export RUA_API_URL=http://127.0.0.1:8792
+rua workspaces list
+rua arms list
+rua workspaces create "Tidy"
+rua workspaces assign-arm "Tidy" "$ARM_ID"
+```
+
+A signed-in workspace administrator can change access with
+`rua workspaces set-member <workspace> <subject> <role>` and
+`rua workspaces remove-member <workspace> <subject>`. The subject is the
+account ID issued by the identity provider. Instances supporting email
+invitations also accept `rua workspaces invite <workspace> <email>`.
+
+API clients can use `GET /v1/workspaces`, `GET /v1/arm-assignments`,
+`POST /v1/workspaces` with a JSON `name`, and
+`POST /v1/workspaces/{workspace_id}/arms` with a JSON `arm_id`.
 
 The database lives at `~/.local/share/rua/workspaces.sqlite3` by default.
 Rua honors `XDG_DATA_HOME` and accepts `RUA_WORKSPACE_DATABASE` for a specific
@@ -133,8 +148,12 @@ its CLI profile at `/rua-cloud.json`. Configure the HTTPS reverse proxy to overw
 connection information. Keep the Rua port on loopback and route external
 requests through that proxy so callers cannot supply their own client IP.
 
-The configured operator can create workspaces, move arms, and grant
-membership. To grant access, send `POST /v1/workspaces/{workspace_id}/members`
+With the built-in catalog, the configured operator can create workspaces,
+move arms and grant membership. With the hosted catalog, a signed-in
+organizer allocates unassigned hardware. Workspace administrators manage
+membership and redeem purchase claims. API tokens cannot assign hardware.
+
+To grant access, send `POST /v1/workspaces/{workspace_id}/members`
 with a JSON `subject` from the configured identity provider and a `role`
 of `member` or `admin`. Send `remove` as the role to revoke membership.
 Workspace administrators can manage members of their own workspace. Other
@@ -151,21 +170,56 @@ from sign-in callbacks out of reverse-proxy access logs.
 
 The browser signs in to the provider and stores an opaque session cookie.
 Rua keeps the access token on the server and verifies it when opening the
-dashboard or submitting a change. Workspace administrators can manage access
-in the dashboard using the subject supplied by the identity provider.
-Sessions expire with the token or after one hour, whichever comes first.
+dashboard or managing API tokens. Use `rua workspaces set-member` or
+`rua workspaces remove-member` with the subject supplied by the identity
+provider to manage workspace access. Sessions expire with the token or after
+one hour, whichever comes first.
 
 Use **API tokens** in the signed-in dashboard to create or revoke a personal
-token for discovery and feedback. Copy the token when it is created and set
+token with read-only or control access. Copy the token when it is created and set
 `RUA_API_TOKEN` and `RUA_API_URL` for your instance. Tokens expire after 90
 days. They follow your current workspace memberships and cannot manage
 workspaces, membership, or other credentials.
 
-Shared mode serves workspace inventory, membership, and individual arm
-feedback. A signed-in account can list and read arms in its workspaces.
-Controller discovery requires access to every arm on that controller.
-Shared controller commands and streaming remain available through the
-existing Rua Cloud gateway while their authorization is being implemented.
+For multiple controllers, define an `api_groups` entry for each controller.
+Separate API groups keep controller-wide access scoped to the correct arms.
+
+### Use Supabase Auth for shared Workspaces
+
+Set `"verifier": "supabase"` in the shared identity configuration. Use the
+project's Auth issuer, ending in `/auth/v1`, and the `authenticated` audience.
+The shared server verifies OAuth access tokens through the project's OAuth
+UserInfo endpoint. The Supabase user's UUID is the workspace subject.
+
+Register separate Supabase OAuth clients for the CLI and the dashboard, and
+set the CLI and browser client IDs in the same shared configuration. Configure
+the browser callback at `https://YOUR_API_ORIGIN/workspaces/callback` and use
+the browser secret environment variable described above.
+
+Local and self-hosted instances use the built-in SQLite catalog by default.
+For Rua Cloud, select `RUA_WORKSPACE_CATALOG=hosted-postgres` and set
+`RUA_WORKSPACE_POSTGRES_URL` to the restricted workspace
+runtime login against the existing Supabase project. Set
+`RUA_WORKSPACE_POSTGRES_NAMESPACE` to the matching fleet namespace. Apply the hosted
+workspace catalog migration first. The shared dashboard and controller
+authorization then use the existing workspace and arm tables. Discovery uses
+registered hardware IDs. The active inventory binding selects the matching
+controller and its arm role for runtime requests. Keep
+`RUA_WORKSPACE_DATABASE` on persistent storage for account API tokens.
+
+Shared mode serves workspace inventory, membership, arm feedback, and
+controller commands and events. Controller-wide access requires permission to
+every arm on that controller. Event streams and submitted jobs periodically
+recheck their credential and workspace membership. When access ends, the server
+closes the stream and requests cancellation of that job.
+
+Shared viewers on LiveKit Cloud also lose their camera connection when their
+workspace access ends. Camera sessions require reauthorization at least once
+every ten minutes. Keep the camera viewer journal beside the workspace
+database on persistent storage. A restarted server clears previously issued
+sessions before issuing new LiveKit grants. Use a single server process per
+journal. For self-hosted LiveKit, shared viewers use authorized HTTP snapshots
+because LiveKit token revocation is a Cloud feature.
 
 ## Optional viewer
 
