@@ -78,6 +78,11 @@ To measure build feedback, warm the build, make a representative edit, and run
 `target/cargo-timings/cargo-timing.html` to see which crates recompiled and
 where their compilation overlapped.
 
+Host builds using `cargo build --release` or `cargo run --release` use ThinLTO,
+as does the `python-extension` profile used to build Python wheels.
+Use the default Cargo development profile for edit-build-test loops. It
+keeps incremental builds and skips link-time optimization across crates.
+
 ## Where job behavior lives
 
 | Responsibility | Owner |

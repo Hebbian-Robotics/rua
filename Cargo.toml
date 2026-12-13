@@ -58,7 +58,7 @@ opt-level = 2
 # panic = "abort" removes unwinding, so a panic in the loop ends the controller
 # rather than unwinding through it; the servos keep holding their last goal.
 [profile.release]
-lto = true
+lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"

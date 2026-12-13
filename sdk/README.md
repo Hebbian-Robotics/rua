@@ -1,19 +1,17 @@
 # RUA Rust SDK (`hebbian-rua`)
 
 Use this SDK when writing a Rust program that controls a robot through RUA.
-Install a released version with `cargo add hebbian-rua`. To use a local source
-checkout, add it as a path dependency. The package also includes the CLI:
+Add the SDK to your Rust project:
 
 ```sh
-cargo install hebbian-rua
-rua --help
+cargo add hebbian-rua
 ```
 
 Library users can disable the default `cli` feature to avoid the CLI dependencies.
+To install the command separately, see the [CLI guide](../cli/README.md#install-and-run-the-cli).
 
-```sh
-cargo add --path /path/to/rua/sdk
-```
+For a local source checkout, add the SDK as a path dependency with
+`cargo add --path /path/to/rua/sdk`.
 
 Start the RUA server with [your SO-101 connected](../docs/getting-started.md).
 To try an agent first, use the [runnable examples](../examples/python/README.md);
