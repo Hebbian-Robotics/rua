@@ -1085,6 +1085,7 @@ dependencies = [
  "anyhow",
  "h2",
  "hebbian-rua-controller",
+ "hyper-util",
  "prost",
  "ring",
  "serde",
@@ -1095,6 +1096,7 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "tower",
  "urdf-rs",
  "uuid",
 ]

@@ -2,12 +2,13 @@
 set -euo pipefail
 
 destination=${1:?standalone output directory}
+component_directory=${2:?component wheel output directory}
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-uv run --no-sync rua-dev package component cli "$scratch"
-bash scripts/repair-cli-wheel.sh "$scratch"/hebbian_rua_cli-*.whl "$scratch/repaired"
+uv run --no-sync rua-dev package component cli "$component_directory"
+bash scripts/repair-cli-wheel.sh "$component_directory"/hebbian_rua_cli-*.whl "$scratch/repaired"
 archive=$(python3 scripts/package-standalone.py "$scratch"/repaired/*.whl "$PLATFORM" "$destination")
 mkdir "$scratch/unpacked"
 tar -xzf "$archive" -C "$scratch/unpacked"

@@ -15,6 +15,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  versions:
+    if: github.repository == 'Hebbian-Robotics/rua'
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.6"
+          python-version: "3.14"
+          enable-cache: false
+      - name: Check package versions
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          uv sync --locked --package rua-dev --no-dev --no-install-package hebbian-rua
+          tag_argument=()
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            tag_argument=(--tag "$RELEASE_TAG")
+          fi
+          uv run --no-sync rua-dev check-release-versions "${tag_argument[@]}"
+
   viewer-image:
     if: github.repository == 'Hebbian-Robotics/rua' && github.event_name == 'release'
     needs: build
@@ -40,6 +63,10 @@ jobs:
           docker push "$image"
 
   build:
+    needs: versions
+    permissions:
+      actions: read
+      contents: read
     name: build (${{ matrix.os }})
     if: github.repository == 'Hebbian-Robotics/rua'
     strategy:
@@ -47,10 +74,13 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            platform: linux-amd64
             namespace-runner: nscloud-ubuntu-24.04-amd64-4x16
           - os: ubuntu-24.04-arm64
+            platform: linux-arm64
             namespace-runner: nscloud-ubuntu-24.04-arm64-4x8
           - os: macos-15
+            platform: macos-arm64
             namespace-runner: nscloud-macos-sequoia-arm64-6x14
     runs-on:
       - ${{ matrix.namespace-runner }}-with-cache
@@ -97,52 +127,64 @@ jobs:
             echo 'MACOSX_DEPLOYMENT_TARGET=14.0'
             echo 'TMPDIR=/tmp'
           } >> "$GITHUB_ENV"
-      - name: Verify the release tag matches the package version
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          if [ "${GITHUB_EVENT_NAME}" = release ]; then
-            uv run --locked rua-dev check-release-versions --tag "${RELEASE_TAG}"
-          else
-            uv run --locked rua-dev check-release-versions
-          fi
+      - name: Sync tooling without building the source SDK
+        run: uv sync --locked --package rua-dev --no-dev --no-install-package hebbian-rua
       - name: Install source-doc-lint
         if: matrix.os == 'ubuntu-24.04'
         run: bash tooling/source-doc-lint/install-ci.sh
       - name: Prepare pinned robot assets
-        run: uv run --locked rua-dev setup
+        run: uv run --no-sync rua-dev setup
       - name: Check source and generated contracts
         if: matrix.os == 'ubuntu-24.04'
         run: |
           uv run --locked rua-dev validate --lane python
           uv run --locked rua-dev contracts --check --targets python
-      - name: Build the Python SDK and client CLI
-        id: release-wheel
+      - name: Build the Python SDK component
         env:
           RUA_BUILD_COMMIT: ${{ github.sha }}
+        run: uv run --no-sync rua-dev package component sdk "$RUNNER_TEMP/wheels"
+      - name: Find the CLI built for this exact release commit
+        if: github.event_name == 'release'
+        id: cli-artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
+        run: bash scripts/find-release-cli-artifacts.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.cli-artifact.outputs.run_id != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.cli-artifact.outputs.run_id }}
+          name: rua-cli-wheel-${{ matrix.platform }}
+          path: ${{ runner.temp }}/wheels
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.cli-artifact.outputs.run_id != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.cli-artifact.outputs.run_id }}
+          name: rua-cli-${{ matrix.platform }}
+          path: dist/standalone
+      - name: Build the CLI and archive when matching artifacts are unavailable
+        if: steps.cli-artifact.outputs.run_id == ''
+        env:
+          RUA_BUILD_COMMIT: ${{ github.sha }}
+          PLATFORM: ${{ matrix.platform }}
+        run: bash scripts/build-standalone-cli.sh dist/standalone "$RUNNER_TEMP/wheels"
+      - name: Assemble the release wheel
+        id: release-wheel
         run: |
-          uv run --locked python - <<'PYTHON'
-          import os
-          from pathlib import Path
-          from rua_dev.bundle import build_rua_bundle
-          wheel = build_rua_bundle(Path.cwd())
-          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as outputs:
-              print(f"wheel={wheel}", file=outputs)
-          PYTHON
+          wheel="$(uv run --no-sync rua-dev package assemble "$RUNNER_TEMP/wheels" dist)"
+          printf 'wheel=%s\n' "$wheel" >> "$GITHUB_OUTPUT"
       - name: Repair wheel libraries
         env:
           RELEASE_WHEEL: ${{ steps.release-wheel.outputs.wheel }}
         run: bash scripts/repair-cli-wheel.sh "$RELEASE_WHEEL" dist/repaired
-      - name: Package and smoke test the standalone CLI
-        shell: bash
+      - name: Verify the standalone CLI archive
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          case "$(uname -s):$(uname -m)" in
-            Linux:x86_64) platform=linux-amd64 ;;
-            Linux:aarch64) platform=linux-arm64 ;;
-            Darwin:arm64) platform=macos-arm64 ;;
-            *) exit 1 ;;
-          esac
-          archive="$(python scripts/package-standalone.py dist/repaired/*.whl "$platform" dist/standalone)"
+          archive="dist/standalone/rua-${PLATFORM}.tar.gz"
+          (cd dist/standalone && shasum -a 256 -c "rua-${PLATFORM}.tar.gz.sha256")
           scratch="$(mktemp -d)"
           trap 'rm -rf "$scratch"' EXIT
           tar -xzf "$archive" -C "$scratch"
@@ -169,6 +211,7 @@ jobs:
           if-no-files-found: error
 
   windows-client:
+    needs: versions
     if: github.repository == 'Hebbian-Robotics/rua'
     runs-on: windows-2022
     steps:
@@ -273,6 +316,7 @@ jobs:
           done
 
   sdk-packages:
+    needs: versions
     if: github.repository == 'Hebbian-Robotics/rua'
     runs-on:
       - nscloud-ubuntu-24.04-amd64-4x16-with-cache

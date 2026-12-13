@@ -22,7 +22,7 @@ PLATFORMS = {
 }
 
 
-def build_components(components: list[str], messages: Path) -> None:
+def build_components(components: list[str], messages: Path, *, timings: bool) -> None:
     # WHY: --bin alone drops the other package from feature resolution, rebuilding
     # shared crates. Select both libraries but link only the missing binaries.
     command = [
@@ -33,6 +33,8 @@ def build_components(components: list[str], messages: Path) -> None:
         "--lib",
         "--message-format=json-render-diagnostics",
     ]
+    if timings:
+        command.append("--timings")
     for package in COMPONENT_PACKAGES.values():
         command.extend(["--package", package])
     for component in components:
@@ -69,13 +71,15 @@ def package_component(component: str, bundle: Path, messages: Path) -> None:
         collect_webrtc_license(messages, licenses / "webrtc")
 
 
-def build_runtime(components: list[str], output: Path, target_platform: str) -> None:
+def build_runtime(
+    components: list[str], output: Path, target_platform: str, *, timings: bool
+) -> None:
     if PLATFORMS.get((platform.system(), platform.machine())) != target_platform:
         raise ValueError("The runtime platform must match the build host")
     with tempfile.TemporaryDirectory() as temporary:
         staging = Path(temporary)
         messages = staging / "cargo.jsonl"
-        build_components(components, messages)
+        build_components(components, messages, timings=timings)
         for component in components:
             bundle = staging / component
             bundle.mkdir()
@@ -97,5 +101,11 @@ if __name__ == "__main__":
     parser.add_argument("platform", choices=PLATFORMS.values())
     parser.add_argument("output", type=Path)
     parser.add_argument("components", nargs="+", choices=COMPONENT_PACKAGES)
+    parser.add_argument("--timings", action="store_true")
     arguments = parser.parse_args()
-    build_runtime(arguments.components, arguments.output, arguments.platform)
+    build_runtime(
+        arguments.components,
+        arguments.output,
+        arguments.platform,
+        timings=arguments.timings,
+    )
