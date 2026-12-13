@@ -1,4 +1,4 @@
-name: Build RUA staging artifacts
+name: Build RUA artifacts
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: staging-artifacts-${{ github.event_name }}-${{ github.ref }}
+  group: rua-artifacts-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
             runner: nscloud-macos-sequoia-arm64-6x14-with-cache
     runs-on:
       - ${{ matrix.runner }}
-      - nscloud-cache-tag-rua-staging-${{ matrix.platform }}
+      - nscloud-cache-tag-rua-artifacts-${{ matrix.platform }}
       - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     timeout-minutes: 45
@@ -38,6 +38,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Refresh Homebrew
+        if: runner.os == 'macOS'
+        run: brew update
       - uses: ./.github/actions/setup-check-server
         with:
           install-python-sdk: 'false'
@@ -63,7 +66,7 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ffmpeg
       - name: Build and smoke-test the standalone CLI
-        run: bash scripts/build-staging-cli.sh "$RUNNER_TEMP/standalone"
+        run: bash scripts/build-standalone-cli.sh "$RUNNER_TEMP/standalone"
       - name: Upload the standalone CLI
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

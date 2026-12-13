@@ -1,7 +1,7 @@
 name: Notify internal build
 on:
   workflow_run:
-    workflows: [Build RUA staging artifacts]
+    workflows: [Build RUA artifacts]
     types: [completed]
     branches: [main]
 

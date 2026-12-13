@@ -16,6 +16,6 @@ self-hosted-runner:
     - nscloud-cache-size-50gb
     - nscloud-cache-allow-commit-from-main
     - nscloud-macos-sequoia-arm64-6x14-with-cache
-    - nscloud-cache-tag-rua-staging-linux-amd64
-    - nscloud-cache-tag-rua-staging-linux-arm64
-    - nscloud-cache-tag-rua-staging-macos-arm64
+    - nscloud-cache-tag-rua-artifacts-linux-amd64
+    - nscloud-cache-tag-rua-artifacts-linux-arm64
+    - nscloud-cache-tag-rua-artifacts-macos-arm64

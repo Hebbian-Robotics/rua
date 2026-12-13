@@ -18,9 +18,8 @@ organizer.
    ```
 
    The CLI reads the production profile from `https://app.hebbianrobotics.com`
-   by default and prints the API URL it saved. For staging, run
-   `rua auth login --cloud-url https://rua-cloud-staging.pages.dev`. For a
-   self-hosted deployment, pass its dashboard or gateway origin with
+   by default and prints the API URL it saved. For another deployment,
+   pass its dashboard or gateway origin with
    `--cloud-url` or set `RUA_CLOUD_URL`. The origin must serve
    `/rua-cloud.json` with `apiUrl`, `authUrl`, and `clientId` fields.
    Run `rua auth logout` to clear the session.
