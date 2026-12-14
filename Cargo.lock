@@ -424,7 +424,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "camera-capture-protocol"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 dependencies = [
  "clap",
 ]
@@ -432,12 +432,12 @@ dependencies = [
 [[package]]
 name = "camera-frame-store"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 
 [[package]]
 name = "camera-media"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 dependencies = [
  "image",
  "thiserror 2.0.21",
@@ -447,7 +447,7 @@ dependencies = [
 [[package]]
 name = "camera-recording"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 dependencies = [
  "camera-media",
  "chrono",
@@ -458,7 +458,7 @@ dependencies = [
 [[package]]
 name = "cameras"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -2689,7 +2689,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-frames"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 dependencies = [
  "backon",
  "camera-frame-store",
@@ -2704,7 +2704,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-invite"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 dependencies = [
  "base64 0.23.1",
  "qrcode",
@@ -2715,7 +2715,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-publisher"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 dependencies = [
  "camera-capture-protocol",
  "camera-media",
@@ -2732,7 +2732,7 @@ dependencies = [
 [[package]]
 name = "livekit-camera-recorder"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638#48a9d76a511ffe0e73f82cd2d2cd04ac4ab5d638"
+source = "git+https://github.com/Hebbian-Robotics/livekit-cameras?rev=d6ac94f23e224963bc96bea127672f535db274d7#d6ac94f23e224963bc96bea127672f535db274d7"
 dependencies = [
  "camera-media",
  "camera-recording",
