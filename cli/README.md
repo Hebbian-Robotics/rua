@@ -124,9 +124,6 @@ rua arms alias --workspace Lab --robot ROBOT_ID picker
 rua --workspace Lab --robot picker state
 ```
 
-Use `rua workspaces list --timings` to see credential lookup and API request
-durations on stderr. The workspace list remains on stdout.
-
 `--robot` accepts a UUID, an alias or the current location label. Use the UUID
 in automation that should follow the same robot after a move. When connecting
 from another machine, see [remote sign-in](../docs/cloud-quickstart.md#sign-in-from-a-remote-machine).

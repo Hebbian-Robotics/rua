@@ -7,7 +7,7 @@ use hebbian_rua::{ConnectOptions, Error, RuaClient};
 use reqwest::{Method, redirect::Policy};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use uuid::Uuid;
 
 use crate::hosted_session;
@@ -292,11 +292,7 @@ struct HostedWorkspaces {
 #[derive(Subcommand)]
 enum WorkspacesCommand {
     /// List available workspaces.
-    List {
-        /// Print credential lookup and API timings to stderr.
-        #[arg(long)]
-        timings: bool,
-    },
+    List,
     /// Create a workspace.
     Create { name: String },
     /// Assign an arm to a workspace by name or ID.
@@ -331,36 +327,12 @@ pub(super) async fn run_workspaces_matches(matches: &clap::ArgMatches) -> ExitCo
 }
 
 async fn run_workspace_command(arguments: HostedWorkspaces) -> Result<Value, Failure> {
-    let show_timings = matches!(
-        &arguments.command,
-        WorkspacesCommand::List { timings: true }
-    );
-    let credential_started = Instant::now();
-    let account = hosted_session::resolve_workspace_account(arguments.api_url.as_deref()).await;
-    let credential_elapsed = credential_started.elapsed();
-    if show_timings && account.is_err() {
-        eprintln!(
-            "Credential lookup: {:.0} ms",
-            credential_elapsed.as_secs_f64() * 1_000.0
-        );
-    }
-    let (origin, bearer) = account?;
+    let (origin, bearer) =
+        hosted_session::resolve_workspace_account(arguments.api_url.as_deref()).await?;
     let bearer = bearer.as_deref();
     let client = directory_client(&origin, bearer)?;
     let (workspace, endpoint, payload) = match arguments.command {
-        WorkspacesCommand::List { .. } => {
-            let request_started = Instant::now();
-            let workspaces = client.list_workspaces().await;
-            let request_elapsed = request_started.elapsed();
-            if show_timings {
-                eprintln!(
-                    "Credential lookup: {:.0} ms; Workspace API: {:.0} ms",
-                    credential_elapsed.as_secs_f64() * 1_000.0,
-                    request_elapsed.as_secs_f64() * 1_000.0
-                );
-            }
-            return json_value(&workspaces?);
-        }
+        WorkspacesCommand::List => return json_value(&client.list_workspaces().await?),
         WorkspacesCommand::Create { name } => (
             None,
             None,
