@@ -1,5 +1,6 @@
 mod activity;
 mod cycle;
+mod diagnostics;
 mod group;
 mod inter_arm;
 mod recovery;
@@ -11,6 +12,7 @@ mod tool_pose;
 #[cfg(feature = "host")]
 mod tests;
 
+use diagnostics::FeedbackState;
 use group::{ActiveGroup, confirm_group_writes, form_groups, settle_groups, step_groups};
 use inter_arm::InterArmGuard;
 pub use runner::PlantWritePermit;
@@ -475,6 +477,11 @@ fn run_runner_cycles<P: Plant>(
     let mut group_writes = Vec::with_capacity(runners.len());
     let mut group_feedback =
         Vec::with_capacity(runners.iter().map(|runner| runner.config.joint_count).sum());
+    let mut diagnostics = if pacing.is_set_by_replies() {
+        None
+    } else {
+        diagnostics::Diagnostics::start(runners.len())
+    };
     if !pacing.is_set_by_replies() {
         crate::cycle::request_realtime_scheduling();
     }
@@ -603,6 +610,19 @@ fn run_runner_cycles<P: Plant>(
             check.maybe_log_misses();
         }
         settle_groups(runners, &mut groups);
+        if let Some(diagnostics) = diagnostics.as_mut() {
+            diagnostics.observe(
+                cycle,
+                deadline_missed.is_some(),
+                runners.iter().zip(&ended).map(|(runner, ended)| {
+                    match (*ended, runner.fresh_feedback) {
+                        (true, _) => FeedbackState::Finished,
+                        (false, true) => FeedbackState::Fresh,
+                        (false, false) => FeedbackState::Unavailable,
+                    }
+                }),
+            );
+        }
         if restart_timer {
             timer.restart();
         }
