@@ -84,6 +84,11 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
             .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
     }
     let mut server = command
+        .env(
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "http://127.0.0.1:1/v1/traces",
+        )
+        .env("OTEL_TRACES_SAMPLER", "always_on")
         .env("RUA_WORKSPACE_OIDC_CONFIG", &provider_config)
         .env("RUA_WORKSPACE_INTROSPECTION_SECRET", "introspection-secret")
         .env(
@@ -418,20 +423,48 @@ async fn submit_slow_job(
     let steps: Vec<_> = (0..20).map(|step| json!({
         "arms": {"left": {"kind":"gripper", "gripper_opening": if step % 2 == 0 { 0.1 } else { 0.9 }, "max_joint_speed": 0.15}}
     })).collect();
-    Ok(client
-        .post(format!("{controller}/job-runs"))
+    let input = json!({
+        "request_id": uuid::Uuid::new_v4().to_string(),
+        "server_instance_id": instance,
+        "purpose": "Verify cancellation when control is revoked",
+        "program": { "kind": "source", "job": { "steps": steps } },
+    });
+    let submit = || async {
+        client
+            .post(format!("{controller}/job-runs"))
+            .bearer_auth(token)
+            .json(&input)
+            .send()
+            .await?
+            .error_for_status()
+    };
+    let response = submit().await?;
+    let original_trace_id = response.headers()["x-rua-trace-id"].to_str()?.to_owned();
+    let job_id: String = response.json().await?;
+    let replayed = submit().await?;
+    assert_ne!(replayed.headers()["x-rua-trace-id"], original_trace_id);
+    assert_eq!(replayed.json::<String>().await?, job_id);
+
+    let saved: hebbian_contracts::ExecutionTrace = client
+        .get(format!("{controller}/job-runs/{job_id}/trace"))
         .bearer_auth(token)
-        .json(&json!({
-            "request_id": uuid::Uuid::new_v4().to_string(),
-            "server_instance_id": instance,
-            "purpose": "Verify cancellation when control is revoked",
-            "program": {"kind": "source", "job": {"steps": steps}},
-        }))
         .send()
         .await?
         .error_for_status()?
         .json()
-        .await?)
+        .await?;
+    let saved_trace = saved
+        .submission
+        .trace_context
+        .and_then(|context| context.trace)
+        .ok_or_else(|| {
+            anyhow::anyhow!("The first workspace request trace must be saved with the run")
+        })?;
+    assert_eq!(
+        saved_trace.traceparent.split('-').nth(1),
+        Some(original_trace_id.as_str())
+    );
+    Ok(job_id)
 }
 
 async fn open_controller_events_with_budget(
