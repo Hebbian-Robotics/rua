@@ -53,7 +53,6 @@ impl Actor {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Configuration {
     api_url: String,
     issuer: String,

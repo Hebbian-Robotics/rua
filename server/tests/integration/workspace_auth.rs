@@ -47,7 +47,9 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
             "introspection_url": format!("{fixture}/introspect"),
             "introspection_client_id": "rua-server",
             "client_ip_header": "x-rua-client-ip",
-            "operator_subject": "operator"
+            "operator_subject": "operator",
+            "browser_client_id": "retired-client",
+            "browser_url": "https://rua.example"
         }))?,
     )?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

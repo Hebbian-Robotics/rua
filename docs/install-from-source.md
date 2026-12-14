@@ -141,8 +141,7 @@ The default scopes are `openid` and `offline_access`. The server publishes
 its CLI profile at `/rua-cloud.json`.
 
 When upgrading an instance that served the workspace browser pages, remove
-`browser_client_id` and `browser_url` from the identity configuration before
-restarting the server. Remove `RUA_WORKSPACE_BROWSER_SECRET` from its service
+`browser_client_id` and `browser_url` from the identity configuration. Remove `RUA_WORKSPACE_BROWSER_SECRET` from its service
 environment.
 
 Configure the HTTPS reverse proxy to overwrite
