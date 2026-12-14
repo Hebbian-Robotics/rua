@@ -8628,6 +8628,49 @@
         "x-server": "server"
       }
     },
+    "/media/shared-cameras": {
+      "get": {
+        "operationId": "list_shared_cameras",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "description": "A camera participant and recording-path name.",
+                    "pattern": "^[a-z0-9_]{1,40}$",
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List the current shared camera assignments without issuing LiveKit credentials.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
     "/media/status": {
       "get": {
         "operationId": "get_media_status",
@@ -11991,6 +12034,59 @@
           }
         },
         "summary": "Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/controllers/{controller_id}/media/shared-cameras": {
+      "get": {
+        "operationId": "controller_list_shared_cameras",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "description": "A camera participant and recording-path name.",
+                    "pattern": "^[a-z0-9_]{1,40}$",
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List the current shared camera assignments without issuing LiveKit credentials.",
         "x-sdk": false,
         "x-server": "server"
       }
