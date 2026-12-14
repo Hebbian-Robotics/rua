@@ -84,11 +84,16 @@ pub(super) async fn inspect_compiled_job(
 pub(super) async fn submit_job(
     State(server): State<Arc<ServerHttpState>>,
     authorization: Option<Extension<SessionAuthorization>>,
+    trace: Option<Extension<super::RequestTraceContext>>,
     Json(request): Json<SubmitJobRunRequest>,
 ) -> Result<Json<String>, HttpFailure> {
     server
         .runtime
-        .submit_authorized_job(request, authorization.map(|Extension(guard)| guard))
+        .submit_authorized_job_with_trace(
+            request,
+            authorization.map(|Extension(guard)| guard),
+            trace.map(|Extension(trace)| trace.0),
+        )
         .await
         .map(Json)
         .map_err(HttpFailure::from)

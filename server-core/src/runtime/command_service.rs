@@ -77,12 +77,20 @@ impl JobRuntime {
         self: &Arc<Self>,
         input: CommandSubmissionRequest,
     ) -> Result<CommandAnswer, CommandError> {
+        self.submit_command_with_trace(input, None).await
+    }
+
+    pub(crate) async fn submit_command_with_trace(
+        self: &Arc<Self>,
+        input: CommandSubmissionRequest,
+        transport_trace: Option<hebbian_contracts::TraceContext>,
+    ) -> Result<CommandAnswer, CommandError> {
         if self.is_shutting_down() {
             return Err(CommandError::AssignmentUnavailable(super::SHUTTING_DOWN));
         }
         self.require_server_instance(&input.server_instance_id)?;
         let id = OperationId::try_from(input.operation_id.as_str())?;
-        admit_command(Arc::clone(self), id, input).await
+        admit_command(Arc::clone(self), id, input, transport_trace).await
     }
 
     pub async fn operation_status(
@@ -180,10 +188,13 @@ async fn command_submission_outcome(
 async fn admit_command(
     server: Arc<JobRuntime>,
     id: OperationId,
-    input: CommandSubmissionRequest,
+    mut input: CommandSubmissionRequest,
+    transport_trace: Option<hebbian_contracts::TraceContext>,
 ) -> Result<CommandAnswer, CommandError> {
     let links = server.arms().ok_or(CommandError::ArmsUnavailable)?.clone();
     let request = input.clone();
+    // INVARIANT: A retry can arrive in a different span without changing the reserved request.
+    input.trace_context = input.trace_context.or(transport_trace);
     let generation = links
         .get(&input.arm)
         .into_iter()
@@ -436,7 +447,7 @@ mod tests {
         let (id, mut request) = enable_request(&server);
         request.command = ControlCommand::Disable;
         assert!(matches!(
-            admit_command(Arc::clone(&server), id, request.clone()).await,
+            admit_command(Arc::clone(&server), id, request.clone(), None).await,
             Err(CommandError::LedgerUnavailable)
         ));
         let (
@@ -474,14 +485,19 @@ mod tests {
             hebbian_contracts::RejectionReason::Interlocked
         );
         assert!(matches!(
-            admit_command(Arc::clone(&server), id, request).await,
+            admit_command(Arc::clone(&server), id, request, None).await,
             Err(CommandError::LedgerUnavailable)
         ));
         assert!(endpoint.next_request().is_none());
 
         server.control_ids.set_read_only(false);
         let (fresh_id, fresh_request) = enable_request(&server);
-        let fresh = tokio::spawn(admit_command(Arc::clone(&server), fresh_id, fresh_request));
+        let fresh = tokio::spawn(admit_command(
+            Arc::clone(&server),
+            fresh_id,
+            fresh_request,
+            None,
+        ));
         let (ControllerRequest::Submit { command, .. }, reply) =
             next_controller_request(&endpoint).await
         else {
@@ -504,7 +520,12 @@ mod tests {
         let (server, link, endpoint) = server_with_controller();
         let (id, mut request) = enable_request(&server);
         request.command = ControlCommand::Disable;
-        let first = tokio::spawn(admit_command(Arc::clone(&server), id, request.clone()));
+        let first = tokio::spawn(admit_command(
+            Arc::clone(&server),
+            id,
+            request.clone(),
+            None,
+        ));
         let (ControllerRequest::Submit { .. }, reply) = next_controller_request(&endpoint).await
         else {
             panic!("expected a controller submission");
@@ -536,7 +557,7 @@ mod tests {
             .unwrap();
 
         assert!(matches!(
-            admit_command(Arc::clone(&server), id, request).await,
+            admit_command(Arc::clone(&server), id, request, None).await,
             Err(CommandError::Expired)
         ));
         assert!(endpoint.next_request().is_none());
@@ -547,11 +568,22 @@ mod tests {
     async fn a_lost_reply_after_caller_disconnect_is_retained_for_retries() {
         let (server, link, endpoint) = server_with_controller();
         let (id, request) = enable_request(&server);
-        let first = tokio::spawn(admit_command(Arc::clone(&server), id, request.clone()));
-        let (ControllerRequest::Submit { .. }, reply) = next_controller_request(&endpoint).await
+        let trace = hebbian_contracts::TraceContext {
+            traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into(),
+            tracestate: None,
+        };
+        let first = tokio::spawn(admit_command(
+            Arc::clone(&server),
+            id,
+            request.clone(),
+            Some(trace.clone()),
+        ));
+        let (ControllerRequest::Submit { trace_context, .. }, reply) =
+            next_controller_request(&endpoint).await
         else {
             panic!("expected a controller submission");
         };
+        assert_eq!(trace_context, Some(trace));
         first.abort();
         assert!(first.await.unwrap_err().is_cancelled());
         drop(reply);
@@ -559,7 +591,7 @@ mod tests {
         for _ in 0..2 {
             let outcome = tokio::time::timeout(
                 Duration::from_secs(3),
-                admit_command(Arc::clone(&server), id, request.clone()),
+                admit_command(Arc::clone(&server), id, request.clone(), None),
             )
             .await
             .expect("retained command outcome");
