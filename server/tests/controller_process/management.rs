@@ -56,7 +56,7 @@ impl Server {
                 "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"}},
             },
             "api_groups": {
-                "pair": {"media_address":media.local_addr()?},
+                "pair": {"media_address":media.local_addr()?, "cameras":{"offline_camera":"/dev/video99"}},
                 "bench": {"media_address":other_media.local_addr()?}
             }
         });
@@ -371,6 +371,29 @@ async fn assert_parked(server: &Server) -> Result<()> {
         json!([{"id":"pair","arm_ids":[]}])
     );
     server.get("recordings").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn camera_edits_keep_an_enabled_controller_attached() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let initial = server.ready(&["left", "right"]).await?;
+    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+
+    let mut target = initial.desired.configuration.clone();
+    assert!(target.cameras.remove("offline_camera").is_some());
+    let plan = server.group.plan(target).await?;
+    let applied = server.group.apply(&plan, CONFIRMED, None).await?;
+    let resumed = wait_pair(&server, ArmMode::Holding).await?;
+    assert_eq!(resumed.configuration_id, initial.configuration_id);
+    assert_eq!(resumed.applied_revision, Some(applied.revision));
+
+    let plan = server.group.plan(initial.desired.configuration).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let restored = wait_pair(&server, ArmMode::Holding).await?;
+    assert_eq!(restored.configuration_id, initial.configuration_id);
+    set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
     Ok(())
 }
 

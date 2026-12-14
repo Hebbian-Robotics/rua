@@ -119,6 +119,16 @@ fn earlier_observations_cannot_restore_a_superseded_assignment() {
 }
 
 impl Installed {
+    pub(super) fn can_retain_controller(
+        &self,
+        previous: &ConfigurationRevision,
+        target: &hebbian_contracts::GroupConfiguration,
+    ) -> bool {
+        self.authority.current()
+            && management::installed_matches(self, previous)
+            && previous.configuration.same_controller(target)
+    }
+
     pub(super) fn observe_assignment(&self, matches: bool) {
         if self.authority.observe(matches) {
             self.job_runtime.invalidate_assignment();
@@ -353,15 +363,7 @@ impl Group {
                     .same_service(&deployment.media, self.capabilities.remote_cameras());
             // INVARIANT: A missed transition can restore identical bindings at a
             // later revision. Only an uninterrupted camera edit can keep a session.
-            if old.authority.current()
-                && old.revision.as_ref().is_some_and(|prior| {
-                    prior.revision == previous.revision
-                        && prior.configuration == previous.configuration
-                        && previous
-                            .configuration
-                            .same_controller(&target.configuration)
-                })
-            {
+            if old.can_retain_controller(previous, &target.configuration) {
                 if !keep_media
                     || old.media.as_ref().is_some_and(|media| {
                         media

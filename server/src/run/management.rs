@@ -571,9 +571,21 @@ impl OperatorApi {
                 "Configuration is incompatible with the provisioned arms, cameras or host".into(),
             )
         })?;
-        let current = self.reserve()?;
+        let current = if desired.configuration.same_controller(target) {
+            self.group.current.blocking_write()
+        } else {
+            self.reserve()?
+        };
+        if self.group.shutdown_requested.load(Ordering::Acquire) {
+            return Err(Problem::unavailable());
+        }
         let active = current.as_ref();
-        let _attachment = self.reserve_idle(active, MaintenanceScope::Configuration)?;
+        let _attachment =
+            if active.is_some_and(|active| active.can_retain_controller(&desired, target)) {
+                None
+            } else {
+                self.reserve_idle(active, MaintenanceScope::Configuration)?
+            };
         self.group
             .maintenance
             .check_configuration(conditions.maintenance)?;
