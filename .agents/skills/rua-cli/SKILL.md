@@ -50,6 +50,6 @@ already have run.
 - A `stopped_short` move settled outside tolerance. The completion detail
   shows the remaining error.
 
-Check the result and current feedback before deciding whether to revise the
-target or continue from the achieved state. Report an unverified outcome as
-unknown.
+The result and latest observation can help you decide whether to revise the
+target, continue from the achieved state, or finish. If you finish with an
+unverified outcome, you can report it as unknown.
