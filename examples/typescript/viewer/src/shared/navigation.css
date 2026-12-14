@@ -19,12 +19,6 @@
     overflow: visible;
   }
 }
-@media (pointer: coarse) {
-  .workspace-section-links a {
-    min-height: 44px;
-  }
-}
-
 .workspace-section-links a {
   display: flex;
   align-items: center;
@@ -39,6 +33,12 @@
 .workspace-section-links a:hover {
   background: var(--surface-muted);
 }
+@media (pointer: coarse) {
+  .workspace-section-links a {
+    min-height: 44px;
+  }
+}
+
 .viewer-arm-controls {
   flex: 0 0 auto;
   width: 100%;

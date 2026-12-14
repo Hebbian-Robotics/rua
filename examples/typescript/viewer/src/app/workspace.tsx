@@ -202,6 +202,8 @@ export function WorkspaceApp({
     string | null
   >(null);
   const [rehomingArm, setRehomingArm] = useState(false);
+  const [rehomeBeforeDisable, setRehomeBeforeDisable] = useState(true);
+  const [armControlMessage, setArmControlMessage] = useState("");
   const [changingArmPower, setChangingArmPower] = useState(false);
   const [stoppingRun, setStoppingRun] = useState(false);
   const { preferences, updatePreferences, colorScheme } = viewerPreferences;
@@ -376,6 +378,10 @@ export function WorkspaceApp({
           changingArmPower={changingArmPower}
           rehoming={rehomingArm}
           rehomeCancellation={rehomeCancellation}
+          rehomeBeforeDisable={rehomeBeforeDisable}
+          onRehomeBeforeDisableChange={setRehomeBeforeDisable}
+          message={armControlMessage}
+          onMessage={setArmControlMessage}
         />
       }
     >

@@ -5,7 +5,6 @@ import {
   commandWasLimited,
   type RobotState,
 } from "hebbian-rua";
-import { useState } from "react";
 import { Button } from "@/components/ui/button.js";
 import {
   NativeSelect,
@@ -72,6 +71,10 @@ export function ArmControl({
   changingArmPower,
   rehoming,
   rehomeCancellation,
+  rehomeBeforeDisable,
+  onRehomeBeforeDisableChange,
+  message,
+  onMessage,
 }: {
   serverState: RobotState | null;
   armName: string;
@@ -82,9 +85,11 @@ export function ArmControl({
   changingArmPower: boolean;
   rehoming: boolean;
   rehomeCancellation: React.RefObject<AbortController | null>;
+  rehomeBeforeDisable: boolean;
+  onRehomeBeforeDisableChange: (checked: boolean) => void;
+  message: string;
+  onMessage: (message: string) => void;
 }) {
-  const [rehomeBeforeDisable, setRehomeBeforeDisable] = useState(true);
-  const [message, setMessage] = useState("");
   const busy = changingArmPower || rehoming;
   const hasArmChoices = (serverState?.arms.length ?? 0) > 1;
   const inventory = useArmWorkspaceInventory(hasArmChoices);
@@ -118,7 +123,7 @@ export function ArmControl({
     rehomeCancellation.current = cancellation;
     onRehomeTransition(true);
     if (disableAfterRehome) onPowerTransition(true);
-    setMessage(disableAfterRehome ? "Rehoming, then disabling…" : "Rehoming…");
+    onMessage(disableAfterRehome ? "Rehoming, then disabling…" : "Rehoming…");
     try {
       cancellation.signal.throwIfAborted();
       completedArmCommand(
@@ -134,14 +139,14 @@ export function ArmControl({
           arm.arm,
         );
       }
-      setMessage(
+      onMessage(
         disableAfterRehome
           ? "Arm rehomed and disabled."
           : "Arm rehomed and holding.",
       );
     } catch (error: unknown) {
       const detail = errorMessage(error);
-      setMessage(
+      onMessage(
         cancellation.signal.aborted
           ? "Rehome cancelled."
           : isJointTargetOutsideLimits(detail)
@@ -158,7 +163,7 @@ export function ArmControl({
   async function changePower(kind: "enable" | "disable"): Promise<void> {
     if (!arm || busy) return;
     onPowerTransition(true);
-    setMessage("");
+    onMessage("");
     try {
       const answer =
         kind === "enable"
@@ -184,7 +189,7 @@ export function ArmControl({
       if (completion?.outcome !== "completed")
         throw new Error(completion?.detail ?? `Arm ${kind} did not complete.`);
     } catch (error: unknown) {
-      setMessage(
+      onMessage(
         `Could not ${kind === "enable" ? "enable" : "disable"} the arm: ${errorMessage(error)}`,
       );
     } finally {
@@ -257,7 +262,7 @@ export function ArmControl({
               checked={rehomeBeforeDisable}
               disabled={busy || runActive}
               onChange={(event) =>
-                setRehomeBeforeDisable(event.currentTarget.checked)
+                onRehomeBeforeDisableChange(event.currentTarget.checked)
               }
             />
             Rehome first
@@ -265,7 +270,7 @@ export function ArmControl({
         )}
       </div>
       <div className="arm-feedback">
-        {arm && <InterlockStatus arm={arm} onMessage={setMessage} />}
+        {arm && <InterlockStatus arm={arm} onMessage={onMessage} />}
         {lastOutcome?.text &&
           (lastOutcome.isError ||
             commandResult(arm?.last_command)?.outcome === "stopped_short") &&
