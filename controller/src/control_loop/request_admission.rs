@@ -517,9 +517,11 @@ fn admit_action_step(
     if grouped {
         let members =
             clearance_members(&actions).map_err(|error| invalid_step(format!("{error:#}")))?;
-        // WHY: Stationary siblings inform the precheck without fencing participating arms.
         let checked_paths = checked.and_then(|members| members.get(..actions.len()));
         check_prepared_clearance(&members, checked_paths)?;
+        if let Some(checked_siblings) = checked.and_then(|members| members.get(actions.len()..)) {
+            check_stationary_siblings(checked_siblings, &cores, now)?;
+        }
     }
     let group = grouped.then(|| GroupMembership {
         id: crate::arm::new_identifier().into(),
@@ -534,6 +536,45 @@ fn admit_action_step(
         action.commit(group.as_ref(), now, trace_context, &mut records);
     }
     Ok(records)
+}
+
+fn check_stationary_siblings(
+    checked: &[ClearanceMember],
+    cores: &BTreeMap<&str, &mut ArmCore>,
+    now: Now,
+) -> Result<(), Rejection> {
+    // WHY: Allow one nominal 12-bit encoder tick without accepting a stale or moving sibling.
+    const MAX_SIBLING_JOINT_DRIFT: f64 = std::f64::consts::TAU / 4096.0;
+    for sibling in checked {
+        let still_matches = cores.get(sibling.arm.as_str()).is_some_and(|core| {
+            let Some(joints) = core.stationary_clearance_joints(now) else {
+                return false;
+            };
+            let Some(geometry) = &core.group_collision else {
+                return false;
+            };
+            if geometry.has_gripper(joints.len())
+                && !geometry.gripper_angle.is_some_and(f64::is_finite)
+            {
+                return false;
+            }
+            let measured = geometry.joints_with_gripper(joints, geometry.gripper_angle);
+            geometry.base == sibling.geometry.base
+                && Arc::ptr_eq(&geometry.guard, &sibling.geometry.guard)
+                && measured.len() == sibling.start.len()
+                && measured
+                    .iter()
+                    .zip(&sibling.start)
+                    .all(|(current, checked)| (current - checked).abs() <= MAX_SIBLING_JOINT_DRIFT)
+        });
+        if !still_matches {
+            return Err(invalid_step(format!(
+                "Stationary arm {} moved or lost feedback during clearance preparation",
+                sibling.arm
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn check_prepared_clearance(
@@ -937,12 +978,12 @@ mod tests {
     }
 
     #[test]
-    fn group_admission_accepts_a_clear_path_when_stationary_feedback_changes() {
+    fn group_admission_tolerates_encoder_jitter_but_rejects_a_changed_sibling() {
         use crate::self_collision::GroupCollisionArm;
         use nalgebra::Isometry3;
 
         let guard = synthetic_sibling_guard();
-        for stale in [false, true] {
+        for delta in [Some(0.001), Some(0.1), None] {
             let mut left = holding_core();
             let mut right = holding_core();
             let mut sibling = core();
@@ -985,12 +1026,12 @@ mod tests {
                 3,
                 "the initial sibling sample was checked"
             );
-            if stale {
+            if let Some(delta) = delta {
+                sibling.observe(Now::current(), &[0.0, delta], None, None);
+            } else {
                 let mut old = Now::current();
                 old.instant -= std::time::Duration::from_secs(1);
                 sibling.observe(old, &[0.0, 0.0], None, None);
-            } else {
-                sibling.observe(Now::current(), &[0.0, 0.001], None, None);
             }
             worker.commit(work, result, || {
                 BTreeMap::from([
@@ -999,8 +1040,19 @@ mod tests {
                     ("sibling", &mut sibling),
                 ])
             });
-            assert_eq!(answer.recv().unwrap().unwrap().len(), 2);
-            assert!(left.next_job().is_some() && right.next_job().is_some());
+            let outcome = answer.recv().unwrap();
+            if delta == Some(0.001) {
+                assert_eq!(outcome.unwrap().len(), 2);
+                assert!(left.next_job().is_some() && right.next_job().is_some());
+            } else {
+                assert!(
+                    outcome
+                        .unwrap_err()
+                        .detail
+                        .contains("Stationary arm sibling")
+                );
+                assert!(left.next_job().is_none() && right.next_job().is_none());
+            }
             assert!(sibling.next_job().is_none());
         }
     }
