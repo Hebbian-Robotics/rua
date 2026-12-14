@@ -124,9 +124,10 @@ rua arms alias --workspace Lab --robot ROBOT_ID picker
 rua --workspace Lab --robot picker state
 ```
 
-If workspace discovery is slow, use `rua workspaces list --timings` to see
-credential lookup and API request durations on stderr. The workspace list
-remains on stdout.
+Workspace discovery reports credential lookup and API request durations on
+stderr automatically when it takes at least one second. Use
+`rua workspaces list --timings` to report them on every call. The workspace
+list remains on stdout.
 
 `--robot` accepts a UUID, an alias or the current location label. Use the UUID
 in automation that should follow the same robot after a move. When connecting

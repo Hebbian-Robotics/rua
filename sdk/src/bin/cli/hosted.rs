@@ -337,10 +337,15 @@ async fn run_workspace_command(arguments: HostedWorkspaces) -> Result<Value, Fai
     );
     let credential_started = Instant::now();
     let account = hosted_session::resolve_workspace_account(arguments.api_url.as_deref()).await;
-    if show_timings {
+    let credential_elapsed = credential_started.elapsed();
+    let is_workspace_list = matches!(&arguments.command, WorkspacesCommand::List { .. });
+    if is_workspace_list
+        && account.is_err()
+        && (show_timings || credential_elapsed >= Duration::from_secs(1))
+    {
         eprintln!(
             "Credential lookup: {:.0} ms",
-            credential_started.elapsed().as_secs_f64() * 1_000.0
+            credential_elapsed.as_secs_f64() * 1_000.0
         );
     }
     let (origin, bearer) = account?;
@@ -350,10 +355,12 @@ async fn run_workspace_command(arguments: HostedWorkspaces) -> Result<Value, Fai
         WorkspacesCommand::List { .. } => {
             let request_started = Instant::now();
             let workspaces = client.list_workspaces().await;
-            if show_timings {
+            let request_elapsed = request_started.elapsed();
+            if show_timings || credential_elapsed + request_elapsed >= Duration::from_secs(1) {
                 eprintln!(
-                    "Workspace API: {:.0} ms",
-                    request_started.elapsed().as_secs_f64() * 1_000.0
+                    "Credential lookup: {:.0} ms; Workspace API: {:.0} ms",
+                    credential_elapsed.as_secs_f64() * 1_000.0,
+                    request_elapsed.as_secs_f64() * 1_000.0
                 );
             }
             return json_value(&workspaces?);
