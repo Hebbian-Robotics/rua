@@ -6,8 +6,10 @@ mod robots;
 mod session_limits;
 mod tokens;
 
+use crate::workspace_catalog::{
+    Actor, CatalogArm, CatalogView, RobotIdentity, WorkspaceCatalogFactory, workspace_unavailable,
+};
 use catalog::Catalog;
-use identity::Actor;
 pub(super) use identity::{Provider as WorkspaceIdentityProvider, routes as authenticated_routes};
 
 use std::collections::BTreeMap;
@@ -37,30 +39,22 @@ use super::{Directory, participant_error};
 pub(super) fn configured_catalog(
     runtime: &tokio::runtime::Handle,
     identity: Option<&WorkspaceIdentityProvider>,
+    factory: Option<WorkspaceCatalogFactory>,
 ) -> Result<WorkspaceStores> {
-    let credentials = database();
-    let backend = std::env::var("RUA_WORKSPACE_CATALOG");
-    let url = std::env::var_os("RUA_WORKSPACE_POSTGRES_URL");
-    let catalog = match backend.as_deref() {
-        Err(std::env::VarError::NotPresent) | Ok("built-in") if url.is_none() => {
-            Catalog::built_in(credentials.clone())
+    let Some(factory) = factory else {
+        // INVARIANT: A server without a catalog extension must never activate a different authorization store.
+        match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
+            Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
+            _ => anyhow::bail!("This server launcher only supports the built-in workspace catalog"),
         }
-        Ok("hosted-postgres") => {
-            // INVARIANT: Cloud account IDs may only come from the corresponding account verifier.
-            anyhow::ensure!(
-                identity.is_some_and(WorkspaceIdentityProvider::uses_supabase),
-                "The hosted-postgres workspace adapter requires the Supabase identity verifier"
-            );
-            Catalog::hosted(runtime, url.context("Set RUA_WORKSPACE_POSTGRES_URL")?)?
-        }
-        Err(std::env::VarError::NotPresent) | Ok("built-in") => anyhow::bail!(
-            "Set RUA_WORKSPACE_CATALOG=hosted-postgres to use RUA_WORKSPACE_POSTGRES_URL"
-        ),
-        _ => anyhow::bail!("Set RUA_WORKSPACE_CATALOG to built-in or hosted-postgres"),
+        return Ok(WorkspaceStores::built_in());
     };
     Ok(WorkspaceStores {
-        catalog,
-        credentials,
+        catalog: Catalog::external(factory(
+            runtime,
+            identity.map(WorkspaceIdentityProvider::kind),
+        )?),
+        credentials: database(),
     })
 }
 
@@ -92,27 +86,6 @@ struct Workspaces {
     job_sessions: Arc<session_limits::SessionLimits>,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     camera_sessions: Arc<session_limits::SessionLimits>,
-}
-
-#[derive(Default)]
-struct CatalogView {
-    workspaces: Vec<WorkspaceMembership>,
-    arms: Vec<CatalogArm>,
-    robots: Vec<RobotIdentity>,
-}
-
-#[derive(serde::Deserialize)]
-struct RobotIdentity {
-    id: String,
-    workspace_id: String,
-    controller_id: String,
-    location_name: Option<String>,
-    alias: Option<String>,
-}
-
-struct CatalogArm {
-    assignment: WorkspaceArmAssignment,
-    server_arm: String,
 }
 
 impl CatalogView {
@@ -192,10 +165,10 @@ fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
     }
 }
 
-pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
+pub(super) fn routes(directory: Directory, address: SocketAddr, stores: WorkspaceStores) -> Router {
     api_routes(tokens::TokenIssuer::Instance)
         .merge(inventory_routes())
-        .with_state(state(directory, WorkspaceStores::built_in()))
+        .with_state(state(directory, stores))
         .layer(DefaultBodyLimit::max(4096))
         .layer(Extension(Actor::Local))
         .route_layer(middleware::from_fn_with_state(address, local_operator))
@@ -364,13 +337,6 @@ async fn run_database_operation<T: Send + 'static>(
         })
         .await?;
     tokio::task::spawn_blocking(move || operation(&open_database(&path)?)).await?
-}
-
-fn workspace_unavailable() -> Response {
-    participant_error(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Workspace service is unavailable",
-    )
 }
 
 fn read_workspaces(database: &Connection) -> Result<Vec<WorkspaceSummary>> {

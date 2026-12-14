@@ -81,8 +81,8 @@ impl Catalog {
         alias: String,
     ) -> Response {
         let database = match &self.0 {
-            Backend::Hosted(postgres) => {
-                return postgres.set_alias(&actor, workspace, robot_id, alias).await;
+            Backend::External(catalog) => {
+                return catalog.set_alias(&actor, workspace, robot_id, alias).await;
             }
             Backend::BuiltIn(database) => database.clone(),
         };

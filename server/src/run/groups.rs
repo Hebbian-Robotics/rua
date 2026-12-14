@@ -1,5 +1,7 @@
 mod workspaces;
 
+use crate::workspace_catalog::{WorkspaceCatalogFactory, participant_error};
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -471,10 +473,6 @@ async fn service_request(
     dispatch(State(group), request).await
 }
 
-fn participant_error(status: StatusCode, detail: &str) -> Response {
-    (status, Json(serde_json::json!({ "detail": detail }))).into_response()
-}
-
 fn maintenance() -> Response {
     participant_error(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -696,15 +694,25 @@ fn controller_scope(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MountOptions {
+    pub(super) require_gateway_membership: bool,
+    pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
+}
+
 pub(super) fn mount(
     deployments: Vec<ApiDeployment>,
     runtime: &Handle,
     address: SocketAddr,
     capabilities: &web::MediaCapabilities,
     management: Option<&Arc<dyn Management>>,
-    require_gateway_membership: bool,
     shutdown_requested: &Arc<AtomicBool>,
+    options: MountOptions,
 ) -> Result<(Router, Vec<Arc<Group>>)> {
+    let MountOptions {
+        require_gateway_membership,
+        workspace_catalog,
+    } = options;
     let identity = workspaces::WorkspaceIdentityProvider::from_environment(address)?;
     anyhow::ensure!(
         identity.is_none()
@@ -713,7 +721,8 @@ pub(super) fn mount(
                 .all(|deployment| deployment.groups.len() == 1),
         "Shared Workspaces requires an api_groups entry for each controller when serving multiple controllers"
     );
-    let workspace_stores = workspaces::configured_catalog(runtime, identity.as_ref())?;
+    let workspace_stores =
+        workspaces::configured_catalog(runtime, identity.as_ref(), workspace_catalog)?;
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
@@ -794,13 +803,30 @@ pub(super) fn mount(
             recover_shared_camera_journal(runtime, capabilities)?,
         ));
     } else if !require_gateway_membership {
-        let directory = Directory(groups.clone());
-        if address.ip().to_canonical().is_loopback() {
-            listener = listener.merge(workspaces::routes(directory.clone(), address));
-        }
-        listener = listener.merge(directory.routes());
+        listener = mount_local_routes(
+            listener,
+            Directory(groups.clone()),
+            address,
+            workspace_stores,
+        );
     }
     Ok((listener, groups))
+}
+
+fn mount_local_routes(
+    mut listener: Router,
+    directory: Directory,
+    address: SocketAddr,
+    workspace_stores: workspaces::WorkspaceStores,
+) -> Router {
+    if address.ip().to_canonical().is_loopback() {
+        listener = listener.merge(workspaces::routes(
+            directory.clone(),
+            address,
+            workspace_stores,
+        ));
+    }
+    listener.merge(directory.routes())
 }
 
 fn recover_shared_camera_journal(

@@ -17,21 +17,15 @@ use super::{Actor, Workspaces, participant_error, use_database};
 const INSTANCE_PREFIX: &str = "rua_account_";
 const CLOUD_PREFIX: &str = "rua_cloud_account_";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum TokenIssuer {
+    #[default]
     Instance,
     Cloud,
 }
 
 impl TokenIssuer {
-    pub(super) fn for_origin(origin: &reqwest::Url) -> Self {
-        if origin.as_str() == "https://api.hebbianrobotics.com/" {
-            Self::Cloud
-        } else {
-            Self::Instance
-        }
-    }
-
     fn prefix(self) -> &'static str {
         match self {
             Self::Instance => INSTANCE_PREFIX,
