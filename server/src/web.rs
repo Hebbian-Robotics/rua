@@ -13,7 +13,8 @@ pub use controller::{ControllerScope, TelemetrySource};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
@@ -125,11 +126,57 @@ enum CameraPublisherAccess {
     Disabled,
 }
 
+#[derive(Clone)]
+struct CameraGrant {
+    camera: SharedCameraRoom,
+    revoked: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct SharedCameraGrants(RwLock<BTreeMap<CameraName, CameraGrant>>);
+
+impl SharedCameraGrants {
+    fn snapshot(&self) -> BTreeMap<CameraName, CameraGrant> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn replace(&self, cameras: BTreeMap<CameraName, SharedCameraRoom>) {
+        let mut current = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut previous = std::mem::take(&mut *current);
+        for (name, camera) in cameras {
+            let revoked = match previous.remove(&name) {
+                Some(grant) if grant.camera.room == camera.room => grant.revoked,
+                grant => {
+                    if let Some(grant) = grant {
+                        grant.revoked.store(true, Ordering::Release);
+                    }
+                    Arc::new(AtomicBool::new(false))
+                }
+            };
+            current.insert(name, CameraGrant { camera, revoked });
+        }
+        for grant in previous.values() {
+            grant.revoked.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl From<BTreeMap<CameraName, SharedCameraRoom>> for SharedCameraGrants {
+    fn from(cameras: BTreeMap<CameraName, SharedCameraRoom>) -> Self {
+        let grants = Self::default();
+        grants.replace(cameras);
+        grants
+    }
+}
+
 struct Access {
     publisher: CameraPublisherAccess,
     cameras: MediaCapabilities,
     room: String,
-    shared_cameras: BTreeMap<CameraName, SharedCameraRoom>,
+    shared_cameras: Arc<SharedCameraGrants>,
     phone_page_url: String,
 }
 
@@ -187,8 +234,9 @@ async fn create_token(
         .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
     };
     let mut granted = subscribe(&access.room)?;
-    for (name, camera) in &access.shared_cameras {
-        let subscription = subscribe(&camera.room)?;
+    let shared_cameras = access.shared_cameras.snapshot();
+    for (name, grant) in &shared_cameras {
+        let subscription = subscribe(&grant.camera.room)?;
         granted.shared_cameras.push(SharedCameraAccess {
             name: name.clone(),
             server_url: subscription.server_url,
@@ -196,14 +244,13 @@ async fn create_token(
         });
     }
     if let Some(viewer) = viewer {
+        let shared_grants = shared_cameras
+            .into_values()
+            .map(|grant| (grant.camera.room, grant.revoked))
+            .collect::<BTreeMap<_, _>>();
         let rooms = std::iter::once(access.room.clone())
-            .chain(
-                access
-                    .shared_cameras
-                    .values()
-                    .map(|camera| camera.room.clone()),
-            )
-            .collect::<std::collections::BTreeSet<_>>();
+            .chain(shared_grants.keys().cloned())
+            .collect::<BTreeSet<_>>();
         let (recorded, ready) = tokio::sync::oneshot::channel();
         let credentials = credentials.clone();
         // INVARIANT: The task owns both the durable grant and its cleanup even
@@ -216,7 +263,7 @@ async fn create_token(
             let saved = result.is_ok();
             let response_waiting = recorded.send(result).is_ok();
             if saved && response_waiting {
-                watch_shared_viewer(credentials, viewer, rooms, identity).await;
+                watch_shared_viewer(credentials, viewer, rooms, identity, shared_grants).await;
             } else if saved {
                 viewer.journal.finish(identity).await;
             }
@@ -238,17 +285,37 @@ async fn create_token(
 async fn watch_shared_viewer(
     credentials: Credentials,
     viewer: SharedCameraSession,
-    rooms: BTreeSet<String>,
+    mut rooms: BTreeSet<String>,
     identity: String,
+    mut shared_grants: BTreeMap<String, Arc<AtomicBool>>,
 ) {
     let now = tokio::time::Instant::now();
     let join_deadline = now + SHARED_VIEWER_JOIN_WINDOW;
     let deadline = now + Duration::from_mins(10);
     let mut next_connection_check = join_deadline;
+    let mut revoked_rooms = tokio::task::JoinSet::new();
     while matches!(
         tokio::time::timeout_at(deadline, viewer.authorization.is_valid()).await,
         Ok(true)
     ) {
+        shared_grants.retain(|room, revoked| {
+            if !revoked.load(Ordering::Acquire) {
+                return true;
+            }
+            rooms.remove(room);
+            let (credentials, room, identity) =
+                (credentials.clone(), room.clone(), identity.clone());
+            revoked_rooms.spawn(async move {
+                revoke_viewer_rooms(
+                    &credentials,
+                    &BTreeSet::from([room]),
+                    &identity,
+                    join_deadline,
+                )
+                .await;
+            });
+            false
+        });
         let now = tokio::time::Instant::now();
         if now >= next_connection_check {
             if matches!(
@@ -269,6 +336,12 @@ async fn watch_shared_viewer(
         .await;
     }
     revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
+    while let Some(result) = revoked_rooms.join_next().await {
+        if let Err(error) = result {
+            tracing::error!(%error, "Shared camera revocation failed");
+            return;
+        }
+    }
     viewer.journal.finish(identity).await;
 }
 
@@ -407,7 +480,7 @@ async fn create_camera_publish_token(
     }
     let room = publishing_room(&access, request.name.as_str())?;
     let granted = credentials(&access)?
-        .camera_access(room, request.name.as_str(), CameraLifetime::Publisher)
+        .camera_access(&room, request.name.as_str(), CameraLifetime::Publisher)
         .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok((
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -416,14 +489,14 @@ async fn create_camera_publish_token(
         .into_response())
 }
 
-fn publishing_room<'a>(access: &'a Access, name: &str) -> Result<&'a str, Refusal> {
-    match access.shared_cameras.get(name) {
-        Some(camera) if camera.can_publish => Ok(&camera.room),
+fn publishing_room(access: &Access, name: &str) -> Result<String, Refusal> {
+    match access.shared_cameras.snapshot().get(name) {
+        Some(grant) if grant.camera.can_publish => Ok(grant.camera.room.clone()),
         Some(_) => Err(refusal(
             StatusCode::FORBIDDEN,
             "This arm can only view the shared camera",
         )),
-        None => Ok(&access.room),
+        None => Ok(access.room.clone()),
     }
 }
 
@@ -439,7 +512,7 @@ async fn create_phone_invite(
     }
     let room = publishing_room(&access, &format!("phone_{}", request.label))?;
     let invite: PhoneInvite = credentials(&access)?
-        .phone_invite(room, &request.label, &access.phone_page_url)
+        .phone_invite(&room, &request.label, &access.phone_page_url)
         .map_err(|error| {
             let status = match error {
                 server_access::AccessError::PhoneCannotReachServer(_) => StatusCode::CONFLICT,
@@ -458,9 +531,14 @@ pub struct Mounted {
     pub recording: RecordingManager,
     pub arms: ServedArms,
     camera_proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
+    shared_camera_grants: Arc<SharedCameraGrants>,
 }
 
 impl Mounted {
+    pub fn replace_shared_camera_grants(&self, cameras: BTreeMap<CameraName, SharedCameraRoom>) {
+        self.shared_camera_grants.replace(cameras);
+    }
+
     // WHY: The companion's inventory checks frame age for both local and subscribed tracks.
     // Its lifecycle endpoint only describes locally owned capture devices.
     pub async fn camera_health(
@@ -630,11 +708,12 @@ pub fn mount_with_telemetry(
         }
         Err(_) => CameraPublisherAccess::Disabled,
     };
+    let shared_camera_grants = Arc::new(SharedCameraGrants::from(settings.shared_cameras));
     let access = Arc::new(Access {
         publisher,
         cameras: capabilities,
         room,
-        shared_cameras: settings.shared_cameras,
+        shared_cameras: Arc::clone(&shared_camera_grants),
         phone_page_url: settings.phone_page_url,
     });
     let media_status = settings.media_status;
@@ -675,6 +754,7 @@ pub fn mount_with_telemetry(
             recording: manager,
             arms,
             camera_proxy: proxy,
+            shared_camera_grants,
         },
     )
 }
@@ -741,7 +821,7 @@ mod tests {
             publisher: CameraPublisherAccess::Gateway(issuer),
             cameras: MediaCapabilities::LocalOnly,
             room: "test-room".to_owned(),
-            shared_cameras: BTreeMap::new(),
+            shared_cameras: Arc::default(),
             phone_page_url: String::new(),
         });
         let mut authenticated_headers = local_headers();
@@ -791,7 +871,7 @@ mod tests {
                 recording: false,
             },
             room: "assigned-room".into(),
-            shared_cameras: BTreeMap::new(),
+            shared_cameras: Arc::default(),
             phone_page_url: DEFAULT_PHONE_PAGE_URL.into(),
         });
         let request = || {
@@ -851,7 +931,7 @@ mod tests {
                 recording: false,
             },
             room: "test-room".to_owned(),
-            shared_cameras: BTreeMap::new(),
+            shared_cameras: Arc::default(),
             phone_page_url: String::new(),
         });
         let response = create_camera_publish_token(
@@ -903,19 +983,21 @@ mod tests {
                     recording: false,
                 },
                 room: group.to_owned(),
-                shared_cameras: permission
-                    .into_iter()
-                    .map(|can_publish| {
-                        (
-                            camera.clone(),
-                            SharedCameraRoom {
-                                room: "shared-overview".into(),
-                                can_publish,
-                                recording_notice: SharedRecordingNotice::default(),
-                            },
-                        )
-                    })
-                    .collect(),
+                shared_cameras: Arc::new(SharedCameraGrants::from(
+                    permission
+                        .into_iter()
+                        .map(|can_publish| {
+                            (
+                                camera.clone(),
+                                SharedCameraRoom {
+                                    room: "shared-overview".into(),
+                                    can_publish,
+                                    recording_notice: SharedRecordingNotice::default(),
+                                },
+                            )
+                        })
+                        .collect::<BTreeMap<_, _>>(),
+                )),
                 phone_page_url: String::new(),
             });
             let response = create_token(State(access.clone()), None)
@@ -974,7 +1056,7 @@ mod tests {
             publisher: CameraPublisherAccess::Local,
             cameras: MediaCapabilities::LocalOnly,
             room: "test-room".to_owned(),
-            shared_cameras: BTreeMap::new(),
+            shared_cameras: Arc::default(),
             phone_page_url: String::new(),
         });
         for (peer, expected_status) in [

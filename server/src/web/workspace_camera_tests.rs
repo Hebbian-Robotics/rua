@@ -86,6 +86,7 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
         viewer,
         rooms.clone(),
         identity.into(),
+        BTreeMap::new(),
     ));
     tokio::time::timeout(Duration::from_secs(3), first_check.notified()).await?;
     assert!(received.try_recv().is_err());
@@ -100,17 +101,39 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
         assert_eq!(removal.identity, identity);
         let cutoff = u128::try_from(removal.revoke_token_ts)?;
         assert!(cutoff >= revoked_at.as_millis());
-        assert!(
-            cutoff
-                <= std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_millis()
-        );
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        assert!(cutoff <= now.as_millis());
         requests.push(removal.room);
     }
     assert_eq!(requests.into_iter().collect::<BTreeSet<_>>(), rooms);
     tokio::time::timeout(Duration::from_secs(5), watcher).await??;
     assert_eq!(capacity.available_permits(), 2);
     server.abort();
+    Ok(())
+}
+
+#[test]
+fn only_removed_camera_grants_are_revoked_and_readding_issues_a_new_grant() -> anyhow::Result<()> {
+    let wrist = CameraName::try_from("wrist")?;
+    let overview = CameraName::try_from("overview")?;
+    let camera = |room: &str| SharedCameraRoom {
+        room: room.into(),
+        can_publish: false,
+        recording_notice: SharedRecordingNotice::default(),
+    };
+    let grants = SharedCameraGrants::from(BTreeMap::from([
+        (wrist.clone(), camera("wrist-room")),
+        (overview.clone(), camera("overview-room")),
+    ]));
+    let initial = grants.snapshot();
+    grants.replace(BTreeMap::from([(wrist.clone(), camera("wrist-room"))]));
+    assert!(initial[&overview].revoked.load(Ordering::Acquire));
+    assert!(!initial[&wrist].revoked.load(Ordering::Acquire));
+    grants.replace(BTreeMap::from([
+        (wrist, camera("wrist-room")),
+        (overview.clone(), camera("overview-room")),
+    ]));
+    assert!(initial[&overview].revoked.load(Ordering::Acquire));
+    assert!(!grants.snapshot()[&overview].revoked.load(Ordering::Acquire));
     Ok(())
 }
