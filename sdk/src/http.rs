@@ -5,8 +5,12 @@
 mod routes;
 
 use hebbian_contracts::MediaStatusReport;
+use opentelemetry::propagation::TextMapPropagator;
+use opentelemetry_http::HeaderInjector;
+use opentelemetry_sdk::propagation::TraceContextPropagator;
 use reqwest::{Method, Response};
 use serde::Serialize;
+use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use super::RuaClient;
 use crate::error::{Error, Result};
@@ -44,6 +48,12 @@ impl RuaClient {
         self.request_with_query(method, segments, body, &[]).await
     }
 
+    #[tracing::instrument(
+        name = "rua.http.request",
+        target = "rua::client",
+        skip_all,
+        fields(otel.kind = "client", http.request.method = %method, http.response.status_code = tracing::field::Empty, otel.status_code = tracing::field::Empty)
+    )]
     async fn request_with_query(
         &self,
         method: Method,
@@ -67,7 +77,18 @@ impl RuaClient {
             Some(body) => request.json(body),
             None => request,
         };
-        checked(request.send().await?).await
+        let mut request = request.build()?;
+        let span = tracing::Span::current();
+        TraceContextPropagator::new()
+            .inject_context(&span.context(), &mut HeaderInjector(request.headers_mut()));
+        let response = self.http.execute(request).await.inspect_err(|_| {
+            span.record("otel.status_code", "ERROR");
+        })?;
+        span.record("http.response.status_code", response.status().as_u16());
+        if !response.status().is_success() {
+            span.record("otel.status_code", "ERROR");
+        }
+        checked(response).await
     }
 
     /// Names of the cameras streaming now.

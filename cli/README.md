@@ -286,3 +286,16 @@ the CLI integration tests against the simulated SO-101:
 ```sh
 cargo test --locked -p hebbian-rua-server --test sdk cli::
 ```
+
+### Distributed tracing
+
+To send background traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` to an
+OTLP/HTTP collector you operate or trust. For a complete traces URL, use
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. The CLI has no default collector and
+exports without changing command output. Set `OTEL_SDK_DISABLED=true` or
+`OTEL_TRACES_EXPORTER=none` to stop exporting.
+
+The CLI and server can send their spans to the same collector. HTTP calls made
+by the Rust SDK propagate the active OpenTelemetry trace to RUA. Workspace
+commands also record how long it takes to resolve credentials before the
+API request.
