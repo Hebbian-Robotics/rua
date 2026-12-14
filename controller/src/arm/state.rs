@@ -1,12 +1,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use portable_atomic::AtomicU64;
 
 use super::types::{
-    GripperCommand, GroupMembership, HeldStreamGoal, Limits, Observation, Poses, PowerState,
+    GripperCommand, GroupMembership, HeldStreamGoal, Limits, Now, Observation, Poses, PowerState,
     ReachGoal, Rejection, ShutdownState, StreamGoal, rejection,
 };
 use hebbian_contracts::{ArmMode, CommandRecord, LoggedEvent, RejectionReason, TraceContext};
@@ -192,6 +192,30 @@ impl ArmCore {
         self.observation
             .as_ref()
             .map(|observed| observed.positions.as_slice())
+    }
+
+    pub(crate) fn stationary_clearance_joints(&self, now: Now) -> Option<&[f64]> {
+        if !matches!(self.mode(), ArmMode::Holding | ArmMode::Disabled)
+            || self.busy()
+            || self.gripper_command_pending()
+            || (self.limits.gripper.is_some() && self.gripper_stop_requested)
+            || self.shutdown_requested()
+        {
+            return None;
+        }
+        let observed = self.observation.as_ref()?;
+        let age = now
+            .instant
+            .checked_duration_since(observed.sampled_at.instant)?;
+        // ROBOT-SAFETY: An absence of recent observations provides no stationary pose.
+        (age <= Duration::from_millis(100)
+            && observed.fault.is_none()
+            && observed.positions.len() == self.limits.joint_bounds.lower().len()
+            && observed
+                .positions
+                .iter()
+                .all(|position| position.is_finite()))
+        .then_some(observed.positions.as_slice())
     }
 
     #[must_use]

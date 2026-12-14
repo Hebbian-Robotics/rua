@@ -77,7 +77,7 @@ impl GroupClearanceWorker {
         let (finished, checked) = channel();
         std::thread::spawn(move || {
             while let Ok(work) = queued.recv() {
-                let result = check_group_clearance(&work.members)
+                let result = check_group_clearance(&work.members, work.actions.len())
                     .map_err(|error| invalid_step(format!("{error:#}")));
                 if finished.send((work, result)).is_err() {
                     break;
@@ -122,7 +122,8 @@ impl GroupClearanceWorker {
         }
         let members = match prepare_action_step(&mut cores, actions.clone(), &fencing_tokens)
             .and_then(|actions| {
-                clearance_members(&actions).map_err(|error| invalid_step(format!("{error:#}")))
+                clearance_members(&actions, &cores, Now::current())
+                    .map_err(|error| invalid_step(format!("{error:#}")))
             }) {
             Ok(members) => members,
             Err(error) => {
@@ -291,7 +292,11 @@ struct ClearanceMember {
     end: Vec<f64>,
 }
 
-fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<ClearanceMember>> {
+fn clearance_members(
+    actions: &[AdmittedArmAction<'_>],
+    nonparticipants: &BTreeMap<&str, &mut ArmCore>,
+    now: Now,
+) -> anyhow::Result<Vec<ClearanceMember>> {
     let mut members = Vec::with_capacity(actions.len());
     let mut moving_arms = 0;
     let mut moving_jaws = 0;
@@ -357,11 +362,33 @@ fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<Cl
         moving_jaws == 0 || (moving_jaws == 1 && moving_arms == 0),
         "Use separate steps for grouped arm motion and each jaw movement"
     );
+    for (&arm, core) in nonparticipants {
+        let Some(geometry) = &core.group_collision else {
+            continue;
+        };
+        let Some(joints) = core.stationary_clearance_joints(now) else {
+            continue;
+        };
+        if geometry.has_gripper(joints.len()) && !geometry.gripper_angle.is_some_and(f64::is_finite)
+        {
+            continue;
+        }
+        let joints = geometry.joints_with_gripper(joints, geometry.gripper_angle);
+        members.push(ClearanceMember {
+            arm: arm.to_owned(),
+            geometry: geometry.clone(),
+            start: joints.clone(),
+            end: joints,
+        });
+    }
     Ok(members)
 }
 
-fn check_group_clearance(members: &[ClearanceMember]) -> anyhow::Result<()> {
-    use hebbian_robot_geometry::self_collision::CollisionWorkspace;
+fn check_group_clearance(
+    members: &[ClearanceMember],
+    participant_count: usize,
+) -> anyhow::Result<()> {
+    use hebbian_robot_geometry::self_collision::{CollisionWorkspace, InterBodyCheck};
 
     use crate::self_collision::INTER_ARM_PENETRATION_METERS;
     let start = members
@@ -386,7 +413,8 @@ fn check_group_clearance(members: &[ClearanceMember]) -> anyhow::Result<()> {
             .zip(&joints)
             .map(|(member, joints)| member.geometry.body(joints))
             .collect::<Vec<_>>();
-        if let Some(hit) = workspace.scene_collision(&bodies, INTER_ARM_PENETRATION_METERS)? {
+        let (participants, stationary) = bodies.split_at(participant_count);
+        if let Some(hit) = workspace.scene_collision(participants, INTER_ARM_PENETRATION_METERS)? {
             let [first, second] = hit.bodies;
             let [first_link, second_link] = hit.links;
             anyhow::bail!(
@@ -394,6 +422,25 @@ fn check_group_clearance(members: &[ClearanceMember]) -> anyhow::Result<()> {
                 members[first].arm,
                 members[second].arm
             );
+        }
+        for (index, moving) in participants.iter().enumerate() {
+            for (outside, still) in stationary.iter().enumerate() {
+                let pair = [
+                    members[index].geometry.body(moving.joints),
+                    members[participant_count + outside]
+                        .geometry
+                        .body(still.joints),
+                ];
+                if let InterBodyCheck::Overlap([moving_link, still_link]) =
+                    workspace.inter_body_overlap(&pair, INTER_ARM_PENETRATION_METERS, || false)?
+                {
+                    anyhow::bail!(
+                        "Grouped motion would exceed allowed penetration between {}:{moving_link} and stationary {}:{still_link}",
+                        members[index].arm,
+                        members[participant_count + outside].arm
+                    );
+                }
+            }
         }
     }
     Ok(())
@@ -463,8 +510,8 @@ fn admit_action_step(
     let actions = prepare_action_step(&mut cores, actions, fencing_tokens)?;
     let grouped = actions.len() > 1;
     if grouped {
-        let members =
-            clearance_members(&actions).map_err(|error| invalid_step(format!("{error:#}")))?;
+        let members = clearance_members(&actions, &cores, now)
+            .map_err(|error| invalid_step(format!("{error:#}")))?;
         check_prepared_clearance(&members, checked)?;
     }
     let group = grouped.then(|| GroupMembership {
@@ -797,6 +844,163 @@ mod tests {
                 .contains("needs a base pose and collision geometry")
         );
         assert!(left.next_job().is_none() && right.next_job().is_none());
+    }
+
+    fn synthetic_sibling_guard() -> Arc<crate::self_collision::SelfCollisionGuard> {
+        use crate::self_collision::SelfCollisionGuard;
+
+        let urdf = r#"<robot name="test">
+            <link name="base"/><link name="arm"/>
+            <link name="tip"><collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>
+            <joint name="a" type="revolute"><parent link="base"/><child link="arm"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+            <joint name="b" type="revolute"><parent link="arm"/><child link="tip"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+        </robot>"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sibling.urdf");
+        std::fs::write(&path, urdf).unwrap();
+        let robot = Arc::new(crate::robot::Robot::load(&path, &["a".into(), "b".into()]).unwrap());
+        Arc::new(SelfCollisionGuard::new(robot, 0.003, &[]).unwrap())
+    }
+
+    #[test]
+    fn group_admission_considers_a_measured_stationary_nonparticipant() {
+        use crate::self_collision::GroupCollisionArm;
+        use hebbian_robot_geometry::self_collision::CollisionWorkspace;
+        use nalgebra::Isometry3;
+
+        let guard = synthetic_sibling_guard();
+        let model = |base| GroupCollisionArm {
+            guard: guard.clone(),
+            base,
+            gripper_angle: None,
+        };
+        let target = [0.55, 0.0];
+        for blocked in [false, true] {
+            let mut left = holding_core();
+            let mut right = holding_core();
+            let mut sibling = core();
+            let now = Now::current();
+            sibling.observe(now, &[0.0, 0.0], None, None);
+            let left_geometry = model(Isometry3::identity());
+            let sibling_base = if blocked {
+                Isometry3::translation(-0.091, 0.215, 0.0)
+            } else {
+                Isometry3::translation(4.0, 0.0, 0.0)
+            };
+            let sibling_geometry = model(sibling_base);
+            let mut workspace = CollisionWorkspace::default();
+            for (joints, expected) in [([0.0, 0.0], false), (target, blocked)] {
+                assert_eq!(
+                    workspace
+                        .scene_collision(
+                            &[
+                                left_geometry.body(&joints),
+                                sibling_geometry.body(&[0.0, 0.0])
+                            ],
+                            crate::self_collision::INTER_ARM_PENETRATION_METERS,
+                        )
+                        .unwrap()
+                        .is_some(),
+                    expected
+                );
+            }
+            left.group_collision = Some(left_geometry);
+            right.group_collision = Some(model(Isometry3::translation(2.0, 0.0, 0.0)));
+            sibling.group_collision = Some(sibling_geometry);
+            let outcome = admit_group(
+                BTreeMap::from([
+                    ("left", &mut left),
+                    ("right", &mut right),
+                    ("sibling", &mut sibling),
+                ]),
+                "stationary sibling",
+                vec![part("left", target), part("right", target)],
+                now,
+            );
+            assert!(sibling.next_job().is_none());
+            if blocked {
+                let refusal = outcome.expect_err("a stationary sibling blocks the path");
+                assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+                assert!(refusal.detail.contains("left") && refusal.detail.contains("sibling"));
+                assert!(left.next_job().is_none() && right.next_job().is_none());
+            } else {
+                assert_eq!(outcome.unwrap().len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn group_admission_refuses_a_changed_stationary_snapshot_before_commit() {
+        use crate::self_collision::GroupCollisionArm;
+        use nalgebra::Isometry3;
+
+        let guard = synthetic_sibling_guard();
+        for stale in [false, true] {
+            let mut left = holding_core();
+            let mut right = holding_core();
+            let mut sibling = core();
+            // WHY: Keep the checked geometry clear to isolate snapshot revalidation.
+            for (arm, x) in [(&mut left, 0.0), (&mut right, 2.0), (&mut sibling, 4.0)] {
+                arm.group_collision = Some(GroupCollisionArm {
+                    guard: guard.clone(),
+                    base: Isometry3::translation(x, 0.0, 0.0),
+                    gripper_angle: None,
+                });
+            }
+            let now = Now::current();
+            sibling.observe(now, &[0.0, 0.0], None, None);
+            let mut worker = GroupClearanceWorker::new();
+            let (reply, answer) = channel();
+            worker.apply(
+                GroupRequest::ActionStep {
+                    fencing_tokens: BTreeMap::from([("left".into(), 0), ("right".into(), 0)]),
+                    actions: [part("left", [0.8, 0.0]), part("right", [0.8, 0.0])]
+                        .into_iter()
+                        .map(|part| PreparedArmAction::from_group_move("changing sibling", part))
+                        .collect(),
+                    trace_context: None,
+                    now,
+                    reply: CommandReply::Blocking(reply),
+                },
+                BTreeMap::from([
+                    ("left", &mut left),
+                    ("right", &mut right),
+                    ("sibling", &mut sibling),
+                ]),
+            );
+            let (work, result) = worker
+                .checked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert!(result.is_ok());
+            assert_eq!(
+                work.members.len(),
+                3,
+                "the initial sibling sample was checked"
+            );
+            if stale {
+                let mut old = Now::current();
+                old.instant -= std::time::Duration::from_secs(1);
+                sibling.observe(old, &[0.0, 0.0], None, None);
+            } else {
+                sibling.observe(Now::current(), &[0.0, 0.1], None, None);
+            }
+            worker.commit(work, result, || {
+                BTreeMap::from([
+                    ("left", &mut left),
+                    ("right", &mut right),
+                    ("sibling", &mut sibling),
+                ])
+            });
+            let refusal = answer.recv().unwrap().unwrap_err();
+            assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+            assert!(
+                refusal
+                    .detail
+                    .contains("changed during clearance preparation")
+            );
+            assert!(left.next_job().is_none() && right.next_job().is_none());
+        }
     }
 
     fn so101_collision_guard() -> std::sync::Arc<crate::self_collision::SelfCollisionGuard> {
