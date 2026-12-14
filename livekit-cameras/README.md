@@ -53,6 +53,12 @@ When invoking `hebbian-rua-media serve` directly, the equivalent flags are
 `--video-codec h264 --camera-diagnostics`. The implementation and measurement
 limitations are documented in the [native publisher guide](https://github.com/Hebbian-Robotics/livekit-cameras/blob/main/native/publisher/README.md#codec-selection-and-diagnostics).
 
+## Export publisher health metrics
+
+Set `LIVEKIT_CAMERA_METRICS_FILE` to a writable Prometheus textfile path
+for a native publisher. It writes encoded and sent frames per second, frame
+submission age, and sample time. Use one path per publisher process.
+
 ## Integration code
 
 | Concern | Source |
