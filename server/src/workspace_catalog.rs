@@ -69,7 +69,7 @@ pub enum WorkspaceIdentityKind {
 
 pub struct IdentityVerifierConfiguration<'a> {
     pub name: &'a str,
-    pub issuer: reqwest::Url,
+    pub issuer: &'a str,
     pub audience: &'a str,
     pub cli_client_id: &'a str,
     pub options: &'a serde_json::Map<String, serde_json::Value>,

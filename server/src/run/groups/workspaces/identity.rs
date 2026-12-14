@@ -91,7 +91,7 @@ impl Configuration {
                     .context("The configured identity verifier requires a server extension")?(
                     &IdentityVerifierConfiguration {
                         name,
-                        issuer: provider_url(&config.issuer)?,
+                        issuer: &config.issuer,
                         audience: &config.audience,
                         cli_client_id: &config.cli_client_id,
                         options: &config.verifier_options,
@@ -684,6 +684,7 @@ mod tests {
     ) -> Result<Arc<dyn WorkspaceIdentityVerifier>> {
         ensure!(configuration.name == "test-provider");
         ensure!(configuration.audience == "workspace");
+        ensure!(configuration.issuer == "https://id.example");
         ensure!(configuration.options["project"] == "fixture");
         Ok(Arc::new(TestVerifier(0.into())))
     }
