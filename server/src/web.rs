@@ -210,6 +210,9 @@ async fn create_token(
         // if the HTTP request is dropped while journaling the grant.
         tokio::spawn(async move {
             let result = viewer.journal.record(identity.clone(), rooms.clone()).await;
+            if let Err(error) = &result {
+                tracing::error!(%error, "Could not persist the LiveKit viewer grant");
+            }
             let saved = result.is_ok();
             let response_waiting = recorded.send(result).is_ok();
             if saved && response_waiting {

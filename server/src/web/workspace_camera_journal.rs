@@ -1,12 +1,9 @@
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use server_access::Credentials;
 use tokio::runtime::Handle;
@@ -15,7 +12,6 @@ use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_viewer_rooms};
 
 pub struct SharedCameraJournal {
     database: Mutex<Connection>,
-    ready: AtomicBool,
     _lock: File,
 }
 
@@ -61,15 +57,14 @@ impl SharedCameraJournal {
         };
         let journal = Arc::new(Self {
             database: Mutex::new(database),
-            ready: AtomicBool::new(grants.is_empty()),
             _lock: lock,
         });
         if !grants.is_empty() {
             let journal = Arc::clone(&journal);
             runtime.spawn(async move {
                 let join_deadline = tokio::time::Instant::now() + SHARED_VIEWER_JOIN_WINDOW;
-                // WHY: A single unavailable room can retry indefinitely. Start every
-                // identity immediately and retire each grant independently.
+                // WHY: Recovery owns only the identities read at startup. New identities
+                // can be recorded while each previous grant is revoked independently.
                 let mut recoveries = tokio::task::JoinSet::new();
                 for (identity, rooms) in grants {
                     let credentials = credentials.clone();
@@ -79,14 +74,11 @@ impl SharedCameraJournal {
                         journal.finish(identity).await;
                     });
                 }
-                let mut completed = true;
                 while let Some(result) = recoveries.join_next().await {
                     if let Err(error) = result {
                         tracing::error!(%error, "Camera session recovery failed");
-                        completed = false;
                     }
                 }
-                journal.ready.store(completed, Ordering::Release);
             });
         }
         Ok(journal)
@@ -97,10 +89,6 @@ impl SharedCameraJournal {
         identity: String,
         rooms: BTreeSet<String>,
     ) -> Result<()> {
-        ensure!(
-            self.ready.load(Ordering::Acquire),
-            "Camera session recovery is in progress"
-        );
         let journal = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             journal
