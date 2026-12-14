@@ -224,10 +224,26 @@ async fn verify_revoked_control_token_cancels_job(
     client: &Client,
     base: &str,
 ) -> anyhow::Result<()> {
+    let catalog: hebbian_contracts::WorkspaceMemberships = client
+        .get(format!("{base}/v1/workspaces"))
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let workspace_id = &catalog.workspaces[0].workspace.id;
+    client
+        .post(format!("{base}/v1/workspaces/{workspace_id}/members"))
+        .bearer_auth("operator-cli")
+        .json(&json!({"subject": "teammate", "role": "admin"}))
+        .send()
+        .await?
+        .error_for_status()?;
     let endpoint = format!("{base}/v1/account/api-tokens");
     let created: hebbian_contracts::CreatedAccountToken = client
         .post(&endpoint)
-        .bearer_auth("operator-cli")
+        .bearer_auth("teammate-cli")
         .json(&json!({"label": "job-monitor", "scope": "control"}))
         .send()
         .await?
@@ -260,7 +276,7 @@ async fn verify_revoked_control_token_cancels_job(
     assert_eq!(
         client
             .delete(format!("{endpoint}/{}", created.id))
-            .bearer_auth("operator-cli")
+            .bearer_auth("teammate-cli")
             .send()
             .await?
             .status(),
@@ -268,7 +284,7 @@ async fn verify_revoked_control_token_cancels_job(
     );
     let finished: hebbian_contracts::JobRun = client
         .get(format!("{controller}/job-runs/{job_id}/completion"))
-        .bearer_auth("operator-cli")
+        .bearer_auth("teammate-cli")
         .send()
         .await?
         .error_for_status()?
@@ -369,9 +385,10 @@ async fn identity_provider() -> anyhow::Result<String> {
         routing::post(
             move |Form(form): Form<HashMap<String, String>>| async move {
                 let operator = form["token"] == "operator-cli";
+                let teammate = form["token"] == "teammate-cli";
                 Json(json!({
-                    "active": operator, "iss": introspection_issuer, "aud": "rua-api",
-                    "sub": "operator",
+                    "active": operator || teammate, "iss": introspection_issuer, "aud": "rua-api",
+                    "sub": if operator { "operator" } else { "teammate" },
                     "exp": expiration, "token_type": "Bearer",
                     "client_id": "rua-native"
                 }))
