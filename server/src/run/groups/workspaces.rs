@@ -154,8 +154,9 @@ struct WorkspaceDatabase {
     initialized: Arc<OnceCell<()>>,
 }
 
-fn api_routes() -> Router<Workspaces> {
+fn api_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
     Router::new()
+        .merge(tokens::api_routes(token_issuer))
         .route("/v1/workspaces", post(create))
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
         .route("/v1/workspaces/{workspace_id}/arms", post(assign))
@@ -193,7 +194,7 @@ fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
 }
 
 pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
-    api_routes()
+    api_routes(tokens::TokenIssuer::Instance)
         .merge(inventory_routes())
         .merge(dashboard::routes())
         .with_state(state(directory, WorkspaceStores::built_in()))
