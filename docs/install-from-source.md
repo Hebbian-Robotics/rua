@@ -138,7 +138,14 @@ the public CLI client using the
 [CLI sign-in guide](cloud-quickstart.md#configure-cli-sign-in-for-a-gateway).
 Set `scopes` to the scopes that issue a token for your configured audience.
 The default scopes are `openid` and `offline_access`. The server publishes
-its CLI profile at `/rua-cloud.json`. Configure the HTTPS reverse proxy to overwrite
+its CLI profile at `/rua-cloud.json`.
+
+When upgrading an instance that served the workspace browser pages, remove
+`browser_client_id` and `browser_url` from the identity configuration before
+restarting the server. Remove `RUA_WORKSPACE_BROWSER_SECRET` from its service
+environment.
+
+Configure the HTTPS reverse proxy to overwrite
 `client_ip_header` with a single client IP derived from the proxy's trusted
 connection information. Keep the Rua port on loopback and route external
 requests through that proxy so callers cannot supply their own client IP.
@@ -152,8 +159,15 @@ of `member` or `admin`. Send `remove` as the role to revoke membership.
 Workspace administrators can manage members of their own workspace. Other
 accounts see only their assigned workspaces and arms.
 
-Use `rua auth login` to sign in and `rua auth keys` to create, list, or revoke a
-personal API token with read-only or control access. Copy the token when it is created and set
+Sign in to your self-hosted instance and manage personal API tokens with
+`rua auth keys`:
+
+```sh
+rua auth login --cloud-url https://rua.example.com
+rua auth keys list
+```
+
+Tokens can have read-only or control access. Copy the token when it is created and set
 `RUA_API_TOKEN` and `RUA_API_URL` for your instance. Tokens expire after 90
 days. They follow your current workspace memberships and cannot manage
 workspaces, membership, or other credentials.

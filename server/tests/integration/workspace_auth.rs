@@ -3,6 +3,7 @@
     reason = "Fixtures and their expected response fields must exist"
 )]
 
+use anyhow::Context;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -88,18 +89,53 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
         return Ok(());
     }
     let client = workspace_client("192.0.2.55")?;
-    verify_account_token_api(&client, &base).await?;
+    let workspace_id = add_workspace_member(&client, &base).await?;
+    verify_account_token_api(&client, &base, &workspace_id).await?;
     verify_revoked_control_token_cancels_job(&client, &base).await?;
     server.kill().await?;
     Ok(())
 }
 
-async fn verify_account_token_api(client: &Client, base: &str) -> anyhow::Result<()> {
+async fn add_workspace_member(client: &Client, base: &str) -> anyhow::Result<String> {
+    let catalog: hebbian_contracts::WorkspaceMemberships = client
+        .get(format!("{base}/v1/workspaces"))
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let workspace_id = &catalog.workspaces[0].workspace.id;
+    set_workspace_member(client, base, workspace_id, "admin").await?;
+    Ok(workspace_id.to_string())
+}
+
+async fn set_workspace_member(
+    client: &Client,
+    base: &str,
+    workspace_id: impl std::fmt::Display,
+    role: &str,
+) -> anyhow::Result<()> {
+    client
+        .post(format!("{base}/v1/workspaces/{workspace_id}/members"))
+        .bearer_auth("operator-cli")
+        .json(&json!({"subject": "teammate", "role": role}))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
+async fn verify_account_token_api(
+    client: &Client,
+    base: &str,
+    workspace_id: &str,
+) -> anyhow::Result<()> {
     let endpoint = format!("{base}/v1/account/api-tokens");
     let input = json!({"label": "SDK automation", "scope": "read"});
     let created = client
         .post(&endpoint)
-        .bearer_auth("operator-cli")
+        .bearer_auth("teammate-cli")
         .json(&input)
         .send()
         .await?;
@@ -108,7 +144,7 @@ async fn verify_account_token_api(client: &Client, base: &str) -> anyhow::Result
     let created: hebbian_contracts::CreatedAccountToken = created.json().await?;
     let listing = client
         .get(&endpoint)
-        .bearer_auth("operator-cli")
+        .bearer_auth("teammate-cli")
         .send()
         .await?
         .error_for_status()?
@@ -118,6 +154,24 @@ async fn verify_account_token_api(client: &Client, base: &str) -> anyhow::Result
     let listing: hebbian_contracts::AccountTokens = serde_json::from_str(&listing)?;
     assert_eq!(listing.tokens[0].id, created.id);
     assert_eq!(listing.tokens[0].label, "SDK automation");
+    assert_eq!(
+        client
+            .post(format!("{base}/v1/controllers/main/commands"))
+            .bearer_auth(&created.token)
+            .json(&json!({}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN,
+    );
+    let mut events = open_controller_events_with_budget(base, &created.token).await?;
+    set_workspace_member(client, base, workspace_id, "remove").await?;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while events.chunk().await?.is_some() {}
+        anyhow::Ok(())
+    })
+    .await??;
+    set_workspace_member(client, base, workspace_id, "admin").await?;
     let workspaces = format!("{base}/v1/workspaces");
     client
         .get(&workspaces)
@@ -137,7 +191,7 @@ async fn verify_account_token_api(client: &Client, base: &str) -> anyhow::Result
     );
     client
         .delete(format!("{endpoint}/{}", created.id))
-        .bearer_auth("operator-cli")
+        .bearer_auth("teammate-cli")
         .send()
         .await?
         .error_for_status()?;
@@ -224,22 +278,6 @@ async fn verify_revoked_control_token_cancels_job(
     client: &Client,
     base: &str,
 ) -> anyhow::Result<()> {
-    let catalog: hebbian_contracts::WorkspaceMemberships = client
-        .get(format!("{base}/v1/workspaces"))
-        .bearer_auth("operator-cli")
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let workspace_id = &catalog.workspaces[0].workspace.id;
-    client
-        .post(format!("{base}/v1/workspaces/{workspace_id}/members"))
-        .bearer_auth("operator-cli")
-        .json(&json!({"subject": "teammate", "role": "admin"}))
-        .send()
-        .await?
-        .error_for_status()?;
     let endpoint = format!("{base}/v1/account/api-tokens");
     let created: hebbian_contracts::CreatedAccountToken = client
         .post(&endpoint)
@@ -262,6 +300,7 @@ async fn verify_revoked_control_token_cancels_job(
         .await?;
     enable_test_controller(client, &controller, token, &instance.id).await?;
     let job_id = submit_slow_job(client, &controller, token, &instance.id).await?;
+    exhaust_token_request_budget(&workspace_client("192.0.2.4")?, base).await?;
     tokio::time::sleep(Duration::from_millis(2200)).await;
     let client = workspace_client("192.0.2.5")?;
     let running: hebbian_contracts::JobRun = client
@@ -373,6 +412,81 @@ async fn submit_slow_job(
         .error_for_status()?
         .json()
         .await?)
+}
+
+async fn open_controller_events_with_budget(
+    base: &str,
+    token: &str,
+) -> anyhow::Result<reqwest::Response> {
+    let client = workspace_client("192.0.2.8")?;
+    let first = open_controller_events(&client, base, token).await?;
+    let mut other_streams = Vec::new();
+    for _ in 0..3 {
+        other_streams.push(open_controller_events(&client, base, token).await?);
+    }
+    let other_peer = workspace_client("192.0.2.9")?;
+    let url = format!("{base}/v1/controllers/main/events");
+    assert_eq!(
+        other_peer
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    drop(other_streams);
+    Ok(first)
+}
+
+async fn open_controller_events(
+    client: &Client,
+    base: &str,
+    token: &str,
+) -> anyhow::Result<reqwest::Response> {
+    let url = format!("{base}/v1/controllers/main/events");
+    let mut stream = client
+        .get(url)
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?;
+    let snapshot = stream
+        .chunk()
+        .await?
+        .context("Controller did not send a snapshot")?;
+    assert!(String::from_utf8_lossy(&snapshot).contains("event: snapshot"));
+    Ok(stream)
+}
+
+async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Result<()> {
+    let arms = format!("{base}/v1/arms");
+    let forged = format!("rua_account_{}", "0".repeat(64));
+    let mut response_status = StatusCode::UNAUTHORIZED;
+    for _ in 0..33 {
+        response_status = client
+            .get(&arms)
+            .bearer_auth(&forged)
+            .send()
+            .await?
+            .status();
+        if response_status == StatusCode::TOO_MANY_REQUESTS {
+            break;
+        }
+        assert_eq!(response_status, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(response_status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        client
+            .get(arms)
+            .header("x-rua-client-ip", "192.0.2.3")
+            .bearer_auth(&forged)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
+    Ok(())
 }
 
 async fn identity_provider() -> anyhow::Result<String> {
