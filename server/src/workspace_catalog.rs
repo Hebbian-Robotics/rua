@@ -80,9 +80,14 @@ pub struct VerifiedWorkspaceIdentity {
     pub expires_at: u64,
 }
 
+pub enum WorkspaceLoginProfile {
+    OpenIdConnect,
+    OAuthAuthorizationOrigin(reqwest::Url),
+}
+
 #[async_trait]
 pub trait WorkspaceIdentityVerifier: Send + Sync {
-    fn login_origin(&self) -> &reqwest::Url;
+    fn login_profile(&self) -> WorkspaceLoginProfile;
 
     async fn verify(
         &self,
@@ -94,7 +99,7 @@ pub trait WorkspaceIdentityVerifier: Send + Sync {
 }
 
 pub type WorkspaceIdentityFactory =
-    fn(IdentityVerifierConfiguration<'_>) -> anyhow::Result<Arc<dyn WorkspaceIdentityVerifier>>;
+    fn(&IdentityVerifierConfiguration<'_>) -> anyhow::Result<Arc<dyn WorkspaceIdentityVerifier>>;
 
 pub type WorkspaceCatalogFactory =
     fn(&Handle, Option<WorkspaceIdentityKind>) -> anyhow::Result<Arc<dyn WorkspaceCatalog>>;

@@ -19,7 +19,7 @@ use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use crate::workspace_catalog::{
     IdentityVerifierConfiguration, WorkspaceIdentityFactory, WorkspaceIdentityKind,
-    WorkspaceIdentityVerifier,
+    WorkspaceIdentityVerifier, WorkspaceLoginProfile,
 };
 
 use super::{
@@ -89,7 +89,7 @@ impl Configuration {
                 );
                 Verifier::Extension(factory
                     .context("The configured identity verifier requires a server extension")?(
-                    IdentityVerifierConfiguration {
+                    &IdentityVerifierConfiguration {
                         name,
                         issuer: provider_url(&config.issuer)?,
                         audience: &config.audience,
@@ -290,16 +290,20 @@ impl Provider {
                         .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))),
             "OIDC scopes must include openid and use valid OAuth scope characters"
         );
-        let public_profile = match &verifier {
-            Verifier::Introspection { .. } => json!({
+        let login_profile = match &verifier {
+            Verifier::Introspection { .. } => WorkspaceLoginProfile::OpenIdConnect,
+            Verifier::Extension(verifier) => verifier.login_profile(),
+        };
+        let public_profile = match login_profile {
+            WorkspaceLoginProfile::OpenIdConnect => json!({
                 "apiUrl": api_url.origin().ascii_serialization(),
                 "oidcIssuer": config.issuer,
                 "clientId": config.cli_client_id,
                 "scopes": scopes,
             }),
-            Verifier::Extension(verifier) => json!({
+            WorkspaceLoginProfile::OAuthAuthorizationOrigin(origin) => json!({
                 "apiUrl": api_url.origin().ascii_serialization(),
-                "authUrl": verifier.login_origin().origin().ascii_serialization(),
+                "authUrl": provider_url(origin.as_str())?.origin().ascii_serialization(),
                 "clientId": config.cli_client_id,
             }),
         };
@@ -354,15 +358,22 @@ impl Provider {
                 secret,
             } => (url, client_id, secret),
             Verifier::Extension(verifier) => {
-                return Ok(verifier
+                let credential_identity = verifier
                     .verify(
                         &self.client,
                         token,
                         client_id,
                         client_id == self.cli_client_id,
                     )
-                    .await?
-                    .map(|identity| self.account_actor(identity.subject, identity.expires_at)));
+                    .await?;
+                let Some(identity) = credential_identity else {
+                    return Ok(None);
+                };
+                let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                return Ok(
+                    (identity.expires_at > now && !identity.subject.trim().is_empty())
+                        .then(|| self.account_actor(identity.subject, identity.expires_at)),
+                );
             }
         };
         let status: TokenStatus = self
@@ -635,6 +646,85 @@ pub(in super::super) fn routes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestVerifier(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl WorkspaceIdentityVerifier for TestVerifier {
+        fn login_profile(&self) -> WorkspaceLoginProfile {
+            WorkspaceLoginProfile::OpenIdConnect
+        }
+
+        async fn verify(
+            &self,
+            _client: &Client,
+            token: &str,
+            client_id: &str,
+            _allow_account_session: bool,
+        ) -> Result<Option<crate::workspace_catalog::VerifiedWorkspaceIdentity>> {
+            use std::sync::atomic::Ordering;
+            ensure!(client_id == "native-cli");
+            let attempt = self.0.fetch_add(1, Ordering::Relaxed);
+            let (subject, expires_at) = match token {
+                "revocable" if attempt == 0 => ("operator", u64::MAX),
+                "empty-subject" => (" ", u64::MAX),
+                "expired" => ("operator", 0),
+                "unavailable" => anyhow::bail!("Provider is unavailable"),
+                _ => return Ok(None),
+            };
+            Ok(Some(crate::workspace_catalog::VerifiedWorkspaceIdentity {
+                subject: subject.into(),
+                expires_at,
+            }))
+        }
+    }
+
+    fn test_verifier_factory(
+        configuration: &IdentityVerifierConfiguration<'_>,
+    ) -> Result<Arc<dyn WorkspaceIdentityVerifier>> {
+        ensure!(configuration.name == "test-provider");
+        ensure!(configuration.audience == "workspace");
+        ensure!(configuration.options["project"] == "fixture");
+        Ok(Arc::new(TestVerifier(0.into())))
+    }
+
+    #[tokio::test]
+    async fn external_oidc_verification_rechecks_revocation_and_validates_gateway_identity()
+    -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let configuration = directory.path().join("provider.json");
+        std::fs::write(
+            &configuration,
+            json!({
+                "api_url": "http://127.0.0.1:8000",
+                "issuer": "https://id.example",
+                "operator_subject": "operator",
+                "audience": "workspace",
+                "cli_client_id": "native-cli",
+                "verifier": "test-provider",
+                "project": "fixture",
+            })
+            .to_string(),
+        )?;
+        let provider = Provider::load(&configuration, Some(test_verifier_factory))?;
+        assert_eq!(provider.public_profile["oidcIssuer"], "https://id.example");
+        assert!(provider.public_profile.get("authUrl").is_none());
+        assert!(matches!(
+            provider.verify_api_credential("revocable", None).await,
+            Ok(Some(Actor::Account { operator: true, .. }))
+        ));
+        for token in ["revocable", "empty-subject", "expired"] {
+            assert!(matches!(
+                provider.verify_api_credential(token, None).await,
+                Ok(None)
+            ));
+        }
+        assert!(
+            matches!(provider.verify_api_credential("unavailable", None).await,
+            Err(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE)
+        );
+        Ok(())
+    }
 
     #[test]
     fn one_peer_cannot_take_another_peers_introspection_budget() -> Result<()> {
