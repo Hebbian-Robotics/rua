@@ -2,7 +2,6 @@ import {
   CircleIcon,
   LayoutGridIcon,
   type LucideIcon,
-  PanelLeftIcon,
   SettingsIcon,
   SquareIcon,
 } from "lucide-react";
@@ -10,6 +9,19 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert.js";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarTrigger,
+  useSidebar,
+} from "@/components/ui/sidebar.js";
 import { Tooltip } from "@/components/ui/tooltip.js";
 import { errorMessage } from "../errors.js";
 import { armControl } from "../manual-jobs.js";
@@ -69,7 +81,7 @@ type ViewerShellProps = {
   onStop?: () => void;
   navigationLinks?: readonly ViewerNavigationLink[];
   statusIndicator?: ReactNode;
-  armControls?: (stopControl: ReactNode, stopFeedback: ReactNode) => ReactNode;
+  armControls?: ReactNode;
   children: ReactNode;
 };
 
@@ -82,21 +94,19 @@ export function ViewerShell({
   children,
 }: ViewerShellProps) {
   return (
-    <div className="viewer-shell">
-      <div className="viewer-layout">
-        <ViewerNavigation
-          current={current}
-          onStop={onStop}
-          navigationLinks={navigationLinks}
-          statusIndicator={statusIndicator}
-          armControls={armControls}
-        />
-        <div className="viewer-content flex min-w-0 flex-1 flex-col">
-          <div className="flex-1">{children}</div>
-          <ViewerFooter />
-        </div>
+    <SidebarProvider className="viewer-layout">
+      <ViewerNavigation
+        current={current}
+        onStop={onStop}
+        navigationLinks={navigationLinks}
+        statusIndicator={statusIndicator}
+        armControls={armControls}
+      />
+      <div className="viewer-content flex min-w-0 flex-1 flex-col">
+        <div className="flex-1">{children}</div>
+        <ViewerFooter />
       </div>
-    </div>
+    </SidebarProvider>
   );
 }
 
@@ -112,67 +122,55 @@ function ViewerNavigation({
 > & {
   navigationLinks: readonly ViewerNavigationLink[];
 }) {
-  const [sidebarExpanded, setSidebarExpanded] = useState(true);
-  const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const { isMobile, openMobile, setOpen, setOpenMobile } = useSidebar();
+  const hasArmControls = Boolean(armControls);
   useEffect(() => {
-    let highlightTimeout: number | undefined;
-    let highlightedButton: HTMLElement | null = null;
+    if (!isMobile) setOpenMobile(false);
+  }, [isMobile, setOpenMobile]);
+
+  const [revealRequest, setRevealRequest] = useState(0);
+  const enableButtonContainer = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!hasArmControls) return;
     function revealArmControls(event: MouseEvent) {
       if (!(event.target instanceof Element)) return;
-      const trigger = event.target.closest(
-        'a[href="#enable-arm"], [data-reveal-enable-arm]',
-      );
-      if (!trigger) return;
+      if (
+        !event.target.closest('a[href="#enable-arm"], [data-reveal-enable-arm]')
+      ) {
+        return;
+      }
       event.preventDefault();
-      setSidebarExpanded(true);
-      requestAnimationFrame(() => {
-        const enableButton = document.getElementById("enable-arm");
-        if (!enableButton) return;
-        highlightedButton?.removeAttribute("data-highlighted");
-        window.clearTimeout(highlightTimeout);
-        highlightedButton = enableButton;
-        enableButton.setAttribute("data-highlighted", "");
-        for (const container of [
-          enableButton.closest(".viewer-arm-controls"),
-          enableButton.closest(".viewer-navigation"),
-        ]) {
-          if (!(container instanceof HTMLElement)) continue;
-          const buttonBounds = enableButton.getBoundingClientRect();
-          const containerBounds = container.getBoundingClientRect();
-          if (buttonBounds.top < containerBounds.top + 8) {
-            container.scrollTop += buttonBounds.top - containerBounds.top - 8;
-          } else if (buttonBounds.bottom > containerBounds.bottom - 8) {
-            container.scrollTop +=
-              buttonBounds.bottom - containerBounds.bottom + 8;
-          }
-        }
-        enableButton.focus({ preventScroll: true });
-        highlightTimeout = window.setTimeout(() => {
-          enableButton.removeAttribute("data-highlighted");
-        }, 4000);
-      });
+      if (isMobile) setOpenMobile(true);
+      else setOpen(true);
+      setRevealRequest((request) => request + 1);
     }
     document.addEventListener("click", revealArmControls);
-    return () => {
-      document.removeEventListener("click", revealArmControls);
-      window.clearTimeout(highlightTimeout);
-      highlightedButton?.removeAttribute("data-highlighted");
-    };
-  }, []);
+    return () => document.removeEventListener("click", revealArmControls);
+  }, [hasArmControls, isMobile, setOpen, setOpenMobile]);
+
   useEffect(() => {
-    function handleSidebarShortcut(event: KeyboardEvent) {
-      if (
-        event.key === "b" &&
-        (event.metaKey || event.ctrlKey) &&
-        sidebarToggle.current?.getClientRects().length
-      ) {
-        event.preventDefault();
-        setSidebarExpanded((expanded) => !expanded);
-      }
-    }
-    window.addEventListener("keydown", handleSidebarShortcut);
-    return () => window.removeEventListener("keydown", handleSidebarShortcut);
-  }, []);
+    if (!revealRequest) return;
+    const enableButton =
+      enableButtonContainer.current?.querySelector<HTMLButtonElement>(
+        "#enable-arm",
+      );
+    if (!enableButton) return;
+    enableButton.setAttribute("data-highlighted", "");
+    const frame = requestAnimationFrame(() => {
+      enableButton.scrollIntoView({ block: "nearest" });
+      enableButton.focus({ preventScroll: true });
+    });
+    const timeout = window.setTimeout(() => {
+      enableButton.removeAttribute("data-highlighted");
+    }, 4000);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timeout);
+      enableButton.removeAttribute("data-highlighted");
+    };
+  }, [revealRequest]);
+
   const { serverState, connected } = useServerState();
   const [stopMessage, setStopMessage] = useState("");
   const [stopPending, setStopPending] = useState(false);
@@ -209,139 +207,141 @@ function ViewerNavigation({
     <Tooltip
       text="Stop all connected arms"
       disabled={stopDisabled}
-      className="viewer-stop-tooltip"
+      className="flex"
     >
       <Button
         variant="stop"
         aria-label="Stop arms"
-        className="viewer-stop-button"
+        className="w-full pointer-coarse:min-h-11 group-data-[collapsible=icon]/sidebar:size-8 group-data-[collapsible=icon]/sidebar:p-0"
         disabled={stopDisabled}
         onClick={() => void stopArms()}
       >
         <SquareIcon aria-hidden="true" className="fill-current" />
-        <span className="viewer-nav-label">Stop arms</span>
+        <span className="group-data-[collapsible=icon]/sidebar:sr-only">
+          Stop arms
+        </span>
       </Button>
     </Tooltip>
   );
-  return (
-    <header
-      className="viewer-navigation"
-      data-collapsed={sidebarExpanded ? undefined : ""}
+  const stopFeedback = (
+    <StopFeedback message={stopMessage} failed={stopFailed} />
+  );
+  const connectionStatus = (
+    <div
+      role="status"
+      title={
+        connected
+          ? "RUA server connected"
+          : "RUA server offline. Check your network and the viewer terminal."
+      }
     >
-      <div className="viewer-brand">
-        <a
-          className="viewer-nav-link"
-          href="./#workspace"
-          aria-label="Hebbian RUA workspace"
-          title="Hebbian RUA workspace"
-        >
-          <img src="./hebbian-logo.svg" alt="" width="16" height="16" />
-          <span className="viewer-nav-label">
-            Hebbian <strong>RUA</strong>
-          </span>
-        </a>
-        <Button
-          ref={sidebarToggle}
-          className="viewer-sidebar-toggle"
-          variant="ghost"
-          size="icon-sm"
-          aria-expanded={sidebarExpanded}
-          aria-label={sidebarExpanded ? "Collapse sidebar" : "Expand sidebar"}
-          onClick={() => setSidebarExpanded((expanded) => !expanded)}
-        >
-          <PanelLeftIcon aria-hidden="true" />
-        </Button>
-      </div>
-      <nav aria-label="Main navigation">
-        <ul className="viewer-page-links">
-          {navigationLinks.map(({ page, label, href, Icon }) => (
-            <li key={href}>
-              <a
-                className="viewer-nav-link"
-                href={href}
-                aria-label={label}
-                aria-current={current === page ? "page" : undefined}
-                title={label}
-              >
-                <Icon size={16} aria-hidden="true" />
-                <span className="viewer-nav-label">{label}</span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <div className="viewer-server-status">
-        <div
-          role="status"
-          title={
-            connected
-              ? "RUA server connected"
-              : "RUA server offline. Check your network and the viewer terminal."
-          }
-        >
-          <Badge variant={connected ? "outline" : "destructive"}>
-            <CircleIcon
-              aria-hidden="true"
-              className={
-                connected ? "fill-positive text-positive" : "fill-current"
-              }
+      <Badge variant={connected ? "outline" : "destructive"}>
+        <CircleIcon
+          aria-hidden="true"
+          className={connected ? "fill-positive text-positive" : "fill-current"}
+        />
+        <span className="group-data-[collapsible=icon]/sidebar:sr-only">
+          {connected ? "Server connected" : "Server offline"}
+        </span>
+      </Badge>
+    </div>
+  );
+
+  return (
+    <>
+      <Sidebar collapsible="icon">
+        <SidebarHeader className="flex-row items-center justify-between group-data-[collapsible=icon]/sidebar:flex-col">
+          <SidebarMenuButton
+            className="text-sidebar-foreground no-underline"
+            render={
+              <a href="./#workspace" aria-label="Hebbian RUA workspace" />
+            }
+            onClick={() => setOpenMobile(false)}
+          >
+            <img
+              className="shrink-0"
+              src="./hebbian-logo.svg"
+              alt=""
+              width="16"
+              height="16"
             />
-            <span className="viewer-nav-label">
-              {connected ? "Server connected" : "Server offline"}
+            <span className="group-data-[collapsible=icon]/sidebar:sr-only">
+              Hebbian <strong>RUA</strong>
             </span>
-          </Badge>
-        </div>
-        {statusIndicator}
-        {armControls && (
-          <>
-            <div className="viewer-arm-controls" hidden={!sidebarExpanded}>
-              {armControls(
-                stopControl,
-                <StopFeedback message={stopMessage} failed={stopFailed} />,
-              )}
-            </div>
-            {!sidebarExpanded && (
-              <Button
-                type="button"
-                variant="outline"
-                className="viewer-arm-expand"
-                aria-label="Expand arm controls"
-                title="Expand arm controls"
-                onClick={() => setSidebarExpanded(true)}
-              >
-                <span aria-hidden="true">Arm</span>
-              </Button>
+          </SidebarMenuButton>
+          {!isMobile && <SidebarTrigger />}
+        </SidebarHeader>
+        <SidebarContent>
+          <SidebarGroup>
+            <nav aria-label="Main navigation">
+              <SidebarMenu className="m-0 list-none p-0">
+                {navigationLinks.map(({ page, label, href, Icon }) => (
+                  <SidebarMenuItem key={href}>
+                    <SidebarMenuButton
+                      isActive={current === page}
+                      className="text-sidebar-foreground no-underline data-active:bg-sidebar-selected data-active:text-sidebar-selected-foreground pointer-coarse:min-h-11"
+                      render={
+                        <a
+                          href={href}
+                          aria-current={current === page ? "page" : undefined}
+                          title={label}
+                          onClick={() => setOpenMobile(false)}
+                        />
+                      }
+                    >
+                      <Icon aria-hidden="true" />
+                      <span className="group-data-[collapsible=icon]/sidebar:sr-only">
+                        {label}
+                      </span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </nav>
+          </SidebarGroup>
+          <SidebarGroup className="gap-2 group-data-[collapsible=icon]/sidebar:hidden">
+            {statusIndicator}
+            {armControls && (
+              <div className="viewer-arm-controls" ref={enableButtonContainer}>
+                {armControls}
+              </div>
             )}
-          </>
-        )}
-        {(!armControls || !sidebarExpanded) && stopControl}
-      </div>
-      {(!armControls || !sidebarExpanded) && (
-        <StopFeedback message={stopMessage} failed={stopFailed} floating />
-      )}
-    </header>
+          </SidebarGroup>
+        </SidebarContent>
+        <SidebarFooter className="border-t border-sidebar-border">
+          {connectionStatus}
+          {stopControl}
+          <div className="group-data-[collapsible=icon]/sidebar:absolute group-data-[collapsible=icon]/sidebar:bottom-2 group-data-[collapsible=icon]/sidebar:left-full group-data-[collapsible=icon]/sidebar:w-max">
+            {stopFeedback}
+          </div>
+        </SidebarFooter>
+      </Sidebar>
+      <header className="shrink-0 border-b border-sidebar-border bg-sidebar px-2 py-1 md:hidden">
+        <div className="flex flex-wrap items-center gap-2">
+          <SidebarTrigger className="pointer-coarse:size-11" />
+          {connectionStatus}
+          <div className="ms-auto">{stopControl}</div>
+        </div>
+        {!openMobile && stopFeedback}
+      </header>
+    </>
   );
 }
 
 function StopFeedback({
   message,
   failed,
-  floating = false,
 }: {
   message: string;
   failed: boolean;
-  floating?: boolean;
 }) {
   return (
-    <div
-      className={floating ? "viewer-stop-feedback" : "arm-stop-feedback"}
-      role="status"
-    >
+    <div className="empty:absolute" role="status">
       {message && (
         <Alert
           role="presentation"
           variant={failed ? "destructive" : "default"}
-          className="max-h-32 overflow-y-auto wrap-anywhere"
+          className="max-h-32 max-w-88 overflow-y-auto wrap-anywhere"
         >
           {message}
         </Alert>

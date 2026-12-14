@@ -194,7 +194,7 @@ export function WorkspaceApp({
   } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [runError, setRunError] = useState("");
-  const stopRehomeRef = useRef<(() => void) | null>(null);
+  const rehomeCancellation = useRef<AbortController | null>(null);
   const [startingRun, setStartingRun] = useState(false);
   const [clearedActivityRunId, setClearedActivityRunId] = useState<
     string | null
@@ -349,7 +349,7 @@ export function WorkspaceApp({
     <ViewerShell
       current={page}
       onStop={() => {
-        stopRehomeRef.current?.();
+        rehomeCancellation.current?.abort();
       }}
       navigationLinks={navigationLinks}
       statusIndicator={
@@ -363,19 +363,19 @@ export function WorkspaceApp({
           {statusIndicator}
         </>
       }
-      armControls={(stopControl, stopFeedback) => (
+      armControls={
         <ArmControl
-          stopControl={stopControl}
-          stopFeedback={stopFeedback}
           serverState={connected ? serverState : null}
           armName={armName}
           onSelectArm={selectArm}
           runActive={startingRun || runActive}
           onPowerTransition={setChangingArmPower}
           onRehomeTransition={setRehomingArm}
-          stopRehomeRef={stopRehomeRef}
+          changingArmPower={changingArmPower}
+          rehoming={rehomingArm}
+          rehomeCancellation={rehomeCancellation}
         />
-      )}
+      }
     >
       <ControllerRecovery groups={controllerGroups} />
       {connected && serverState && !viewerFeedback.receivingState() && (

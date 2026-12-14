@@ -5,7 +5,7 @@ import {
   commandWasLimited,
   type RobotState,
 } from "hebbian-rua";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button.js";
 import {
   NativeSelect,
@@ -69,9 +69,9 @@ export function ArmControl({
   runActive,
   onPowerTransition,
   onRehomeTransition,
-  stopRehomeRef,
-  stopControl,
-  stopFeedback,
+  changingArmPower,
+  rehoming,
+  rehomeCancellation,
 }: {
   serverState: RobotState | null;
   armName: string;
@@ -79,22 +79,13 @@ export function ArmControl({
   runActive: boolean;
   onPowerTransition: (changing: boolean) => void;
   onRehomeTransition: (changing: boolean) => void;
-  stopRehomeRef: React.RefObject<(() => void) | null>;
-  stopControl: React.ReactNode;
-  stopFeedback: React.ReactNode;
+  changingArmPower: boolean;
+  rehoming: boolean;
+  rehomeCancellation: React.RefObject<AbortController | null>;
 }) {
-  const [pending, setPending] = useState(false);
   const [rehomeBeforeDisable, setRehomeBeforeDisable] = useState(true);
   const [message, setMessage] = useState("");
-  const [rehoming, setRehoming] = useState(false);
-  const rehomeCancellation = useRef<AbortController | null>(null);
-  useEffect(() => {
-    stopRehomeRef.current = () => rehomeCancellation.current?.abort();
-    return () => {
-      stopRehomeRef.current = null;
-    };
-  }, [stopRehomeRef]);
-  const busy = pending || rehoming;
+  const busy = changingArmPower || rehoming;
   const hasArmChoices = (serverState?.arms.length ?? 0) > 1;
   const inventory = useArmWorkspaceInventory(hasArmChoices);
   const armGroups = groupArmChoices(
@@ -125,7 +116,6 @@ export function ArmControl({
     if (!arm || !canRehome || rehomeCancellation.current !== null) return;
     const cancellation = new AbortController();
     rehomeCancellation.current = cancellation;
-    setRehoming(true);
     onRehomeTransition(true);
     if (disableAfterRehome) onPowerTransition(true);
     setMessage(disableAfterRehome ? "Rehoming, then disabling…" : "Rehoming…");
@@ -160,7 +150,6 @@ export function ArmControl({
       );
     } finally {
       rehomeCancellation.current = null;
-      setRehoming(false);
       onRehomeTransition(false);
       if (disableAfterRehome) onPowerTransition(false);
     }
@@ -168,7 +157,6 @@ export function ArmControl({
 
   async function changePower(kind: "enable" | "disable"): Promise<void> {
     if (!arm || busy) return;
-    setPending(true);
     onPowerTransition(true);
     setMessage("");
     try {
@@ -200,7 +188,6 @@ export function ArmControl({
         `Could not ${kind === "enable" ? "enable" : "disable"} the arm: ${errorMessage(error)}`,
       );
     } finally {
-      setPending(false);
       onPowerTransition(false);
     }
   }
@@ -231,57 +218,51 @@ export function ArmControl({
           </NativeSelect>
         </label>
       )}
-      <div className="arm-power-actions">
-        <div className="arm-power-control">
-          {showDisable ? (
-            rehomeBeforeDisable ? (
-              <Button
-                disabled={!canRehome}
-                onClick={() => void rehomeArm(true)}
-              >
-                {rehoming ? "Rehoming…" : "Disable arm"}
-              </Button>
-            ) : (
-              <ConfirmationDialog
-                trigger={
-                  <Button variant="outline" disabled={!canDisableInPlace}>
-                    Disable arm…
-                  </Button>
-                }
-                title={`Disable ${armName} in place?`}
-                description="This can make it drop. Support the arm before continuing."
-                actionLabel="Disable arm"
-                actionDisabled={!canDisableInPlace}
-                onConfirm={() => {
-                  if (canDisableInPlace) void changePower("disable");
-                }}
-              />
-            )
-          ) : (
-            <Button
-              id="enable-arm"
-              disabled={!powerOff || busy || runActive}
-              onClick={() => void changePower("enable")}
-            >
-              Enable arm
+      <div className="arm-power-control">
+        {showDisable ? (
+          rehomeBeforeDisable ? (
+            <Button disabled={!canRehome} onClick={() => void rehomeArm(true)}>
+              {rehoming ? "Rehoming…" : "Disable arm"}
             </Button>
-          )}
-          {showDisable && (
-            <label htmlFor="rehome-before-disable">
-              <input
-                id="rehome-before-disable"
-                type="checkbox"
-                checked={rehomeBeforeDisable}
-                disabled={busy || runActive}
-                onChange={(event) =>
-                  setRehomeBeforeDisable(event.currentTarget.checked)
-                }
-              />
-              Rehome first
-            </label>
-          )}
-        </div>
-        {stopControl}
+          ) : (
+            <ConfirmationDialog
+              trigger={
+                <Button variant="outline" disabled={!canDisableInPlace}>
+                  Disable arm…
+                </Button>
+              }
+              title={`Disable ${armName} in place?`}
+              description="This can make it drop. Support the arm before continuing."
+              actionLabel="Disable arm"
+              actionDisabled={!canDisableInPlace}
+              onConfirm={() => {
+                if (canDisableInPlace) void changePower("disable");
+              }}
+            />
+          )
+        ) : (
+          <Button
+            id="enable-arm"
+            disabled={!powerOff || busy || runActive}
+            onClick={() => void changePower("enable")}
+          >
+            Enable arm
+          </Button>
+        )}
+        {showDisable && (
+          <label htmlFor="rehome-before-disable">
+            <input
+              id="rehome-before-disable"
+              type="checkbox"
+              checked={rehomeBeforeDisable}
+              disabled={busy || runActive}
+              onChange={(event) =>
+                setRehomeBeforeDisable(event.currentTarget.checked)
+              }
+            />
+            Rehome first
+          </label>
+        )}
       </div>
       <div className="arm-feedback">
         {arm && <InterlockStatus arm={arm} onMessage={setMessage} />}
@@ -290,7 +271,6 @@ export function ArmControl({
             commandResult(arm?.last_command)?.outcome === "stopped_short") &&
           !arm?.fault &&
           !arm?.active_trip && <p>{lastOutcome.text}</p>}
-        {stopFeedback}
         {showDisable && rehomeBeforeDisable && arm?.rest_pose === null && (
           <p>
             No home pose is configured. Turn off Rehome first to disable in

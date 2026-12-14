@@ -1,4 +1,29 @@
-@import "../../../../../ui/workspace-shell.css";
+.viewer-layout {
+  flex-direction: column;
+  height: 100dvh;
+}
+.viewer-content {
+  position: relative;
+  container: viewer-content / inline-size;
+  min-height: 0;
+  overflow: auto;
+  scroll-padding-block-start: 12px;
+}
+
+@media (min-width: 48rem) {
+  .viewer-layout {
+    flex-direction: row;
+    height: auto;
+  }
+  .viewer-content {
+    overflow: visible;
+  }
+}
+@media (pointer: coarse) {
+  .workspace-section-links a {
+    min-height: 44px;
+  }
+}
 
 .workspace-section-links a {
   display: flex;
@@ -14,94 +39,6 @@
 .workspace-section-links a:hover {
   background: var(--surface-muted);
 }
-.viewer-server-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-}
-.viewer-stop-button {
-  margin-inline-start: auto;
-}
-.viewer-stop-tooltip {
-  display: inline-flex;
-  margin-inline-start: auto;
-}
-.viewer-stop-feedback {
-  position: fixed;
-  inset-block-end: 12px;
-  inset-inline-end: 12px;
-  max-width: min(22rem, calc(100% - 24px));
-  box-shadow: 0 4px 16px var(--scrim);
-}
-
-.viewer-stop-feedback:empty {
-  position: absolute;
-}
-.arm-stop-feedback:empty {
-  position: absolute;
-}
-
-@media (pointer: coarse) {
-  .viewer-navigation :is(.viewer-nav-link, .viewer-stop-button),
-  .workspace-section-links a {
-    min-height: 44px;
-  }
-}
-
-@container viewer (min-width: 56rem) {
-  .viewer-server-status {
-    flex-direction: column;
-    flex-wrap: nowrap;
-    align-items: stretch;
-    margin-block-start: auto;
-    padding-block-start: 8px;
-    border-block-start: 1px solid var(--line);
-  }
-  .viewer-stop-button {
-    margin-inline-start: 0;
-  }
-  .viewer-stop-feedback {
-    position: static;
-    max-width: 100%;
-    box-shadow: none;
-  }
-  .viewer-navigation[data-collapsed] {
-    flex-basis: 3rem;
-    width: 3rem;
-  }
-  .viewer-navigation[data-collapsed] .viewer-brand {
-    flex-direction: column;
-  }
-  .viewer-navigation[data-collapsed] .viewer-nav-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  .viewer-navigation[data-collapsed] [data-slot="badge"] {
-    width: 100%;
-    padding-inline: 0;
-  }
-  .viewer-navigation[data-collapsed] .viewer-stop-button {
-    padding-inline: 0;
-  }
-  .viewer-navigation[data-collapsed] .viewer-stop-feedback {
-    position: fixed;
-    max-width: min(22rem, calc(100% - 24px));
-    box-shadow: 0 4px 16px var(--scrim);
-  }
-}
-
-@container viewer (max-width: 26rem) {
-  .viewer-page-links svg {
-    display: none;
-  }
-}
-
 .viewer-arm-controls {
   flex: 0 0 auto;
   width: 100%;
@@ -115,11 +52,6 @@
 .viewer-arm-controls .arm-control {
   padding: 6px 0;
 }
-.arm-power-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 .arm-power-control {
   display: grid;
   gap: 6px;
@@ -132,9 +64,7 @@
   gap: 6px;
   min-width: 0;
 }
-.arm-power-control > button,
-.arm-power-actions .viewer-stop-tooltip,
-.arm-power-actions .viewer-stop-button {
+.arm-power-control > button {
   width: 100%;
   margin-inline-start: 0;
 }
@@ -149,47 +79,4 @@
   width: 100%;
   min-width: 0;
   white-space: normal;
-}
-@container viewer (max-width: 56rem) {
-  .viewer-navigation .viewer-stop-tooltip,
-  .viewer-stop-button {
-    margin-inline-start: 0;
-  }
-  .viewer-arm-controls {
-    max-height: 35dvh;
-    overflow-y: auto;
-  }
-  .viewer-arm-controls .arm-control-heading {
-    justify-content: flex-start;
-  }
-  .arm-power-actions {
-    position: sticky;
-    inset-block-start: 0;
-    z-index: 1;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    padding-block: 4px;
-    background: var(--surface);
-  }
-  .arm-power-control > button,
-  .arm-power-actions .viewer-stop-tooltip,
-  .arm-power-actions .viewer-stop-button {
-    width: auto;
-  }
-  .viewer-arm-controls .arm-control > button {
-    width: fit-content;
-    max-width: 100%;
-    justify-self: start;
-  }
-}
-
-@container viewer (min-width: 56rem) {
-  .viewer-stop-tooltip {
-    display: flex;
-    margin-inline-start: 0;
-  }
-  .viewer-stop-tooltip .viewer-stop-button {
-    width: 100%;
-  }
 }
