@@ -14,6 +14,7 @@ use the [setup](../.agents/skills/rua-setup/SKILL.md),
 
 - [Install from source](install-from-source.md) on Linux or macOS. For Windows, see [WSL2 and USB setup](windows-wsl.md).
 - [Calibrate a new arm](so101-calibration.md) or [use an existing LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration).
+- [Operate a connected robot from the CLI](operate-with-cli.md).
 - [Use manual controls](so101-manual-control.md#controls), [recover from a fault](so101-manual-control.md#recovering-from-a-fault) or [troubleshoot tracking](so101-manual-control.md#troubleshooting-physical-tracking).
 
 ## Build an agent
