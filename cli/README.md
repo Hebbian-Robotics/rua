@@ -100,8 +100,6 @@ current workspace permissions.
 
 ## Connection and input conventions
 
-Put the command before its options, as in `rua state --raw`.
-
 These examples use `arm`, the name assigned by native SO-101 setup. Run
 `rua state` to discover the names served by a custom profile.
 
