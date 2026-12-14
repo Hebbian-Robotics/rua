@@ -254,7 +254,7 @@ async fn record_camera_rooms(
                                 continue;
                             }
                             tracing::warn!(%error, "Could not read recording camera permissions; dropping shared rooms");
-                            Default::default()
+                            std::collections::BTreeSet::new()
                         }
                     };
                     shared_subscriptions.retain(|room, token| {
