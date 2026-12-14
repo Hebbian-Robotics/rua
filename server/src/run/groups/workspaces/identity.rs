@@ -702,6 +702,7 @@ pub(in super::super) fn routes(
             authenticate,
         ));
     let api = api_routes()
+        .merge(tokens::api_routes(provider.token_issuer))
         .layer(DefaultBodyLimit::max(4096))
         .route_layer(middleware::from_fn_with_state(
             (provider.clone(), Arc::new(ApiCredentials::SignIn)),

@@ -17,6 +17,11 @@ from pydantic import (
 )
 
 
+class AccountTokenScope(StrEnum):
+    read = "read"
+    control = "control"
+
+
 class AgentHistoryEventReceipt(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -514,6 +519,15 @@ class ControllerStatus6(BaseModel):
     reports: list[str]
 
 
+class CreateAccountTokenRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    label: str
+    scope: AccountTokenScope
+
+
 class CreateWorkspaceRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -528,6 +542,15 @@ class CreateWorkspaceResponse(BaseModel):
         frozen=True,
     )
     workspace_id: str
+
+
+class CreatedAccountToken(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    id: str
+    token: str
 
 
 class EffectiveMotionLimits(BaseModel):
@@ -1376,6 +1399,14 @@ class RejectionReason(StrEnum):
     malformed = "malformed"
 
 
+class RevokeAccountTokenResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    revoked: bool
+
+
 class RobotAlias(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1826,6 +1857,25 @@ class WorkspaceSummary(BaseModel):
     )
     id: str
     name: str
+
+
+class AccountTokenMetadata(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    expires_at: Annotated[int, Field(description="Expiration as Unix epoch seconds.")]
+    id: str
+    label: str
+    scope: AccountTokenScope
+
+
+class AccountTokens(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    tokens: list[AccountTokenMetadata]
 
 
 class AgentHistoryPayload2(BaseModel):

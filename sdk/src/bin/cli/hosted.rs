@@ -133,7 +133,7 @@ enum AuthCommand {
     },
     /// Remove this computer's saved RUA Cloud session.
     Logout,
-    /// Manage scoped API keys for an arm in your workspace.
+    /// Manage your account API tokens.
     Keys {
         #[command(subcommand)]
         command: KeyCommand,
@@ -141,10 +141,7 @@ enum AuthCommand {
 }
 
 #[derive(Args)]
-struct KeyWorkspace {
-    /// The workspace ID returned by the hosted API.
-    #[arg(long)]
-    workspace: Uuid,
+struct KeyOrigin {
     /// Override the saved hosted API origin.
     #[arg(long, env = "RUA_API_URL")]
     api_url: Option<String>,
@@ -159,16 +156,13 @@ enum KeyScope {
 
 #[derive(Subcommand)]
 enum KeyCommand {
-    /// List metadata for a workspace's keys.
-    List(KeyWorkspace),
+    /// List metadata for your account tokens.
+    List(KeyOrigin),
     /// Create a key and print its token once.
     Create {
         #[command(flatten)]
-        target: KeyWorkspace,
-        /// The assigned arm ID.
-        #[arg(long)]
-        arm: String,
-        /// A name that identifies the key in workspace management.
+        target: KeyOrigin,
+        /// A name that identifies the token.
         #[arg(long)]
         label: String,
         /// The key's access level.
@@ -178,7 +172,7 @@ enum KeyCommand {
     /// Revoke a key by its ID.
     Revoke {
         #[command(flatten)]
-        target: KeyWorkspace,
+        target: KeyOrigin,
         key_id: Uuid,
     },
 }
@@ -188,30 +182,24 @@ async fn manage_keys(command: KeyCommand) -> Result<Value, Failure> {
         KeyCommand::List(target) => (target, Method::GET, None, None),
         KeyCommand::Create {
             target,
-            arm,
             label,
             scope,
         } => (
             target,
             Method::POST,
             None,
-            Some(json!({"arm_id": arm, "label": label, "scope": scope})),
+            Some(json!({"label": label, "scope": scope})),
         ),
-        KeyCommand::Revoke { target, key_id } => (target, Method::POST, Some(key_id), None),
+        KeyCommand::Revoke { target, key_id } => (target, Method::DELETE, Some(key_id), None),
     };
     let (mut origin, bearer) = hosted_session::resolve_account(target.api_url.as_deref()).await?;
     {
         let mut path = origin
             .path_segments_mut()
             .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?;
-        path.pop_if_empty().extend([
-            "v1",
-            "workspaces",
-            &target.workspace.to_string(),
-            "api-keys",
-        ]);
+        path.pop_if_empty().extend(["v1", "account", "api-tokens"]);
         if let Some(key) = key_id {
-            path.extend([&key.to_string(), "revoke"]);
+            path.push(&key.to_string());
         }
     }
     let client = reqwest::Client::builder()

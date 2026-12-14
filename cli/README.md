@@ -83,6 +83,21 @@ rua enable arm
 echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
 ```
 
+## Account API tokens
+
+Sign in with `rua auth login` before managing your account tokens.
+
+```sh
+rua auth keys list
+rua auth keys create --label "SDK automation" --scope read
+rua auth keys revoke TOKEN_ID
+```
+
+Use `--scope control` when the client needs to send control commands. The
+create command prints the secret once. Save it in your credential store.
+List returns metadata only. Tokens expire after 90 days and follow your
+current workspace permissions.
+
 ## Connection and input conventions
 
 These examples use `arm`, the name assigned by native SO-101 setup. Run

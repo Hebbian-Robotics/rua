@@ -328,6 +328,37 @@ export function createServerEffectApi(serverUrl: string | URL) {
         "GET",
       );
     },
+    /** List active API tokens owned by the signed-in account. Requires an account session. */
+    listAccountTokens() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/account/api-tokens`),
+        "GET",
+        (payload) => schemas.accountTokensSchema.parse(payload),
+      );
+    },
+    /** Issue an account API token. Requires an account session. Save the secret when it is returned. */
+    createAccountToken(
+      body: z.input<typeof schemas.createAccountTokenRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/account/api-tokens`),
+        "POST",
+        (payload) => schemas.createdAccountTokenSchema.parse(payload),
+        body,
+      );
+    },
+    /** Revoke an account API token. Requires an account session. */
+    revokeAccountToken(tokenId: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/account/api-tokens/${encodeURIComponent(tokenId)}`,
+          ),
+        "DELETE",
+        (payload) => schemas.revokeAccountTokenResponseSchema.parse(payload),
+      );
+    },
     /** List arms and their workspace assignments. */
     listArmAssignments() {
       return serverParsedJsonEffect(
