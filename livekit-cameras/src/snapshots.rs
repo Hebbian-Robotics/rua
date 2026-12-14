@@ -14,9 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use hebbian_contracts::{
-    CameraListing, CameraStatus, MediaState, MediaStatusReport, unix_nanoseconds,
-};
+use hebbian_contracts::{CameraListing, CameraStatus, MediaState, MediaStatusReport};
 use livekit::webrtc::video_frame::VideoRotation;
 use livekit_camera_frames::{CameraFrame, CameraFrames, LatestFrame, TrackIdentity, camera_frame};
 use livekit_camera_publisher::capture::CapturedI420Frame;
@@ -113,7 +111,7 @@ impl Snapshots {
         if let Ok(image) = camera_frame(
             &buffer,
             VideoRotation::VideoRotation0,
-            frame.captured_at_unix_ns,
+            Some(frame.captured_at_unix_ns),
             Instant::now(),
         ) {
             self.frames.insert(&format!("local:{name}"), image);
@@ -336,7 +334,7 @@ async fn snapshot(State(state): State<Snapshots>, Path(name): Path<String>) -> R
             && reply.error.is_none()
             && reply.bytes.is_some()
         {
-            return image_response(jpeg, u128::from(unix_nanoseconds()));
+            return image_response(jpeg, None);
         }
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -365,18 +363,18 @@ async fn local_cameras(State(state): State<Snapshots>) -> Json<Vec<CameraListing
     Json(cameras)
 }
 
-fn image_response(jpeg: Vec<u8>, timestamp: u128) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "image/jpeg".to_owned()),
-            (
-                header::HeaderName::from_static("x-captured-at-unix-ns"),
-                timestamp.to_string(),
-            ),
-        ],
-        jpeg,
-    )
-        .into_response()
+fn image_response(jpeg: Vec<u8>, captured_at_unix_ns: Option<u128>) -> Response {
+    let content_type = [(header::CONTENT_TYPE, "image/jpeg")];
+    if let Some(timestamp) = captured_at_unix_ns {
+        (
+            content_type,
+            [("x-captured-at-unix-ns", timestamp.to_string())],
+            jpeg,
+        )
+            .into_response()
+    } else {
+        (content_type, jpeg).into_response()
+    }
 }
 
 #[cfg(test)]
@@ -461,7 +459,7 @@ mod tests {
             jpeg: Arc::from(jpeg),
             width: 1,
             height: 1,
-            captured_at_unix_ns: unix_nanoseconds().into(),
+            captured_at_unix_ns: Some(12345),
             received_at: Instant::now(),
         };
         snapshots.frames.insert("local:wrist", frame(*b"first"));
@@ -515,7 +513,7 @@ mod tests {
                     jpeg: Arc::from([1_u8, 2, 3]),
                     width: 1,
                     height: 1,
-                    captured_at_unix_ns: 12345,
+                    captured_at_unix_ns: Some(12345),
                     received_at,
                 },
             );
@@ -539,7 +537,7 @@ mod tests {
             jpeg: jpeg.clone(),
             width: 1,
             height: 1,
-            captured_at_unix_ns: 12345,
+            captured_at_unix_ns: Some(12345),
             received_at: Instant::now(),
         };
         snapshots.frames.insert("track", frame.clone());
@@ -555,6 +553,20 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["content-type"], "image/jpeg");
         assert_eq!(response.headers()["x-captured-at-unix-ns"], "12345");
+        assert_eq!(response.bytes().await?.as_ref(), jpeg.as_ref());
+        snapshots.frames.insert(
+            "track",
+            CameraFrame {
+                captured_at_unix_ns: None,
+                ..frame.clone()
+            },
+        );
+        let response = client
+            .get(format!("http://{address}/cameras/front"))
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("x-captured-at-unix-ns"));
         assert_eq!(response.bytes().await?.as_ref(), jpeg.as_ref());
         snapshots.frames.insert(
             "track",
