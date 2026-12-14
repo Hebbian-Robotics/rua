@@ -5,10 +5,6 @@ use crate::commands::{Arguments, Command};
 use crate::workspace_catalog::WorkspaceCatalogFactory;
 use crate::{commands, companion, media, run, serve, so101, status, telemetry, tools};
 
-#[cfg(target_os = "linux")]
-#[global_allocator]
-static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 pub fn run_server_cli(workspace_catalog: Option<WorkspaceCatalogFactory>) -> anyhow::Result<()> {
     // WHY: Tonic needs a default when AWS-LC and ring are both enabled.
     rustls::crypto::aws_lc_rs::default_provider()

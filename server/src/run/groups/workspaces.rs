@@ -165,10 +165,10 @@ fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
     }
 }
 
-pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
+pub(super) fn routes(directory: Directory, address: SocketAddr, stores: WorkspaceStores) -> Router {
     api_routes(tokens::TokenIssuer::Instance)
         .merge(inventory_routes())
-        .with_state(state(directory, WorkspaceStores::built_in()))
+        .with_state(state(directory, stores))
         .layer(DefaultBodyLimit::max(4096))
         .layer(Extension(Actor::Local))
         .route_layer(middleware::from_fn_with_state(address, local_operator))

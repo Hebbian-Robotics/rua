@@ -803,13 +803,30 @@ pub(super) fn mount(
             recover_shared_camera_journal(runtime, capabilities)?,
         ));
     } else if !require_gateway_membership {
-        let directory = Directory(groups.clone());
-        if address.ip().to_canonical().is_loopback() {
-            listener = listener.merge(workspaces::routes(directory.clone(), address));
-        }
-        listener = listener.merge(directory.routes());
+        listener = mount_local_routes(
+            listener,
+            Directory(groups.clone()),
+            address,
+            workspace_stores,
+        );
     }
     Ok((listener, groups))
+}
+
+fn mount_local_routes(
+    mut listener: Router,
+    directory: Directory,
+    address: SocketAddr,
+    workspace_stores: workspaces::WorkspaceStores,
+) -> Router {
+    if address.ip().to_canonical().is_loopback() {
+        listener = listener.merge(workspaces::routes(
+            directory.clone(),
+            address,
+            workspace_stores,
+        ));
+    }
+    listener.merge(directory.routes())
 }
 
 fn recover_shared_camera_journal(
