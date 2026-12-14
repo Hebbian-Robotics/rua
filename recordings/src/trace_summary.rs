@@ -18,6 +18,7 @@ pub struct MotorTraceSummary {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MotorSample {
+    cycle: u64,
     captured_unix_nano: Option<UnixNanos>,
     feedback_fault: Option<String>,
     timings: CycleTiming,
@@ -32,7 +33,7 @@ struct CycleTiming {
 }
 
 impl MotorTraceSummary {
-    fn observe(&mut self, sample: MotorSample) {
+    fn observe(&mut self, sample: &MotorSample, previous_command: Option<&[f64]>) {
         self.samples += 1;
         self.feedback_fault_samples += u64::from(sample.feedback_fault.is_some());
         self.maximum_cycle_seconds = self
@@ -43,11 +44,13 @@ impl MotorTraceSummary {
             self.first_sample = Some(self.first_sample.map_or(time, |first| first.min(time)));
             self.last_sample = Some(self.last_sample.map_or(time, |last| last.max(time)));
         }
-        if sample.command.len() == sample.positions.len() {
-            let peak = sample
-                .command
-                .into_iter()
-                .zip(sample.positions)
+        if let Some(previous_command) = previous_command
+            && previous_command.len() == sample.positions.len()
+        {
+            let peak = previous_command
+                .iter()
+                .copied()
+                .zip(sample.positions.iter().copied())
                 .map(|(target, measured)| (target - measured).abs())
                 .filter(|error| error.is_finite())
                 .reduce(f64::max);
@@ -67,6 +70,7 @@ pub async fn summarize_motor_trace(
 ) -> Result<MotorTraceSummary, crate::Error> {
     let mut summary = MotorTraceSummary::default();
     let mut line = Vec::new();
+    let mut previous: Option<MotorSample> = None;
     while input.read_until(b'\n', &mut line).await? > 0 {
         let sample: MotorSample = serde_json::from_slice(&line)?;
         // WHY: Historical segments had no wall clock. Their samples remain useful
@@ -76,8 +80,14 @@ pub async fn summarize_motor_trace(
                 .captured_unix_nano
                 .is_some_and(|time| interval.contains(&time))
         }) {
-            summary.observe(sample);
+            // WHY: Feedback is sampled before this cycle writes its new setpoint.
+            let previous_command = previous
+                .as_ref()
+                .filter(|previous| previous.cycle.checked_add(1) == Some(sample.cycle))
+                .map(|previous| previous.command.as_slice());
+            summary.observe(&sample, previous_command);
         }
+        previous = Some(sample);
         line.clear();
     }
     Ok(summary)
@@ -89,10 +99,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_uses_only_samples_captured_inside_its_time_window() -> Result<(), crate::Error> {
-        let segment = br#"{"timings":{"actualCycleSeconds":0.91},"command":[0.5],"positions":[0],"feedbackFault":"stale"}
-{"capturedUnixNano":"100","timings":{"actualCycleSeconds":0.02},"command":[0.5],"positions":[0.25]}
-{"capturedUnixNano":"110","timings":{"actualCycleSeconds":0.03},"command":[0.5,0],"positions":[0]}
-{"capturedUnixNano":"120","timings":{"actualCycleSeconds":0.8},"command":[0.5],"positions":[0],"feedbackFault":"stale"}
+        let segment = br#"{"cycle":0,"timings":{"actualCycleSeconds":0.91},"command":[0.5],"positions":[0],"feedbackFault":"stale"}
+{"cycle":1,"capturedUnixNano":"100","timings":{"actualCycleSeconds":0.02},"command":[0.9],"positions":[0.25]}
+{"cycle":2,"capturedUnixNano":"110","timings":{"actualCycleSeconds":0.03},"command":[0.5,0],"positions":[0,0]}
+{"cycle":3,"capturedUnixNano":"120","timings":{"actualCycleSeconds":0.8},"command":[0.5],"positions":[0],"feedbackFault":"stale"}
 "#;
         let whole_segment = summarize_motor_trace(&segment[..], None).await?;
         assert_eq!(
