@@ -16,11 +16,11 @@ path = "src/main.rs"
 [dependencies]
 tracing.workspace = true
 tracing-subscriber.workspace = true
-livekit-camera-frames = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "d6ac94f23e224963bc96bea127672f535db274d7" }
-livekit-camera-recorder = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "d6ac94f23e224963bc96bea127672f535db274d7" }
-cameras = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "d6ac94f23e224963bc96bea127672f535db274d7" }
-camera-media = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "d6ac94f23e224963bc96bea127672f535db274d7" }
-livekit-camera-publisher = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "d6ac94f23e224963bc96bea127672f535db274d7" }
+livekit-camera-frames = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "2582d7b03e269f7a0deaa7809820d6fe0fb5d792" }
+livekit-camera-recorder = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "2582d7b03e269f7a0deaa7809820d6fe0fb5d792" }
+cameras = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "2582d7b03e269f7a0deaa7809820d6fe0fb5d792" }
+camera-media = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "2582d7b03e269f7a0deaa7809820d6fe0fb5d792" }
+livekit-camera-publisher = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "2582d7b03e269f7a0deaa7809820d6fe0fb5d792" }
 clap = { version = "4.6.9", features = ["derive"] }
 livekit = { version = "=0.13.0", features = ["rustls-tls-native-roots"] }
 server-access = { path = "../server-access" }
