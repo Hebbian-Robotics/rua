@@ -63,8 +63,8 @@ for controller addresses. To connect a viewer or agent directly, set
 export RUA_API_URL='API_URL'
 ```
 
-Your saved sign-in is sufficient for interactive use. Workspace administrators
-can create [arm-scoped API keys](#manage-arm-scoped-api-keys) for automation.
+Your saved sign-in is sufficient for interactive use. Create an
+[account API token](#manage-account-api-tokens) for unattended automation.
 
 ### Sign in from a remote machine
 
@@ -106,7 +106,7 @@ If token retrieval fails, check that `jq --version` works and that you are
 signed in before starting the example. The token
 expires at the `expires_at` timestamp returned by `rua auth token`. Request a
 fresh token before each run. The examples use the exported token for the
-duration of a run, so use a [control-scoped API key](#manage-arm-scoped-api-keys)
+duration of a run, so use an [account API token with control access](#manage-account-api-tokens)
 for unattended automation that needs longer-lived access.
 
 With the connection configured, run the [Python agent example](../examples/python/README.md#run-an-agent)
@@ -138,17 +138,16 @@ build your own, see [Write your own loop](write-your-own-loop.md).
    for manual actions. **Arms for this run** selects the enabled arms an agent
    can use together.
 
-If your organizer supplies a hosted viewer image, you can skip the source
-build. Save `/rua-cloud.json` from your dashboard origin as `rua-cloud.json`,
-then run the image from the directory containing that file:
+The running viewer stays connected to that robot. To switch robots, stop the
+viewer and restart it with a different `--robot` value. To keep both viewers
+running, give the second one a different port:
 
 ```sh
-docker run --rm --init --publish 127.0.0.1:8764:8793 \
-  --mount type=bind,source="$PWD/rua-cloud.json",target=/etc/rua/rua-cloud.json,readonly \
-  HOSTED_VIEWER_IMAGE
+AGENT_PORT=8794 pnpm start:viewer --api-url "$RUA_API_URL" --workspace Lab --robot sorter
 ```
 
-Open http://127.0.0.1:8764/ in your browser, sign in, and choose your arm.
+For containers, follow the
+[authenticated viewer setup](../examples/typescript/viewer/README.md#connect-to-an-authenticated-server).
 
 Start by checking that the viewer shows current arm feedback. A model provider
 key in **Settings** is needed only if you want to run an agent. Already
@@ -182,20 +181,18 @@ an expiring access token for the Rua gateway and a refresh token. If omitted,
 This profile configures the CLI. The gateway must validate the access token
 and apply its own workspace permissions.
 
-## Manage arm-scoped API keys
+## Manage account API tokens
 
-Workspace administrators can manage arm-scoped keys from the same account
-session. Use the UUID from `rua workspaces list` and the arm ID from
-`rua arms list`.
+Use your signed-in account to create, list, and revoke personal tokens.
 
 ```sh
-rua auth keys list --workspace WORKSPACE_ID
-rua auth keys create --workspace WORKSPACE_ID --arm ARM_ID --label "Automation"
-rua auth keys revoke --workspace WORKSPACE_ID KEY_ID
+rua auth keys list
+rua auth keys create --label "Automation" --scope read
+rua auth keys revoke TOKEN_ID
 ```
 
-Creation prints the token once. The default scope is read. Pass
-`--scope control` for scripts that need to send robot commands.
+Creation prints the token once. Tokens follow your account's current workspace
+access. Use `--scope control` for automation that sends robot commands.
 
 ## If something is missing
 
