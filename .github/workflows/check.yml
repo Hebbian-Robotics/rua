@@ -97,7 +97,8 @@ jobs:
       - name: Check workflows and packaging scripts
         run: |
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -config-file .github/actionlint.yaml \
-            .github/workflows/check.yml .github/workflows/publish.yml .github/workflows/build-artifacts.yml
+            .github/workflows/check.yml .github/workflows/publish.yml .github/workflows/build-artifacts.yml \
+            .github/workflows/publish-runtime-images.yml
           shellcheck .github/scripts/install_mold.sh tooling/build-native-executable.sh deploy/container/build-image.sh \
             scripts/build-standalone-cli.sh scripts/find-release-cli-artifacts.sh
 

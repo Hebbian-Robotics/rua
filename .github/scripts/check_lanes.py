@@ -56,6 +56,7 @@ PYTHON_LANES = {"comments", "python"}
 FILE_LANES = {
     ".github/actionlint.yaml": {"release_workflow"},
     ".github/workflows/build-artifacts.yml": {"release_workflow"},
+    ".github/workflows/publish-runtime-images.yml": {"release_workflow"},
     ".github/workflows/publish.yml": {"release_workflow", "wheel"},
     "tooling/build-native-executable.sh": {"release_workflow"},
     "deploy/container/build-image.sh": {"release_workflow"},
