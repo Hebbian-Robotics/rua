@@ -20,37 +20,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use super::{
-    Directory, Workspaces, api_routes, inventory_routes, participant_error, run_database_operation,
-    tokens, workspace_unavailable,
+    Actor, Directory, Workspaces, api_routes, inventory_routes, participant_error,
+    run_database_operation, tokens, workspace_unavailable,
 };
-
-#[derive(Clone)]
-pub(super) enum Actor {
-    Local,
-    ApiToken {
-        issuer: String,
-        subject: String,
-        scope: tokens::TokenScope,
-    },
-    Account {
-        issuer: String,
-        subject: String,
-        operator: bool,
-        expires_at: u64,
-    },
-}
-
-impl Actor {
-    pub(super) fn is_operator(&self) -> bool {
-        matches!(self, Self::Local | Self::Account { operator: true, .. })
-    }
-    pub(super) fn can_control(&self) -> bool {
-        match self {
-            Self::Local | Self::Account { .. } => true,
-            Self::ApiToken { scope, .. } => *scope == tokens::TokenScope::Control,
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct Configuration {
@@ -66,6 +38,8 @@ struct Configuration {
     verifier: VerifierKind,
     supabase_publishable_key: Option<String>,
     operator_subject: String,
+    #[serde(default)]
+    account_token_namespace: tokens::TokenIssuer,
 }
 
 #[derive(Default, Deserialize)]
@@ -336,7 +310,7 @@ impl Provider {
             issuer: config.issuer,
             audience: config.audience,
             verifier,
-            token_issuer: tokens::TokenIssuer::for_origin(&api_url),
+            token_issuer: config.account_token_namespace,
             operator_subject: config.operator_subject,
             introspection: Admission::new(8, 2, MAX_PEER_REQUESTS),
             // WHY: A viewer submits frequent reads and loads model files in
@@ -363,8 +337,11 @@ impl Provider {
         }
     }
 
-    pub(in super::super) fn uses_supabase(&self) -> bool {
-        matches!(self.verifier, Verifier::Supabase(_))
+    pub(in super::super) fn kind(&self) -> crate::workspace_catalog::WorkspaceIdentityKind {
+        match self.verifier {
+            Verifier::Introspection { .. } => crate::workspace_catalog::WorkspaceIdentityKind::Oidc,
+            Verifier::Supabase(_) => crate::workspace_catalog::WorkspaceIdentityKind::Supabase,
+        }
     }
 
     async fn identify(&self, token: &str, client_id: &str) -> Result<Option<Actor>> {

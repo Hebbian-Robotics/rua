@@ -1,8 +1,6 @@
-mod postgres;
 mod robots;
 
-use std::ffi::OsString;
-
+use crate::workspace_catalog::WorkspaceCatalog;
 use anyhow::Result;
 use axum::Json;
 use axum::http::StatusCode;
@@ -12,7 +10,7 @@ use hebbian_contracts::{
     CreateWorkspaceResponse, WorkspaceRole,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
-use tokio::runtime::Handle;
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
@@ -27,7 +25,7 @@ pub(super) struct Catalog(Backend);
 #[derive(Clone)]
 enum Backend {
     BuiltIn(WorkspaceDatabase),
-    Hosted(postgres::PostgresCatalog),
+    External(Arc<dyn WorkspaceCatalog>),
 }
 
 impl Catalog {
@@ -35,15 +33,13 @@ impl Catalog {
         Self(Backend::BuiltIn(database))
     }
 
-    pub(super) fn hosted(runtime: &Handle, url: OsString) -> Result<Self> {
-        Ok(Self(Backend::Hosted(postgres::PostgresCatalog::connect(
-            runtime, url,
-        )?)))
+    pub(super) fn external(catalog: Arc<dyn WorkspaceCatalog>) -> Self {
+        Self(Backend::External(catalog))
     }
 
     pub(super) fn can_create(&self, actor: &Actor) -> bool {
         match &self.0 {
-            Backend::Hosted(_) => matches!(actor, Actor::Account { .. }),
+            Backend::External(catalog) => catalog.can_create(actor),
             Backend::BuiltIn(_) => actor.is_operator(),
         }
     }
@@ -55,7 +51,7 @@ impl Catalog {
         robot_workspace: Option<Uuid>,
     ) -> Result<CatalogView> {
         let database = match &self.0 {
-            Backend::Hosted(postgres) => return postgres.view(&actor, controllers).await,
+            Backend::External(catalog) => return catalog.view(&actor, controllers).await,
             Backend::BuiltIn(database) => database.clone(),
         };
         let controllers = controllers.to_vec();
@@ -83,8 +79,8 @@ impl Catalog {
     ) -> Response {
         let database = match &self.0 {
             Backend::BuiltIn(database) => database.clone(),
-            Backend::Hosted(postgres) => {
-                return postgres.change_member_as(&actor, workspace, input).await;
+            Backend::External(catalog) => {
+                return catalog.change_member_as(&actor, workspace, input).await;
             }
         };
         let workspace = workspace.to_string();
@@ -125,7 +121,7 @@ impl Catalog {
     pub(super) async fn create_workspace(&self, actor: Actor, name: String) -> Response {
         let database = match &self.0 {
             Backend::BuiltIn(database) => database.clone(),
-            Backend::Hosted(postgres) => return postgres.create_workspace_as(&actor, &name).await,
+            Backend::External(catalog) => return catalog.create_workspace_as(&actor, &name).await,
         };
         use_database(database, move |database| {
             let workspace = Uuid::new_v4();
@@ -153,10 +149,10 @@ impl Catalog {
     ) -> Response {
         let database = match &self.0 {
             Backend::BuiltIn(database) if actor.is_operator() => database.clone(),
-            // INVARIANT: Hosted hardware allocation is authorized by the catalog's
+            // INVARIANT: External hardware allocation is authorized by the catalog's
             // organizer grant in the same transaction as the assignment.
-            Backend::Hosted(postgres) if matches!(actor, Actor::Account { .. }) => {
-                return postgres.assign_arm_as(&actor, workspace, input).await;
+            Backend::External(catalog) if matches!(actor, Actor::Account { .. }) => {
+                return catalog.assign_arm_as(&actor, workspace, input).await;
             }
             _ => {
                 return participant_error(

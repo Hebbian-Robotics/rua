@@ -1,0 +1,119 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use hebbian_contracts::{
+    AccountTokenScope, AssignWorkspaceArmRequest, ControllerDescriptor,
+    UpdateWorkspaceMemberRequest, WorkspaceArmAssignment, WorkspaceMembership,
+};
+use tokio::runtime::Handle;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub enum Actor {
+    Local,
+    ApiToken {
+        issuer: String,
+        subject: String,
+        scope: AccountTokenScope,
+    },
+    Account {
+        issuer: String,
+        subject: String,
+        operator: bool,
+        expires_at: u64,
+    },
+}
+
+impl Actor {
+    #[must_use]
+    pub fn is_operator(&self) -> bool {
+        matches!(self, Self::Local | Self::Account { operator: true, .. })
+    }
+    pub(crate) fn can_control(&self) -> bool {
+        match self {
+            Self::Local | Self::Account { .. } => true,
+            Self::ApiToken { scope, .. } => *scope == AccountTokenScope::Control,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct CatalogView {
+    pub workspaces: Vec<WorkspaceMembership>,
+    pub arms: Vec<CatalogArm>,
+    pub robots: Vec<RobotIdentity>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct RobotIdentity {
+    pub id: String,
+    pub workspace_id: String,
+    pub controller_id: String,
+    pub location_name: Option<String>,
+    pub alias: Option<String>,
+}
+
+pub struct CatalogArm {
+    pub assignment: WorkspaceArmAssignment,
+    pub server_arm: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceIdentityKind {
+    Oidc,
+    Supabase,
+}
+
+pub type WorkspaceCatalogFactory =
+    fn(&Handle, Option<WorkspaceIdentityKind>) -> anyhow::Result<Arc<dyn WorkspaceCatalog>>;
+
+#[async_trait]
+pub trait WorkspaceCatalog: Send + Sync {
+    fn can_create(&self, actor: &Actor) -> bool;
+
+    async fn view(
+        &self,
+        actor: &Actor,
+        controllers: &[ControllerDescriptor],
+    ) -> anyhow::Result<CatalogView>;
+
+    async fn set_alias(
+        &self,
+        actor: &Actor,
+        workspace: Uuid,
+        robot: Uuid,
+        alias: String,
+    ) -> Response;
+
+    async fn change_member_as(
+        &self,
+        actor: &Actor,
+        workspace: Uuid,
+        input: UpdateWorkspaceMemberRequest,
+    ) -> Response;
+
+    async fn create_workspace_as(&self, actor: &Actor, name: &str) -> Response;
+
+    async fn assign_arm_as(
+        &self,
+        actor: &Actor,
+        workspace: Uuid,
+        input: AssignWorkspaceArmRequest,
+    ) -> Response;
+}
+
+#[must_use]
+pub fn participant_error(status: StatusCode, detail: &str) -> Response {
+    (status, Json(serde_json::json!({ "detail": detail }))).into_response()
+}
+
+#[must_use]
+pub fn workspace_unavailable() -> Response {
+    participant_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Workspace service is unavailable",
+    )
+}

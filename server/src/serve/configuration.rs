@@ -988,7 +988,11 @@ pub(crate) fn check_setup(
     Ok(())
 }
 
-pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyhow::Result<()> {
+pub(super) fn serve(
+    mut arguments: ServeArguments,
+    mut web: WebSettings,
+    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
+) -> anyhow::Result<()> {
     ensure!(
         arguments.config.is_some() || std::env::var_os("RUA_MANAGEMENT_TOKEN").is_none(),
         "Provide --config with explicit device bindings to manage this setup"
@@ -1049,7 +1053,13 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
     let has_simulator = prepare_simulator(directory, &groups)?;
     if configuration.api_groups.is_some() {
         let deployments = group_api_deployments(groups, &mut configuration, &web)?;
-        return management::start(deployments, &arguments, &capabilities, directory);
+        return management::start(
+            deployments,
+            &arguments,
+            &capabilities,
+            directory,
+            workspace_catalog,
+        );
     }
     let room = web.room.get_or_insert_with(new_room_name).clone();
     let mut cameras = configuration.cameras;
@@ -1079,6 +1089,7 @@ pub(super) fn serve(mut arguments: ServeArguments, mut web: WebSettings) -> anyh
         &arguments,
         &capabilities,
         directory,
+        workspace_catalog,
     )
 }
 

@@ -23,6 +23,7 @@ pub(super) fn start(
     arguments: &ServeArguments,
     capabilities: &MediaCapabilities,
     directory: &Path,
+    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
 ) -> Result<()> {
     let Some(token) = std::env::var_os("RUA_MANAGEMENT_TOKEN") else {
         ensure!(
@@ -31,7 +32,13 @@ pub(super) fn start(
                 && std::env::var_os("RUA_CONFIGURATION_NAMESPACE").is_none(),
             "Set RUA_MANAGEMENT_TOKEN to serve managed configurations"
         );
-        return run_supervised(deployments, &arguments.http_address, capabilities, None);
+        return run_supervised(
+            deployments,
+            &arguments.http_address,
+            capabilities,
+            None,
+            workspace_catalog,
+        );
     };
     ensure!(
         token.len() >= 32 && token.as_encoded_bytes().iter().all(u8::is_ascii_graphic),
@@ -79,6 +86,7 @@ pub(super) fn start(
         &arguments.http_address,
         capabilities,
         Some(manager.clone()),
+        workspace_catalog,
     );
     drop(manager);
     result

@@ -437,6 +437,7 @@ pub(crate) fn run_supervised(
     http_address: &str,
     capabilities: &web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
+    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
 ) -> anyhow::Result<()> {
     let require_gateway_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
         Ok(value) => value
@@ -454,8 +455,11 @@ pub(crate) fn run_supervised(
             bound,
             capabilities,
             management.as_ref(),
-            require_gateway_membership,
             &stopping,
+            groups::MountOptions {
+                require_gateway_membership,
+                workspace_catalog,
+            },
         )
     })?;
     // CONSTRAINT: Launchers read the bound address from this startup announcement.

@@ -186,8 +186,11 @@ first-party sessions at the project's Auth user endpoint. OAuth tokens still
 require the configured client ID. Use the project's publishable key here.
 Never supply a service role key.
 
-Local and self-hosted instances use the built-in SQLite catalog by default.
-Keep `RUA_WORKSPACE_DATABASE` on persistent storage for account API tokens.
+The server uses the built-in SQLite catalog. Keep `RUA_WORKSPACE_DATABASE`
+on persistent storage for workspace assignments and account API tokens.
+Server integrators can supply a Rust catalog implementation through
+`hebbian_rua_server::workspace_catalog::WorkspaceCatalog` and the
+`run_server_cli` entry point.
 
 Shared mode serves workspace inventory, membership, arm feedback, and
 controller commands and events. Controller-wide access requires permission to
