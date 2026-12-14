@@ -70,7 +70,17 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
             .map(|camera| hebbian_contracts::CameraName::try_from(camera.name()))
             .collect::<Result<_, _>>()?,
         arguments.camera_socket,
-        arguments.room.into_iter().chain(arguments.subscribe_rooms),
+    );
+    publishing_tasks.spawn(
+        snapshots.clone().follow_rooms(
+            arguments
+                .room
+                .into_iter()
+                .chain(arguments.subscribe_rooms)
+                .collect(),
+            arguments.subscription_file,
+            stopped.child_token(),
+        ),
     );
     for camera in cameras {
         let publication =

@@ -362,16 +362,30 @@ impl Group {
                             .same_controller(&target.configuration)
                 })
             {
-                if !keep_media {
+                if !keep_media
+                    || old.media.as_ref().is_some_and(|media| {
+                        media
+                            .update_subscriptions(&deployment.media)
+                            .is_err_and(|error| {
+                                tracing::warn!(%error, "Could not update media subscriptions");
+                                true
+                            })
+                    })
+                {
                     old.stop_media(&self.runtime);
-                    old.api.media = deployment.media;
                 }
+                old.api.media = deployment.media;
                 old.revision = Some(target);
                 old.ensure_media(self);
                 *current = Some(old);
                 return Ok(());
             }
-            if keep_media {
+            if keep_media
+                && old
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.update_subscriptions(&deployment.media).is_ok())
+            {
                 retained = old
                     .media
                     .take()

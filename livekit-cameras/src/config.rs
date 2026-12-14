@@ -13,6 +13,9 @@ pub struct ServeArguments {
     pub room: Option<String>,
     #[arg(long = "subscribe-room")]
     pub subscribe_rooms: Vec<String>,
+    /// Server-owned JSON array of rooms, replaced atomically when subscriptions change.
+    #[arg(long, hide = true)]
+    pub subscription_file: Option<PathBuf>,
     #[arg(long = "publish-room")]
     publish_room_mappings: Vec<String>,
     #[command(flatten)]
