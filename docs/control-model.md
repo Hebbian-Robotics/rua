@@ -179,8 +179,8 @@ Use planned trajectories for multi-arm steps and move each jaw in a separate
 step from the arm trajectories and other jaws. The check allows up to 3 mm of
 modeled overlap. Admission also samples each participant's path against
 stationary arms on the same controller with configured geometry and healthy
-joint and modeled jaw feedback. It checks the sampled poses again before
-accepting the worker result. Arms outside the step that are moving, busy, or
+joint and modeled jaw feedback. The sibling samples inform the precheck.
+Only the participating paths must match when accepting the worker result. Arms outside the step that are moving, busy, or
 missing recent valid feedback, and other workspace objects are not covered.
 This sampled check does not replace operator clearance checks or the runtime
 guard.
