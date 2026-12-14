@@ -72,7 +72,7 @@ impl CameraInput {
             }
         };
         let mut camera = CameraConfiguration::for_device(self.name.clone(), device)?;
-        camera.publishing = self.publishing;
+        camera.publishing = self.publishing.clone();
         Ok(UsbMatch::Unique(camera))
     }
 }
@@ -109,7 +109,7 @@ impl ServeArguments {
                 Ok(CameraInput {
                     name,
                     device,
-                    publishing: self.publishing,
+                    publishing: self.publishing.clone(),
                 })
             })
             .collect()
