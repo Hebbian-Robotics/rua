@@ -428,6 +428,45 @@ async fn camera_edits_keep_an_enabled_controller_attached() -> Result<()> {
 }
 
 #[tokio::test]
+async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let configurations = directory.path().join("configurations");
+    std::fs::create_dir(&configurations)?;
+    std::fs::write(
+        configurations.join("bench.json"),
+        serde_json::to_vec(&json!({
+            "revision": 1,
+            "configuration": {
+                "host": "camera-host",
+                "parked": false,
+                "arms": {"spare": {"device": "spare"}},
+                "cameras": {"overview": {"port": "usb-overview"}}
+            }
+        }))?,
+    )?;
+    let server = Server::configured_with_camera_catalog(
+        directory.path(),
+        &configurations,
+        None,
+        false,
+        true,
+    )
+    .await?;
+    let publisher = ConfigurationClient::new(&server.root, "bench", &server.token)?;
+    assert_eq!(
+        publisher.read().await?.configuration.cameras["overview"]
+            .port
+            .as_deref(),
+        Some("usb-overview"),
+    );
+    assert_eq!(
+        server.get("media/shared-cameras").await?,
+        json!(["overview"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn shared_camera_catalog_and_grants_follow_live_configuration() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let server = Server::configured_with_camera_catalog(
