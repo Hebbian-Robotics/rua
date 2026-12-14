@@ -220,7 +220,7 @@ async fn robot_selection_routes_to_the_controller() -> Result<(), Box<dyn std::e
     for arguments in [
         vec!["capabilities", "--robot", robot],
         vec!["capabilities", "--robot", "picker"],
-        vec!["--workspace", "lab", "--robot", "picker", "capabilities"],
+        vec!["capabilities", "--workspace", "lab", "--robot", "picker"],
     ] {
         let origin = origin.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -250,11 +250,11 @@ async fn robot_selection_routes_to_the_controller() -> Result<(), Box<dyn std::e
 fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_rua"))
         .args([
+            "version",
             "--workspace",
             "d1000000-0000-4000-8000-000000000001",
             "--robot",
             "picker",
-            "version",
             "--json",
         ])
         .env_remove("RUA_API_TOKEN")
@@ -270,22 +270,29 @@ fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::er
 }
 
 #[test]
-fn selected_robot_rejects_conflicting_api_and_server_origins()
+fn robot_selection_rejects_flags_before_the_command_and_direct_server_overrides()
 -> Result<(), Box<dyn std::error::Error>> {
-    let result = Command::new(env!("CARGO_BIN_EXE_rua"))
-        .args([
-            "--server",
-            "https://prod.example",
-            "--workspace",
-            "d1000000-0000-4000-8000-000000000001",
-            "--robot",
-            "picker",
-            "state",
-        ])
-        .env("RUA_API_URL", "https://staging.example")
-        .env("RUA_API_TOKEN", "test-session")
-        .output()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("different origins"));
+    for (arguments, expected_error) in [
+        (
+            vec!["--robot", "picker", "state"],
+            "put the command before its options",
+        ),
+        (
+            vec![
+                "state",
+                "--robot",
+                "picker",
+                "--server",
+                "https://prod.example",
+            ],
+            "cannot be used with",
+        ),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_rua"))
+            .args(arguments)
+            .output()?;
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected_error));
+    }
     Ok(())
 }

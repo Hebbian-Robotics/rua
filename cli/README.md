@@ -100,13 +100,17 @@ current workspace permissions.
 
 ## Connection and input conventions
 
+Put the command before its options, as in `rua state --raw`.
+
 These examples use `arm`, the name assigned by native SO-101 setup. Run
 `rua state` to discover the names served by a custom profile.
 
 `--server` (default `http://127.0.0.1:8792`) is the server URL, including for
 camera requests. Set
 `HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
-gateway, use its HTTPS URL and set `RUA_API_TOKEN` in the environment.
+endpoint, use its HTTPS URL and set `RUA_API_TOKEN` in the environment.
+For hosted robot selection, use `--robot`. To override the cloud API origin,
+set `RUA_API_URL`.
 
 With a production Rua Cloud account token in `RUA_API_TOKEN`, account commands
 use Rua Cloud by default. For other tokens, set `--api-url` or `RUA_API_URL`

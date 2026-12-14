@@ -464,42 +464,12 @@ fn select_workspace(workspaces: &WorkspaceMemberships, selection: &str) -> Resul
 }
 
 pub(super) async fn resolve_robot(
-    api_url: &str,
-    server_is_explicit: bool,
     workspace: Option<&str>,
     selection: &str,
 ) -> Result<String, Failure> {
-    let configured_api = std::env::var("RUA_API_URL")
-        .ok()
-        .map(|value| hebbian_rua::hosted::parse_origin(&value))
-        .transpose()?;
-    let server_origin = if server_is_explicit {
-        let mut server = reqwest::Url::parse(api_url)
-            .map_err(|_| Error::Connection("Invalid server URL".into()))?;
-        if !server.username().is_empty()
-            || server.password().is_some()
-            || server.query().is_some()
-            || server.fragment().is_some()
-        {
-            return Err(Error::Connection("Invalid server URL".into()).into());
-        }
-        server.set_path("/");
-        Some(hebbian_rua::hosted::parse_origin(server.as_str())?)
-    } else {
-        None
-    };
-    if let (Some(server), Some(configured)) = (&server_origin, &configured_api)
-        && server != configured
-    {
-        return Err(
-            Error::Connection("The server and RUA_API_URL use different origins".into()).into(),
-        );
-    }
-    let requested_origin = server_origin
-        .as_ref()
-        .or(configured_api.as_ref())
-        .map(reqwest::Url::as_str);
-    let (mut origin, bearer) = hosted_session::resolve_workspace_account(requested_origin).await?;
+    let configured_api = std::env::var("RUA_API_URL").ok();
+    let (mut origin, bearer) =
+        hosted_session::resolve_workspace_account(configured_api.as_deref()).await?;
     let client = directory_client(&origin, bearer.as_deref())?;
     let robots = if let Some(workspace) = workspace {
         let workspace_id = resolve_workspace(&client, workspace).await?;
