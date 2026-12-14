@@ -12,6 +12,7 @@ mod tool_pose;
 #[cfg(feature = "host")]
 mod tests;
 
+use diagnostics::FeedbackState;
 use group::{ActiveGroup, confirm_group_writes, form_groups, settle_groups, step_groups};
 use inter_arm::InterArmGuard;
 pub use runner::PlantWritePermit;
@@ -613,7 +614,13 @@ fn run_runner_cycles<P: Plant>(
             diagnostics.observe(
                 cycle,
                 deadline_missed.is_some(),
-                runners.iter().map(|runner| runner.fresh_feedback),
+                runners.iter().zip(&ended).map(|(runner, ended)| {
+                    match (*ended, runner.fresh_feedback) {
+                        (true, _) => FeedbackState::Finished,
+                        (false, true) => FeedbackState::Fresh,
+                        (false, false) => FeedbackState::Unavailable,
+                    }
+                }),
             );
         }
         if restart_timer {

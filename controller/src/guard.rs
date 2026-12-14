@@ -135,11 +135,11 @@ fn release_and_confirm<A: GuardedArm>(arm: &mut A) -> anyhow::Result<()> {
 fn report(message: &str) {
     // INVARIANT: The server may have died and closed the report pipe. Reporting must
     // never prevent the independent guard from taking over the arm.
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "{}",
-        serde_json::json!({ "guard": message })
-    );
+    report_json(&serde_json::json!({ "guard": message }));
+}
+
+fn report_json(event: &serde_json::Value) {
+    let _ = writeln!(std::io::stderr().lock(), "{event}");
 }
 
 // WHY: The guard is reparented when its controller exits, so the parent ID detects that loss.
@@ -328,6 +328,10 @@ pub fn guard<A: GuardedArm>(
                     !controller_attached,
                     &mut open_arm,
                 )?);
+                report_json(&serde_json::json!({
+                    "event": "motor_guard_takeover",
+                    "guard": "Guard took over the motor bus"
+                }));
             }
             let GuardReading { feedback, torque } = GuardReading::read(
                 arm.as_mut().context(

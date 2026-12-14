@@ -40,6 +40,12 @@ impl Window {
     }
 }
 
+pub(super) enum FeedbackState {
+    Finished,
+    Fresh,
+    Unavailable,
+}
+
 pub(super) struct Diagnostics {
     reports: SyncSender<Window>,
     last_feedback: Vec<Option<Instant>>,
@@ -75,18 +81,26 @@ impl Diagnostics {
         &mut self,
         cycle: Duration,
         missed_deadline: bool,
-        feedback: impl Iterator<Item = bool>,
+        feedback: impl Iterator<Item = FeedbackState>,
     ) {
         let now = Instant::now();
         self.deadline_misses = self
             .deadline_misses
             .saturating_add(u64::from(missed_deadline));
         self.longest_cycle = self.longest_cycle.max(cycle);
-        for (last_feedback, fresh) in self.last_feedback.iter_mut().zip(feedback) {
-            if fresh {
-                *last_feedback = Some(now);
-            } else if let Some(last_feedback) = *last_feedback {
-                self.maximum_feedback_age = self.maximum_feedback_age.max(now - last_feedback);
+        let mut arms_without_feedback = 0;
+        for (last_feedback, state) in self.last_feedback.iter_mut().zip(feedback) {
+            match state {
+                FeedbackState::Finished => {}
+                FeedbackState::Fresh => *last_feedback = Some(now),
+                FeedbackState::Unavailable => {
+                    if let Some(last_feedback) = *last_feedback {
+                        self.maximum_feedback_age =
+                            self.maximum_feedback_age.max(now - last_feedback);
+                    } else {
+                        arms_without_feedback += 1;
+                    }
+                }
             }
         }
         if now < self.next_report {
@@ -97,11 +111,7 @@ impl Diagnostics {
             deadline_misses: self.deadline_misses,
             longest_cycle: self.longest_cycle,
             maximum_feedback_age: self.maximum_feedback_age,
-            arms_without_feedback: self
-                .last_feedback
-                .iter()
-                .filter(|age| age.is_none())
-                .count(),
+            arms_without_feedback,
         };
         if self.reports.try_send(report).is_ok() {
             self.deadline_misses = 0;
@@ -121,18 +131,34 @@ mod tests {
         let now = Instant::now();
         let mut diagnostics = Diagnostics {
             reports,
-            last_feedback: vec![now.checked_sub(Duration::from_secs(1)), None, None],
+            last_feedback: vec![
+                now.checked_sub(Duration::from_secs(10)),
+                now.checked_sub(Duration::from_secs(1)),
+                None,
+                None,
+            ],
             next_report: now,
             deadline_misses: 0,
             longest_cycle: Duration::ZERO,
             maximum_feedback_age: Duration::ZERO,
         };
         let late_cycle = Duration::from_millis(150);
-        diagnostics.observe(late_cycle, true, [false, true, false].into_iter());
+        diagnostics.observe(
+            late_cycle,
+            true,
+            [
+                FeedbackState::Finished,
+                FeedbackState::Unavailable,
+                FeedbackState::Fresh,
+                FeedbackState::Unavailable,
+            ]
+            .into_iter(),
+        );
         let report = received.try_recv()?;
         assert_eq!(report.deadline_misses, 1);
         assert_eq!(report.longest_cycle, late_cycle);
         assert!(report.maximum_feedback_age >= Duration::from_secs(1));
+        assert!(report.maximum_feedback_age < Duration::from_secs(10));
         assert_eq!(report.arms_without_feedback, 1);
         assert_eq!(diagnostics.deadline_misses, 0);
         Ok(())
