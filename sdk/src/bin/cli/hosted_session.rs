@@ -2,7 +2,6 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hebbian_rua::hosted::parse_origin;
 use hebbian_rua::{Error, Result};
 use reqwest::Url;
@@ -270,13 +269,6 @@ pub(super) async fn resolve_workspace_account(
 }
 
 fn default_api_origin_for_token(token: &str) -> Result<Url> {
-    #[derive(Deserialize)]
-    struct IssuerClaim {
-        iss: String,
-    }
-
-    // CONSTRAINT: This claim only routes the credential. Rua Cloud still validates its signature.
-    const RUA_CLOUD_ISSUER: &str = "https://mybtjxwounfbatvdperz.supabase.co/auth/v1";
     if token
         .strip_prefix("rua_cloud_account_")
         .is_some_and(|secret| {
@@ -285,18 +277,8 @@ fn default_api_origin_for_token(token: &str) -> Result<Url> {
     {
         return parse_origin("https://api.hebbianrobotics.com");
     }
-    let mut segments = token.split('.');
-    let issuer = segments
-        .by_ref()
-        .nth(1)
-        .filter(|_| segments.next().is_some() && segments.next().is_none())
-        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
-        .and_then(|payload| serde_json::from_slice::<IssuerClaim>(&payload).ok());
-    if issuer.is_some_and(|claim| claim.iss == RUA_CLOUD_ISSUER) {
-        return parse_origin("https://api.hebbianrobotics.com");
-    }
     Err(Error::Connection(
-        "Set --api-url or RUA_API_URL for this token. Only production Rua Cloud account tokens select Rua Cloud automatically.".into(),
+        "Set --api-url or RUA_API_URL for this token. For a saved sign-in, leave RUA_API_TOKEN unset.".into(),
     ))
 }
 
