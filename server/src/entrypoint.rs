@@ -4,7 +4,7 @@ use anyhow::Context;
 use clap::Parser;
 
 use crate::commands::{Arguments, Command};
-use crate::workspace_catalog::WorkspaceCatalogFactory;
+use crate::workspace_catalog::{WorkspaceCatalogFactory, WorkspaceIdentityFactory};
 use crate::{commands, companion, media, run, serve, so101, status, telemetry, tools};
 
 pub type RecordingArchiveFactory =
@@ -13,6 +13,7 @@ pub type RecordingArchiveFactory =
 #[derive(Default)]
 pub struct ServerExtensions {
     pub workspace_catalog: Option<WorkspaceCatalogFactory>,
+    pub workspace_identity: Option<WorkspaceIdentityFactory>,
     pub recording_archive: Option<RecordingArchiveFactory>,
 }
 

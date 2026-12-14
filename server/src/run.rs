@@ -431,6 +431,7 @@ pub(crate) fn run_supervised(
     let stopping = Arc::clone(&shutdown_requested);
     let crate::ServerExtensions {
         workspace_catalog,
+        workspace_identity,
         recording_archive,
     } = extensions;
     let archive_routes = management
@@ -448,6 +449,7 @@ pub(crate) fn run_supervised(
             groups::MountOptions {
                 require_gateway_membership,
                 workspace_catalog,
+                workspace_identity,
                 recording_archive,
             },
         )?;

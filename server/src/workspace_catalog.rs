@@ -64,8 +64,42 @@ pub struct CatalogArm {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceIdentityKind {
     Oidc,
-    Supabase,
+    Extension,
 }
+
+pub struct IdentityVerifierConfiguration<'a> {
+    pub name: &'a str,
+    pub issuer: &'a str,
+    pub audience: &'a str,
+    pub cli_client_id: &'a str,
+    pub options: &'a serde_json::Map<String, serde_json::Value>,
+}
+
+pub struct VerifiedWorkspaceIdentity {
+    pub subject: String,
+    pub expires_at: u64,
+}
+
+pub enum WorkspaceLoginProfile {
+    OpenIdConnect,
+    OAuthAuthorizationOrigin(reqwest::Url),
+}
+
+#[async_trait]
+pub trait WorkspaceIdentityVerifier: Send + Sync {
+    fn login_profile(&self) -> WorkspaceLoginProfile;
+
+    async fn verify(
+        &self,
+        client: &reqwest::Client,
+        token: &str,
+        client_id: &str,
+        allow_account_session: bool,
+    ) -> anyhow::Result<Option<VerifiedWorkspaceIdentity>>;
+}
+
+pub type WorkspaceIdentityFactory =
+    fn(&IdentityVerifierConfiguration<'_>) -> anyhow::Result<Arc<dyn WorkspaceIdentityVerifier>>;
 
 pub type WorkspaceCatalogFactory =
     fn(&Handle, Option<WorkspaceIdentityKind>) -> anyhow::Result<Arc<dyn WorkspaceCatalog>>;
