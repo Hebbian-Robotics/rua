@@ -291,11 +291,11 @@ async fn verify_continuation_and_revision(
     let rejected_run = cli(
         &server.url,
         &[
-            "--expected-revision",
-            &format!("{ARM}={different_revision}"),
             "job",
             "run",
             source_path.to_str().unwrap(),
+            "--expected-revision",
+            &format!("{ARM}={different_revision}"),
             "--purpose",
             "Check the observation revision fence",
         ],
