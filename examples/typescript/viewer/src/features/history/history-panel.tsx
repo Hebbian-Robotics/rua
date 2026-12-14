@@ -9,6 +9,14 @@ import {
   historyMatchesSchema,
 } from "hebbian-rua";
 import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button.js";
+import { Checkbox } from "@/components/ui/checkbox.js";
+import { Field, FieldLabel } from "@/components/ui/field.js";
+import { Input } from "@/components/ui/input.js";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@/components/ui/native-select.js";
 import { serverJson } from "../../api.js";
 import {
   errorsForHistory,
@@ -116,7 +124,7 @@ function HistoryBrowser({ open }: { open: boolean }) {
   return (
     <>
       <form
-        className="history-filters"
+        className="my-4 flex flex-wrap items-end gap-3"
         aria-label="Search history"
         onSubmit={(event) => {
           event.preventDefault();
@@ -142,28 +150,45 @@ function HistoryBrowser({ open }: { open: boolean }) {
           setSelection(null);
         }}
       >
-        <div>
-          <label htmlFor="history-text">Search text</label>
-          <input id="history-text" name="text" type="search" maxLength={512} />
-          {searchTextError && <p role="alert">{searchTextError}</p>}
-        </div>
-        <div>
-          <label htmlFor="history-model">Model</label>
-          <input id="history-model" name="model" />
-        </div>
-        <div>
-          <label htmlFor="history-operator">Operator</label>
-          <select id="history-operator" name="operator">
-            <option value="">Any</option>
-            <option value="agent">Agent</option>
-            <option value="manual">Manual</option>
-          </select>
-        </div>
-        <div className="history-failures">
-          <input id="history-failures" name="failures" type="checkbox" />
-          <label htmlFor="history-failures">Failures only</label>
-        </div>
-        <button type="submit">Search</button>
+        <Field className="w-auto max-w-full">
+          <FieldLabel htmlFor="history-text">Search text</FieldLabel>
+          <Input
+            id="history-text"
+            name="text"
+            type="search"
+            maxLength={512}
+            aria-invalid={Boolean(searchTextError)}
+            aria-describedby={
+              searchTextError ? "history-search-error" : undefined
+            }
+          />
+        </Field>
+        <Field className="w-auto max-w-full">
+          <FieldLabel htmlFor="history-model">Model</FieldLabel>
+          <Input id="history-model" name="model" />
+        </Field>
+        <Field className="w-auto">
+          <FieldLabel htmlFor="history-operator">Operator</FieldLabel>
+          <NativeSelect id="history-operator" name="operator">
+            <NativeSelectOption value="">Any</NativeSelectOption>
+            <NativeSelectOption value="agent">Agent</NativeSelectOption>
+            <NativeSelectOption value="manual">Manual</NativeSelectOption>
+          </NativeSelect>
+        </Field>
+        <Field orientation="horizontal" className="h-8 w-auto">
+          <Checkbox id="history-failures" name="failures" />
+          <FieldLabel htmlFor="history-failures">Failures only</FieldLabel>
+        </Field>
+        <Button type="submit">Search</Button>
+        {searchTextError && (
+          <p
+            id="history-search-error"
+            role="alert"
+            className="m-0 w-full text-sm text-destructive"
+          >
+            {searchTextError}
+          </p>
+        )}
       </form>
       {matches.isPending && <p role="status">Loading history…</p>}
       {errorsForHistory(matches.error)}

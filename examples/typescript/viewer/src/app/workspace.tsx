@@ -12,6 +12,8 @@ import {
 import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
 import { Card } from "@/components/ui/card.js";
+import { Field, FieldLabel } from "@/components/ui/field.js";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group.js";
 import { agentApi } from "../agent-api.js";
 import { errorMessage } from "../errors.js";
 import { AgentControl } from "../features/agent/agent-control.js";
@@ -538,39 +540,43 @@ export function WorkspaceApp({
             className="workspace-jump-target control-panel gap-0 py-0"
           >
             <div className="grid gap-2 p-4">
-              <fieldset
-                className="control-mode-picker"
+              <h2
+                id="control-mode-label"
+                className="m-0 text-lg font-bold tracking-tight"
+              >
+                Control mode{" "}
+                <span className="text-xs font-normal text-muted-foreground">
+                  (disable arm before changing)
+                </span>
+              </h2>
+              <RadioGroup
+                aria-labelledby="control-mode-label"
                 aria-describedby="control-mode-hint"
                 disabled={controlModeLocked !== null}
+                value={controlMode}
+                onValueChange={selectControlMode}
+                className="grid-cols-2"
               >
-                <legend>
-                  Control mode{" "}
-                  <span className="font-normal text-xs text-muted-foreground">
-                    (disable arm before changing)
-                  </span>
-                </legend>
-                <div className="control-mode-toggle">
-                  {CONTROL_MODES.map(({ value, label, Icon }) => (
-                    <label key={value} className="control-mode-option">
-                      <input
-                        className="sr-only"
-                        type="radio"
-                        name="control-mode"
-                        value={value}
-                        checked={controlMode === value}
-                        onChange={() => selectControlMode(value)}
-                      />
-                      <span className="control-mode-label">
-                        <Icon
-                          className="control-mode-icon"
-                          aria-hidden="true"
-                        />
-                        {label}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
+                {CONTROL_MODES.map(({ value, label, Icon }) => (
+                  <Field
+                    key={value}
+                    orientation="horizontal"
+                    className="rounded-lg border border-border px-3 py-2 has-data-checked:bg-muted"
+                  >
+                    <RadioGroupItem
+                      id={`control-mode-${value}`}
+                      value={value}
+                    />
+                    <FieldLabel
+                      htmlFor={`control-mode-${value}`}
+                      className="cursor-pointer in-aria-disabled:cursor-default"
+                    >
+                      <Icon className="size-4 shrink-0" aria-hidden="true" />
+                      {label}
+                    </FieldLabel>
+                  </Field>
+                ))}
+              </RadioGroup>
               <p
                 id="control-mode-hint"
                 role="status"

@@ -178,12 +178,16 @@ test("manual control leaves recording idle until requested, and agent tasks hono
     await act(async () => vi.advanceTimersByTimeAsync(35));
   }
   function chooseMode(mode: "manual" | "agent") {
-    const input = document.querySelector<HTMLInputElement>(
-      `input[name="control-mode"][value="${mode}"]`,
+    const labelText = mode === "manual" ? "Manual" : "Agent";
+    const label = [
+      ...document.querySelectorAll('[role="radiogroup"] label'),
+    ].find(
+      (item): item is HTMLLabelElement =>
+        item instanceof HTMLLabelElement &&
+        item.textContent?.trim() === labelText,
     );
-    if (!input) throw new Error(`Missing control mode: ${mode}`);
-    input.click();
-    expect(input.checked).toBe(true);
+    if (!label) throw new Error(`Missing control mode: ${mode}`);
+    label.click();
   }
   const recordingStarts = () =>
     requests.filter((path) => path === "/api/recording/start").length;

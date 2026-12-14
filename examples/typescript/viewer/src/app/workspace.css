@@ -617,58 +617,6 @@ pre {
   font-size: 16px;
 }
 
-.control-mode-picker {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.control-mode-picker legend {
-  margin-bottom: 10px;
-  padding: 0;
-  color: var(--ink);
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-}
-.control-mode-toggle {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
-  border-radius: 8px;
-  background: var(--surface-muted);
-}
-.control-mode-label {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  border-radius: 5px;
-  color: var(--muted);
-  cursor: pointer;
-}
-.control-mode-icon {
-  width: 16px;
-  height: 16px;
-}
-.control-mode-option input:disabled + .control-mode-label {
-  cursor: default;
-}
-.control-mode-option input:checked + .control-mode-label {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-weight: 700;
-}
-.control-mode-option input:focus-visible + .control-mode-label {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-.control-mode-option input:disabled:not(:checked) + .control-mode-label {
-  opacity: 0.65;
-}
-
 .arm-control {
   display: grid;
   gap: 10px;
