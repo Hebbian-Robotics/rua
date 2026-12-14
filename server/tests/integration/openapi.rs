@@ -182,6 +182,11 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
         &read("server/src/run/groups/workspaces.rs"),
         "",
     ));
+    registered.extend(
+        registered_paths(&read("server/src/run/groups/workspaces/tokens.rs"), "")
+            .into_iter()
+            .filter(|path| path.starts_with("/v1/")),
+    );
     registered.extend(registered_paths(
         &read("server/src/run/management.rs"),
         "/v1/controllers/{controller_id}",

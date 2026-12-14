@@ -902,7 +902,7 @@ async fn installed_key_cli_retains_non_json_http_failure_status() -> TestResult 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let router = axum::Router::new().route(
-        "/v1/workspaces/{workspace}/api-keys",
+        "/v1/account/api-tokens",
         axum::routing::get(|| async {
             (
                 axum::http::StatusCode::BAD_GATEWAY,
@@ -911,19 +911,10 @@ async fn installed_key_cli_retains_non_json_http_failure_status() -> TestResult 
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
-    let workspace = uuid::Uuid::new_v4().to_string();
     let output = tokio::time::timeout(
         Duration::from_secs(15),
         tokio::process::Command::new(rua)
-            .args([
-                "auth",
-                "keys",
-                "list",
-                "--api-url",
-                &origin,
-                "--workspace",
-                &workspace,
-            ])
+            .args(["auth", "keys", "list", "--api-url", &origin])
             .env("RUA_API_TOKEN", "account-test-token")
             .kill_on_drop(true)
             .output(),

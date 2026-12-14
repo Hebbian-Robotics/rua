@@ -160,3 +160,48 @@ pub struct RobotAlias {
     pub robot_id: String,
     pub alias: String,
 }
+
+/// Permissions granted by an account API token.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountTokenScope {
+    Read,
+    Control,
+}
+
+/// Request to issue a token for the signed-in account.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateAccountTokenRequest {
+    pub label: String,
+    pub scope: AccountTokenScope,
+}
+
+/// Newly issued token. The secret is returned only at creation.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CreatedAccountToken {
+    pub id: String,
+    pub token: String,
+}
+
+/// Metadata for a token owned by the signed-in account.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AccountTokenMetadata {
+    pub id: String,
+    pub label: String,
+    pub scope: AccountTokenScope,
+    /// Expiration as Unix epoch seconds.
+    pub expires_at: i64,
+}
+
+/// Active tokens owned by the signed-in account.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AccountTokens {
+    pub tokens: Vec<AccountTokenMetadata>,
+}
+
+/// Result of revoking a token owned by the signed-in account.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RevokeAccountTokenResponse {
+    pub revoked: bool,
+}

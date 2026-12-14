@@ -108,8 +108,68 @@ async fn exercise_browser_sign_in(hosted_management: bool) -> anyhow::Result<()>
         StatusCode::FORBIDDEN
     );
     let session = login(&client, &base, &fixture).await?;
+    verify_account_token_api(&workspace_client("192.0.2.55")?, &base).await?;
     verify_signed_in(&client, &page, &session).await?;
     server.kill().await?;
+    Ok(())
+}
+
+async fn verify_account_token_api(client: &Client, base: &str) -> anyhow::Result<()> {
+    let endpoint = format!("{base}/v1/account/api-tokens");
+    let input = json!({"label": "SDK automation", "scope": "read"});
+    let created = client
+        .post(&endpoint)
+        .bearer_auth("operator-cli")
+        .json(&input)
+        .send()
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(created.headers()["cache-control"], "no-store");
+    let created: hebbian_contracts::CreatedAccountToken = created.json().await?;
+    let listing = client
+        .get(&endpoint)
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(!listing.contains(&created.token));
+    let listing: hebbian_contracts::AccountTokens = serde_json::from_str(&listing)?;
+    assert_eq!(listing.tokens[0].id, created.id);
+    assert_eq!(listing.tokens[0].label, "SDK automation");
+    let workspaces = format!("{base}/v1/workspaces");
+    client
+        .get(&workspaces)
+        .bearer_auth(&created.token)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth(&created.token)
+            .json(&input)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
+    client
+        .delete(format!("{endpoint}/{}", created.id))
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        client
+            .get(&workspaces)
+            .bearer_auth(&created.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
     Ok(())
 }
 

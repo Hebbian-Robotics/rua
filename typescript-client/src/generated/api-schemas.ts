@@ -5,6 +5,35 @@
 
 import * as z from "zod";
 
+export const accountTokenScopeSchema = z
+  .enum(["read", "control"])
+  .describe("Permissions granted by an account API token.");
+
+export type AccountTokenScopeSchemaType = z.infer<
+  typeof accountTokenScopeSchema
+>;
+
+export const accountTokenMetadataSchema = z
+  .object({
+    expires_at: z.int().describe("Expiration as Unix epoch seconds."),
+    id: z.string(),
+    label: z.string(),
+    scope: accountTokenScopeSchema,
+  })
+  .describe("Metadata for a token owned by the signed-in account.");
+
+export type AccountTokenMetadataSchemaType = z.infer<
+  typeof accountTokenMetadataSchema
+>;
+
+export const accountTokensSchema = z
+  .object({
+    tokens: z.array(accountTokenMetadataSchema),
+  })
+  .describe("Active tokens owned by the signed-in account.");
+
+export type AccountTokensSchemaType = z.infer<typeof accountTokensSchema>;
+
 export const jawYawReferenceSchema = z
   .enum(["world_x", "world_y"])
   .describe("The world axis jaw yaw zero is projected from.");
@@ -1333,6 +1362,17 @@ export type ControllerPairingCodeSchemaType = z.infer<
   typeof controllerPairingCodeSchema
 >;
 
+export const createAccountTokenRequestSchema = z
+  .strictObject({
+    label: z.string(),
+    scope: accountTokenScopeSchema,
+  })
+  .describe("Request to issue a token for the signed-in account.");
+
+export type CreateAccountTokenRequestSchemaType = z.infer<
+  typeof createAccountTokenRequestSchema
+>;
+
 export const createWorkspaceRequestSchema = z
   .strictObject({
     name: z.string(),
@@ -1351,6 +1391,17 @@ export const createWorkspaceResponseSchema = z
 
 export type CreateWorkspaceResponseSchemaType = z.infer<
   typeof createWorkspaceResponseSchema
+>;
+
+export const createdAccountTokenSchema = z
+  .object({
+    id: z.string(),
+    token: z.string(),
+  })
+  .describe("Newly issued token. The secret is returned only at creation.");
+
+export type CreatedAccountTokenSchemaType = z.infer<
+  typeof createdAccountTokenSchema
 >;
 
 export const desiredConfigurationSchema = z
@@ -2543,6 +2594,16 @@ export const recordingsSchema = z.object({
 });
 
 export type RecordingsSchemaType = z.infer<typeof recordingsSchema>;
+
+export const revokeAccountTokenResponseSchema = z
+  .object({
+    revoked: z.boolean(),
+  })
+  .describe("Result of revoking a token owned by the signed-in account.");
+
+export type RevokeAccountTokenResponseSchemaType = z.infer<
+  typeof revokeAccountTokenResponseSchema
+>;
 
 export const robotAliasSchema = z
   .object({
