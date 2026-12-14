@@ -219,13 +219,24 @@ impl Installed {
                 .as_ref()
                 .is_some_and(|active| active.configuration.parked)
         {
-            self.media = Some(MediaSupervisor::start(
+            match MediaSupervisor::start(
                 &group.runtime,
                 &self.api.media,
                 &group.telemetry,
                 &self.api.web.media_status,
                 group.capabilities.remote_cameras(),
-            ));
+            ) {
+                Ok(media) => self.media = Some(media),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not configure media subscriptions");
+                    self.api
+                        .web
+                        .media_status
+                        .set(hebbian_contracts::MediaState::Unavailable {
+                            reason: "Could not configure media subscriptions".into(),
+                        });
+                }
+            }
         }
     }
 
@@ -362,16 +373,30 @@ impl Group {
                             .same_controller(&target.configuration)
                 })
             {
-                if !keep_media {
+                if !keep_media
+                    || old.media.as_ref().is_some_and(|media| {
+                        media
+                            .update_subscriptions(&deployment.media)
+                            .is_err_and(|error| {
+                                tracing::warn!(%error, "Could not update media subscriptions");
+                                true
+                            })
+                    })
+                {
                     old.stop_media(&self.runtime);
-                    old.api.media = deployment.media;
                 }
+                old.api.media = deployment.media;
                 old.revision = Some(target);
                 old.ensure_media(self);
                 *current = Some(old);
                 return Ok(());
             }
-            if keep_media {
+            if keep_media
+                && old
+                    .media
+                    .as_ref()
+                    .is_some_and(|media| media.update_subscriptions(&deployment.media).is_ok())
+            {
                 retained = old
                     .media
                     .take()

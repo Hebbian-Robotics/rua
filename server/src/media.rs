@@ -88,7 +88,6 @@ impl MediaPlan {
         if livekit {
             arguments.extend(["--room".to_owned(), self.room.clone()]);
             for (name, camera) in &self.shared_cameras {
-                arguments.extend(["--subscribe-room".to_owned(), camera.room.clone()]);
                 if camera.can_publish {
                     arguments.extend([
                         "--publish-room".to_owned(),
@@ -110,6 +109,7 @@ impl MediaPlan {
 pub(crate) struct MediaSupervisor {
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
+    subscriptions: Option<tempfile::TempDir>,
 }
 
 impl MediaSupervisor {
@@ -119,19 +119,37 @@ impl MediaSupervisor {
         telemetry: &TelemetrySource,
         status: &MediaStatus,
         remote_cameras: bool,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         tracing::info!(address = %plan.address, "Media HTTP endpoint");
         let mut arguments = plan.serve_arguments(remote_cameras);
-        if remote_cameras {
+        let subscriptions = if remote_cameras {
+            let directory = tempfile::tempdir()?;
+            write_subscriptions(directory.path(), plan)?;
             arguments.extend(telemetry.arguments());
-        }
-        Self::spawn(
+            arguments.extend([
+                "--subscription-file".to_owned(),
+                directory.path().join("rooms.json").display().to_string(),
+            ]);
+            Some(directory)
+        } else {
+            None
+        };
+        let mut supervisor = Self::spawn(
             runtime,
             plan.executable.clone(),
             arguments,
             telemetry.environment(),
             status.clone(),
-        )
+        );
+        supervisor.subscriptions = subscriptions;
+        Ok(supervisor)
+    }
+
+    pub(crate) fn update_subscriptions(&self, plan: &MediaPlan) -> anyhow::Result<()> {
+        if let Some(directory) = &self.subscriptions {
+            write_subscriptions(directory.path(), plan)?;
+        }
+        Ok(())
     }
 
     fn spawn(
@@ -145,7 +163,11 @@ impl MediaSupervisor {
         let task = runtime.spawn(async move {
             supervise(&executable, &arguments, environment, shutdown, &status).await;
         });
-        Self { stop, task }
+        Self {
+            stop,
+            task,
+            subscriptions: None,
+        }
     }
 
     pub(crate) async fn shutdown(self) {
@@ -154,6 +176,18 @@ impl MediaSupervisor {
             tracing::error!(%error, "Media supervisor task failed");
         }
     }
+}
+
+fn write_subscriptions(directory: &Path, plan: &MediaPlan) -> anyhow::Result<()> {
+    let rooms: std::collections::BTreeSet<_> = plan
+        .shared_cameras
+        .values()
+        .map(|camera| camera.room.as_str())
+        .collect();
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    serde_json::to_writer(&mut file, &rooms)?;
+    file.persist(directory.join("rooms.json"))?;
+    Ok(())
 }
 
 async fn supervise(
@@ -257,6 +291,45 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn shared_subscribers_can_change_without_replacing_the_media_service() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut plan = MediaPlan {
+            executable: "hebbian-rua-media".into(),
+            address: "127.0.0.1:8781".parse()?,
+            room: "controller-room".into(),
+            shared_cameras: BTreeMap::new(),
+            cameras: BTreeMap::new(),
+            usb_cameras: BTreeMap::new(),
+            simulator_camera_socket: None,
+        };
+        let previous = plan.clone();
+        let name = hebbian_contracts::CameraName::try_from("overview")?;
+        let camera = hebbian_rua_server::web::SharedCameraRoom {
+            room: "shared-overview".into(),
+            can_publish: false,
+            recording_notice: hebbian_rua_server::recording::SharedRecordingNotice::default(),
+        };
+        plan.shared_cameras.insert(name.clone(), camera);
+        assert!(previous.same_service(&plan, true));
+        write_subscriptions(directory.path(), &plan)?;
+        let room_file = directory.path().join("rooms.json");
+        assert_eq!(
+            std::fs::read_to_string(&room_file)?,
+            r#"["shared-overview"]"#
+        );
+
+        plan.shared_cameras
+            .get_mut(&name)
+            .expect("existing overview")
+            .can_publish = true;
+        assert!(!previous.same_service(&plan, true));
+        plan.shared_cameras.remove(&name);
+        write_subscriptions(directory.path(), &plan)?;
+        assert_eq!(std::fs::read_to_string(&room_file)?, "[]");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_program_that_exits_is_restarted_and_reported() {

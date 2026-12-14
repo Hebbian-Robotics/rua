@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -45,12 +45,8 @@ struct SocketReply {
 }
 
 impl Snapshots {
-    pub fn start(
-        names: Vec<hebbian_contracts::CameraName>,
-        socket: Option<PathBuf>,
-        rooms: impl IntoIterator<Item = String>,
-    ) -> Self {
-        let snapshots = Self {
+    pub fn start(names: Vec<hebbian_contracts::CameraName>, socket: Option<PathBuf>) -> Self {
+        Self {
             frames: CameraFrames::default(),
             local_status: Arc::new(Mutex::new(
                 names
@@ -59,15 +55,78 @@ impl Snapshots {
                     .collect(),
             )),
             socket,
-        };
-        for room in rooms {
-            let state = snapshots.clone();
-            tokio::spawn(async move {
-                state.subscribe(&room).await;
-            });
         }
-        snapshots
     }
+
+    pub(super) async fn follow_rooms(
+        self,
+        fixed_rooms: BTreeSet<String>,
+        subscription_file: Option<PathBuf>,
+        stopped: CancellationToken,
+    ) {
+        let mut subscriptions = BTreeMap::<String, (CancellationToken, tokio::task::Id)>::new();
+        let mut subscribers = tokio::task::JoinSet::new();
+        let mut refresh = tokio::time::interval(Duration::from_millis(500));
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut file_unavailable = false;
+        loop {
+            tokio::select! {
+                () = stopped.cancelled() => break,
+                result = subscribers.join_next_with_id(), if !subscribers.is_empty() => {
+                    let completed_id = match result {
+                        Some(Ok((id, ()))) => id,
+                        Some(Err(error)) => {
+                            tracing::warn!(%error, "Camera subscription task failed");
+                            error.id()
+                        }
+                        None => continue,
+                    };
+                    subscriptions.retain(|_, (_, id)| *id != completed_id);
+                }
+                _ = refresh.tick() => {
+                    let mut desired = fixed_rooms.clone();
+                    if let Some(path) = &subscription_file {
+                        match read_rooms(path).await {
+                            Some(rooms) => {
+                                file_unavailable = false;
+                                desired.extend(rooms);
+                            }
+                            None => {
+                                if !file_unavailable {
+                                    tracing::warn!("Camera subscription configuration is unavailable");
+                                    file_unavailable = true;
+                                }
+                                // A missing grant file cannot extend access to a shared room.
+                            }
+                        }
+                    }
+                    for (room, (token, _)) in &subscriptions {
+                        if !desired.contains(room) {
+                            // Keep the entry until decoding has stopped and its cached tracks
+                            // are gone. A re-added room must not race that cleanup.
+                            token.cancel();
+                        }
+                    }
+                    for room in desired {
+                        if subscriptions.contains_key(&room) {
+                            continue;
+                        }
+                        let token = stopped.child_token();
+                        let snapshots = self.clone();
+                        let subscribing_room = room.clone();
+                        let subscribing_token = token.clone();
+                        let task = subscribers.spawn(async move {
+                            snapshots.subscribe(&subscribing_room, subscribing_token).await;
+                        });
+                        subscriptions.insert(room, (token, task.id()));
+                    }
+                }
+            }
+        }
+        stopped.cancel();
+        while subscribers.join_next().await.is_some() {}
+    }
+
     pub(super) fn set_camera_status(&self, name: &str, status: CameraStatus) {
         let mut statuses = self
             .local_status
@@ -160,29 +219,48 @@ impl Snapshots {
         cameras
     }
 
-    async fn subscribe(&self, room_name: &str) {
+    async fn subscribe(&self, room_name: &str, stopped: CancellationToken) {
         let mut backoff = hebbian_contracts::Backoff::new(Duration::from_secs(3));
-        loop {
-            match self.subscribe_once(room_name).await {
+        while !stopped.is_cancelled() {
+            match self.subscribe_once(room_name, stopped.clone()).await {
                 Ok(()) => backoff.reset(),
                 Err(error) => tracing::warn!(%error, "Camera subscription unavailable"),
             }
-            tokio::time::sleep(backoff.next_delay()).await;
+            tokio::select! {
+                () = stopped.cancelled() => return,
+                () = tokio::time::sleep(backoff.next_delay()) => {},
+            }
         }
     }
-    async fn subscribe_once(&self, room_name: &str) -> Result<(), PublisherError> {
+    async fn subscribe_once(
+        &self,
+        room_name: &str,
+        stopped: CancellationToken,
+    ) -> Result<(), PublisherError> {
         let access =
             Credentials::from_environment()?.watcher_access(room_name, WatcherRole::Model)?;
         livekit_camera_frames::subscribe(
             &access.server_url,
             &access.token,
             self.frames.clone(),
-            CancellationToken::new(),
+            stopped,
         )
         .await?;
         Ok(())
     }
 }
+
+async fn read_rooms(path: &std::path::Path) -> Option<BTreeSet<String>> {
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut bytes = Vec::new();
+    file.take(65_537).read_to_end(&mut bytes).await.ok()?;
+    if bytes.len() > 65_536 {
+        return None;
+    }
+    let rooms: BTreeSet<String> = serde_json::from_slice(&bytes).ok()?;
+    rooms.iter().all(|room| !room.is_empty()).then_some(rooms)
+}
+
 async fn ask_socket(path: &PathBuf, request: serde_json::Value) -> Option<(SocketReply, Vec<u8>)> {
     tokio::time::timeout(Duration::from_secs(7), async {
         let mut connection = UnixStream::connect(path).await.ok()?;
@@ -353,7 +431,6 @@ mod tests {
     fn camera_availability_includes_unpublished_cameras_and_uses_any_fresh_track() {
         let snapshots = Snapshots::start(
             vec![hebbian_contracts::CameraName::try_from("unpublished").unwrap()],
-            None,
             None,
         );
         let stale = Instant::now();
