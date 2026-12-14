@@ -12,7 +12,6 @@ use hebbian_contracts::{
     CreateWorkspaceResponse, WorkspaceArmAssignment, WorkspaceMembership,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use sqlx_core::{query::query, query_scalar::query_scalar};
 use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use uuid::Uuid;
@@ -81,32 +80,6 @@ impl PostgresCatalog {
         })
     }
 
-    pub(super) async fn verify_arm_key(&self, token: &str, issuer: &str) -> Result<Option<Actor>> {
-        #[derive(Deserialize)]
-        struct KeyOwner {
-            subject: String,
-            scope: super::super::tokens::TokenScope,
-            arm: super::super::identity::ArmGrant,
-        }
-        let fingerprint = hex::encode(Sha256::digest(token.as_bytes()));
-        let result = query_scalar::<_, Option<serde_json::Value>>(
-            "SELECT rua_workspace_catalog.arm_key($1)",
-        )
-        .bind(fingerprint)
-        .fetch_one(&self.pool)
-        .await?;
-        let Some(data) = result else {
-            return Ok(None);
-        };
-        let key: KeyOwner = serde_json::from_value(data)?;
-        Ok(Some(Actor::ApiToken {
-            issuer: issuer.to_owned(),
-            subject: key.subject,
-            scope: key.scope,
-            arm: Some(key.arm),
-        }))
-    }
-
     pub(super) async fn view(
         &self,
         actor: &Actor,
@@ -123,32 +96,7 @@ impl PostgresCatalog {
         .bind(&self.namespace)
         .fetch_one(&self.pool)
         .await?;
-        let mut catalog: VisibleCatalog = serde_json::from_value(data)?;
-        if let Actor::ApiToken {
-            arm: Some(grant), ..
-        } = actor
-        {
-            // INVARIANT: An arm credential never inherits the issuer's other arms or admin role.
-            catalog
-                .workspaces
-                .retain(|entry| entry.workspace.id == grant.workspace_id);
-            for membership in &mut catalog.workspaces {
-                membership.role = hebbian_contracts::WorkspaceRole::Member;
-            }
-            catalog.arms.retain(|arm| {
-                arm.id == grant.arm_id && arm.workspace_id.as_ref() == Some(&grant.workspace_id)
-            });
-            catalog.robots.retain(|robot| {
-                robot.workspace_id == grant.workspace_id
-                    && catalog
-                        .arms
-                        .iter()
-                        .any(|arm| arm.controller_id.as_ref() == Some(&robot.controller_id))
-            });
-            for robot in &mut catalog.robots {
-                robot.alias = None;
-            }
-        }
+        let catalog: VisibleCatalog = serde_json::from_value(data)?;
         let visible_workspace_ids: HashSet<_> = catalog
             .workspaces
             .iter()
