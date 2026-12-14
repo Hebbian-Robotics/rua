@@ -107,7 +107,7 @@ async fn add_workspace_member(client: &Client, base: &str) -> anyhow::Result<Str
         .await?;
     let workspace_id = &catalog.workspaces[0].workspace.id;
     set_workspace_member(client, base, workspace_id, "admin").await?;
-    Ok(workspace_id.to_string())
+    Ok(workspace_id.clone())
 }
 
 async fn set_workspace_member(
