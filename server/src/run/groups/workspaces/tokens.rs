@@ -255,7 +255,7 @@ fn page(
 <span>{label} · {scope} · Expires {expires} UTC</span><button>Revoke</button></form></li>"#
         )?;
     }
-    html.push_str("</ul></main></div></body></html>");
+    html.push_str("</ul></main></div></div></body></html>");
     Ok((
         status,
         [(header::CONTENT_SECURITY_POLICY, dashboard::CSP)],

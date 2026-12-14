@@ -52,6 +52,10 @@ pub(super) async fn styles() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         concat!(
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/theme.css")),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../ui/workspace-shell.css"
+            )),
             include_str!("dashboard.css")
         ),
     )
@@ -83,10 +87,10 @@ pub(super) fn open_page(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · RUA</title><link rel="stylesheet" href="/workspaces/styles.css"></head>
-<body><div class="dashboard-shell">
-<aside class="dashboard-sidebar"><a class="dashboard-brand" href="/workspaces">
-<img src="/workspaces/logo.svg" alt=""> <span>RUA</span></a>
-<nav class="dashboard-navigation" aria-label="Workspace navigation">"#,
+<body><div class="viewer-shell"><div class="viewer-layout">
+<aside class="viewer-navigation"><div class="viewer-brand"><a class="viewer-nav-link" href="/workspaces">
+<img src="/workspaces/logo.svg" alt="" width="16" height="16"><span>Hebbian <strong>RUA</strong></span></a></div>
+<nav aria-label="Workspace navigation"><ul class="viewer-page-links">"#,
     )?;
     let mut link = |destination, label, active| {
         let current = if active {
@@ -94,7 +98,10 @@ pub(super) fn open_page(
         } else {
             ""
         };
-        write!(html, r#"<a href="{destination}"{current}>{label}</a>"#)
+        write!(
+            html,
+            r#"<li><a class="viewer-nav-link" href="{destination}"{current}>{label}</a></li>"#
+        )
     };
     link(
         "/workspaces",
@@ -113,13 +120,13 @@ pub(super) fn open_page(
         "Example viewer guide",
         false,
     )?;
-    html.push_str("</nav>");
+    html.push_str("</ul></nav>");
     if signed_in {
         html.push_str(r#"<form class="dashboard-account" method="post" action="/workspaces/sign-out"><button type="submit">Sign out</button></form>"#);
     }
     write!(
         html,
-        r#"</aside><main id="workspace-content"><header class="heading"><h1>{title}</h1></header>"#
+        r#"</aside><main class="viewer-content" id="workspace-content"><header class="heading"><h1>{title}</h1></header>"#
     )
 }
 
@@ -170,7 +177,7 @@ fn render(view: &CatalogView, actor: &Actor) -> Result<String, std::fmt::Error> 
         }
         html.push_str("</ul></section>");
     }
-    html.push_str("</main></div></body></html>");
+    html.push_str("</main></div></div></body></html>");
     Ok(html)
 }
 
