@@ -1,0 +1,383 @@
+#![allow(
+    clippy::unwrap_used,
+    reason = "Fixtures and their expected response fields must exist"
+)]
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::{Form, Json, Router, routing};
+use reqwest::{Client, StatusCode};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+const API_ORIGIN: &str = "https://api.rua.example";
+
+#[tokio::test]
+async fn account_tokens_enforce_scope_and_revoke_control() -> anyhow::Result<()> {
+    exercise_workspace_auth(false).await
+}
+
+#[tokio::test]
+async fn shared_routes_coexist_with_protected_controller_management() -> anyhow::Result<()> {
+    exercise_workspace_auth(true).await
+}
+
+async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> {
+    let fixture = identity_provider().await?;
+    let instance = tempfile::tempdir()?;
+    let config = instance.path().join("server.json");
+    let provider_config = instance.path().join("oidc.json");
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "arms": {"left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
+            "controllers": {"main": {"arms": ["left"], "deployment": {"mode": "stand_in"}}}
+        }))?,
+    )?;
+    std::fs::write(
+        &provider_config,
+        serde_json::to_vec(&json!({
+            "api_url": API_ORIGIN,
+            "issuer": fixture,
+            "audience": "rua-api",
+            "cli_client_id": "rua-native",
+            "introspection_url": format!("{fixture}/introspect"),
+            "introspection_client_id": "rua-server",
+            "client_ip_header": "x-rua-client-ip",
+            "operator_subject": "operator"
+        }))?,
+    )?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut command =
+        super::controller_process::server_command(&checkout, instance.path(), &config);
+    if hosted_management {
+        command
+            .arg("--configuration-directory")
+            .arg(instance.path().join("configurations"))
+            .env(
+                "RUA_MANAGEMENT_TOKEN",
+                "management-fixture-token-for-local-tests",
+            )
+            .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
+    }
+    let mut server = command
+        .env("RUA_WORKSPACE_OIDC_CONFIG", &provider_config)
+        .env("RUA_WORKSPACE_INTROSPECTION_SECRET", "introspection-secret")
+        .env(
+            "RUA_WORKSPACE_DATABASE",
+            instance.path().join("workspaces.sqlite3"),
+        )
+        .spawn()?;
+    let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
+    let base = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(line) = output.next_line().await? {
+            if let Some(base) = line.strip_prefix("HTTP on ") {
+                return Ok(base.to_owned());
+            }
+            eprintln!("{line}");
+        }
+        anyhow::bail!("Server did not announce its address")
+    })
+    .await??;
+
+    if hosted_management {
+        verify_management_auth(&base).await?;
+        server.kill().await?;
+        return Ok(());
+    }
+    let client = workspace_client("192.0.2.55")?;
+    verify_account_token_api(&client, &base).await?;
+    verify_revoked_control_token_cancels_job(&client, &base).await?;
+    server.kill().await?;
+    Ok(())
+}
+
+async fn verify_account_token_api(client: &Client, base: &str) -> anyhow::Result<()> {
+    let endpoint = format!("{base}/v1/account/api-tokens");
+    let input = json!({"label": "SDK automation", "scope": "read"});
+    let created = client
+        .post(&endpoint)
+        .bearer_auth("operator-cli")
+        .json(&input)
+        .send()
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(created.headers()["cache-control"], "no-store");
+    let created: hebbian_contracts::CreatedAccountToken = created.json().await?;
+    let listing = client
+        .get(&endpoint)
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(!listing.contains(&created.token));
+    let listing: hebbian_contracts::AccountTokens = serde_json::from_str(&listing)?;
+    assert_eq!(listing.tokens[0].id, created.id);
+    assert_eq!(listing.tokens[0].label, "SDK automation");
+    let workspaces = format!("{base}/v1/workspaces");
+    client
+        .get(&workspaces)
+        .bearer_auth(&created.token)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth(&created.token)
+            .json(&input)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
+    client
+        .delete(format!("{endpoint}/{}", created.id))
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        client
+            .get(&workspaces)
+            .bearer_auth(&created.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED,
+    );
+    Ok(())
+}
+
+async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
+    let client = workspace_client("192.0.2.5")?;
+    let configuration = format!("{base}/v1/controllers/main/configuration");
+    let request = || {
+        client
+            .get(&configuration)
+            .header("x-rua-expected-controller-arms", r#"["left"]"#)
+    };
+    assert_eq!(request().send().await?.status(), StatusCode::UNAUTHORIZED);
+    request()
+        .bearer_auth("management-fixture-token-for-local-tests")
+        .send()
+        .await?
+        .error_for_status()?;
+    let runtime = format!("{configuration}/runtime");
+    for path in ["state", "instance", "controllers/main", "recordings"] {
+        let url = format!("{runtime}/{path}");
+        let probe = |token: &str| {
+            client
+                .get(&url)
+                .bearer_auth(token)
+                .header("x-rua-expected-controller-arms", r#"["left"]"#)
+        };
+        assert_eq!(
+            probe("operator-cli").send().await?.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        probe("management-fixture-token-for-local-tests")
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    let state = format!("{base}/v1/controllers/main/state");
+    assert_eq!(
+        client.get(&state).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    client
+        .get(state)
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?;
+    let history = format!("{base}/v1/controllers/main/history/changes");
+    assert!(
+        client
+            .get(history)
+            .bearer_auth("operator-cli")
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
+    Ok(())
+}
+
+fn workspace_client(peer: &'static str) -> reqwest::Result<Client> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::HeaderName::from_static("x-rua-client-ip"),
+            reqwest::header::HeaderValue::from_static(peer),
+        )]))
+        .timeout(Duration::from_secs(5))
+        .build()
+}
+
+async fn verify_revoked_control_token_cancels_job(
+    client: &Client,
+    base: &str,
+) -> anyhow::Result<()> {
+    let endpoint = format!("{base}/v1/account/api-tokens");
+    let created: hebbian_contracts::CreatedAccountToken = client
+        .post(&endpoint)
+        .bearer_auth("operator-cli")
+        .json(&json!({"label": "job-monitor", "scope": "control"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let token = &created.token;
+    let controller = format!("{base}/v1/controllers/main");
+    let instance: hebbian_contracts::ServerInstance = client
+        .get(format!("{controller}/instance"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    enable_test_controller(client, &controller, token, &instance.id).await?;
+    let job_id = submit_slow_job(client, &controller, token, &instance.id).await?;
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    let client = workspace_client("192.0.2.5")?;
+    let running: hebbian_contracts::JobRun = client
+        .get(format!("{controller}/job-runs/{job_id}"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(running.phase.is_active(), "{:?}", running.phase);
+    assert_eq!(
+        client
+            .delete(format!("{endpoint}/{}", created.id))
+            .bearer_auth("operator-cli")
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    let finished: hebbian_contracts::JobRun = client
+        .get(format!("{controller}/job-runs/{job_id}/completion"))
+        .bearer_auth("operator-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        matches!(
+            finished.phase,
+            hebbian_contracts::JobRunPhase::Canceled { .. }
+                | hebbian_contracts::JobRunPhase::Stopped {
+                    failure: hebbian_contracts::ExecutionFailure::Cancellation { .. }
+                }
+        ),
+        "{:?}",
+        finished.phase
+    );
+    Ok(())
+}
+
+async fn enable_test_controller(
+    client: &Client,
+    controller: &str,
+    token: &str,
+    instance: &str,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let enabled = client
+                .post(format!("{controller}/commands"))
+                .bearer_auth(token)
+                .json(&json!({
+                    "operation_id": uuid::Uuid::new_v4().to_string(),
+                    "server_instance_id": instance,
+                    "arm": "left",
+                    "command": { "kind": "enable" },
+                }))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<hebbian_contracts::CommandAnswer>()
+                .await?;
+            match enabled {
+                hebbian_contracts::CommandAnswer::Accepted { .. } => return Ok(()),
+                hebbian_contracts::CommandAnswer::Refused {
+                    reason: hebbian_contracts::RejectionReason::NotEnabled,
+                    ..
+                } => {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                hebbian_contracts::CommandAnswer::Refused {
+                    reason: hebbian_contracts::RejectionReason::ArmBusy,
+                    detail,
+                } if detail.contains("superseded by a stop or controller interruption") => {
+                    // WHY: Startup can interrupt the first enable before the simulator settles.
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                refusal @ hebbian_contracts::CommandAnswer::Refused { .. } => {
+                    anyhow::bail!("Controller did not enable: {refusal:?}")
+                }
+            }
+        }
+    })
+    .await?
+}
+
+async fn submit_slow_job(
+    client: &Client,
+    controller: &str,
+    token: &str,
+    instance: &str,
+) -> anyhow::Result<String> {
+    let steps: Vec<_> = (0..20).map(|step| json!({
+        "arms": {"left": {"kind":"gripper", "gripper_opening": if step % 2 == 0 { 0.1 } else { 0.9 }, "max_joint_speed": 0.15}}
+    })).collect();
+    Ok(client
+        .post(format!("{controller}/job-runs"))
+        .bearer_auth(token)
+        .json(&json!({
+            "request_id": uuid::Uuid::new_v4().to_string(),
+            "server_instance_id": instance,
+            "purpose": "Verify cancellation when control is revoked",
+            "program": {"kind": "source", "job": {"steps": steps}},
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+async fn identity_provider() -> anyhow::Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}", listener.local_addr()?);
+    let introspection_issuer = issuer.clone();
+    let expiration = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 600;
+    let router = Router::new().route(
+        "/introspect",
+        routing::post(
+            move |Form(form): Form<HashMap<String, String>>| async move {
+                let operator = form["token"] == "operator-cli";
+                Json(json!({
+                    "active": operator, "iss": introspection_issuer, "aud": "rua-api",
+                    "sub": "operator",
+                    "exp": expiration, "token_type": "Bearer",
+                    "client_id": "rua-native"
+                }))
+            },
+        ),
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    Ok(issuer)
+}
