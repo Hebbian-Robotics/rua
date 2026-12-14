@@ -164,7 +164,7 @@ Sign in to your self-hosted instance and manage personal API tokens with
 
 ```sh
 rua auth login --cloud-url https://rua.example.com
-rua auth keys list
+rua auth keys list --api-url https://rua.example.com
 ```
 
 Tokens can have read-only or control access. Copy the token when it is created and set
