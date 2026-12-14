@@ -114,17 +114,17 @@ mcap recover recording.mcap -o recording-recovered.mcap
 
 Check the exit status. Status 3 means recovery discarded data.
 
-### Azure Blob recording storage
+### Recording archives
 
-Set `RUA_RECORDING_AZURE_ACCOUNT`, `RUA_RECORDING_AZURE_CONTAINER` and
-`RUA_RECORDING_NAMESPACE`. Grant the server's managed identity blob read/write
-access to a private container. Keep the namespace unique per deployment and
-stable across replacements. Each API group has a separate prefix.
+A server embedding RUA can supply an object store through the recording
+archive factory. Keep storage namespaces stable across server replacements
+and use a separate prefix for each API group. The stock server stores
+recordings locally.
 
 The server removes the local MCAP only after a confirmed upload. Failed
 uploads report an error and leave the file available. Local files remain
 listed and deletable during outages. The usual playback endpoints support
-byte ranges for archived recordings. Manage retention and deletion in Azure.
+byte ranges for archived recordings. Configure retention in the archive backend.
 
 ### Postgres run history
 

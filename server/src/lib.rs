@@ -32,4 +32,4 @@ pub mod web_types;
 
 mod entrypoint;
 pub mod workspace_catalog;
-pub use entrypoint::run_server_cli;
+pub use entrypoint::{RecordingArchiveFactory, ServerExtensions, run_server_cli};

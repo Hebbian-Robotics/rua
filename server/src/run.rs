@@ -247,36 +247,16 @@ struct RunningApi {
     _activation_directory: Option<Arc<tempfile::TempDir>>,
 }
 
-fn configured_recording_archive(
-    group: Option<&str>,
-) -> anyhow::Result<Option<recordings::RecordingArchive>> {
-    let Some(account) = std::env::var_os("RUA_RECORDING_AZURE_ACCOUNT") else {
-        return Ok(None);
-    };
-    let account = account
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("Invalid Azure storage account"))?;
-    let container = std::env::var("RUA_RECORDING_AZURE_CONTAINER")
-        .context("Set RUA_RECORDING_AZURE_CONTAINER to archive recordings")?;
-    let namespace = std::env::var("RUA_RECORDING_NAMESPACE")
-        .context("Set RUA_RECORDING_NAMESPACE to archive recordings")?;
-    let namespace = group.map_or_else(
-        || format!("{namespace}/root"),
-        |group| format!("{namespace}/groups/{group}"),
-    );
-    Ok(Some(recordings::RecordingArchive::azure(
-        &account, &container, &namespace,
-    )?))
-}
-
 impl RunningApi {
     fn start(
         mut deployment: ApiDeployment,
         parked: bool,
         activation: Option<&ControllerActivation>,
+        archive: Option<&crate::RecordingArchiveFactory>,
     ) -> anyhow::Result<Self> {
-        deployment.web.recording_archive =
-            configured_recording_archive(deployment.storage_scope.as_deref())?;
+        deployment.web.recording_archive = archive
+            .map(|open| open(deployment.storage_scope.as_deref()))
+            .transpose()?;
         let trace_directories = deployment
             .groups
             .iter()
@@ -438,7 +418,7 @@ pub(crate) fn run_supervised(
     http_address: &str,
     capabilities: &web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
-    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
+    extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
     let require_gateway_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
         Ok(value) => value
@@ -449,9 +429,13 @@ pub(crate) fn run_supervised(
     };
     let shutdown_requested = shutdown_flag()?;
     let stopping = Arc::clone(&shutdown_requested);
+    let crate::ServerExtensions {
+        workspace_catalog,
+        recording_archive,
+    } = extensions;
     let archive_routes = management
         .as_ref()
-        .map(|_| trace_archives::trace_archive_routes())
+        .map(|_| trace_archives::trace_archive_routes(recording_archive.clone()))
         .transpose()?;
     let (server, groups) = HttpListener::start(http_address, move |runtime, bound| {
         let (routes, groups) = groups::mount(
@@ -464,6 +448,7 @@ pub(crate) fn run_supervised(
             groups::MountOptions {
                 require_gateway_membership,
                 workspace_catalog,
+                recording_archive,
             },
         )?;
         Ok((routes.merge(archive_routes.unwrap_or_default()), groups))

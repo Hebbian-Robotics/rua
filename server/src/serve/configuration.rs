@@ -991,7 +991,7 @@ pub(crate) fn check_setup(
 pub(super) fn serve(
     mut arguments: ServeArguments,
     mut web: WebSettings,
-    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
+    extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
     ensure!(
         arguments.config.is_some() || std::env::var_os("RUA_MANAGEMENT_TOKEN").is_none(),
@@ -1058,7 +1058,7 @@ pub(super) fn serve(
             &arguments,
             &capabilities,
             directory,
-            workspace_catalog,
+            extensions,
         );
     }
     let room = web.room.get_or_insert_with(new_room_name).clone();
@@ -1089,7 +1089,7 @@ pub(super) fn serve(
         &arguments,
         &capabilities,
         directory,
-        workspace_catalog,
+        extensions,
     )
 }
 

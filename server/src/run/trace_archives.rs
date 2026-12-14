@@ -9,32 +9,31 @@ use axum::{Json, Router};
 
 use super::management::{authorize, management_token};
 
-pub(super) fn trace_archive_routes() -> anyhow::Result<Router> {
-    Ok(trace_archive_router(
-        management_token()?,
-        Arc::new(super::configured_recording_archive),
-    ))
+pub(super) fn trace_archive_routes(
+    factory: Option<crate::RecordingArchiveFactory>,
+) -> anyhow::Result<Router> {
+    Ok(trace_archive_router(management_token()?, factory))
 }
 
-type ArchiveLookup =
-    Arc<dyn Fn(Option<&str>) -> anyhow::Result<Option<recordings::RecordingArchive>> + Send + Sync>;
-
-fn trace_archive_router(token: Arc<str>, lookup: ArchiveLookup) -> Router {
+fn trace_archive_router(
+    token: Arc<str>,
+    factory: Option<crate::RecordingArchiveFactory>,
+) -> Router {
     Router::new()
         .route("/v1/trace-archives/{controller}", get(list_archived_traces))
         .route(
             "/v1/trace-archives/{controller}/{trace}",
             get(read_archived_trace),
         )
-        .with_state(lookup)
+        .with_state(factory)
         .route_layer(middleware::from_fn_with_state(token, authorize))
 }
 
 async fn list_archived_traces(
-    State(lookup): State<ArchiveLookup>,
+    State(factory): State<Option<crate::RecordingArchiveFactory>>,
     Path(controller): Path<String>,
 ) -> Response {
-    let archive = match controller_trace_archive(&lookup, &controller) {
+    let archive = match controller_trace_archive(factory.as_ref(), &controller) {
         Ok(archive) => archive,
         Err(status) => return status.into_response(),
     };
@@ -48,10 +47,10 @@ async fn list_archived_traces(
 }
 
 async fn read_archived_trace(
-    State(lookup): State<ArchiveLookup>,
+    State(factory): State<Option<crate::RecordingArchiveFactory>>,
     Path((controller, trace)): Path<(String, String)>,
 ) -> Response {
-    match controller_trace_archive(&lookup, &controller) {
+    match controller_trace_archive(factory.as_ref(), &controller) {
         Ok(archive) => {
             hebbian_rua_core::server_api::download_archived_trace(&archive, &trace).await
         }
@@ -60,7 +59,7 @@ async fn read_archived_trace(
 }
 
 fn controller_trace_archive(
-    lookup: &ArchiveLookup,
+    factory: Option<&crate::RecordingArchiveFactory>,
     controller: &str,
 ) -> std::result::Result<recordings::TraceArchive, StatusCode> {
     // WHY: An archive survives removal of its controller from the runtime directory.
@@ -71,13 +70,13 @@ fn controller_trace_archive(
     {
         return Err(StatusCode::NOT_FOUND);
     }
-    lookup(Some(controller))
+    let open = factory.ok_or(StatusCode::NOT_FOUND)?;
+    open(Some(controller))
         .map_err(|error| {
             tracing::warn!(%error, "Cannot open controller trace archive");
             StatusCode::SERVICE_UNAVAILABLE
-        })?
+        })
         .map(|archive| archive.traces())
-        .ok_or(StatusCode::NOT_FOUND)
 }
 
 #[cfg(test)]
@@ -89,10 +88,7 @@ mod tests {
     async fn detached_trace_routes_require_operator_credentials() -> anyhow::Result<()> {
         use tower::ServiceExt;
 
-        let routes = trace_archive_router(
-            Arc::from("archive-test-operator-token"),
-            Arc::new(|_| Ok(None)),
-        );
+        let routes = trace_archive_router(Arc::from("archive-test-operator-token"), None);
         for path in [
             "/v1/trace-archives/retired",
             "/v1/trace-archives/retired/archive-arm-digest",
@@ -138,14 +134,13 @@ mod tests {
             .await?;
         let router = trace_archive_router(
             Arc::from("archive-test-operator-token"),
-            Arc::new(move |scope| {
-                scope
-                    .map(|scope| {
-                        recordings::RecordingArchive::new(store.clone(), &format!("groups/{scope}"))
-                    })
-                    .transpose()
-                    .map_err(Into::into)
-            }),
+            Some(Arc::new(move |scope| {
+                let scope = scope.ok_or_else(|| anyhow::anyhow!("Missing archive scope"))?;
+                Ok(recordings::RecordingArchive::new(
+                    store.clone(),
+                    &format!("groups/{scope}"),
+                )?)
+            })),
         );
         let request = |path: &str| {
             Request::builder()

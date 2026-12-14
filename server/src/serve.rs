@@ -142,7 +142,7 @@ fn apply_camera_overrides(
 pub(crate) fn serve(
     arguments: ServeArguments,
     web: WebSettings,
-    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
+    extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
-    configuration::serve(arguments, web, workspace_catalog)
+    configuration::serve(arguments, web, extensions)
 }
