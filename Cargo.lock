@@ -1726,6 +1726,10 @@ dependencies = [
  "nix 0.32.0",
  "oauth2",
  "open",
+ "opentelemetry",
+ "opentelemetry-http",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
  "reqwest 0.13.5",
  "schemars",
  "self_update",
@@ -1736,6 +1740,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -1888,6 +1894,7 @@ dependencies = [
  "nix 0.32.0",
  "object_store",
  "opentelemetry",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "prost",

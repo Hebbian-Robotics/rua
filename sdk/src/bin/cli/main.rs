@@ -6,6 +6,7 @@ mod hosted;
 mod hosted_session;
 mod oauth;
 mod output;
+mod telemetry;
 mod update;
 mod version;
 
@@ -32,6 +33,13 @@ use output::{Failure, json_value, print_compactable};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    let telemetry = telemetry::initialize();
+    let result = run().await;
+    telemetry::flush(telemetry);
+    result
+}
+
+async fn run() -> ExitCode {
     let mut arguments = std::env::args_os();
     let executable = arguments.next();
     if executable.as_deref().is_some_and(|name| name == "rua auth") {

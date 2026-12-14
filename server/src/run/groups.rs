@@ -810,6 +810,7 @@ pub(super) fn mount(
             workspace_stores,
         );
     }
+    let listener = listener.layer(axum::middleware::from_fn(crate::telemetry::trace_request));
     Ok((listener, groups))
 }
 

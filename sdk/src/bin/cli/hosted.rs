@@ -8,6 +8,7 @@ use reqwest::{Method, redirect::Policy};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::Duration;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::hosted_session;
@@ -326,9 +327,11 @@ pub(super) async fn run_workspaces_matches(matches: &clap::ArgMatches) -> ExitCo
     print_result(run_workspace_command(arguments).await)
 }
 
+#[tracing::instrument(name = "rua.workspaces", target = "rua::client", skip_all)]
 async fn run_workspace_command(arguments: HostedWorkspaces) -> Result<Value, Failure> {
-    let (origin, bearer) =
-        hosted_session::resolve_workspace_account(arguments.api_url.as_deref()).await?;
+    let (origin, bearer) = hosted_session::resolve_workspace_account(arguments.api_url.as_deref())
+        .instrument(tracing::info_span!(target: "rua::client", "rua.credentials.resolve"))
+        .await?;
     let bearer = bearer.as_deref();
     let client = directory_client(&origin, bearer)?;
     let (workspace, endpoint, payload) = match arguments.command {
