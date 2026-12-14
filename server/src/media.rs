@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hebbian_contracts::Backoff;
@@ -109,7 +110,7 @@ impl MediaPlan {
 pub(crate) struct MediaSupervisor {
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
-    subscriptions: Option<tempfile::TempDir>,
+    subscriptions: Option<Arc<Mutex<SubscriptionFile>>>,
 }
 
 impl MediaSupervisor {
@@ -119,35 +120,33 @@ impl MediaSupervisor {
         telemetry: &TelemetrySource,
         status: &MediaStatus,
         remote_cameras: bool,
-    ) -> anyhow::Result<Self> {
+    ) -> Self {
         tracing::info!(address = %plan.address, "Media HTTP endpoint");
         let mut arguments = plan.serve_arguments(remote_cameras);
-        let subscriptions = if remote_cameras {
-            let directory = tempfile::tempdir()?;
-            write_subscriptions(directory.path(), plan)?;
+        let subscriptions = remote_cameras.then(|| {
             arguments.extend(telemetry.arguments());
-            arguments.extend([
-                "--subscription-file".to_owned(),
-                directory.path().join("rooms.json").display().to_string(),
-            ]);
-            Some(directory)
-        } else {
-            None
-        };
-        let mut supervisor = Self::spawn(
+            Arc::new(Mutex::new(SubscriptionFile {
+                directory: None,
+                plan: plan.clone(),
+            }))
+        });
+        Self::spawn(
             runtime,
             plan.executable.clone(),
             arguments,
             telemetry.environment(),
             status.clone(),
-        );
-        supervisor.subscriptions = subscriptions;
-        Ok(supervisor)
+            subscriptions,
+        )
     }
 
     pub(crate) fn update_subscriptions(&self, plan: &MediaPlan) -> anyhow::Result<()> {
-        if let Some(directory) = &self.subscriptions {
-            write_subscriptions(directory.path(), plan)?;
+        if let Some(subscriptions) = &self.subscriptions {
+            let mut subscriptions = subscriptions.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(directory) = &subscriptions.directory {
+                write_subscriptions(directory.path(), plan)?;
+            }
+            subscriptions.plan = plan.clone();
         }
         Ok(())
     }
@@ -158,15 +157,25 @@ impl MediaSupervisor {
         arguments: Vec<String>,
         environment: Option<(&'static str, String)>,
         status: MediaStatus,
+        subscriptions: Option<Arc<Mutex<SubscriptionFile>>>,
     ) -> Self {
         let (stop, shutdown) = oneshot::channel();
+        let task_subscriptions = subscriptions.clone();
         let task = runtime.spawn(async move {
-            supervise(&executable, &arguments, environment, shutdown, &status).await;
+            supervise(
+                &executable,
+                &arguments,
+                environment,
+                shutdown,
+                &status,
+                task_subscriptions.as_deref(),
+            )
+            .await;
         });
         Self {
             stop,
             task,
-            subscriptions: None,
+            subscriptions,
         }
     }
 
@@ -175,6 +184,24 @@ impl MediaSupervisor {
         if let Err(error) = self.task.await {
             tracing::error!(%error, "Media supervisor task failed");
         }
+    }
+}
+
+struct SubscriptionFile {
+    directory: Option<tempfile::TempDir>,
+    plan: MediaPlan,
+}
+
+impl SubscriptionFile {
+    fn path(&mut self) -> anyhow::Result<PathBuf> {
+        if let Some(directory) = &self.directory {
+            return Ok(directory.path().join("rooms.json"));
+        }
+        let directory = tempfile::tempdir()?;
+        write_subscriptions(directory.path(), &self.plan)?;
+        let path = directory.path().join("rooms.json");
+        self.directory = Some(directory);
+        Ok(path)
     }
 }
 
@@ -196,6 +223,7 @@ async fn supervise(
     environment: Option<(&'static str, String)>,
     mut shutdown: oneshot::Receiver<()>,
     status: &MediaStatus,
+    subscriptions: Option<&Mutex<SubscriptionFile>>,
 ) {
     let report = |state: MediaState| {
         status.set(state);
@@ -210,8 +238,25 @@ async fn supervise(
         if let Some((key, value)) = &environment {
             command.env(key, value);
         }
-        match ChildProcessGroup::spawn(command.args(arguments)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        command.args(arguments);
+        let child = (|| -> anyhow::Result<_> {
+            if let Some(subscriptions) = subscriptions {
+                let path = subscriptions
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .path()
+                    .map_err(|error| error.context("Could not configure media subscriptions"))?;
+                command.arg("--subscription-file").arg(path);
+            }
+            Ok(ChildProcessGroup::spawn(&mut command))
+        })();
+        match child {
+            Err(error) => {
+                let reason = format!("{error:#}");
+                tracing::warn!(%reason, "Cameras unavailable");
+                report(MediaState::Unavailable { reason });
+            }
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !reported_missing {
                     tracing::warn!(
                         executable = %executable.display(),
@@ -224,13 +269,13 @@ async fn supervise(
                     reason: format!("{} not found", executable.display()),
                 });
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 tracing::warn!(%error, "Cameras unavailable; cannot start media");
                 report(MediaState::Unavailable {
                     reason: error.to_string(),
                 });
             }
-            Ok(child) => {
+            Ok(Ok(child)) => {
                 let running_since = Instant::now();
                 report(MediaState::Running);
                 let exit = child
@@ -352,6 +397,7 @@ mod tests {
             Vec::new(),
             None,
             status.clone(),
+            None,
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::fs::read_to_string(&launches)
@@ -380,6 +426,7 @@ mod tests {
             Vec::new(),
             None,
             status.clone(),
+            None,
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         while !matches!(status.report().service, MediaState::Unavailable { reason } if reason.contains("not found"))

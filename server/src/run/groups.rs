@@ -219,24 +219,13 @@ impl Installed {
                 .as_ref()
                 .is_some_and(|active| active.configuration.parked)
         {
-            match MediaSupervisor::start(
+            self.media = Some(MediaSupervisor::start(
                 &group.runtime,
                 &self.api.media,
                 &group.telemetry,
                 &self.api.web.media_status,
                 group.capabilities.remote_cameras(),
-            ) {
-                Ok(media) => self.media = Some(media),
-                Err(error) => {
-                    tracing::warn!(%error, "Could not configure media subscriptions");
-                    self.api
-                        .web
-                        .media_status
-                        .set(hebbian_contracts::MediaState::Unavailable {
-                            reason: "Could not configure media subscriptions".into(),
-                        });
-                }
-            }
+            ));
         }
     }
 

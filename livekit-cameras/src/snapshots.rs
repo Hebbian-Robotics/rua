@@ -64,67 +64,16 @@ impl Snapshots {
         subscription_file: Option<PathBuf>,
         stopped: CancellationToken,
     ) {
-        let mut subscriptions = BTreeMap::<String, (CancellationToken, tokio::task::Id)>::new();
-        let mut subscribers = tokio::task::JoinSet::new();
-        let mut refresh = tokio::time::interval(Duration::from_millis(500));
-        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut file_unavailable = false;
-        loop {
-            tokio::select! {
-                () = stopped.cancelled() => break,
-                result = subscribers.join_next_with_id(), if !subscribers.is_empty() => {
-                    let completed_id = match result {
-                        Some(Ok((id, ()))) => id,
-                        Some(Err(error)) => {
-                            tracing::warn!(%error, "Camera subscription task failed");
-                            error.id()
-                        }
-                        None => continue,
-                    };
-                    subscriptions.retain(|_, (_, id)| *id != completed_id);
-                }
-                _ = refresh.tick() => {
-                    let mut desired = fixed_rooms.clone();
-                    if let Some(path) = &subscription_file {
-                        match read_rooms(path).await {
-                            Some(rooms) => {
-                                file_unavailable = false;
-                                desired.extend(rooms);
-                            }
-                            None => {
-                                if !file_unavailable {
-                                    tracing::warn!("Camera subscription configuration is unavailable");
-                                    file_unavailable = true;
-                                }
-                                // A missing grant file cannot extend access to a shared room.
-                            }
-                        }
-                    }
-                    for (room, (token, _)) in &subscriptions {
-                        if !desired.contains(room) {
-                            // Keep the entry until decoding has stopped and its cached tracks
-                            // are gone. A re-added room must not race that cleanup.
-                            token.cancel();
-                        }
-                    }
-                    for room in desired {
-                        if subscriptions.contains_key(&room) {
-                            continue;
-                        }
-                        let token = stopped.child_token();
-                        let snapshots = self.clone();
-                        let subscribing_room = room.clone();
-                        let subscribing_token = token.clone();
-                        let task = subscribers.spawn(async move {
-                            snapshots.subscribe(&subscribing_room, subscribing_token).await;
-                        });
-                        subscriptions.insert(room, (token, task.id()));
-                    }
-                }
-            }
-        }
-        stopped.cancel();
-        while subscribers.join_next().await.is_some() {}
+        follow_room_subscriptions(
+            fixed_rooms,
+            subscription_file,
+            stopped,
+            move |room, token| {
+                let snapshots = self.clone();
+                async move { snapshots.subscribe(&room, token).await }
+            },
+        )
+        .await;
     }
 
     pub(super) fn set_camera_status(&self, name: &str, status: CameraStatus) {
@@ -250,15 +199,92 @@ impl Snapshots {
     }
 }
 
-async fn read_rooms(path: &std::path::Path) -> Option<BTreeSet<String>> {
-    let file = tokio::fs::File::open(path).await.ok()?;
-    let mut bytes = Vec::new();
-    file.take(65_537).read_to_end(&mut bytes).await.ok()?;
-    if bytes.len() > 65_536 {
-        return None;
+async fn follow_room_subscriptions<Subscription: Future<Output = ()> + Send + 'static>(
+    fixed_rooms: BTreeSet<String>,
+    subscription_file: Option<PathBuf>,
+    stopped: CancellationToken,
+    mut subscribe: impl FnMut(String, CancellationToken) -> Subscription,
+) {
+    let mut subscriptions = BTreeMap::<String, (CancellationToken, tokio::task::Id)>::new();
+    let mut subscribers = tokio::task::JoinSet::new();
+    let mut refresh = tokio::time::interval(Duration::from_millis(500));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut file_unavailable = false;
+    let mut shared_rooms = BTreeSet::new();
+    loop {
+        tokio::select! {
+            () = stopped.cancelled() => break,
+            result = subscribers.join_next_with_id(), if !subscribers.is_empty() => {
+                let completed_id = match result {
+                    Some(Ok((id, ()))) => id,
+                    Some(Err(error)) => {
+                        tracing::warn!(%error, "Camera subscription task failed");
+                        error.id()
+                    }
+                    None => continue,
+                };
+                subscriptions.retain(|_, (_, id)| *id != completed_id);
+            }
+            _ = refresh.tick() => {
+                if let Some(path) = &subscription_file {
+                    match read_rooms(path).await {
+                        Ok(rooms) => {
+                            file_unavailable = false;
+                            shared_rooms = rooms;
+                        }
+                        Err(error) => {
+                            if !file_unavailable {
+                                tracing::warn!(%error, "Cannot read camera subscriptions; keeping last valid configuration");
+                                file_unavailable = true;
+                            }
+                        }
+                    }
+                }
+                let desired = fixed_rooms.union(&shared_rooms).cloned().collect::<BTreeSet<_>>();
+                for (room, (token, _)) in &subscriptions {
+                    if !desired.contains(room) {
+                        // Keep the entry until decoding has stopped and its cached tracks
+                        // are gone. A re-added room must not race that cleanup.
+                        token.cancel();
+                    }
+                }
+                for room in desired {
+                    if subscriptions.contains_key(&room) {
+                        continue;
+                    }
+                    let token = stopped.child_token();
+                    let task = subscribers.spawn(subscribe(room.clone(), token.clone()));
+                    subscriptions.insert(room, (token, task.id()));
+                }
+            }
+        }
     }
-    let rooms: BTreeSet<String> = serde_json::from_slice(&bytes).ok()?;
-    rooms.iter().all(|room| !room.is_empty()).then_some(rooms)
+    stopped.cancel();
+    while subscribers.join_next().await.is_some() {}
+}
+
+async fn read_rooms(path: &std::path::Path) -> std::io::Result<BTreeSet<String>> {
+    let file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(65_537).read_to_end(&mut bytes).await?;
+    if bytes.len() > 65_536 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Too many camera subscription bytes",
+        ));
+    }
+    let rooms: BTreeSet<String> = serde_json::from_slice(&bytes)?;
+    if rooms.iter().any(String::is_empty) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Empty camera room name",
+        ));
+    }
+    Ok(rooms)
 }
 
 async fn ask_socket(path: &PathBuf, request: serde_json::Value) -> Option<(SocketReply, Vec<u8>)> {
@@ -378,6 +404,72 @@ fn image_response(jpeg: Vec<u8>, timestamp: u128) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shared_rooms_reconcile_without_interrupting_fixed_rooms()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let file = directory.path().join("rooms.json");
+        std::fs::write(&file, r#"["shared"]"#)?;
+        let stopped = CancellationToken::new();
+        let drain = Arc::new(tokio::sync::Semaphore::new(0));
+        let subscriber_drain = Arc::clone(&drain);
+        let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let follower = tokio::spawn(follow_room_subscriptions(
+            BTreeSet::from(["fixed".into()]),
+            Some(file.clone()),
+            stopped.clone(),
+            move |room, token| {
+                let events = events.clone();
+                let drain = Arc::clone(&subscriber_drain);
+                async move {
+                    events.send((room.clone(), true)).unwrap();
+                    token.cancelled().await;
+                    events.send((room.clone(), false)).unwrap();
+                    if room == "shared" {
+                        drain.acquire().await.unwrap().forget();
+                    }
+                }
+            },
+        ));
+        let mut started = BTreeSet::new();
+        for _ in 0..2 {
+            let (room, running) = tokio::time::timeout(Duration::from_secs(3), observed.recv())
+                .await?
+                .unwrap();
+            assert!(running);
+            started.insert(room);
+        }
+        assert_eq!(
+            started,
+            BTreeSet::from(["fixed".to_owned(), "shared".to_owned()])
+        );
+        std::fs::write(&file, "{")?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(750), observed.recv())
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(&file)?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), observed.recv()).await?,
+            Some(("shared".to_owned(), false))
+        );
+        std::fs::write(&file, r#"["shared"]"#)?;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(750), observed.recv())
+                .await
+                .is_err()
+        );
+        drain.add_permits(2);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), observed.recv()).await?,
+            Some(("shared".to_owned(), true))
+        );
+        stopped.cancel();
+        tokio::time::timeout(Duration::from_secs(3), follower).await??;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn local_previews_list_only_usb_feeds_and_poll_the_latest_capture()
