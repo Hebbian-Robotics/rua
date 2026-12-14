@@ -233,8 +233,9 @@ async fn follow_room_subscriptions<Subscription: Future<Output = ()> + Send + 's
                             shared_rooms = rooms;
                         }
                         Err(error) => {
+                            shared_rooms.clear();
                             if !file_unavailable {
-                                tracing::warn!(%error, "Cannot read camera subscriptions; keeping last valid configuration");
+                                tracing::warn!(%error, "Cannot read camera subscriptions; dropping shared rooms");
                                 file_unavailable = true;
                             }
                         }
@@ -243,8 +244,8 @@ async fn follow_room_subscriptions<Subscription: Future<Output = ()> + Send + 's
                 let desired = fixed_rooms.union(&shared_rooms).cloned().collect::<BTreeSet<_>>();
                 for (room, (token, _)) in &subscriptions {
                     if !desired.contains(room) {
-                        // Keep the entry until decoding has stopped and its cached tracks
-                        // are gone. A re-added room must not race that cleanup.
+                        // INVARIANT: A re-added room must wait for the previous task
+                        // to finish removing its cached tracks.
                         token.cancel();
                     }
                 }
@@ -445,12 +446,6 @@ mod tests {
             BTreeSet::from(["fixed".to_owned(), "shared".to_owned()])
         );
         std::fs::write(&file, "{")?;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(750), observed.recv())
-                .await
-                .is_err()
-        );
-        std::fs::remove_file(&file)?;
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(3), observed.recv()).await?,
             Some(("shared".to_owned(), false))
@@ -465,6 +460,11 @@ mod tests {
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(3), observed.recv()).await?,
             Some(("shared".to_owned(), true))
+        );
+        std::fs::remove_file(&file)?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), observed.recv()).await?,
+            Some(("shared".to_owned(), false))
         );
         stopped.cancel();
         tokio::time::timeout(Duration::from_secs(3), follower).await??;
