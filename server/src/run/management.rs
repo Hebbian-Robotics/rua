@@ -123,17 +123,21 @@ impl Maintenance {
     }
 }
 
+pub(super) fn management_token() -> anyhow::Result<Arc<str>> {
+    let token = std::env::var("RUA_MANAGEMENT_TOKEN")?;
+    ensure!(
+        token.len() >= 32 && token.bytes().all(|byte| byte.is_ascii_graphic()),
+        "RUA_MANAGEMENT_TOKEN needs at least 32 visible ASCII characters"
+    );
+    Ok(Arc::from(token))
+}
+
 pub(super) fn routes(
     group: &Arc<Group>,
     id: &str,
     store: &Arc<dyn Management>,
     provisioned: &Arc<BTreeSet<String>>,
 ) -> anyhow::Result<Router> {
-    let token = std::env::var("RUA_MANAGEMENT_TOKEN")?;
-    ensure!(
-        token.len() >= 32 && token.bytes().all(|byte| byte.is_ascii_graphic()),
-        "RUA_MANAGEMENT_TOKEN needs at least 32 visible ASCII characters"
-    );
     let operations = Arc::new(OperatorApi {
         group: Arc::clone(group),
         id: id.to_owned(),
@@ -153,7 +157,7 @@ pub(super) fn routes(
         .with_state(operations)
         .nest("/configuration/runtime", group.operator_runtime_routes())
         .route_layer(middleware::from_fn_with_state(
-            Arc::<str>::from(token),
+            management_token()?,
             authorize,
         )))
 }
