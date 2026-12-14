@@ -160,7 +160,7 @@ async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn 
         TelemetrySource::new(([127, 0, 0, 1], 1).into(), None),
         || true,
     );
-    manager.announce(false);
+    manager.announce(false, None);
     tokio::time::timeout(Duration::from_secs(2), requests.recv())
         .await?
         .ok_or("announcement did not arrive")?;
@@ -299,4 +299,44 @@ fn shared_camera_notice_stays_active_until_the_last_group_stops() {
     assert!(owner_notice.is_recording());
     viewer_notice.set_group_recording("viewer", false);
     assert!(!owner_notice.is_recording());
+}
+
+#[tokio::test]
+async fn editing_shared_cameras_only_revokes_rooms_in_the_active_recording() -> anyhow::Result<()> {
+    let manager = RecordingManager::new(
+        None,
+        TelemetrySource::new(([127, 0, 0, 1], 1).into(), None),
+        || true,
+    );
+    let camera_rooms = RecordingCameraRooms {
+        directory: tempfile::tempdir()?,
+        rooms: ["removed", "kept"]
+            .into_iter()
+            .map(|room| (room.to_owned(), SharedRecordingNotice::default()))
+            .collect(),
+    };
+    let path = camera_rooms.path();
+    camera_rooms.write()?;
+    *manager.state.lock().unwrap() = RecordingState::Active(RecordingSession {
+        name: "recording".into(),
+        controller_interrupted: false,
+        camera_rooms: Some(camera_rooms),
+        agent: None,
+        stop: None,
+        status: watch::Sender::new(RecordingStatus::Idle),
+    });
+    for rooms in [vec!["kept", "added"], vec!["kept", "added", "removed"]] {
+        manager.replace_camera_rooms(
+            rooms
+                .into_iter()
+                .map(|room| (room.to_owned(), SharedRecordingNotice::default()))
+                .collect(),
+        );
+        let active: Vec<String> = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(active, ["kept"]);
+    }
+    let desired = manager.camera_rooms.lock().unwrap();
+    assert!(desired.contains_key("added"));
+    assert!(desired.contains_key("removed"));
+    Ok(())
 }

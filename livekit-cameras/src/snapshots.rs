@@ -1,3 +1,4 @@
+use livekit_cameras::read_rooms;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -262,30 +263,6 @@ async fn follow_room_subscriptions<Subscription: Future<Output = ()> + Send + 's
     }
     stopped.cancel();
     while subscribers.join_next().await.is_some() {}
-}
-
-async fn read_rooms(path: &std::path::Path) -> std::io::Result<BTreeSet<String>> {
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(error),
-    };
-    let mut bytes = Vec::new();
-    file.take(65_537).read_to_end(&mut bytes).await?;
-    if bytes.len() > 65_536 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Too many camera subscription bytes",
-        ));
-    }
-    let rooms: BTreeSet<String> = serde_json::from_slice(&bytes)?;
-    if rooms.iter().any(String::is_empty) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Empty camera room name",
-        ));
-    }
-    Ok(rooms)
 }
 
 async fn ask_socket(path: &PathBuf, request: serde_json::Value) -> Option<(SocketReply, Vec<u8>)> {

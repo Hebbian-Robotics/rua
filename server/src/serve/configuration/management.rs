@@ -230,13 +230,20 @@ impl Management for GroupManager {
         let mut media = template.media.clone();
         let mut web = template.web.clone();
         web.media_status = MediaStatus::default();
-        ensure!(
-            media
-                .shared_cameras
-                .keys()
-                .all(|name| configuration.cameras.contains_key(name)),
-            "Shared camera permissions must remain unchanged"
-        );
+        for (name, binding) in &configuration.cameras {
+            if media.shared_cameras.contains_key(name) {
+                ensure!(
+                    binding.port.is_none(),
+                    "A shared camera cannot bind a local port"
+                );
+            }
+        }
+        // WHY: Publisher ownership is provisioned independently of viewer assignment.
+        media.shared_cameras.retain(|name, camera| {
+            camera.can_publish
+                || (!configuration.parked && configuration.cameras.contains_key(name))
+        });
+        web.shared_cameras.clone_from(&media.shared_cameras);
         media.cameras.retain(|name, _| {
             !configuration.parked && configuration.cameras.contains_key(name.as_str())
         });

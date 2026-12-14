@@ -44,6 +44,7 @@ pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
         "/cameras",
         "/cameras/{name}",
         "/media/access-token",
+        "/media/shared-cameras",
         "/media/local-cameras",
         "/media/status",
         "/recording/enabled",

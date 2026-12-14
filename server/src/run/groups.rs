@@ -377,6 +377,8 @@ impl Group {
                 {
                     old.stop_media(&self.runtime);
                 }
+                old.mounted
+                    .replace_shared_camera_grants(deployment.web.shared_cameras);
                 old.api.media = deployment.media;
                 old.revision = Some(target);
                 old.ensure_media(self);

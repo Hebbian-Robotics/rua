@@ -212,6 +212,19 @@ impl SharedCameraSession {
     }
 }
 
+async fn shared_camera_names(State(access): State<Arc<Access>>) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(
+            access
+                .shared_cameras
+                .snapshot()
+                .into_keys()
+                .collect::<Vec<_>>(),
+        ),
+    )
+}
+
 async fn create_token(
     State(access): State<Arc<Access>>,
     session: Option<Extension<SharedCameraSession>>,
@@ -536,6 +549,12 @@ pub struct Mounted {
 
 impl Mounted {
     pub fn replace_shared_camera_grants(&self, cameras: BTreeMap<CameraName, SharedCameraRoom>) {
+        self.recording.replace_camera_rooms(
+            cameras
+                .values()
+                .map(|camera| (camera.room.clone(), camera.recording_notice.clone()))
+                .collect(),
+        );
         self.shared_camera_grants.replace(cameras);
     }
 
@@ -768,6 +787,7 @@ fn live_camera_routes(
 ) -> Router {
     let grants = Router::new()
         .route("/media/access-token", get(create_token))
+        .route("/media/shared-cameras", get(shared_camera_names))
         .route("/media/phone-invites", post(create_phone_invite))
         .route(
             "/media/camera-publish-token",

@@ -43,11 +43,10 @@ pub struct RecordingConfiguration {
     pub archive: Option<recordings::RecordingArchive>,
 }
 impl RecordingConfiguration {
-    async fn announce(&self, enabled: bool) {
+    async fn announce(&self, enabled: bool, camera_rooms: BTreeMap<String, SharedRecordingNotice>) {
         let mut updates = tokio::task::JoinSet::new();
-        for (room, notice) in &self.camera_rooms {
-            let (room, notice, credentials) =
-                (room.clone(), notice.clone(), self.credentials.clone());
+        for (room, notice) in camera_rooms {
+            let credentials = self.credentials.clone();
             updates.spawn(async move {
                 if let Err(error) = notice.publish(&credentials, &room).await {
                     tracing::warn!(%error, %room, "Shared camera recording announcement failed");
@@ -113,7 +112,9 @@ impl SharedRecordingNotice {
 pub struct RecordingManager {
     admission: Arc<std::sync::OnceLock<AssignmentCheck>>,
     telemetry: TelemetrySource,
+    runtime: tokio::runtime::Handle,
     recording: Option<Arc<RecordingConfiguration>>,
+    camera_rooms: Arc<Mutex<BTreeMap<String, SharedRecordingNotice>>>,
     announcements: watch::Sender<RecordingAnnouncement>,
     announced: watch::Receiver<u64>,
     state: Arc<Mutex<RecordingState>>,
@@ -124,15 +125,37 @@ pub struct RecordingManager {
     archive_uploads: watch::Sender<BTreeSet<String>>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct RecordingAnnouncement {
     enabled: bool,
     revision: u64,
+    camera_rooms: BTreeMap<String, SharedRecordingNotice>,
+}
+
+type CameraRooms = BTreeMap<String, SharedRecordingNotice>;
+
+struct RecordingCameraRooms {
+    directory: tempfile::TempDir,
+    rooms: CameraRooms,
+}
+
+impl RecordingCameraRooms {
+    fn write(&self) -> std::io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(self.directory.path())?;
+        serde_json::to_writer(&mut file, &self.rooms.keys().collect::<Vec<_>>())?;
+        file.persist(self.path())?;
+        Ok(())
+    }
+
+    fn path(&self) -> PathBuf {
+        self.directory.path().join("rooms.json")
+    }
 }
 
 struct RecordingSession {
     name: String,
     controller_interrupted: bool,
+    camera_rooms: Option<RecordingCameraRooms>,
     agent: Option<AgentRecording>,
     stop: Option<oneshot::Sender<()>>,
     status: watch::Sender<RecordingStatus>,
@@ -289,16 +312,26 @@ impl RecordingManager {
         // No recording state lock is held during the HTTP calls.
         tokio::spawn(async move {
             while receiver.changed().await.is_ok() {
-                let announcement = *receiver.borrow_and_update();
+                let announcement = receiver.borrow_and_update().clone();
                 if let Some(configuration) = &configuration {
-                    configuration.announce(announcement.enabled).await;
+                    configuration
+                        .announce(announcement.enabled, announcement.camera_rooms)
+                        .await;
                 }
                 completed.send_replace(announcement.revision);
             }
         });
         Self {
             telemetry,
+            runtime: tokio::runtime::Handle::current(),
             admission: Arc::default(),
+            camera_rooms: Arc::new(Mutex::new(
+                recording
+                    .as_ref()
+                    .map_or_else(BTreeMap::new, |configuration| {
+                        configuration.camera_rooms.clone()
+                    }),
+            )),
             recording,
             announcements,
             announced,
@@ -308,6 +341,51 @@ impl RecordingManager {
             controller_online,
             shutting_down: Arc::new(AtomicBool::new(false)),
             archive_uploads: watch::Sender::new(BTreeSet::new()),
+        }
+    }
+
+    pub(crate) fn replace_camera_rooms(&self, desired: CameraRooms) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut current = self
+            .camera_rooms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = if let RecordingState::Active(session) = &mut *state
+            && let Some(camera_rooms) = &mut session.camera_rooms
+        {
+            let previous = camera_rooms.rooms.clone();
+            camera_rooms
+                .rooms
+                .retain(|room, _| desired.contains_key(room));
+            let removed: CameraRooms = previous
+                .into_iter()
+                .filter(|(room, _)| !camera_rooms.rooms.contains_key(room))
+                .collect();
+            if !removed.is_empty()
+                && let Err(error) = camera_rooms.write()
+            {
+                tracing::warn!(%error, "Could not update recording camera permissions");
+                // WHY: Close the recording if the recorder cannot observe a revoked room.
+                state.stop(&self.pending_starts);
+            }
+            removed
+        } else {
+            BTreeMap::new()
+        };
+        *current = desired;
+        if let Some(configuration) = &self.recording {
+            for (room, notice) in removed {
+                notice.set_group_recording(&configuration.room, false);
+                let credentials = configuration.credentials.clone();
+                self.runtime.spawn(async move {
+                    if let Err(error) = notice.publish(&credentials, &room).await {
+                        tracing::warn!(%error, %room, "Could not clear the recording announcement");
+                    }
+                });
+            }
         }
     }
 
@@ -476,16 +554,30 @@ impl RecordingManager {
         );
         self.refresh_controller_availability();
         let controller_interrupted = !*self.controller_online.borrow();
-        let (recorder, output) = match self.launch_recorder(&name, controller_interrupted) {
-            Ok(process) => process,
-            Err(detail) => {
-                *state = RecordingState::Inactive(RecordingStatus::Failed {
-                    name,
-                    detail: detail.clone(),
-                });
-                return Err(detail);
-            }
+        let rooms = self
+            .camera_rooms
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let camera_rooms = if rooms.is_empty() {
+            None
+        } else {
+            let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let camera_rooms = RecordingCameraRooms { directory, rooms };
+            camera_rooms.write().map_err(|error| error.to_string())?;
+            Some(camera_rooms)
         };
+        let (recorder, output) =
+            match self.launch_recorder(&name, controller_interrupted, camera_rooms.as_ref()) {
+                Ok(process) => process,
+                Err(detail) => {
+                    *state = RecordingState::Inactive(RecordingStatus::Failed {
+                        name,
+                        detail: detail.clone(),
+                    });
+                    return Err(detail);
+                }
+            };
         let agent = run_id.map(|task_id| AgentRecording {
             task_id: task_id.to_owned(),
             activity: watch::Sender::new(()),
@@ -498,6 +590,7 @@ impl RecordingManager {
         *state = RecordingState::Active(RecordingSession {
             name: name.clone(),
             controller_interrupted,
+            camera_rooms,
             agent,
             stop: Some(stop),
             status,
@@ -572,7 +665,7 @@ impl RecordingManager {
         if let Some(session) = state.active_session()
             && session.stop.is_some()
         {
-            self.announce(true);
+            self.announce(true, Some(session));
             session.status.send_replace(RecordingStatus::Recording {
                 name: session.name.clone(),
             });
@@ -585,7 +678,6 @@ impl RecordingManager {
         recording_name: String,
         finalized: std::io::Result<ProcessExit>,
     ) {
-        self.announce(false);
         let upload = {
             let mut state = self
                 .state
@@ -612,6 +704,7 @@ impl RecordingManager {
                 tracing::warn!(recording = %recording_name, %detail, "Recording failed");
             }
             if let Some(session) = state.active_session() {
+                self.announce(false, Some(session));
                 session.status.send_replace(terminal.clone());
             }
             *state = RecordingState::Inactive(terminal);
@@ -657,15 +750,19 @@ impl RecordingManager {
         Ok(())
     }
 
-    fn announce(&self, enabled: bool) {
+    fn announce(&self, enabled: bool, session: Option<&RecordingSession>) {
+        let camera_rooms = session
+            .and_then(|session| session.camera_rooms.as_ref())
+            .map_or_else(BTreeMap::new, |camera_rooms| camera_rooms.rooms.clone());
         if let Some(configuration) = &self.recording {
-            for notice in configuration.camera_rooms.values() {
+            for notice in camera_rooms.values() {
                 notice.set_group_recording(&configuration.room, enabled);
             }
         }
         self.announcements.send_modify(|announcement| {
             announcement.enabled = enabled;
             announcement.revision += 1;
+            announcement.camera_rooms = camera_rooms;
         });
     }
 
@@ -747,6 +844,7 @@ impl RecordingManager {
         &self,
         name: &str,
         controller_interrupted: bool,
+        camera_rooms: Option<&RecordingCameraRooms>,
     ) -> Result<(ChildProcessGroup, ChildStdout), String> {
         let configuration = self
             .recording
@@ -755,24 +853,30 @@ impl RecordingManager {
         if controller_interrupted {
             self.mark_interruption_file(name)?;
         }
-        let mut recorder = ChildProcessGroup::spawn(
-            Command::new(&configuration.executable)
-                .args(["record", "--room", &configuration.room, "--directory"])
-                .arg(configuration.directory.join(name))
+        let mut command = Command::new(&configuration.executable);
+        command
+            .args(["record", "--room", &configuration.room, "--directory"])
+            .arg(configuration.directory.join(name));
+        if let Some(camera_rooms) = camera_rooms {
+            command
+                .arg("--camera-rooms-file")
+                .arg(camera_rooms.path())
                 .args(
-                    configuration
-                        .camera_rooms
+                    camera_rooms
+                        .rooms
                         .keys()
                         .flat_map(|room| ["--camera-room", room.as_str()]),
-                )
-                .args(self.telemetry.arguments())
-                .envs(self.telemetry.environment())
-                .args(["--server-pid", &std::process::id().to_string()])
-                .arg("--notify-ready")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped()),
-        )
-        .map_err(|error| error.to_string())?;
+                );
+        }
+        command
+            .args(self.telemetry.arguments())
+            .envs(self.telemetry.environment())
+            .args(["--server-pid", &std::process::id().to_string()])
+            .arg("--notify-ready")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut recorder =
+            ChildProcessGroup::spawn(&mut command).map_err(|error| error.to_string())?;
         let output = recorder
             .take_stdout()
             .ok_or("Recorder readiness pipe unavailable")?;
