@@ -1,4 +1,3 @@
-mod browser;
 mod supabase;
 
 use std::collections::HashMap;
@@ -54,7 +53,6 @@ impl Actor {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Configuration {
     api_url: String,
     issuer: String,
@@ -68,8 +66,6 @@ struct Configuration {
     verifier: VerifierKind,
     supabase_publishable_key: Option<String>,
     operator_subject: String,
-    browser_client_id: Option<String>,
-    browser_url: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -149,7 +145,6 @@ pub(in super::super) struct Provider {
     requests: Arc<Admission>,
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
-    browser: Option<Arc<browser::Browser>>,
 }
 
 #[derive(Deserialize)]
@@ -293,8 +288,7 @@ impl Provider {
             .transpose()
             .context("Invalid proxy client IP header name")?;
         ensure!(
-            (api_url.scheme() != "https" && config.browser_url.is_none())
-                || client_ip_header.is_some(),
+            api_url.scheme() != "https" || client_ip_header.is_some(),
             "Set client_ip_header to the single client IP field overwritten by your HTTPS proxy"
         );
         provider_url(&config.issuer)?;
@@ -320,30 +314,6 @@ impl Provider {
                         .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))),
             "OIDC scopes must include openid and use valid OAuth scope characters"
         );
-        let browser = config
-            .browser_client_id
-            .map(|client_id| {
-                ensure!(
-                    client_id != config.cli_client_id
-                        && !matches!(&verifier, Verifier::Introspection { client_id: verifier_client, .. } if client_id == *verifier_client),
-                    "Register a separate confidential client for browser sign-in"
-                );
-                let secret = std::env::var("RUA_WORKSPACE_BROWSER_SECRET")
-                    .context("Set RUA_WORKSPACE_BROWSER_SECRET")?;
-                let browser_url = config.browser_url.as_deref().map(provider_url).transpose()?;
-                if let Some(url) = &browser_url {
-                    ensure!(url.path() == "/", "Set browser_url to an HTTPS origin without a path");
-                }
-                browser::Browser::new(
-                    browser_url.as_ref().unwrap_or(&api_url),
-                    client_id,
-                    secret,
-                    &scopes,
-                    &config.issuer,
-                )
-                .map(Arc::new)
-            })
-            .transpose()?;
         let public_profile = match &verifier {
             Verifier::Introspection { .. } => json!({
                 "apiUrl": api_url.origin().ascii_serialization(),
@@ -374,7 +344,6 @@ impl Provider {
             requests: Admission::new(128, 16, 512),
             cli_client_id: config.cli_client_id,
             client_ip_header,
-            browser,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
@@ -396,10 +365,6 @@ impl Provider {
 
     pub(in super::super) fn uses_supabase(&self) -> bool {
         matches!(self.verifier, Verifier::Supabase(_))
-    }
-
-    fn requires_callback_issuer(&self) -> bool {
-        matches!(self.verifier, Verifier::Introspection { .. })
     }
 
     async fn identify(&self, token: &str, client_id: &str) -> Result<Option<Actor>> {
@@ -462,34 +427,6 @@ impl Provider {
             subject,
         }
     }
-    async fn check_token(
-        &self,
-        socket_peer: SocketAddr,
-        headers: &HeaderMap,
-        token: &str,
-        client_id: &str,
-    ) -> std::result::Result<Option<Actor>, Response> {
-        let _verification = self.reserve(socket_peer, headers)?;
-        self.identify(token, client_id).await.map_err(|error| {
-            // INVARIANT: Only log status and error categories, never credentials or the provider response body.
-            if let Some(error) = error.downcast_ref::<reqwest::Error>() {
-                tracing::warn!(
-                    status = error.status().map(|status| status.as_u16()),
-                    timeout = error.is_timeout(),
-                    connect = error.is_connect(),
-                    decode = error.is_decode(),
-                    "Workspace token introspection failed"
-                );
-            } else {
-                tracing::warn!("Cannot check the workspace access token expiration");
-            }
-            participant_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Identity provider is unavailable",
-            )
-        })
-    }
-
     fn reserve(
         &self,
         socket_peer: SocketAddr,
@@ -687,10 +624,6 @@ pub(in super::super) fn routes(
 ) -> Router {
     let mut state = super::state(directory, stores);
     state.camera_journal = camera_journal;
-    let dashboard = provider
-        .browser
-        .as_ref()
-        .map(|_| browser::routes(state.clone(), provider.clone()));
     let discovery = super::discovery::routes()
         .merge(super::live::routes(provider.clone()))
         .merge(inventory_routes())
@@ -710,17 +643,16 @@ pub(in super::super) fn routes(
         .merge(discovery)
         .with_state(state)
         .route("/rua-cloud.json", get(profile).with_state(provider));
-    api.merge(dashboard.unwrap_or_default())
-        .layer(axum::middleware::from_fn(
-            |request: Request, next: Next| async move {
-                let mut response = next.run(request).await;
-                response.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    header::HeaderValue::from_static("no-store"),
-                );
-                response
-            },
-        ))
+    api.layer(axum::middleware::from_fn(
+        |request: Request, next: Next| async move {
+            let mut response = next.run(request).await;
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("no-store"),
+            );
+            response
+        },
+    ))
 }
 
 #[cfg(test)]

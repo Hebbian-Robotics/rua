@@ -1,5 +1,4 @@
 mod catalog;
-mod dashboard;
 mod discovery;
 mod identity;
 mod live;
@@ -196,7 +195,6 @@ fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
 pub(super) fn routes(directory: Directory, address: SocketAddr) -> Router {
     api_routes(tokens::TokenIssuer::Instance)
         .merge(inventory_routes())
-        .merge(dashboard::routes())
         .with_state(state(directory, WorkspaceStores::built_in()))
         .layer(DefaultBodyLimit::max(4096))
         .layer(Extension(Actor::Local))

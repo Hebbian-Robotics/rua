@@ -224,36 +224,10 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
                 .send()
                 .await?;
             assert_eq!(assigned.status(), StatusCode::OK);
-            verify_workspace_dashboard(&client, &root).await?;
             workspace = Some(created["workspace_id"].clone());
         }
         server.kill().await?;
     }
-    Ok(())
-}
-
-async fn verify_workspace_dashboard(client: &reqwest::Client, root: &str) -> anyhow::Result<()> {
-    use reqwest::StatusCode;
-
-    let dashboard_url = format!("{root}/workspaces");
-    let browser_write = client
-        .post(&dashboard_url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Origin", root)
-        .body("name=Unexpected")
-        .send()
-        .await?;
-    assert_eq!(browser_write.status(), StatusCode::METHOD_NOT_ALLOWED);
-    let page = client
-        .get(&dashboard_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    assert!(page.contains("<h2>Lab</h2><ul role=\"list\"><li class=\"arm\">"));
-    assert!(!page.contains("Create workspace"));
-    assert!(!page.contains("Move arm"));
     Ok(())
 }
 
