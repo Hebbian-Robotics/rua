@@ -52,10 +52,10 @@ pub struct Cli {
     /// The RUA server URL.
     #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]
     pub server: String,
-    /// Select a hosted robot by your personal alias or robot UUID.
-    #[arg(long, global = true, requires = "workspace")]
+    /// Select a hosted robot by UUID, personal alias, or location.
+    #[arg(long, global = true)]
     pub robot: Option<String>,
-    /// Workspace name or UUID containing the selected robot.
+    /// Limit hosted robot lookup to this workspace name or UUID.
     #[arg(long, global = true, requires = "robot")]
     pub workspace: Option<String>,
     /// Print the server's full records in their native units instead of the compact
@@ -331,6 +331,26 @@ mod tests {
 
     fn parse(arguments: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("hebbian-rua").chain(arguments.iter().copied()))
+    }
+
+    #[test]
+    fn robot_selection_accepts_command_first_and_legacy_syntax() {
+        let command_first = parse(&[
+            "job",
+            "run",
+            "steps.json",
+            "--robot",
+            "picker",
+            "--purpose",
+            "Inspect",
+        ])
+        .unwrap();
+        assert_eq!(command_first.robot.as_deref(), Some("picker"));
+        assert_eq!(command_first.workspace, None);
+
+        let legacy = parse(&["--workspace", "Lab", "--robot", "picker", "state"]).unwrap();
+        assert_eq!(legacy.robot.as_deref(), Some("picker"));
+        assert_eq!(legacy.workspace.as_deref(), Some("Lab"));
     }
 
     #[test]

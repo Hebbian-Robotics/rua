@@ -114,18 +114,18 @@ to the instance that issued the token.
 
 To choose an assigned robot, [sign in](../docs/cloud-quickstart.md#connect-with-the-cli)
 and inspect the robots your workspace can access. Use the workspace name or
-UUID and the robot ID from the results. The optional alias is personal to you
-in that workspace.
+UUID for discovery, then pass the robot ID to operation commands.
 
 ```sh
 rua workspaces list
 rua arms robots --workspace Lab
 rua arms alias --workspace Lab --robot ROBOT_ID picker
-rua --workspace Lab --robot picker state
+rua state --robot ROBOT_ID
 ```
 
 `--robot` accepts a UUID, an alias or the current location label. Use the UUID
-in automation that should follow the same robot after a move. When connecting
+for a stable selection across workspaces. To narrow an alias or location
+lookup to one workspace, add `--workspace` to the operation command. When connecting
 from another machine, see [remote sign-in](../docs/cloud-quickstart.md#sign-in-from-a-remote-machine).
 
 The CLI emits the concise model view with millimetres and degrees. Use

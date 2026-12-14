@@ -188,10 +188,7 @@ async fn select_special_command_server(
     {
         return Ok(None);
     }
-    let (Some(robot), Some(workspace)) = (
-        matches.get_one::<String>("robot"),
-        matches.get_one::<String>("workspace"),
-    ) else {
+    let Some(robot) = matches.get_one::<String>("robot") else {
         return Ok(None);
     };
     let server = matches
@@ -199,6 +196,7 @@ async fn select_special_command_server(
         .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
     let server_is_explicit =
         matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
+    let workspace = matches.get_one::<String>("workspace").map(String::as_str);
     hosted::resolve_robot(server, server_is_explicit, workspace, robot)
         .await
         .map(Some)
@@ -215,9 +213,14 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 }
 
 async fn execute(mut cli: Cli, server_is_explicit: bool) -> Result<Value, Failure> {
-    if let (Some(robot), Some(workspace)) = (&cli.robot, &cli.workspace) {
-        cli.server =
-            hosted::resolve_robot(&cli.server, server_is_explicit, workspace, robot).await?;
+    if let Some(robot) = &cli.robot {
+        cli.server = hosted::resolve_robot(
+            &cli.server,
+            server_is_explicit,
+            cli.workspace.as_deref(),
+            robot,
+        )
+        .await?;
     }
     let options = ConnectOptions {
         server: cli.server.clone(),

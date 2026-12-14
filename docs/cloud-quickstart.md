@@ -41,7 +41,7 @@ organizer.
    `rua arms list --workspace Lab` if you need the individual assignment IDs.
 
    ```sh
-   rua --workspace Lab --robot ROBOT_ID state
+   rua state --robot ROBOT_ID
    ```
 
    If the robot is offline, its assignment is still visible. Wait for the
@@ -52,11 +52,12 @@ can choose their own names.
 
 ```sh
 rua arms alias --workspace Lab --robot ROBOT_ID picker
-rua --workspace Lab --robot picker state
+rua state --robot picker
 ```
 
 Once the state check succeeds, [operate the selected robot](operate-with-cli.md)
-using the same workspace and robot on each command.
+using the same robot ID on each command. If an alias matches several robots,
+use the robot ID.
 
 Use `rua arms controllers` for controller addresses. To connect a viewer or
 agent directly, set

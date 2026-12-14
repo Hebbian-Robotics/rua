@@ -13,20 +13,11 @@ Reuse the saved session and ask which robot to use if several match.
 
 ## Operate the selected robot
 
-Use the same `--workspace` and `--robot` from the quickstart on each command.
-Start with `rua state` and use the arm names it reports. Use `rua describe` to
-check geometry, coordinate frames, and cameras.
-
-- Use `rua observation` and inspect the saved camera image when the next
-  action depends on the scene or when checking the result of a move.
-- Use `rua preview-pose` to compare candidate endpoints without moving.
-- Use `rua job run` for ordered motion. Put arms that move together in the
-  same step and use separate steps when an arm needs to settle.
-- Use `rua stop ARM` to interrupt motion and hold position.
+Follow the [CLI operation guide](https://github.com/Hebbian-Robotics/rua/blob/main/docs/operate-with-cli.md)
+and pass the verified robot ID on every cloud operation. Use the arm names
+reported by that robot and start from current feedback. Inspect a fresh
+camera image when the next action depends on the scene.
 
 After a refusal, limited goal, or incomplete move, check the result and
 current feedback before sending another command. Report an unverified
 outcome as unknown.
-
-See the [CLI operation guide](https://github.com/Hebbian-Robotics/rua/blob/main/docs/operate-with-cli.md)
-for command examples and motion outcomes.
