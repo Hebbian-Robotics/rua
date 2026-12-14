@@ -455,6 +455,20 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn only_well_formed_cloud_account_tokens_select_an_implicit_origin() -> Result<()> {
+        let production_token = format!("rua_cloud_account_{}", "a".repeat(64));
+        assert_eq!(
+            default_api_origin_for_token(&production_token)?,
+            parse_origin("https://api.hebbianrobotics.com")?,
+        );
+        let oauth_token = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUifQ.signature";
+        for standalone in [oauth_token, "opaque-oauth-token", "rua_cloud_account_short"] {
+            assert!(default_api_origin_for_token(standalone).is_err());
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn discovery_origin_selects_the_saved_api_for_account_commands() -> Result<()> {
         let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
