@@ -10,14 +10,12 @@ description: Operate robots with the rua CLI. Use to inspect arm state and camer
 Use the [RUA Cloud quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#connect-with-the-cli)
 for sign-in, workspace and arm discovery, and a read-only connection check.
 Reuse the saved session and ask which robot to use if several match.
-For a self-managed robot, use the
-[server connection instructions](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#connection-and-input-conventions).
 
 ## Operate the selected robot
 
-Keep the same workspace and robot or server URL on each command. Start with
-`rua state` and use the arm names it reports. Use `rua describe` to check
-geometry, coordinate frames, and cameras.
+Use the same `--workspace` and `--robot` from the quickstart on each command.
+Start with `rua state` and use the arm names it reports. Use `rua describe` to
+check geometry, coordinate frames, and cameras.
 
 - Use `rua observation` and inspect the saved camera image when the next
   action depends on the scene or when checking the result of a move.

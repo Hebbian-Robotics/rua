@@ -1,9 +1,9 @@
 # Operate a robot with the RUA CLI
 
 Start with the robot you verified in the [CLI connection guide](cloud-quickstart.md#connect-with-the-cli).
-For a cloud robot, pass the same `--workspace` and `--robot` on each command.
-For a self-managed robot, use its `--server` URL or configured
-`HEBBIAN_RUA_SERVER_URL`. The examples below omit those selection flags.
+Carry the same `--workspace` and `--robot` through each command. For example,
+run `rua --workspace Lab --robot ROBOT_ID describe`. Add the same selection
+flags to the commands below.
 
 ## Inspect the robot
 
