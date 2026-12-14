@@ -130,3 +130,47 @@ pub(crate) async fn trace_request(mut request: Request, next: Next) -> Response 
     }
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Extension, Router, body::Body, middleware, routing::get};
+    use tower::ServiceExt as _;
+    use tracing::instrument::WithSubscriber as _;
+
+    #[tokio::test]
+    async fn sampled_request_exposes_the_same_trace_to_the_handler_and_gateway()
+    -> anyhow::Result<()> {
+        let trace_id = "123456789abcdef0123456789abcdef0";
+        let incoming_parent = format!("00-{trace_id}-123456789abcdef0-01");
+        let provider = SdkTracerProvider::builder().build();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("request-test")));
+        let router = Router::new()
+            .route(
+                "/test",
+                get(
+                    |Extension(context): Extension<RequestTraceContext>| async move {
+                        context.0.traceparent
+                    },
+                ),
+            )
+            .layer(middleware::from_fn(trace_request));
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/test")
+                    .header("traceparent", &incoming_parent)
+                    .body(Body::empty())?,
+            )
+            .with_subscriber(subscriber)
+            .await?;
+        assert_eq!(response.headers()["x-rua-trace-id"], trace_id);
+        let forwarded = axum::body::to_bytes(response.into_body(), 128).await?;
+        let forwarded = std::str::from_utf8(&forwarded)?;
+        assert!(forwarded.starts_with(&format!("00-{trace_id}-")));
+        assert_ne!(forwarded, incoming_parent);
+        Ok(())
+    }
+}
