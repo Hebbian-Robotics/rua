@@ -69,6 +69,9 @@ agent directly, set
 export RUA_API_URL='API_URL'
 ```
 
+The CLI remembers the API origin for browser sign-in. Supply `--api-url` or
+`RUA_API_URL` when passing a standalone OAuth access token.
+
 Your saved sign-in is sufficient for interactive use. Create an
 [account API token](#manage-account-api-tokens) for unattended automation.
 
