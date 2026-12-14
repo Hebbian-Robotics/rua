@@ -763,28 +763,7 @@ async fn download_trace(
     if id.starts_with("archive-")
         && let Some(archive) = server_state.trace_archive.get()
     {
-        let result = match archive.download(&id).await {
-            Ok(result) => result,
-            Err(recordings::Error::NotFound) => return StatusCode::NOT_FOUND.into_response(),
-            Err(error) => {
-                tracing::warn!(%error, "Cannot read archived controller trace");
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-        };
-        let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(
-            recordings::archive_read_stream(result),
-        ));
-        return (
-            [
-                (header::CONTENT_TYPE, "application/gzip".to_owned()),
-                (
-                    header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"{id}.jsonl.gz\""),
-                ),
-            ],
-            Body::from_stream(ReaderStream::new(compressed)),
-        )
-            .into_response();
+        return download_archived_trace(archive, &id).await;
     }
     let directories = server_state.trace_directories.clone();
     let lookup_id = id.clone();
@@ -843,6 +822,32 @@ pub fn trace_directories<'a>(directories: impl IntoIterator<Item = &'a Path>) ->
         }
     }
     distinct
+}
+
+/// Streams a retained motor trace as a gzip attachment.
+pub async fn download_archived_trace(archive: &recordings::TraceArchive, id: &str) -> Response {
+    let result = match archive.download(id).await {
+        Ok(result) => result,
+        Err(recordings::Error::NotFound) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "Cannot read archived controller trace");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(
+        recordings::archive_read_stream(result),
+    ));
+    (
+        [
+            (header::CONTENT_TYPE, "application/gzip".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{id}.jsonl.gz\""),
+            ),
+        ],
+        Body::from_stream(ReaderStream::new(compressed)),
+    )
+        .into_response()
 }
 
 #[cfg(test)]

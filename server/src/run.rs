@@ -448,8 +448,12 @@ pub(crate) fn run_supervised(
     };
     let shutdown_requested = shutdown_flag()?;
     let stopping = Arc::clone(&shutdown_requested);
+    let archive_routes = management
+        .as_ref()
+        .map(|_| management::trace_archive_routes())
+        .transpose()?;
     let (server, groups) = HttpListener::start(http_address, move |runtime, bound| {
-        groups::mount(
+        let (routes, groups) = groups::mount(
             deployments,
             runtime,
             bound,
@@ -460,7 +464,8 @@ pub(crate) fn run_supervised(
                 require_gateway_membership,
                 workspace_catalog,
             },
-        )
+        )?;
+        Ok((routes.merge(archive_routes.unwrap_or_default()), groups))
     })?;
     // CONSTRAINT: Launchers read the bound address from this startup announcement.
     eprintln!("HTTP on http://{}", server.local_address());
