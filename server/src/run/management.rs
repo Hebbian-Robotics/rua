@@ -571,21 +571,24 @@ impl OperatorApi {
                 "Configuration is incompatible with the provisioned arms, cameras or host".into(),
             )
         })?;
-        let current = if desired.configuration.same_controller(target) {
-            self.group.current.blocking_write()
-        } else {
-            self.reserve()?
-        };
-        if self.group.shutdown_requested.load(Ordering::Acquire) {
-            return Err(Problem::unavailable());
-        }
+        let current = self.reserve()?;
         let active = current.as_ref();
-        let _attachment =
-            if active.is_some_and(|active| active.can_retain_controller(&desired, target)) {
-                None
-            } else {
-                self.reserve_idle(active, MaintenanceScope::Configuration)?
-            };
+        let _attachment = if let Some(active) =
+            active.filter(|active| active.can_retain_controller(&desired, target))
+        {
+            if !self
+                .group
+                .same_media_service(&active.api.media, &candidate.media)
+                && !active.mounted.recording.ready_for_maintenance()
+            {
+                return Err(Problem::blocked(
+                    "Capture changes that restart media must wait for the recording to finish",
+                ));
+            }
+            None
+        } else {
+            self.reserve_idle(active, MaintenanceScope::Configuration)?
+        };
         self.group
             .maintenance
             .check_configuration(conditions.maintenance)?;
