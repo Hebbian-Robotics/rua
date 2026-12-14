@@ -58,7 +58,19 @@ async fn run() -> ExitCode {
         .as_deref()
         .filter(|name| *name == "rua configuration")
         .map(|_| std::ffi::OsString::from("configuration"));
-    let arguments = configuration.into_iter().chain(arguments);
+    let mut arguments = configuration.into_iter().chain(arguments).peekable();
+    if let Some(first_argument) = arguments.peek()
+        && first_argument.as_encoded_bytes().starts_with(b"-")
+        && !matches!(
+            first_argument.to_str(),
+            Some("-h" | "--help" | "-V" | "--version")
+        )
+    {
+        eprintln!(
+            "error: put the command before its options. For example: rua state --robot ROBOT_ID"
+        );
+        return ExitCode::from(2);
+    }
     let mut matches = Cli::command()
         .subcommand(version::command())
         .subcommand(update::command())
@@ -89,6 +101,13 @@ async fn run() -> ExitCode {
 }
 
 async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
+    if matches.value_source("server") == Some(clap::parser::ValueSource::CommandLine)
+        && matches.get_one::<String>("robot").is_some()
+    {
+        let failure = Failure::Usage("--server cannot be used with --robot".into());
+        eprintln!("{}", print_compactable(failure.to_json(), true));
+        return failure.exit_code();
+    }
     let selected_server = match select_special_command_server(matches).await {
         Ok(server) => server,
         Err(failure) => {
@@ -123,8 +142,6 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
     if let Some(exit_code) = run_hosted_command(matches).await {
         return exit_code;
     }
-    let server_is_explicit =
-        matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
     let cli = Cli::from_arg_matches_mut(matches).unwrap_or_else(|error| error.exit());
     if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");
@@ -143,7 +160,7 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
             )
         );
     let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
-    match execute(cli, server_is_explicit).await {
+    match execute(cli).await {
         Ok(value) => {
             if invite_url_only && let Some(url) = value.get("url").and_then(Value::as_str) {
                 println!("{url}");
@@ -188,20 +205,11 @@ async fn select_special_command_server(
     {
         return Ok(None);
     }
-    let (Some(robot), Some(workspace)) = (
-        matches.get_one::<String>("robot"),
-        matches.get_one::<String>("workspace"),
-    ) else {
+    let Some(robot) = matches.get_one::<String>("robot") else {
         return Ok(None);
     };
-    let server = matches
-        .get_one::<String>("server")
-        .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str);
-    let server_is_explicit =
-        matches.value_source("server") != Some(clap::parser::ValueSource::DefaultValue);
-    hosted::resolve_robot(server, server_is_explicit, workspace, robot)
-        .await
-        .map(Some)
+    let workspace = matches.get_one::<String>("workspace").map(String::as_str);
+    hosted::resolve_robot(workspace, robot).await.map(Some)
 }
 
 fn read_bearer_token() -> Result<Option<String>, Error> {
@@ -214,10 +222,9 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
         .transpose()
 }
 
-async fn execute(mut cli: Cli, server_is_explicit: bool) -> Result<Value, Failure> {
-    if let (Some(robot), Some(workspace)) = (&cli.robot, &cli.workspace) {
-        cli.server =
-            hosted::resolve_robot(&cli.server, server_is_explicit, workspace, robot).await?;
+async fn execute(mut cli: Cli) -> Result<Value, Failure> {
+    if let Some(robot) = &cli.robot {
+        cli.server = hosted::resolve_robot(cli.workspace.as_deref(), robot).await?;
     }
     let options = ConnectOptions {
         server: cli.server.clone(),

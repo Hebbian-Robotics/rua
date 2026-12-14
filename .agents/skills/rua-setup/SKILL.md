@@ -1,15 +1,16 @@
 ---
 name: rua-setup
-description: Connect to an assigned arm through RUA Cloud or set up a physical SO-101 locally with RUA, cameras, and the browser viewer or coding-agent CLI.
+description: Connect to an assigned robot in RUA Cloud or set up a self-managed SO-101. Verify arm feedback and open the viewer or prepare the CLI for operation.
 ---
 
 # Set up a physical arm with RUA
 
-Start with the [RUA Cloud Quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md) if
-the user has an assigned arm. Follow [Getting started](https://github.com/Hebbian-Robotics/rua/blob/main/docs/getting-started.md)
-for a self-managed SO-101. Install the `rua` CLI on computers used to operate the arm.
-Prefer the browser viewer example as a first demo unless the user requests the CLI or
-another supported example.
+## Choose the setup
 
-For a Hebbian-managed calibration, check the
-[shared SO-101 registry](https://github.com/Hebbian-Robotics/so101-arm-configs).
+- **Assigned in RUA Cloud.** Follow the [cloud quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#connect-with-the-cli).
+  A saved sign-in can be reused. `rua state --robot ROBOT_ID` can check a
+  newly selected robot. If several robots match, ask which one to use.
+- **Self-managed SO-101.** Follow [Get started with an SO-101](https://github.com/Hebbian-Robotics/rua/blob/main/docs/getting-started.md)
+  to select the calibration, install RUA, and start the server. `rua state`
+  can check feedback from the configured server. For a Hebbian-managed calibration,
+  check the [shared SO-101 registry](https://github.com/Hebbian-Robotics/so101-arm-configs).

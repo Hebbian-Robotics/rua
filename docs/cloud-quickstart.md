@@ -37,10 +37,12 @@ organizer.
    ```
 
 5. Choose a robot by its `id`. A two-arm robot appears once. Check the
-   listed arms and readiness, then read its state without moving it.
+   listed arms and readiness, then read its state without moving it. Use
+   `rua arms list` if you need the individual assignment IDs, and match the
+   returned `workspace_id` to your workspace.
 
    ```sh
-   rua --workspace Lab --robot ROBOT_ID state
+   rua state --robot ROBOT_ID
    ```
 
    If the robot is offline, its assignment is still visible. Wait for the
@@ -51,11 +53,15 @@ can choose their own names.
 
 ```sh
 rua arms alias --workspace Lab --robot ROBOT_ID picker
-rua --workspace Lab --robot picker state
+rua state --robot picker
 ```
 
-Use `rua arms list` for the individual arm IDs and `rua arms controllers`
-for controller addresses. To connect a viewer or agent directly, set
+Once the state check succeeds, [operate the selected robot](../cli/README.md#commands)
+using the same robot ID on each command. If an alias matches several robots,
+use the robot ID.
+
+Use `rua arms controllers` for controller addresses. To connect a viewer or
+agent directly, set
 `RUA_API_URL` to the API origin printed at sign-in. Use the selected robot's
 `controller_id` wherever the examples show `CONTROLLER_ID`.
 

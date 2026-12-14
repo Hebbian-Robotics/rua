@@ -240,7 +240,7 @@ jobs:
           & $client state --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $stateErrorPath = Join-Path $env:RUNNER_TEMP 'rua-client-state-error.json'
-          $stateProcess = Start-Process -FilePath $client -ArgumentList '--server', 'invalid', 'state' `
+          $stateProcess = Start-Process -FilePath $client -ArgumentList 'state', '--server', 'invalid' `
             -RedirectStandardError $stateErrorPath -NoNewWindow -Wait -PassThru
           $stateError = Get-Content -Raw -LiteralPath $stateErrorPath
           if ($stateProcess.ExitCode -ne 3 -or ($stateError | ConvertFrom-Json).error.kind -ne 'connection') {

@@ -464,45 +464,31 @@ fn select_workspace(workspaces: &WorkspaceMemberships, selection: &str) -> Resul
 }
 
 pub(super) async fn resolve_robot(
-    api_url: &str,
-    server_is_explicit: bool,
-    workspace: &str,
+    workspace: Option<&str>,
     selection: &str,
 ) -> Result<String, Failure> {
-    let configured_api = std::env::var("RUA_API_URL")
-        .ok()
-        .map(|value| hebbian_rua::hosted::parse_origin(&value))
-        .transpose()?;
-    let server_origin = if server_is_explicit {
-        let mut server = reqwest::Url::parse(api_url)
-            .map_err(|_| Error::Connection("Invalid server URL".into()))?;
-        if !server.username().is_empty()
-            || server.password().is_some()
-            || server.query().is_some()
-            || server.fragment().is_some()
-        {
-            return Err(Error::Connection("Invalid server URL".into()).into());
-        }
-        server.set_path("/");
-        Some(hebbian_rua::hosted::parse_origin(server.as_str())?)
-    } else {
-        None
-    };
-    if let (Some(server), Some(configured)) = (&server_origin, &configured_api)
-        && server != configured
-    {
-        return Err(
-            Error::Connection("The server and RUA_API_URL use different origins".into()).into(),
-        );
-    }
-    let requested_origin = server_origin
-        .as_ref()
-        .or(configured_api.as_ref())
-        .map(reqwest::Url::as_str);
-    let (mut origin, bearer) = hosted_session::resolve_workspace_account(requested_origin).await?;
+    let configured_api = std::env::var("RUA_API_URL").ok();
+    let (mut origin, bearer) =
+        hosted_session::resolve_workspace_account(configured_api.as_deref()).await?;
     let client = directory_client(&origin, bearer.as_deref())?;
-    let workspace = resolve_workspace(&client, workspace).await?;
-    let robots = client.list_workspace_robots(&workspace.to_string()).await?;
+    let robots = if let Some(workspace) = workspace {
+        let workspace_id = resolve_workspace(&client, workspace).await?;
+        client
+            .list_workspace_robots(&workspace_id.to_string())
+            .await?
+    } else {
+        let memberships = client.list_workspaces().await?;
+        futures_util::future::try_join_all(
+            memberships
+                .workspaces
+                .iter()
+                .map(|membership| client.list_workspace_robots(&membership.workspace.id)),
+        )
+        .await?
+        .into_iter()
+        .flatten()
+        .collect()
+    };
     let robot = select_robot(&robots, selection)?;
     origin.set_path("");
     if robot.shared_runtime {
@@ -520,17 +506,23 @@ fn select_robot<'a>(
     robots: &'a [WorkspaceRobot],
     selection: &str,
 ) -> Result<&'a WorkspaceRobot, Error> {
+    if let Ok(robot_id) = Uuid::parse_str(selection)
+        && let Some(robot) = robots
+            .iter()
+            .find(|robot| Uuid::parse_str(&robot.id) == Ok(robot_id))
+    {
+        return Ok(robot);
+    }
     let mut matches = robots.iter().filter(|robot| {
         robot.alias.as_deref() == Some(selection)
             || robot.location_name.as_deref() == Some(selection)
-            || robot.id == selection
     });
     let robot = matches.next().ok_or_else(|| {
-        Error::Connection("Robot alias, location or ID not found in workspace".into())
+        Error::Connection("Robot alias, location or ID not found. Use `rua arms robots --workspace WORKSPACE` to list robots.".into())
     })?;
     if matches.next().is_some() {
         return Err(Error::Connection(
-            "Robot selection is ambiguous. Change the conflicting alias or location name.".into(),
+            "Robot selection is ambiguous. Pass the robot UUID or narrow the search with --workspace.".into(),
         ));
     }
     Ok(robot)
@@ -565,6 +557,7 @@ mod robot_selection_tests {
             robot.clone(),
             WorkspaceRobot {
                 id: second.to_string(),
+                workspace_id: Uuid::new_v4().to_string(),
                 controller_id: "two".to_owned(),
                 alias: None,
                 location_name: Some("picker".to_owned()),

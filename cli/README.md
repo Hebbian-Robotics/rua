@@ -106,7 +106,9 @@ These examples use `arm`, the name assigned by native SO-101 setup. Run
 `--server` (default `http://127.0.0.1:8792`) is the server URL, including for
 camera requests. Set
 `HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
-gateway, use its HTTPS URL and set `RUA_API_TOKEN` in the environment.
+endpoint, use its HTTPS URL and set `RUA_API_TOKEN` in the environment.
+For hosted robot selection, use `--robot`. To override the cloud API origin,
+set `RUA_API_URL`.
 
 With a production Rua Cloud account token in `RUA_API_TOKEN`, account commands
 use Rua Cloud by default. For other tokens, set `--api-url` or `RUA_API_URL`
@@ -114,18 +116,18 @@ to the instance that issued the token.
 
 To choose an assigned robot, [sign in](../docs/cloud-quickstart.md#connect-with-the-cli)
 and inspect the robots your workspace can access. Use the workspace name or
-UUID and the robot ID from the results. The optional alias is personal to you
-in that workspace.
+UUID for discovery, then pass the robot ID to operation commands.
 
 ```sh
 rua workspaces list
 rua arms robots --workspace Lab
 rua arms alias --workspace Lab --robot ROBOT_ID picker
-rua --workspace Lab --robot picker state
+rua state --robot ROBOT_ID
 ```
 
 `--robot` accepts a UUID, an alias or the current location label. Use the UUID
-in automation that should follow the same robot after a move. When connecting
+for a stable selection across workspaces. To narrow an alias or location
+lookup to one workspace, add `--workspace` to the operation command. When connecting
 from another machine, see [remote sign-in](../docs/cloud-quickstart.md#sign-in-from-a-remote-machine).
 
 The CLI emits the concise model view with millimetres and degrees. Use

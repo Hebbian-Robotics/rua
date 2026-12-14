@@ -155,9 +155,10 @@ async fn version_uses_saved_sign_in_for_a_scoped_server() -> Result<(), Box<dyn 
 }
 
 #[tokio::test]
-async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std::error::Error>> {
+async fn robot_selection_routes_to_the_controller() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = "d1000000-0000-4000-8000-000000000001";
     let robot = "d2000000-0000-4000-8000-000000000001";
+    let location = "d2000000-0000-4000-8000-000000000099";
     let app = Router::new()
         .route(
             "/v1/workspaces",
@@ -177,7 +178,7 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
                     .is_some_and(|value| value == "Bearer test-session")
                 {
                     Ok(Json(
-                        json!([{"id": robot, "controller_id": "main", "shared_runtime": false, "alias": "picker", "workspace_id":workspace, "arms":[], "readiness":"offline", "reservation":"unknown","can_control":true}]),
+                        json!([{"id": robot, "controller_id": "main", "shared_runtime": false, "alias": location, "location_name": "picker", "workspace_id":workspace, "arms":[], "readiness":"offline", "reservation":"unknown","can_control":true}]),
                     ))
                 } else {
                     Err(StatusCode::UNAUTHORIZED)
@@ -217,30 +218,32 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
         serde_json::from_slice::<Value>(&listing.stdout)?["workspaces"][0]["workspace"]["name"],
         "Lab"
     );
-    let result = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_rua"))
-            .args([
-                "--server",
-                &origin,
-                "--workspace",
-                "lab",
-                "--robot",
-                "picker",
-                "capabilities",
-            ])
-            .env("RUA_API_TOKEN", "test-session")
-            .output()
-    })
-    .await??;
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&result.stdout)?["remote_cameras"],
-        true
-    );
+    for arguments in [
+        vec!["capabilities", "--robot", robot],
+        vec!["capabilities", "--robot", location],
+        vec!["capabilities", "--robot", "picker"],
+        vec!["capabilities", "--workspace", "lab", "--robot", "picker"],
+    ] {
+        let origin = origin.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_rua"))
+                .args(arguments)
+                .env("HEBBIAN_RUA_SERVER_URL", "http://127.0.0.1:1")
+                .env("RUA_API_URL", origin)
+                .env("RUA_API_TOKEN", "test-session")
+                .output()
+        })
+        .await??;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout)?["remote_cameras"],
+            true
+        );
+    }
     server.abort();
     Ok(())
 }
@@ -249,11 +252,11 @@ async fn personal_robot_alias_selects_the_controller() -> Result<(), Box<dyn std
 fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::error::Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_rua"))
         .args([
+            "version",
             "--workspace",
             "d1000000-0000-4000-8000-000000000001",
             "--robot",
             "picker",
-            "version",
             "--json",
         ])
         .env_remove("RUA_API_TOKEN")
@@ -269,22 +272,29 @@ fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::er
 }
 
 #[test]
-fn selected_robot_rejects_conflicting_api_and_server_origins()
+fn robot_selection_rejects_flags_before_the_command_and_direct_server_overrides()
 -> Result<(), Box<dyn std::error::Error>> {
-    let result = Command::new(env!("CARGO_BIN_EXE_rua"))
-        .args([
-            "--server",
-            "https://prod.example",
-            "--workspace",
-            "d1000000-0000-4000-8000-000000000001",
-            "--robot",
-            "picker",
-            "state",
-        ])
-        .env("RUA_API_URL", "https://staging.example")
-        .env("RUA_API_TOKEN", "test-session")
-        .output()?;
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("different origins"));
+    for (arguments, expected_error) in [
+        (
+            vec!["--robot", "picker", "state"],
+            "put the command before its options",
+        ),
+        (
+            vec![
+                "state",
+                "--robot",
+                "picker",
+                "--server",
+                "https://prod.example",
+            ],
+            "cannot be used with",
+        ),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_rua"))
+            .args(arguments)
+            .output()?;
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected_error));
+    }
     Ok(())
 }

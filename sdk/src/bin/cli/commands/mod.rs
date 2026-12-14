@@ -49,13 +49,13 @@ pub(super) static CLI_VERSION: LazyLock<String> = LazyLock::new(|| match CLI_BUI
 #[derive(Debug, Parser)]
 #[command(name = "rua", bin_name = "rua", version = CLI_VERSION.as_str(), about = "Connect to a running RUA server", long_about = ABOUT)]
 pub struct Cli {
-    /// The RUA server URL.
+    /// Direct RUA runtime endpoint. For a hosted robot, use --robot.
     #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]
     pub server: String,
-    /// Select a hosted robot by your personal alias or robot UUID.
-    #[arg(long, global = true, requires = "workspace")]
+    /// Select a hosted robot by UUID, personal alias, or location.
+    #[arg(long, global = true)]
     pub robot: Option<String>,
-    /// Workspace name or UUID containing the selected robot.
+    /// Limit hosted robot lookup to this workspace name or UUID.
     #[arg(long, global = true, requires = "robot")]
     pub workspace: Option<String>,
     /// Print the server's full records in their native units instead of the compact
@@ -334,6 +334,22 @@ mod tests {
     }
 
     #[test]
+    fn job_accepts_robot_selection_without_a_workspace() {
+        let command_first = parse(&[
+            "job",
+            "run",
+            "steps.json",
+            "--robot",
+            "picker",
+            "--purpose",
+            "Inspect",
+        ])
+        .unwrap();
+        assert_eq!(command_first.robot.as_deref(), Some("picker"));
+        assert_eq!(command_first.workspace, None);
+    }
+
+    #[test]
     fn the_job_example_in_the_help_is_a_valid_request() {
         let request: hebbian_rua::contracts::Job = serde_json::from_value(
             hebbian_rua::normalize_robot_tool_arguments(
@@ -358,11 +374,11 @@ mod tests {
     #[test]
     fn expected_revisions_take_an_arm_and_a_revision() {
         let cli = parse(&[
+            "state",
             "--expected-revision",
             "follower=3",
             "--expected-revision",
             "left=0",
-            "state",
         ])
         .unwrap();
         assert_eq!(
