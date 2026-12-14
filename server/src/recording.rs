@@ -112,10 +112,10 @@ impl SharedRecordingNotice {
 pub struct RecordingManager {
     admission: Arc<std::sync::OnceLock<AssignmentCheck>>,
     telemetry: TelemetrySource,
-    runtime: tokio::runtime::Handle,
     recording: Option<Arc<RecordingConfiguration>>,
     camera_rooms: Arc<Mutex<BTreeMap<String, SharedRecordingNotice>>>,
     announcements: watch::Sender<RecordingAnnouncement>,
+    pending_camera_announcements: Arc<Mutex<CameraRooms>>,
     announced: watch::Receiver<u64>,
     state: Arc<Mutex<RecordingState>>,
     pending_starts: watch::Sender<()>,
@@ -125,11 +125,10 @@ pub struct RecordingManager {
     archive_uploads: watch::Sender<BTreeSet<String>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct RecordingAnnouncement {
     enabled: bool,
     revision: u64,
-    camera_rooms: BTreeMap<String, SharedRecordingNotice>,
 }
 
 type CameraRooms = BTreeMap<String, SharedRecordingNotice>;
@@ -308,14 +307,21 @@ impl RecordingManager {
         let (announcements, mut receiver) = watch::channel(RecordingAnnouncement::default());
         let (completed, announced) = watch::channel(0);
         let configuration = recording.clone();
+        let pending_camera_announcements = Arc::new(Mutex::new(CameraRooms::new()));
+        let pending = Arc::clone(&pending_camera_announcements);
         // INVARIANT: Keep only the latest desired state while a request is in flight.
         // No recording state lock is held during the HTTP calls.
         tokio::spawn(async move {
             while receiver.changed().await.is_ok() {
-                let announcement = receiver.borrow_and_update().clone();
+                let announcement = *receiver.borrow_and_update();
+                let camera_rooms = std::mem::take(
+                    &mut *pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
                 if let Some(configuration) = &configuration {
                     configuration
-                        .announce(announcement.enabled, announcement.camera_rooms)
+                        .announce(announcement.enabled, camera_rooms)
                         .await;
                 }
                 completed.send_replace(announcement.revision);
@@ -323,7 +329,6 @@ impl RecordingManager {
         });
         Self {
             telemetry,
-            runtime: tokio::runtime::Handle::current(),
             admission: Arc::default(),
             camera_rooms: Arc::new(Mutex::new(
                 recording
@@ -334,6 +339,7 @@ impl RecordingManager {
             )),
             recording,
             announcements,
+            pending_camera_announcements,
             announced,
             state: Arc::new(Mutex::new(RecordingState::Inactive(RecordingStatus::Idle))),
             pending_starts: watch::Sender::new(()),
@@ -376,16 +382,13 @@ impl RecordingManager {
             BTreeMap::new()
         };
         *current = desired;
-        if let Some(configuration) = &self.recording {
-            for (room, notice) in removed {
+        if let Some(configuration) = &self.recording
+            && !removed.is_empty()
+        {
+            for notice in removed.values() {
                 notice.set_group_recording(&configuration.room, false);
-                let credentials = configuration.credentials.clone();
-                self.runtime.spawn(async move {
-                    if let Err(error) = notice.publish(&credentials, &room).await {
-                        tracing::warn!(%error, %room, "Could not clear the recording announcement");
-                    }
-                });
             }
+            self.queue_announcement(None, removed);
         }
     }
 
@@ -759,10 +762,19 @@ impl RecordingManager {
                 notice.set_group_recording(&configuration.room, enabled);
             }
         }
+        self.queue_announcement(Some(enabled), camera_rooms);
+    }
+
+    fn queue_announcement(&self, enabled: Option<bool>, camera_rooms: CameraRooms) {
+        self.pending_camera_announcements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(camera_rooms);
         self.announcements.send_modify(|announcement| {
-            announcement.enabled = enabled;
+            if let Some(enabled) = enabled {
+                announcement.enabled = enabled;
+            }
             announcement.revision += 1;
-            announcement.camera_rooms = camera_rooms;
         });
     }
 

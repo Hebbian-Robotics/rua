@@ -251,6 +251,7 @@ impl Installed {
         replacing_until_shutdown: Option<&AtomicBool>,
     ) -> Result<()> {
         self.authority.observe(false);
+        self.mounted.revoke_shared_camera_grants();
         self.job_runtime.retire();
         let retired = self.api.controllers.join(replacing_until_shutdown);
         runtime.block_on(self.mounted.recording.shutdown());

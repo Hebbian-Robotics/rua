@@ -548,6 +548,10 @@ pub struct Mounted {
 }
 
 impl Mounted {
+    pub fn revoke_shared_camera_grants(&self) {
+        self.shared_camera_grants.replace(BTreeMap::new());
+    }
+
     pub fn replace_shared_camera_grants(&self, cameras: BTreeMap<CameraName, SharedCameraRoom>) {
         self.recording.replace_camera_rooms(
             cameras
