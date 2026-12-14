@@ -22,6 +22,7 @@ use crate::controller_setup::ConfiguredArm;
 mod controller;
 mod groups;
 mod management;
+mod trace_archives;
 
 pub(crate) use controller::run_controller;
 pub(crate) use controller::{MOTOR_PROTOCOL, run_motor_runtime};
@@ -450,7 +451,7 @@ pub(crate) fn run_supervised(
     let stopping = Arc::clone(&shutdown_requested);
     let archive_routes = management
         .as_ref()
-        .map(|_| management::trace_archive_routes())
+        .map(|_| trace_archives::trace_archive_routes())
         .transpose()?;
     let (server, groups) = HttpListener::start(http_address, move |runtime, bound| {
         let (routes, groups) = groups::mount(

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::ensure;
-use axum::extract::{Path, Request, State, rejection::JsonRejection};
+use axum::extract::{Request, State, rejection::JsonRejection};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -123,64 +123,7 @@ impl Maintenance {
     }
 }
 
-pub(super) fn trace_archive_routes() -> anyhow::Result<Router> {
-    Ok(trace_archive_router(management_token()?))
-}
-
-fn trace_archive_router(token: Arc<str>) -> Router {
-    Router::new()
-        .route("/v1/trace-archives/{controller}", get(list_archived_traces))
-        .route(
-            "/v1/trace-archives/{controller}/{trace}",
-            get(read_archived_trace),
-        )
-        .route_layer(middleware::from_fn_with_state(token, authorize))
-}
-
-async fn list_archived_traces(Path(controller): Path<String>) -> Response {
-    let archive = match controller_trace_archive(&controller) {
-        Ok(archive) => archive,
-        Err(status) => return status.into_response(),
-    };
-    match archive.files().await {
-        Ok(files) => Json(files).into_response(),
-        Err(error) => {
-            tracing::warn!(%error, "Cannot list archived controller traces");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }
-}
-
-async fn read_archived_trace(Path((controller, trace)): Path<(String, String)>) -> Response {
-    match controller_trace_archive(&controller) {
-        Ok(archive) => {
-            hebbian_rua_core::server_api::download_archived_trace(&archive, &trace).await
-        }
-        Err(status) => status.into_response(),
-    }
-}
-
-fn controller_trace_archive(
-    controller: &str,
-) -> std::result::Result<recordings::TraceArchive, StatusCode> {
-    // WHY: An archive survives removal of its controller from the runtime directory.
-    if controller.is_empty()
-        || !controller
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    super::configured_recording_archive(Some(controller))
-        .map_err(|error| {
-            tracing::warn!(%error, "Cannot open controller trace archive");
-            StatusCode::SERVICE_UNAVAILABLE
-        })?
-        .map(|archive| archive.traces())
-        .ok_or(StatusCode::NOT_FOUND)
-}
-
-fn management_token() -> anyhow::Result<Arc<str>> {
+pub(super) fn management_token() -> anyhow::Result<Arc<str>> {
     let token = std::env::var("RUA_MANAGEMENT_TOKEN")?;
     ensure!(
         token.len() >= 32 && token.bytes().all(|byte| byte.is_ascii_graphic()),
@@ -963,37 +906,6 @@ async fn require_idle_feedback(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn detached_trace_routes_require_operator_credentials() -> anyhow::Result<()> {
-        use tower::ServiceExt;
-
-        let routes = trace_archive_router(Arc::from("archive-test-operator-token"));
-        for path in [
-            "/v1/trace-archives/retired",
-            "/v1/trace-archives/retired/archive-arm-digest",
-        ] {
-            let response = routes
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri(path)
-                        .body(axum::body::Body::empty())?,
-                )
-                .await?;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        }
-        let response = routes
-            .oneshot(
-                Request::builder()
-                    .uri("/v1/trace-archives/invalid.scope")
-                    .header(header::AUTHORIZATION, "Bearer archive-test-operator-token")
-                    .body(axum::body::Body::empty())?,
-            )
-            .await?;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        Ok(())
-    }
 
     #[test]
     fn disconnected_arm_with_unresolved_recovery_is_not_idle() {

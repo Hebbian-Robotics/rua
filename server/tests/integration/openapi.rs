@@ -179,6 +179,10 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
     registered.extend(registered_paths(&read("recordings/src/routes.rs"), ""));
     registered.extend(registered_paths(&read("server/src/run/groups.rs"), ""));
     registered.extend(registered_paths(
+        &read("server/src/run/trace_archives.rs"),
+        "",
+    ));
+    registered.extend(registered_paths(
         &read("server/src/run/groups/workspaces.rs"),
         "",
     ));

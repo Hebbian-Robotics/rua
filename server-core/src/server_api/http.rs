@@ -824,7 +824,6 @@ pub fn trace_directories<'a>(directories: impl IntoIterator<Item = &'a Path>) ->
     distinct
 }
 
-/// Streams a retained motor trace as a gzip attachment.
 pub async fn download_archived_trace(archive: &recordings::TraceArchive, id: &str) -> Response {
     let result = match archive.download(id).await {
         Ok(result) => result,

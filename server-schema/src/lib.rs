@@ -543,6 +543,24 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            "list_archived_traces",
+            "get",
+            "/v1/trace-archives/{controller}",
+            "List retained motor traces by archive scope, including retired controllers.",
+            None,
+            Reply::Json(schema_of::<Vec<TraceFile>>),
+            false,
+        ),
+        route(
+            "download_archived_trace",
+            "get",
+            "/v1/trace-archives/{controller}/{trace}",
+            "Download a retained motor trace as gzip-compressed bytes.",
+            None,
+            Reply::File(&["application/gzip"]),
+            false,
+        ),
+        route(
             "get_group_configuration",
             "get",
             "/v1/controllers/{controller_id}/configuration",
@@ -940,6 +958,12 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
             .starts_with("/v1/controllers/{controller_id}/configuration")
         {
             management_contract(&mut operation, &mut responses, route.method);
+        }
+        if route.path.starts_with("/v1/trace-archives/") {
+            operation["security"] = json!([{"management": []}]);
+        }
+        if route.path.starts_with("/v1/trace-archives/") {
+            operation["security"] = json!([{"management": []}]);
         }
         operation["responses"] = responses;
         if !route.path.starts_with("/v1/") && route.path != "/controllers/{group}/pairing-code" {

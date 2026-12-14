@@ -13162,6 +13162,124 @@
         "x-server": "server"
       }
     },
+    "/v1/trace-archives/{controller}": {
+      "get": {
+        "operationId": "list_archived_traces",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TraceFile"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "List retained motor traces by archive scope, including retired controllers.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
+    "/v1/trace-archives/{controller}/{trace}": {
+      "get": {
+        "operationId": "download_archived_trace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/gzip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Download a retained motor trace as gzip-compressed bytes.",
+        "x-sdk": false,
+        "x-server": "server"
+      }
+    },
     "/v1/workspaces": {
       "get": {
         "operationId": "list_workspaces",
