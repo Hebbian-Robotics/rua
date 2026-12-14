@@ -8,10 +8,10 @@ use axum::{Extension, Router};
 
 use super::{Actor, CatalogView, Workspaces, catalog_failure};
 
-pub(super) const CSP: &str = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+pub(super) const CSP: &str = "default-src 'none'; img-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 pub(super) fn routes() -> Router<Workspaces> {
-    page_routes().route("/workspaces/styles.css", get(styles))
+    assets(page_routes())
 }
 
 pub(super) fn page_routes() -> Router<Workspaces> {
@@ -29,6 +29,22 @@ async fn page(State(state): State<Workspaces>, Extension(actor): Extension<Actor
         Err(error) => return catalog_failure(&error.into()),
     };
     ([(header::CONTENT_SECURITY_POLICY, CSP)], Html(html)).into_response()
+}
+
+pub(super) fn assets<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
+    router
+        .route("/workspaces/styles.css", get(styles))
+        .route("/workspaces/logo.svg", get(logo))
+}
+
+async fn logo() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml")],
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../examples/typescript/viewer/public/hebbian-logo.svg"
+        )),
+    )
 }
 
 pub(super) async fn styles() -> impl IntoResponse {
@@ -50,37 +66,74 @@ pub(super) fn escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkspacePage {
+    Workspaces,
+    ApiTokens,
+}
+
+pub(super) fn open_page(
+    html: &mut String,
+    title: &str,
+    page: WorkspacePage,
+    signed_in: bool,
+) -> std::fmt::Result {
+    write!(
+        html,
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · RUA</title><link rel="stylesheet" href="/workspaces/styles.css"></head>
+<body><div class="dashboard-shell">
+<aside class="dashboard-sidebar"><a class="dashboard-brand" href="/workspaces">
+<img src="/workspaces/logo.svg" alt=""> <span>RUA</span></a>
+<nav class="dashboard-navigation" aria-label="Workspace navigation">"#,
+    )?;
+    let mut link = |destination, label, active| {
+        let current = if active {
+            r#" aria-current="page""#
+        } else {
+            ""
+        };
+        write!(html, r#"<a href="{destination}"{current}>{label}</a>"#)
+    };
+    link(
+        "/workspaces",
+        "Workspaces",
+        page == WorkspacePage::Workspaces,
+    )?;
+    if signed_in {
+        link(
+            "/workspaces/api-tokens",
+            "API tokens",
+            page == WorkspacePage::ApiTokens,
+        )?;
+    }
+    link(
+        "https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#open-the-viewer",
+        "Example viewer guide",
+        false,
+    )?;
+    html.push_str("</nav>");
+    if signed_in {
+        html.push_str(r#"<form class="dashboard-account" method="post" action="/workspaces/sign-out"><button type="submit">Sign out</button></form>"#);
+    }
+    write!(
+        html,
+        r#"</aside><main id="workspace-content"><header class="heading"><h1>{title}</h1></header>"#
+    )
+}
+
 fn render(view: &CatalogView, actor: &Actor) -> Result<String, std::fmt::Error> {
     let CatalogView {
         workspaces, arms, ..
     } = view;
-    let mut html = String::from(
-        r#"<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Workspaces · Rua</title>
-  <link rel="stylesheet" href="/workspaces/styles.css">
-</head>
-<body>
-  <div class="dashboard-shell">
-    <header class="dashboard-navigation">
-      <span class="dashboard-brand">Rua</span>
-      <nav aria-label="Rua">
-        <a href="/workspaces" aria-current="page">Workspaces</a>
-        <a href="https://github.com/Hebbian-Robotics/rua/blob/main/examples/typescript/viewer/README.md#connect-to-an-authenticated-server">Example viewer</a>
-      </nav>
-    </header>
-    <main>
-    <div class="heading">
-      <h1>Workspaces</h1>"#,
-    );
-    let signed_in = matches!(actor, Actor::Account { .. });
-    if signed_in {
-        html.push_str(r#"<a href="/workspaces/api-tokens">API tokens</a><form method="post" action="/workspaces/sign-out"><button type="submit">Sign out</button></form>"#);
-    }
-    html.push_str("</div>");
+    let mut html = String::new();
+    open_page(
+        &mut html,
+        "Workspaces",
+        WorkspacePage::Workspaces,
+        matches!(actor, Actor::Account { .. }),
+    )?;
     if workspaces.is_empty() {
         html.push_str("<p>No workspaces are assigned to your account.</p>");
     }
