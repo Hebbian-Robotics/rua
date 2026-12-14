@@ -53,7 +53,7 @@ pub struct Cli {
     #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]
     pub server: String,
     /// Select a hosted robot by UUID, personal alias, or location.
-    #[arg(long, global = true, conflicts_with = "server")]
+    #[arg(long, global = true)]
     pub robot: Option<String>,
     /// Limit hosted robot lookup to this workspace name or UUID.
     #[arg(long, global = true, requires = "robot")]

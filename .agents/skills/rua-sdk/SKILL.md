@@ -7,33 +7,33 @@ description: Build or troubleshoot applications using the public Hebbian RUA SDK
 
 ## Connect and verify the target
 
-1. Use the application's language. Check the installed SDK and server
-   versions and use the matching API examples in the
-   [Python](https://github.com/Hebbian-Robotics/rua/blob/main/hebbian_rua/client/README.md),
-   [TypeScript](https://github.com/Hebbian-Robotics/rua/blob/main/typescript-client/README.md),
-   or [Rust](https://github.com/Hebbian-Robotics/rua/blob/main/sdk/README.md)
-   guide.
-2. Start with the application's configured endpoint and authentication. To
-   configure RUA Cloud, get the selected controller URL and bearer
-   credentials from the [cloud quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#run-a-terminal-agent).
-   If the target is unclear, [inspect the workspace](https://github.com/Hebbian-Robotics/rua/blob/main/docs/write-your-own-loop.md#choose-a-robot-in-a-workspace)
-   and confirm which robot to use. Use [simulation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/simulation.md)
-   for work that can be verified without physical hardware.
-3. Open one SDK client for the selected controller and share it across that
-   controller's arms. Make a read-only state call and confirm the expected
-   arm names and current feedback before testing motion.
+The application's language, installed SDK, server version, and endpoint
+are useful starting points. The
+[Python](https://github.com/Hebbian-Robotics/rua/blob/main/hebbian_rua/client/README.md),
+[TypeScript](https://github.com/Hebbian-Robotics/rua/blob/main/typescript-client/README.md),
+and [Rust](https://github.com/Hebbian-Robotics/rua/blob/main/sdk/README.md)
+guides have API examples for each client.
 
-## Read, act, and verify
+The [cloud quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#run-a-terminal-agent)
+covers controller URLs and credentials when establishing a cloud connection.
+[Workspace discovery](https://github.com/Hebbian-Robotics/rua/blob/main/docs/write-your-own-loop.md#choose-a-robot-in-a-workspace)
+can help identify an unclear target. [Simulation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/simulation.md)
+works for tasks that can be verified without physical hardware.
 
-Read current state or an observation before choosing the next action. When
-motion depends on that feedback, pass the observed arm revision. Let the
-server enforce joint limits, interlocks, revision checks, and
+A read-only state call can verify arm names and feedback on a new connection.
+Arms on the same controller can share an SDK client.
+
+## Use feedback and outcomes
+
+A state read or observation can help when the next action depends on the
+robot's current position or scene. Pass the observed revision when motion
+depends on that feedback. The server enforces joint limits, interlocks, and
 [modeled geometry guards](https://github.com/Hebbian-Robotics/rua/blob/main/docs/control-invariants.md#geometry-guards).
-Keep task-specific constraints in the application and check physical
-clearance for hazards outside the model.
+Applications can set task-specific constraints and account for physical
+hazards outside the model.
 
-Inspect the server's outcome after a command. After a refusal or incomplete
-move, read fresh feedback before deciding whether to retry. Use the
+After a refusal or incomplete move, the outcome and latest feedback can
+help decide whether a retry makes sense. Use the
 [control model](https://github.com/Hebbian-Robotics/rua/blob/main/docs/control-model.md)
 when you need job ownership or outcome details, and the
 [SDK recovery reference](https://github.com/Hebbian-Robotics/rua/blob/main/docs/reference.md#sdk-recovery-behavior)

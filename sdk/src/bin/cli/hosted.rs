@@ -506,13 +506,16 @@ fn select_robot<'a>(
     robots: &'a [WorkspaceRobot],
     selection: &str,
 ) -> Result<&'a WorkspaceRobot, Error> {
-    let robot_id = Uuid::parse_str(selection).ok();
-    let mut matches = robots.iter().filter(|robot| match robot_id {
-        Some(robot_id) => Uuid::parse_str(&robot.id) == Ok(robot_id),
-        None => {
-            robot.alias.as_deref() == Some(selection)
-                || robot.location_name.as_deref() == Some(selection)
-        }
+    if let Ok(robot_id) = Uuid::parse_str(selection)
+        && let Some(robot) = robots
+            .iter()
+            .find(|robot| Uuid::parse_str(&robot.id) == Ok(robot_id))
+    {
+        return Ok(robot);
+    }
+    let mut matches = robots.iter().filter(|robot| {
+        robot.alias.as_deref() == Some(selection)
+            || robot.location_name.as_deref() == Some(selection)
     });
     let robot = matches.next().ok_or_else(|| {
         Error::Connection("Robot alias, location or ID not found. Use `rua arms robots --workspace WORKSPACE` to list robots.".into())

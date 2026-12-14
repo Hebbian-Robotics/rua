@@ -13,10 +13,11 @@ several match.
 
 ## Operate the selected robot
 
-Start with `rua state --robot ROBOT_ID` to verify the cloud robot and read its
-current feedback. Use the reported arm names and pass the same robot ID on
-each command. Use `rua describe --robot ROBOT_ID` for geometry, frames, and
-camera names.
+`rua state --robot ROBOT_ID` can verify the selected cloud robot and show its
+arm names and current feedback. `rua describe --robot ROBOT_ID` provides
+geometry, frames, and camera names. Use the commands that answer what you
+need for the task. Current feedback from the selected robot can often serve
+several steps of a task.
 
 ### Choose a command
 

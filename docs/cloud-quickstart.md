@@ -38,7 +38,8 @@ organizer.
 
 5. Choose a robot by its `id`. A two-arm robot appears once. Check the
    listed arms and readiness, then read its state without moving it. Use
-   `rua arms list --workspace Lab` if you need the individual assignment IDs.
+   `rua arms list` if you need the individual assignment IDs, and match the
+   returned `workspace_id` to your workspace.
 
    ```sh
    rua state --robot ROBOT_ID

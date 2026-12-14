@@ -123,7 +123,7 @@ async def check_client(address: str) -> None:
 
 def check_server_cli(server_cli: str, address: str) -> None:
     result = subprocess.run(
-        [server_cli, "--server", address, "state"],
+        [server_cli, "state", "--server", address],
         capture_output=True,
         text=True,
         check=True,

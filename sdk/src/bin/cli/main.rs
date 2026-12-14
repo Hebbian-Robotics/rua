@@ -101,6 +101,13 @@ async fn run() -> ExitCode {
 }
 
 async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
+    if matches.value_source("server") == Some(clap::parser::ValueSource::CommandLine)
+        && matches.get_one::<String>("robot").is_some()
+    {
+        let failure = Failure::Usage("--server cannot be used with --robot".into());
+        eprintln!("{}", print_compactable(failure.to_json(), true));
+        return failure.exit_code();
+    }
     let selected_server = match select_special_command_server(matches).await {
         Ok(server) => server,
         Err(failure) => {

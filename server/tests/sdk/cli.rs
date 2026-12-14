@@ -100,8 +100,8 @@ async fn cli(server: &str, arguments: &[&str]) -> Run {
     let output = tokio::time::timeout(
         Duration::from_secs(60),
         tokio::process::Command::new(cli_binary())
-            .args(["--server", server])
             .args(arguments)
+            .args(["--server", server])
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output(),
@@ -135,7 +135,7 @@ async fn output_is_compact_by_default_and_raw_keeps_si_records() -> TestResult {
         "nulls are omitted"
     );
 
-    let raw = cli(&server.url, &["--raw", "state"]).await.stdout_json();
+    let raw = cli(&server.url, &["state", "--raw"]).await.stdout_json();
     let arm = &raw["arms"][0];
     assert!(arm["measured_joints"].is_array());
     assert!(arm["tool"]["position"].is_array());
@@ -262,10 +262,10 @@ async fn verify_continuation_and_revision(
     let continued = cli(
         &server.url,
         &[
-            "--raw",
             "debug",
             "compilation",
             "run",
+            "--raw",
             revised_id,
             "--purpose",
             "Complete the remaining step",
@@ -286,7 +286,7 @@ async fn verify_continuation_and_revision(
     assert_eq!(result["continuation"]["prior_job_run_id"], prior_job_run);
     assert_eq!(result["continuation"]["parent_attempted_steps"], 1);
     assert_eq!(result["requested_steps"].as_array().unwrap().len(), 1);
-    let state = cli(&server.url, &["--raw", "state"]).await.stdout_json();
+    let state = cli(&server.url, &["state", "--raw"]).await.stdout_json();
     let different_revision = state["arms"][0]["revision"].as_u64().unwrap() + 1;
     let rejected_run = cli(
         &server.url,
@@ -407,9 +407,9 @@ async fn a_refused_job_preserves_its_reason_for_inspection() -> TestResult {
     let run = cli(
         &server.url,
         &[
-            "--raw",
             "job",
             "run",
+            "--raw",
             &file.path().to_string_lossy(),
             "--purpose",
             "Verify refusal reporting",
@@ -423,7 +423,7 @@ async fn a_refused_job_preserves_its_reason_for_inspection() -> TestResult {
     let id = error["error"]["job_run_id"]
         .as_str()
         .expect("accepted job ID");
-    let inspected = cli(&server.url, &["--raw", "job", "inspect", id]).await;
+    let inspected = cli(&server.url, &["job", "inspect", id, "--raw"]).await;
     assert_eq!(inspected.code(), Some(0));
     assert_eq!(inspected.stdout_json()["phase"]["failure"], *failure);
     Ok(())
@@ -468,14 +468,14 @@ async fn detached_motion_returns_while_the_job_is_active() -> TestResult {
     assert_eq!(submitted.code(), Some(0));
     let identity = submitted.stdout_json();
     let job_run_id = identity["job_run_id"].as_str().expect("accepted job ID");
-    let inspected = cli(&server.url, &["--raw", "job", "inspect", job_run_id]).await;
+    let inspected = cli(&server.url, &["job", "inspect", job_run_id, "--raw"]).await;
     assert_eq!(inspected.code(), Some(0));
     let job: JobRun = serde_json::from_value(inspected.stdout_json())?;
     assert_eq!(job.id, job_run_id);
     assert_eq!(job.requested_steps.len(), 1);
     assert!(job.phase.is_active(), "{:?}", job.phase);
 
-    let canceled = cli(&server.url, &["--raw", "job", "cancel", job_run_id]).await;
+    let canceled = cli(&server.url, &["job", "cancel", job_run_id, "--raw"]).await;
     assert_eq!(canceled.code(), Some(0));
     let job: JobRun = serde_json::from_value(canceled.stdout_json())?;
     assert_eq!(job.id, job_run_id);
@@ -510,7 +510,7 @@ async fn preview_pose_prints_the_projected_pose() -> TestResult {
     assert_eq!(result["outcome"]["kind"], "projected");
     assert!(result["outcome"]["pose"]["position_mm"].is_array());
 
-    let raw_arguments: Vec<_> = ["--raw"].into_iter().chain(preview_arguments).collect();
+    let raw_arguments = ["preview-pose", &path, "--raw"];
     let raw = cli(&server.url, &raw_arguments).await;
     assert_eq!(raw.code(), Some(0));
     std::fs::remove_file(file)?;
@@ -620,9 +620,9 @@ async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
     let run = cli(
         &server.url,
         &[
-            "--raw",
             "job",
             "run",
+            "--raw",
             &file.to_string_lossy(),
             "--purpose",
             "Verify raw motion units",

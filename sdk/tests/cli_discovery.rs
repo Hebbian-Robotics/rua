@@ -158,6 +158,7 @@ async fn version_uses_saved_sign_in_for_a_scoped_server() -> Result<(), Box<dyn 
 async fn robot_selection_routes_to_the_controller() -> Result<(), Box<dyn std::error::Error>> {
     let workspace = "d1000000-0000-4000-8000-000000000001";
     let robot = "d2000000-0000-4000-8000-000000000001";
+    let location = "d2000000-0000-4000-8000-000000000099";
     let app = Router::new()
         .route(
             "/v1/workspaces",
@@ -177,7 +178,7 @@ async fn robot_selection_routes_to_the_controller() -> Result<(), Box<dyn std::e
                     .is_some_and(|value| value == "Bearer test-session")
                 {
                     Ok(Json(
-                        json!([{"id": robot, "controller_id": "main", "shared_runtime": false, "alias": "picker", "workspace_id":workspace, "arms":[], "readiness":"offline", "reservation":"unknown","can_control":true}]),
+                        json!([{"id": robot, "controller_id": "main", "shared_runtime": false, "alias": location, "location_name": "picker", "workspace_id":workspace, "arms":[], "readiness":"offline", "reservation":"unknown","can_control":true}]),
                     ))
                 } else {
                     Err(StatusCode::UNAUTHORIZED)
@@ -219,6 +220,7 @@ async fn robot_selection_routes_to_the_controller() -> Result<(), Box<dyn std::e
     );
     for arguments in [
         vec!["capabilities", "--robot", robot],
+        vec!["capabilities", "--robot", location],
         vec!["capabilities", "--robot", "picker"],
         vec!["capabilities", "--workspace", "lab", "--robot", "picker"],
     ] {
@@ -226,7 +228,7 @@ async fn robot_selection_routes_to_the_controller() -> Result<(), Box<dyn std::e
         let result = tokio::task::spawn_blocking(move || {
             Command::new(env!("CARGO_BIN_EXE_rua"))
                 .args(arguments)
-                .env_remove("HEBBIAN_RUA_SERVER_URL")
+                .env("HEBBIAN_RUA_SERVER_URL", "http://127.0.0.1:1")
                 .env("RUA_API_URL", origin)
                 .env("RUA_API_TOKEN", "test-session")
                 .output()
