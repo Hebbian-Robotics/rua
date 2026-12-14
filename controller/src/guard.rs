@@ -132,11 +132,15 @@ fn release_and_confirm<A: GuardedArm>(arm: &mut A) -> anyhow::Result<()> {
     Ok(())
 }
 
-struct GuardReports(Option<SyncSender<serde_json::Value>>);
+struct GuardReports {
+    sender: Option<SyncSender<serde_json::Value>>,
+    drained: Receiver<()>,
+}
 
 impl GuardReports {
     fn start() -> Self {
         let (reports, receiver) = sync_channel(8);
+        let (done, drained) = channel();
         // ROBOT-SAFETY: A stalled stderr consumer cannot delay a bus takeover or release.
         let worker = std::thread::Builder::new()
             .name("motor-guard-reports".into())
@@ -144,8 +148,12 @@ impl GuardReports {
                 while let Ok(event) = receiver.recv() {
                     let _ = writeln!(io::stderr().lock(), "{event}");
                 }
+                let _ = done.send(());
             });
-        Self(worker.ok().map(|_| reports))
+        Self {
+            sender: worker.ok().map(|_| reports),
+            drained,
+        }
     }
 
     fn report(&self, message: &str) {
@@ -153,9 +161,15 @@ impl GuardReports {
     }
 
     fn send(&self, event: serde_json::Value) {
-        if let Some(reports) = &self.0 {
+        if let Some(reports) = &self.sender {
             let _ = reports.try_send(event);
         }
+    }
+
+    fn finish(self) {
+        // WHY: Give the final outcome a chance to reach stderr after releasing the bus.
+        drop(self.sender);
+        let _ = self.drained.recv_timeout(Duration::from_millis(50));
     }
 }
 
@@ -389,14 +403,17 @@ pub fn guard<A: GuardedArm>(
             }
         }
     })();
-    if let Some(arm) = arm.as_mut() {
-        release_and_confirm(arm).inspect_err(|error| {
-            reports.report(&format!(
-                "Release failed; the arm may still be powered: {error:#}"
-            ));
-        })?;
-        reports.report("Arm released");
-    }
+    let release = arm.take().map_or(Ok(()), |mut arm| {
+        release_and_confirm(&mut arm)
+            .inspect_err(|error| {
+                reports.report(&format!(
+                    "Release failed; the arm may still be powered: {error:#}"
+                ));
+            })
+            .inspect(|()| reports.report("Arm released"))
+    });
+    reports.finish();
+    release?;
     result
 }
 
