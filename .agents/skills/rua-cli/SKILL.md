@@ -14,10 +14,10 @@ Reuse the saved session and ask which robot to use if several match.
 ## Operate the selected robot
 
 Follow the [CLI operation guide](https://github.com/Hebbian-Robotics/rua/blob/main/docs/operate-with-cli.md)
-and pass the verified robot ID on every cloud operation. Use the arm names
-reported by that robot and start from current feedback. Inspect a fresh
-camera image when the next action depends on the scene.
+and keep the verified robot ID for the task. Use the arm names reported by
+that robot and start from current feedback. Inspect a fresh camera image
+when the next action depends on the scene or when verifying a visible outcome.
 
 After a refusal, limited goal, or incomplete move, check the result and
-current feedback before sending another command. Report an unverified
-outcome as unknown.
+current feedback before deciding whether to revise the target or continue
+from the achieved state. Report an unverified outcome as unknown.
