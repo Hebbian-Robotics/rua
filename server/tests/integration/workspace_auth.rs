@@ -16,6 +16,24 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 const API_ORIGIN: &str = "https://api.rua.example";
 
 #[tokio::test]
+async fn a_custom_catalog_requires_a_server_extension() -> anyhow::Result<()> {
+    let instance = tempfile::tempdir()?;
+    let config = instance.path().join("server.json");
+    std::fs::write(&config, r#"{"arms":{},"controllers":{}}"#)?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let output = super::controller_process::server_command(&checkout, instance.path(), &config)
+        .env("RUA_WORKSPACE_CATALOG", "external")
+        .output()
+        .await?;
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("This server launcher only supports the built-in workspace catalog")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn account_tokens_enforce_scope_and_revoke_control() -> anyhow::Result<()> {
     exercise_workspace_auth(false).await
 }

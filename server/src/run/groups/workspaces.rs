@@ -42,6 +42,11 @@ pub(super) fn configured_catalog(
     factory: Option<WorkspaceCatalogFactory>,
 ) -> Result<WorkspaceStores> {
     let Some(factory) = factory else {
+        // INVARIANT: A server without a catalog extension must never activate a different authorization store.
+        match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
+            Ok("built-in") | Err(std::env::VarError::NotPresent) => {}
+            _ => anyhow::bail!("This server launcher only supports the built-in workspace catalog"),
+        }
         return Ok(WorkspaceStores::built_in());
     };
     Ok(WorkspaceStores {
