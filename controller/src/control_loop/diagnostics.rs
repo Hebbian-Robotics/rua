@@ -1,7 +1,11 @@
+#[cfg(feature = "host")]
 use std::io::Write as _;
+#[cfg(feature = "host")]
 use std::path::Path;
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+#[cfg(feature = "host")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(30);
 const STALE_FEEDBACK: Duration = Duration::from_millis(250);
@@ -12,9 +16,12 @@ struct Window {
     longest_cycle: Duration,
     maximum_feedback_age: Duration,
     arms_without_feedback: usize,
+    #[cfg(feature = "host")]
+    sampled_at_unix_seconds: u64,
 }
 
 impl Window {
+    #[cfg(feature = "host")]
     fn write_metrics(&self, path: &Path) -> anyhow::Result<()> {
         let parent = path
             .parent()
@@ -28,7 +35,7 @@ impl Window {
             self.longest_cycle.as_secs_f64(),
             self.maximum_feedback_age.as_secs_f64(),
             self.arms_without_feedback,
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+            self.sampled_at_unix_seconds,
         )?;
         file.persist(path)?;
         Ok(())
@@ -78,6 +85,7 @@ pub(super) struct Diagnostics {
 impl Diagnostics {
     pub(super) fn start(arms: usize) -> Option<Self> {
         let (reports, receiver) = sync_channel::<Window>(1);
+        #[cfg(feature = "host")]
         let metrics = std::env::var_os("RUA_MOTOR_METRICS_PATH").map(std::path::PathBuf::from);
         // INVARIANT: Logging never owns the timing thread or blocks a control cycle.
         std::thread::Builder::new()
@@ -85,6 +93,7 @@ impl Diagnostics {
             .spawn(move || {
                 while let Ok(report) = receiver.recv() {
                     report.report();
+                    #[cfg(feature = "host")]
                     if let Some(path) = &metrics
                         && let Err(error) = report.write_metrics(path)
                     {
@@ -134,6 +143,12 @@ impl Diagnostics {
             return;
         }
         self.next_report = now + REPORT_INTERVAL;
+        #[cfg(feature = "host")]
+        {
+            self.window.sampled_at_unix_seconds = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_secs());
+        }
         // WHY: Drop a report if the log worker falls behind so windows stay bounded.
         let _ = self.reports.try_send(std::mem::take(&mut self.window));
     }
@@ -142,6 +157,20 @@ impl Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "host")]
+    #[test]
+    fn metric_file_keeps_the_queued_samples_timestamp() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("health.prom");
+        Window {
+            sampled_at_unix_seconds: 123,
+            ..Window::default()
+        }
+        .write_metrics(&path)?;
+        assert!(std::fs::read_to_string(path)?.contains("rua_pi_motor_sample_unixtime 123\n"));
+        Ok(())
+    }
 
     #[test]
     fn a_report_captures_deadline_misses_and_stale_feedback() -> anyhow::Result<()> {

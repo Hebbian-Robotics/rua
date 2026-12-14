@@ -16,6 +16,7 @@ host = [
     "dep:tokio",
     "dep:sha2",
     "dep:uuid",
+    "dep:tempfile",
 ]
 
 [dependencies]
@@ -40,9 +41,10 @@ sha2 = { optional = true, version = "0.11.3" }
 uuid = { optional = true, version = "1", features = ["v4"] }
 tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "net", "fs", "sync", "io-util", "time", "macros"] }
 
-tempfile = "3"
+tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
+tempfile = "3"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 [lints]
