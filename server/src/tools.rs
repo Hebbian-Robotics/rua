@@ -180,10 +180,17 @@ pub(crate) fn print_profile_config(
 pub(crate) fn run_guard(config_path: &Path, controller_pid: u32) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
     let outcome = crate::controller_backend::run_guard(&config, controller_pid)?;
+    let event = match &outcome {
+        hebbian_rua_controller::guard::GuardOutcome::ControllerDetached => "motor_guard_detached",
+        hebbian_rua_controller::guard::GuardOutcome::TookOverMotorsAlreadyOff
+        | hebbian_rua_controller::guard::GuardOutcome::HeldThenReleased { .. } => {
+            "motor_guard_takeover"
+        }
+    };
     let _ = writeln!(
         std::io::stderr().lock(),
         "{}",
-        serde_json::json!({ "guard": outcome.to_string() })
+        serde_json::json!({ "event": event, "guard": outcome.to_string() })
     );
     Ok(())
 }
