@@ -11,3 +11,6 @@ pub use http::{
     health_routes, trace_directories,
 };
 pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates};
+
+#[derive(Clone)]
+pub struct RequestTraceContext(pub hebbian_contracts::TraceContext);

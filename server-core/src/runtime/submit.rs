@@ -57,8 +57,18 @@ impl JobRuntime {
 
     pub async fn submit_authorized_job(
         self: &Arc<Self>,
+        request: SubmitJobRunRequest,
+        authorization: Option<SessionAuthorization>,
+    ) -> Result<String, JobError> {
+        self.submit_authorized_job_with_trace(request, authorization, None)
+            .await
+    }
+
+    pub(crate) async fn submit_authorized_job_with_trace(
+        self: &Arc<Self>,
         mut request: SubmitJobRunRequest,
         authorization: Option<SessionAuthorization>,
+        transport_trace: Option<hebbian_contracts::TraceContext>,
     ) -> Result<String, JobError> {
         self.require_server_instance(&request.server_instance_id)?;
         let id = OperationId::try_from(request.request_id.as_str())?;
@@ -87,6 +97,7 @@ impl JobRuntime {
         let runtime = Arc::clone(self);
         let request = Arc::new(request);
         let submission = Arc::clone(&request);
+        let parent = tracing::Span::current();
         // INVARIANT: Start the worker inside the reservation decision. A caller
         // dropping its future must never leave a reservation without a worker.
         let decision = self
@@ -99,7 +110,7 @@ impl JobRuntime {
                         cancellation,
                     } => {
                         let span = tracing::info_span!(
-                            target: "rua::jobs", "job.submit", run_id = %id.canonical_string()
+                            target: "rua::jobs", parent: &parent, "job.submit", run_id = %id.canonical_string()
                         );
                         Ok(SubmissionCompletion::start(
                             outcome,
@@ -111,7 +122,7 @@ impl JobRuntime {
                                     submission,
                                     cancellation,
                                     generations,
-                                    authorization,
+                                    (authorization, transport_trace),
                                     completion,
                                 );
                                 tokio::spawn(worker.instrument(span));
@@ -150,9 +161,13 @@ async fn run_submission(
     request: Arc<SubmitJobRunRequest>,
     cancellation: tokio::sync::watch::Sender<bool>,
     generations: Result<SubmissionGenerations, JobError>,
-    authorization: Option<SessionAuthorization>,
+    context: (
+        Option<SessionAuthorization>,
+        Option<hebbian_contracts::TraceContext>,
+    ),
     completion: SubmissionCompletion<String, JobError>,
 ) {
+    let (authorization, transport_trace) = context;
     let shared_job = authorization.is_some();
     let work_cancellation = cancellation.clone();
     let work = async move {
@@ -162,6 +177,7 @@ async fn run_submission(
             &request,
             work_cancellation.clone(),
             generations,
+            transport_trace,
         )
         .await;
         let job_id = result.as_ref().ok().filter(|_| shared_job).cloned();
@@ -206,7 +222,9 @@ async fn execute_recorded_submission(
     request: &SubmitJobRunRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
     generations: Result<SubmissionGenerations, JobError>,
+    transport_trace: Option<hebbian_contracts::TraceContext>,
 ) -> Result<String, JobError> {
+    let trace_context = motion_trace_context(request, transport_trace);
     let purpose = request.purpose.trim();
     if purpose.is_empty() {
         return Err(JobError::MissingPurpose);
@@ -247,7 +265,7 @@ async fn execute_recorded_submission(
                 purpose: purpose.to_owned(),
                 operator,
                 demonstration_label,
-                trace_context: request.trace_context.clone(),
+                trace_context: trace_context.clone(),
             },
         )
         .await
@@ -268,6 +286,7 @@ async fn execute_recorded_submission(
                 cancellation,
                 history.clone(),
                 generations,
+                trace_context.and_then(|context| context.trace),
             )
             .await
         }
@@ -324,6 +343,7 @@ async fn execute_submission(
     cancellation: tokio::sync::watch::Sender<bool>,
     history: JobHistory,
     generations: SubmissionGenerations,
+    trace_context: Option<hebbian_contracts::TraceContext>,
 ) -> Result<String, JobError> {
     runtime.check_accepting_jobs()?;
     runtime
@@ -382,16 +402,33 @@ async fn execute_submission(
                 expected_revisions: request.expected_revisions.clone(),
                 prior_run,
                 history,
-                trace_context: request
-                    .trace_context
-                    .clone()
-                    .and_then(|context| context.trace),
+                trace_context,
             },
             request.capture_cameras.clone(),
             request.await_first_admission,
         )
         .await?;
     Ok(operation_id.canonical_string())
+}
+
+fn motion_trace_context(
+    request: &SubmitJobRunRequest,
+    transport_trace: Option<hebbian_contracts::TraceContext>,
+) -> Option<hebbian_contracts::JobTraceContext> {
+    let Some(transport_trace) = transport_trace else {
+        return request.trace_context.clone();
+    };
+    let mut context = request
+        .trace_context
+        .clone()
+        .unwrap_or(hebbian_contracts::JobTraceContext {
+            task_id: None,
+            turn_id: None,
+            tool_call_id: None,
+            trace: None,
+        });
+    context.trace.get_or_insert(transport_trace);
+    Some(context)
 }
 
 struct PreparedJob {

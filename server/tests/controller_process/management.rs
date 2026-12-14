@@ -23,7 +23,6 @@ const STARTUP: Duration = Duration::from_secs(15);
 struct Server {
     _child: Child,
     root: String,
-    media_address: std::net::SocketAddr,
     token: String,
     http: Client,
     group: ConfigurationClient,
@@ -51,6 +50,7 @@ impl Server {
             remote,
             require_membership,
             false,
+            None,
         )
         .await
     }
@@ -61,11 +61,13 @@ impl Server {
         remote: Option<(std::net::SocketAddr, &str)>,
         require_membership: bool,
         shared_camera: bool,
+        reserved_media_address: Option<std::net::SocketAddr>,
     ) -> Result<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let path = directory.join("server.json");
         let media = TcpListener::bind("127.0.0.1:0").await?;
         let other_media = TcpListener::bind("127.0.0.1:0").await?;
+        let media_address = reserved_media_address.unwrap_or(media.local_addr()?);
         let mut configuration = json!({
             "arms":{"left":stand_in(0.2), "right":stand_in(-0.2), "spare":stand_in(0.0)},
             "controllers":{
@@ -73,7 +75,7 @@ impl Server {
                 "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"}},
             },
             "api_groups": {
-                "pair": {"media_address":media.local_addr()?, "cameras":{"offline_camera":"/dev/video99"}},
+                "pair": {"media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
                 "bench": {"media_address":other_media.local_addr()?}
             }
         });
@@ -124,7 +126,6 @@ impl Server {
         });
         Ok(Self {
             _child: child,
-            media_address: media.local_addr()?,
             token: token.clone(),
             group: ConfigurationClient::new(&root, "pair", &token)?,
             root,
@@ -452,6 +453,7 @@ async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
         None,
         false,
         true,
+        None,
     )
     .await?;
     let publisher = ConfigurationClient::new(&server.root, "bench", &server.token)?;
@@ -477,6 +479,7 @@ async fn shared_camera_catalog_and_grants_follow_live_configuration() -> Result<
         None,
         false,
         true,
+        None,
     )
     .await?;
     let ready = server.ready(&["left", "right"]).await?;
@@ -641,7 +644,16 @@ async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Res
 #[tokio::test]
 async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
     let temporary = tempfile::tempdir()?;
-    let server = Server::start(temporary.path(), None).await?;
+    let media = TcpListener::bind("127.0.0.1:0").await?;
+    let server = Server::configured_with_camera_catalog(
+        temporary.path(),
+        &temporary.path().join("configurations"),
+        None,
+        false,
+        false,
+        Some(media.local_addr()?),
+    )
+    .await?;
     server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
     server
@@ -650,7 +662,6 @@ async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
         .error_for_status()?;
     server.wait_mode(ArmMode::Holding).await?;
 
-    let media = TcpListener::bind(server.media_address).await?;
     let pending = std::sync::Arc::new(tokio::sync::Notify::new());
     let resume = std::sync::Arc::new(tokio::sync::Notify::new());
     let inventory = {

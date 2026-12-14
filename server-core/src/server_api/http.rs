@@ -8,7 +8,6 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Context;
 use async_compression::tokio::bufread::GzipEncoder;
-use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Request, State};
@@ -16,6 +15,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Extension, Json};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::BufReader;
@@ -382,9 +382,15 @@ async fn wait_operation(
 
 async fn submit_command(
     State(server): State<Arc<ServerHttpState>>,
+    trace: Option<Extension<super::RequestTraceContext>>,
     Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, HttpFailure> {
-    Ok(Json(server.runtime.submit_command(input).await?))
+    Ok(Json(
+        server
+            .runtime
+            .submit_command_with_trace(input, trace.map(|Extension(trace)| trace.0))
+            .await?,
+    ))
 }
 
 async fn preview_poses(

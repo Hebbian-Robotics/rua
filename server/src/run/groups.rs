@@ -485,14 +485,28 @@ impl Group {
     }
 }
 
+fn reset_request_scope(request: &mut Request, peer: SocketAddr) {
+    // INVARIANT: The scoped router re-extracts its own parameters. Trace context
+    // is transport metadata and remains valid across internal HTTP dispatch.
+    let trace = request
+        .extensions_mut()
+        .remove::<hebbian_rua_core::server_api::RequestTraceContext>();
+    request.extensions_mut().clear();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    if let Some(trace) = trace {
+        request.extensions_mut().insert(trace);
+    }
+}
+
+#[cfg(test)]
+mod trace_dispatch_tests;
+
 async fn service_request(
     State(group): State<Arc<Group>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
 ) -> Response {
-    // INVARIANT: Re-extract parameters in the scoped router. Pairing still requires its own issuer.
-    request.extensions_mut().clear();
-    request.extensions_mut().insert(ConnectInfo(peer));
+    reset_request_scope(&mut request, peer);
     if request.uri().path() == "/media/camera-publish-token" {
         request
             .extensions_mut()
