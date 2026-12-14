@@ -55,7 +55,7 @@ rua arms alias --workspace Lab --robot ROBOT_ID picker
 rua state --robot picker
 ```
 
-Once the state check succeeds, [operate the selected robot](operate-with-cli.md)
+Once the state check succeeds, [operate the selected robot](../cli/README.md#commands)
 using the same robot ID on each command. If an alias matches several robots,
 use the robot ID.
 

@@ -13,16 +13,43 @@ several match.
 
 ## Operate the selected robot
 
-Start with `rua state --robot ROBOT_ID` to verify the selected cloud robot and
-read its current feedback. Keep that ID throughout the task and use the arm
-names it reports. Check `rua <command> --help` or
-`rua <command> <subcommand> --help` for syntax in the installed version.
-Inspect a fresh camera image when the next action depends on the scene or
-when verifying a visible outcome.
+Start with `rua state --robot ROBOT_ID` to verify the cloud robot and read its
+current feedback. Use the reported arm names and pass the same robot ID on
+each command. Use `rua describe --robot ROBOT_ID` for geometry, frames, and
+camera names.
 
-After a refusal, limited goal, or incomplete move, check the result and
-current feedback before deciding whether to revise the target or continue
-from the achieved state. Report an unverified outcome as unknown.
+### Choose a command
 
-For a worked example or help interpreting a result, see the
-[CLI operation guide](https://github.com/Hebbian-Robotics/rua/blob/main/docs/operate-with-cli.md).
+- Run `rua observation --robot ROBOT_ID --camera CAMERA --output observations`
+  when the next action depends on the scene or when verifying a visible
+  outcome. Open the saved JPEG and interpret image directions using the camera pose.
+- Run `rua preview-pose poses.json --robot ROBOT_ID` to compare independent
+  endpoints without moving. Pass an `arm` and a `poses` array. If you omit
+  orientation, the solver chooses it.
+- Run `rua job run steps.json --robot ROBOT_ID --purpose "Inspect the part"`.
+  Put arms that move together in the same step. Use separate steps when an
+  arm must settle before the next action. Waypoints are intermediate poses
+  along a move. A waypoint's `gripper_opening` starts at that crossing. A
+  separate gripper step can wait for the jaw before the next move. Contact
+  can stop the jaw without establishing a secure grasp.
+- Run `rua stop ARM --robot ROBOT_ID` to interrupt motion and hold position.
+
+Use `rua <command> --help` or `rua <command> <subcommand> --help` for flags
+and units. See the [timed job example](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#timed-jobs)
+for the job file format.
+
+### Interpret motion results
+
+A refusal, incomplete move, or limited goal ends the job. Earlier steps may
+already have run.
+
+- A refusal means the command was rejected.
+- A move with `goal_status` set to `limited` reached an adjusted target.
+  When present, `pose_limited.advice` describes the shortfall, where the arm
+  went, and a reachable alternative.
+- A `stopped_short` move settled outside tolerance. The completion detail
+  shows the remaining error.
+
+Check the result and current feedback before deciding whether to revise the
+target or continue from the achieved state. Report an unverified outcome as
+unknown.
