@@ -177,8 +177,13 @@ poses and modeled jaw angles. Each arm needs a configured
 base pose, collision geometry and jaw feedback if it has a modeled gripper.
 Use planned trajectories for multi-arm steps and move each jaw in a separate
 step from the arm trajectories and other jaws. The check allows up to 3 mm of
-modeled overlap. Verify clearance from arms outside the step and objects in the
-workspace.
+modeled overlap. Admission also samples each participant's path against
+stationary arms on the same controller with configured geometry and healthy
+joint and modeled jaw feedback. It checks the sampled poses again before
+accepting the worker result. Arms outside the step that are moving, busy, or
+missing recent valid feedback, and other workspace objects are not covered.
+This sampled check does not replace operator clearance checks or the runtime
+guard.
 
 See [geometry guards](control-invariants.md#geometry-guards) for the scope and timing of collision checks.
 
