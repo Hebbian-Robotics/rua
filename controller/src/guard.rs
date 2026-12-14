@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
@@ -132,14 +132,31 @@ fn release_and_confirm<A: GuardedArm>(arm: &mut A) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn report(message: &str) {
-    // INVARIANT: The server may have died and closed the report pipe. Reporting must
-    // never prevent the independent guard from taking over the arm.
-    report_json(&serde_json::json!({ "guard": message }));
-}
+struct GuardReports(Option<SyncSender<serde_json::Value>>);
 
-fn report_json(event: &serde_json::Value) {
-    let _ = writeln!(std::io::stderr().lock(), "{event}");
+impl GuardReports {
+    fn start() -> Self {
+        let (reports, receiver) = sync_channel(8);
+        // ROBOT-SAFETY: A stalled stderr consumer cannot delay a bus takeover or release.
+        let worker = std::thread::Builder::new()
+            .name("motor-guard-reports".into())
+            .spawn(move || {
+                while let Ok(event) = receiver.recv() {
+                    let _ = writeln!(io::stderr().lock(), "{event}");
+                }
+            });
+        Self(worker.ok().map(|_| reports))
+    }
+
+    fn report(&self, message: &str) {
+        self.send(serde_json::json!({ "guard": message }));
+    }
+
+    fn send(&self, event: serde_json::Value) {
+        if let Some(reports) = &self.0 {
+            let _ = reports.try_send(event);
+        }
+    }
 }
 
 // WHY: The guard is reparented when its controller exits, so the parent ID detects that loss.
@@ -171,6 +188,7 @@ fn kill_controller(controller_pid: u32) -> anyhow::Result<()> {
 fn take_over_after_controller_loss<A: GuardedArm>(
     controller_pid: u32,
     pipe_closed: bool,
+    reports: &GuardReports,
     open_arm: &mut impl FnMut() -> anyhow::Result<A>,
 ) -> anyhow::Result<A> {
     if pipe_closed {
@@ -182,13 +200,13 @@ fn take_over_after_controller_loss<A: GuardedArm>(
         }
     }
     if controller_alive(controller_pid) {
-        report(&format!(
+        reports.report(&format!(
             "Controller (pid {controller_pid}) stalled; stopping it to take over the bus"
         ));
         kill_controller(controller_pid)
             .context("Could not stop the stalled controller; the arm is unsupervised")?;
     } else {
-        report(&format!(
+        reports.report(&format!(
             "Controller (pid {controller_pid}) is gone; taking over the bus"
         ));
     }
@@ -290,6 +308,7 @@ pub fn guard<A: GuardedArm>(
     println!("ready");
     std::io::stdout().flush()?;
     let listener = listen_for_heartbeats(heartbeats);
+    let reports = GuardReports::start();
 
     let mut arm: Option<A> = None;
     let mut controller_attached = true;
@@ -310,7 +329,7 @@ pub fn guard<A: GuardedArm>(
             match heard {
                 Ok(GuardMessage::Heartbeat) => {
                     if hold.is_some() {
-                        report("Controller heartbeat resumed");
+                        reports.report("Controller heartbeat resumed");
                     }
                     hold = None;
                     continue;
@@ -326,9 +345,10 @@ pub fn guard<A: GuardedArm>(
                 arm = Some(take_over_after_controller_loss(
                     controller_pid,
                     !controller_attached,
+                    &reports,
                     &mut open_arm,
                 )?);
-                report_json(&serde_json::json!({
+                reports.send(serde_json::json!({
                     "event": "motor_guard_takeover",
                     "guard": "Guard took over the motor bus"
                 }));
@@ -354,7 +374,7 @@ pub fn guard<A: GuardedArm>(
                     feedback.positions.clone(),
                     now,
                 ));
-                report(if controller_attached {
+                reports.report(if controller_attached {
                     "Controller heartbeat lost; supervising hold"
                 } else {
                     "Controller exited with motors enabled; supervising hold"
@@ -364,18 +384,18 @@ pub fn guard<A: GuardedArm>(
                 .as_ref()
                 .and_then(|hold| hold.disable_reason(&feedback, &torque, now))
             {
-                report(&format!("{reason}; disabling"));
+                reports.report(&format!("{reason}; disabling"));
                 return Ok(GuardOutcome::HeldThenReleased { reason });
             }
         }
     })();
     if let Some(arm) = arm.as_mut() {
         release_and_confirm(arm).inspect_err(|error| {
-            report(&format!(
+            reports.report(&format!(
                 "Release failed; the arm may still be powered: {error:#}"
             ));
         })?;
-        report("Arm released");
+        reports.report("Arm released");
     }
     result
 }

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 const REPORT_INTERVAL: Duration = Duration::from_secs(30);
 const STALE_FEEDBACK: Duration = Duration::from_millis(250);
 
+#[derive(Default)]
 struct Window {
     deadline_misses: u64,
     longest_cycle: Duration,
@@ -50,9 +51,7 @@ pub(super) struct Diagnostics {
     reports: SyncSender<Window>,
     last_feedback: Vec<Option<Instant>>,
     next_report: Instant,
-    deadline_misses: u64,
-    longest_cycle: Duration,
-    maximum_feedback_age: Duration,
+    window: Window,
 }
 
 impl Diagnostics {
@@ -71,9 +70,7 @@ impl Diagnostics {
             reports,
             last_feedback: vec![None; arms],
             next_report: Instant::now() + REPORT_INTERVAL,
-            deadline_misses: 0,
-            longest_cycle: Duration::ZERO,
-            maximum_feedback_age: Duration::ZERO,
+            window: Window::default(),
         })
     }
 
@@ -84,10 +81,11 @@ impl Diagnostics {
         feedback: impl Iterator<Item = FeedbackState>,
     ) {
         let now = Instant::now();
-        self.deadline_misses = self
+        self.window.deadline_misses = self
+            .window
             .deadline_misses
             .saturating_add(u64::from(missed_deadline));
-        self.longest_cycle = self.longest_cycle.max(cycle);
+        self.window.longest_cycle = self.window.longest_cycle.max(cycle);
         let mut arms_without_feedback = 0;
         for (last_feedback, state) in self.last_feedback.iter_mut().zip(feedback) {
             match state {
@@ -95,29 +93,22 @@ impl Diagnostics {
                 FeedbackState::Fresh => *last_feedback = Some(now),
                 FeedbackState::Unavailable => {
                     if let Some(last_feedback) = *last_feedback {
-                        self.maximum_feedback_age =
-                            self.maximum_feedback_age.max(now - last_feedback);
+                        self.window.maximum_feedback_age =
+                            self.window.maximum_feedback_age.max(now - last_feedback);
                     } else {
                         arms_without_feedback += 1;
                     }
                 }
             }
         }
+        self.window.arms_without_feedback =
+            self.window.arms_without_feedback.max(arms_without_feedback);
         if now < self.next_report {
             return;
         }
         self.next_report = now + REPORT_INTERVAL;
-        let report = Window {
-            deadline_misses: self.deadline_misses,
-            longest_cycle: self.longest_cycle,
-            maximum_feedback_age: self.maximum_feedback_age,
-            arms_without_feedback,
-        };
-        if self.reports.try_send(report).is_ok() {
-            self.deadline_misses = 0;
-            self.longest_cycle = Duration::ZERO;
-            self.maximum_feedback_age = Duration::ZERO;
-        }
+        // WHY: Drop a report if the log worker falls behind so windows stay bounded.
+        let _ = self.reports.try_send(std::mem::take(&mut self.window));
     }
 }
 
@@ -138,10 +129,21 @@ mod tests {
                 None,
             ],
             next_report: now,
-            deadline_misses: 0,
-            longest_cycle: Duration::ZERO,
-            maximum_feedback_age: Duration::ZERO,
+            window: Window::default(),
         };
+        diagnostics.next_report = now + REPORT_INTERVAL;
+        diagnostics.observe(
+            Duration::ZERO,
+            false,
+            [
+                FeedbackState::Finished,
+                FeedbackState::Unavailable,
+                FeedbackState::Fresh,
+                FeedbackState::Unavailable,
+            ]
+            .into_iter(),
+        );
+        diagnostics.next_report = now;
         let late_cycle = Duration::from_millis(150);
         diagnostics.observe(
             late_cycle,
@@ -150,7 +152,7 @@ mod tests {
                 FeedbackState::Finished,
                 FeedbackState::Unavailable,
                 FeedbackState::Fresh,
-                FeedbackState::Unavailable,
+                FeedbackState::Fresh,
             ]
             .into_iter(),
         );
@@ -160,7 +162,7 @@ mod tests {
         assert!(report.maximum_feedback_age >= Duration::from_secs(1));
         assert!(report.maximum_feedback_age < Duration::from_secs(10));
         assert_eq!(report.arms_without_feedback, 1);
-        assert_eq!(diagnostics.deadline_misses, 0);
+        assert_eq!(diagnostics.window.deadline_misses, 0);
         Ok(())
     }
 }
