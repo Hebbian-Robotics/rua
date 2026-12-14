@@ -138,8 +138,15 @@ build your own, see [Write your own loop](write-your-own-loop.md).
    for manual actions. **Arms for this run** selects the enabled arms an agent
    can use together.
 
-The running viewer stays connected to that robot. Start another viewer with a
-different `--robot` value to use a different robot. For containers, follow the
+The running viewer stays connected to that robot. To switch robots, stop the
+viewer and restart it with a different `--robot` value. To keep both viewers
+running, give the second one a different port:
+
+```sh
+AGENT_PORT=8794 pnpm start:viewer --api-url "$RUA_API_URL" --workspace Lab --robot sorter
+```
+
+For containers, follow the
 [authenticated viewer setup](../examples/typescript/viewer/README.md#connect-to-an-authenticated-server).
 
 Start by checking that the viewer shows current arm feedback. A model provider
