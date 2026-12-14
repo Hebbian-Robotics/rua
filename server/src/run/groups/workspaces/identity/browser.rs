@@ -106,7 +106,7 @@ impl Browser {
                 .join(" "),
             endpoints: OnceCell::new(),
             sign_in_csp: format!(
-                "default-src 'none'; style-src 'self'; form-action 'self' {}; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; img-src 'self'; style-src 'self'; form-action 'self' {}; frame-ancestors 'none'; base-uri 'none'",
                 provider_url(issuer)?.origin().ascii_serialization()
             ),
             pending: Mutex::default(),
@@ -219,7 +219,7 @@ fn sign_in_page(csp: String) -> Response {
             r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in · Rua Workspaces</title><link rel="stylesheet" href="/workspaces/styles.css">
-</head><body><main><h1>Sign in to Rua Workspaces</h1>
+</head><body class="workspace-sign-in"><main><img src="/workspaces/logo.svg" alt=""><h1>Sign in to Rua Workspaces</h1>
 <form method="post" action="/workspaces/sign-in"><button type="submit">Sign in</button></form>
 </main></body></html>"#,
         ),
@@ -467,32 +467,33 @@ async fn sign_out(State(provider): State<Provider>, headers: HeaderMap) -> Respo
 }
 
 pub(super) fn routes(state: Workspaces, provider: Provider) -> Router {
-    dashboard::page_routes()
-        .merge(tokens::routes(provider.token_issuer))
-        .with_state(state)
-        .layer(DefaultBodyLimit::max(4096))
-        .route_layer(middleware::from_fn_with_state(
-            provider.clone(),
-            browser_actor,
-        ))
-        .route("/workspaces/styles.css", get(dashboard::styles))
-        .route(
-            SIGN_IN,
-            get(show_sign_in).post(begin).with_state(provider.clone()),
-        )
-        .route(CALLBACK, get(callback).with_state(provider.clone()))
-        .route("/workspaces/sign-out", post(sign_out).with_state(provider))
-        .layer(middleware::from_fn(|request: Request, next: Next| async {
-            let is_callback = request.uri().path() == CALLBACK;
-            let mut response = next.run(request).await;
-            response.headers_mut().insert(
-                header::REFERRER_POLICY,
-                HeaderValue::from_static(if is_callback {
-                    "no-referrer"
-                } else {
-                    "strict-origin-when-cross-origin"
-                }),
-            );
-            response
-        }))
+    dashboard::assets(
+        dashboard::page_routes()
+            .merge(tokens::routes(provider.token_issuer))
+            .with_state(state)
+            .layer(DefaultBodyLimit::max(4096))
+            .route_layer(middleware::from_fn_with_state(
+                provider.clone(),
+                browser_actor,
+            )),
+    )
+    .route(
+        SIGN_IN,
+        get(show_sign_in).post(begin).with_state(provider.clone()),
+    )
+    .route(CALLBACK, get(callback).with_state(provider.clone()))
+    .route("/workspaces/sign-out", post(sign_out).with_state(provider))
+    .layer(middleware::from_fn(|request: Request, next: Next| async {
+        let is_callback = request.uri().path() == CALLBACK;
+        let mut response = next.run(request).await;
+        response.headers_mut().insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static(if is_callback {
+                "no-referrer"
+            } else {
+                "strict-origin-when-cross-origin"
+            }),
+        );
+        response
+    }))
 }

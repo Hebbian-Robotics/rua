@@ -205,14 +205,14 @@ fn page(
     subject: &str,
     outcome: TokenPage<'_>,
 ) -> anyhow::Result<Response> {
-    let mut html = String::from(
-        r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>API tokens · Rua</title><link rel="stylesheet" href="/workspaces/styles.css"></head>
-<body><div class="dashboard-shell"><header class="dashboard-navigation"><span class="dashboard-brand">Rua</span>
-<nav aria-label="Rua"><a href="/workspaces">Workspaces</a><a href="/workspaces/api-tokens" aria-current="page">API tokens</a></nav></header>
-<main><h1>API tokens</h1><p>Tokens follow your current workspaces and expire after 90 days.</p>"#,
-    );
+    let mut html = String::new();
+    dashboard::open_page(
+        &mut html,
+        "API tokens",
+        dashboard::WorkspacePage::ApiTokens,
+        true,
+    )?;
+    html.push_str("<p>Tokens follow your current workspaces and expire after 90 days.</p>");
     let (status, error) = match outcome {
         TokenPage::Listing => (StatusCode::OK, None),
         TokenPage::Issued(token) => {
@@ -255,7 +255,7 @@ fn page(
 <span>{label} · {scope} · Expires {expires} UTC</span><button>Revoke</button></form></li>"#
         )?;
     }
-    html.push_str("</ul></main></div></body></html>");
+    html.push_str("</ul></main></div></div></body></html>");
     Ok((
         status,
         [(header::CONTENT_SECURITY_POLICY, dashboard::CSP)],
