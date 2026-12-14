@@ -41,13 +41,6 @@ impl Catalog {
         )?)))
     }
 
-    pub(super) async fn verify_arm_key(&self, token: &str, issuer: &str) -> Result<Option<Actor>> {
-        match &self.0 {
-            Backend::Hosted(postgres) => postgres.verify_arm_key(token, issuer).await,
-            Backend::BuiltIn(_) => Ok(None),
-        }
-    }
-
     pub(super) fn can_create(&self, actor: &Actor) -> bool {
         match &self.0 {
             Backend::Hosted(_) => matches!(actor, Actor::Account { .. }),

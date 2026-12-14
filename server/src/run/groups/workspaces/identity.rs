@@ -25,12 +25,6 @@ use super::{
     tokens, workspace_unavailable,
 };
 
-#[derive(Clone, Deserialize)]
-pub(super) struct ArmGrant {
-    pub workspace_id: String,
-    pub arm_id: String,
-}
-
 #[derive(Clone)]
 pub(super) enum Actor {
     Local,
@@ -38,7 +32,6 @@ pub(super) enum Actor {
         issuer: String,
         subject: String,
         scope: tokens::TokenScope,
-        arm: Option<ArmGrant>,
     },
     Account {
         issuer: String,
@@ -602,23 +595,6 @@ impl Provider {
         token: &str,
         workspaces: Option<&Workspaces>,
     ) -> std::result::Result<Option<Actor>, Response> {
-        if let Some(secret) = token.strip_prefix("rua_key_") {
-            let Some(workspaces) = workspaces else {
-                return Ok(None);
-            };
-            if secret.len() != 64
-                || !secret
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-            {
-                return Ok(None);
-            }
-            return workspaces
-                .catalog
-                .verify_arm_key(token, &self.issuer)
-                .await
-                .map_err(|error| super::catalog_failure(&error));
-        }
         if !tokens::is_api_token(token) {
             return self
                 .identify(token, &self.cli_client_id)

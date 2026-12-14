@@ -84,7 +84,6 @@ pub(super) fn identify(database: &Connection, digest: [u8; 32]) -> anyhow::Resul
             |row| Ok(Actor::ApiToken {
                 issuer: row.get(0)?,
                 subject: row.get(1)?,
-                arm: None,
                 scope: if row.get::<_, String>(2)? == "control" { TokenScope::Control } else { TokenScope::Read },
             }),
         )
