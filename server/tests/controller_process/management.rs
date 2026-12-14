@@ -453,6 +453,7 @@ async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
         None,
         false,
         true,
+        None,
     )
     .await?;
     let publisher = ConfigurationClient::new(&server.root, "bench", &server.token)?;
