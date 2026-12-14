@@ -436,6 +436,8 @@ async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
         configurations.join("bench.json"),
         serde_json::to_vec(&json!({
             "revision": 1,
+            "verified_revision": null,
+            "verified_configuration": null,
             "configuration": {
                 "host": "camera-host",
                 "parked": false,
