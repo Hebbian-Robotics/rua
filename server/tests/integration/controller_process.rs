@@ -1244,6 +1244,16 @@ pub(super) fn server_command(
     directory: &Path,
     server_config: &Path,
 ) -> tokio::process::Command {
+    let mut server = server_command_with_media(root, directory, server_config);
+    server.arg("--local-only-no-remote-cameras");
+    server
+}
+
+fn server_command_with_media(
+    root: &Path,
+    directory: &Path,
+    server_config: &Path,
+) -> tokio::process::Command {
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
     server
         .current_dir(root)
@@ -1258,7 +1268,6 @@ pub(super) fn server_command(
         .arg("--recordings-directory")
         .arg(directory.join("recordings"))
         .args([
-            "--local-only-no-remote-cameras",
             "--http-address",
             "127.0.0.1:0",
             "--media-address",
