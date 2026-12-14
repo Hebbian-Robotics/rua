@@ -228,6 +228,7 @@ async fn record_camera_rooms(
     let mut result = Ok(());
     let mut refresh = tokio::time::interval(Duration::from_millis(250));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut unreadable_since = None;
     while !camera_tasks.is_empty() {
         tokio::select! {
             completed = camera_tasks.join_next() => {
@@ -242,7 +243,20 @@ async fn record_camera_rooms(
             }
             _ = refresh.tick(), if rooms_file.is_some() && !shared_subscriptions.is_empty() => {
                 if let Some(file) = rooms_file {
-                    let allowed = crate::read_rooms(file).await.unwrap_or_default();
+                    let allowed = match crate::read_rooms(file).await {
+                        Ok(rooms) => {
+                            unreadable_since = None;
+                            rooms
+                        }
+                        Err(error) => {
+                            let since = unreadable_since.get_or_insert_with(tokio::time::Instant::now);
+                            if since.elapsed() < Duration::from_secs(1) {
+                                continue;
+                            }
+                            tracing::warn!(%error, "Could not read recording camera permissions; dropping shared rooms");
+                            Default::default()
+                        }
+                    };
                     shared_subscriptions.retain(|room, token| {
                         if allowed.contains(room) {
                             true
