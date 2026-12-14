@@ -20,12 +20,20 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
         Some("fixture-secret".into()),
     ])?;
     let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let complete_previous_removal = Arc::new(tokio::sync::Notify::new());
+    let allow_removal = Arc::clone(&complete_previous_removal);
     let routes = Router::new().route(
         "/twirp/livekit.RoomService/RemoveParticipant",
         post(move |body: axum::body::Bytes| {
             let sender = sender.clone();
+            let allow_removal = Arc::clone(&allow_removal);
             async move {
+                let recovering = RemoveParticipantRequest::decode(body.clone())
+                    .is_ok_and(|request| request.identity == "previous-session");
                 let _ = sender.send(body);
+                if recovering {
+                    allow_removal.notified().await;
+                }
                 Vec::<u8>::new()
             }
         }),
@@ -61,6 +69,13 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
     let removal = RemoveParticipantRequest::decode(body)?;
     assert_eq!(removal.identity, "previous-session");
     assert_eq!(removal.room, "previous-room");
+    recovered
+        .record(
+            "workspace-viewer-fixture".into(),
+            BTreeSet::from(["test-controller".into(), "test-shared".into()]),
+        )
+        .await?;
+    complete_previous_removal.notify_one();
     let viewer = SharedCameraSession::new(
         authorization,
         Arc::new([
