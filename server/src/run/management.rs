@@ -573,7 +573,22 @@ impl OperatorApi {
         })?;
         let current = self.reserve()?;
         let active = current.as_ref();
-        let _attachment = self.reserve_idle(active, MaintenanceScope::Configuration)?;
+        let _attachment = if let Some(active) =
+            active.filter(|active| active.can_retain_controller(&desired, target))
+        {
+            if !self
+                .group
+                .same_media_service(&active.api.media, &candidate.media)
+                && !active.mounted.recording.ready_for_maintenance()
+            {
+                return Err(Problem::blocked(
+                    "Capture changes that restart media must wait for the recording to finish",
+                ));
+            }
+            None
+        } else {
+            self.reserve_idle(active, MaintenanceScope::Configuration)?
+        };
         self.group
             .maintenance
             .check_configuration(conditions.maintenance)?;

@@ -22,7 +22,7 @@ use tokio::sync::{RwLock, RwLockWriteGuard, watch};
 use tower::ServiceExt;
 
 use super::{ApiDeployment, ControllerActivation, Management, RunningApi, management};
-use crate::media::MediaSupervisor;
+use crate::media::{MediaPlan, MediaSupervisor};
 
 pub(super) struct Group {
     provisioned: Vec<ControllerDescriptor>,
@@ -119,6 +119,16 @@ fn earlier_observations_cannot_restore_a_superseded_assignment() {
 }
 
 impl Installed {
+    pub(super) fn can_retain_controller(
+        &self,
+        previous: &ConfigurationRevision,
+        target: &hebbian_contracts::GroupConfiguration,
+    ) -> bool {
+        self.authority.current()
+            && management::installed_matches(self, previous)
+            && previous.configuration.same_controller(target)
+    }
+
     pub(super) fn observe_assignment(&self, matches: bool) {
         if self.authority.observe(matches) {
             self.job_runtime.invalidate_assignment();
@@ -252,6 +262,10 @@ impl Installed {
 const ASSIGNMENT_UNAVAILABLE: &str = "Waiting for the current controller configuration";
 
 impl Group {
+    pub(super) fn same_media_service(&self, current: &MediaPlan, target: &MediaPlan) -> bool {
+        current.same_service(target, self.capabilities.remote_cameras())
+    }
+
     fn provisioned_controller(&self) -> Option<ControllerDescriptor> {
         let [controller] = self.provisioned.as_slice() else {
             return None;
@@ -347,21 +361,10 @@ impl Group {
         let mut retained = None;
         if let Some(mut old) = current.take() {
             let keep_media = !target.configuration.parked
-                && old
-                    .api
-                    .media
-                    .same_service(&deployment.media, self.capabilities.remote_cameras());
+                && self.same_media_service(&old.api.media, &deployment.media);
             // INVARIANT: A missed transition can restore identical bindings at a
             // later revision. Only an uninterrupted camera edit can keep a session.
-            if old.authority.current()
-                && old.revision.as_ref().is_some_and(|prior| {
-                    prior.revision == previous.revision
-                        && prior.configuration == previous.configuration
-                        && previous
-                            .configuration
-                            .same_controller(&target.configuration)
-                })
-            {
+            if old.can_retain_controller(previous, &target.configuration) {
                 if !keep_media
                     || old.media.as_ref().is_some_and(|media| {
                         media
