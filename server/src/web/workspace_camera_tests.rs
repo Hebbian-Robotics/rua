@@ -69,12 +69,9 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
     let removal = RemoveParticipantRequest::decode(body)?;
     assert_eq!(removal.identity, "previous-session");
     assert_eq!(removal.room, "previous-room");
-    recovered
-        .record(
-            "workspace-viewer-fixture".into(),
-            BTreeSet::from(["test-controller".into(), "test-shared".into()]),
-        )
-        .await?;
+    let identity = "workspace-viewer-fixture";
+    let rooms = BTreeSet::from(["test-controller".into(), "test-shared".into()]);
+    recovered.record(identity.into(), rooms.clone()).await?;
     complete_previous_removal.notify_one();
     let viewer = SharedCameraSession::new(
         authorization,
@@ -84,8 +81,6 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
         ]),
         recovered,
     );
-    let identity = "workspace-viewer-fixture";
-    let rooms = BTreeSet::from(["test-controller".to_owned(), "test-shared".to_owned()]);
     let watcher = tokio::spawn(watch_shared_viewer(
         credentials,
         viewer,
