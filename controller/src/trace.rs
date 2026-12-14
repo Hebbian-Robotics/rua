@@ -41,6 +41,7 @@ pub(crate) struct CycleTimings {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TraceRecord {
     pub cycle: u64,
+    pub captured_unix_nano: hebbian_contracts::UnixNanos,
     pub timings: CycleTimings,
     pub seconds: f64,
     #[serde(rename = "cycleSeconds")]
@@ -238,6 +239,7 @@ mod tests {
     fn record(cycle: u64) -> TraceRecord {
         TraceRecord {
             cycle,
+            captured_unix_nano: hebbian_contracts::UnixNanos(123),
             timings: CycleTimings::default(),
             seconds: 0.02 * f64::from(u32::try_from(cycle).unwrap()),
             integration_step_seconds: 0.02,
