@@ -429,14 +429,22 @@ fn visible_workspaces(database: &Connection, actor: &Actor) -> Result<Vec<Worksp
         .collect())
 }
 
+#[tracing::instrument(
+    name = "GET /v1/workspaces",
+    target = "rua::workspaces",
+    skip_all,
+    fields(http_response_status_code = tracing::field::Empty)
+)]
 async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
-    match state.catalog(actor, &[]).await {
+    let response = match state.catalog(actor, &[]).await {
         Ok(view) => Json(WorkspaceMemberships {
             workspaces: view.workspaces,
         })
         .into_response(),
         Err(error) => catalog_failure(&error),
-    }
+    };
+    tracing::Span::current().record("http_response_status_code", response.status().as_u16());
+    response
 }
 
 async fn create(

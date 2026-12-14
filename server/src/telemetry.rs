@@ -55,7 +55,7 @@ pub(crate) fn initialize(serving: bool) -> anyhow::Result<Telemetry> {
         tracing_opentelemetry::layer()
             .with_tracer(provider.tracer("hebbian-rua-server"))
             .with_filter(filter_fn(|metadata| {
-                metadata.is_span() && metadata.target() == "rua::jobs"
+                metadata.is_span() && matches!(metadata.target(), "rua::jobs" | "rua::workspaces")
             }))
     });
     tracing_subscriber::registry()
