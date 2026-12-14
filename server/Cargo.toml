@@ -74,7 +74,7 @@ serialport = { version = "4.10.1", default-features = false }
 tokio = { version = "1.54.1", features = ["test-util"] }
 flate2 = "1"
 mcap = { version = "=0.26.0", default-features = false }
-object_store = { version = "0.14.3", default-features = false }
+object_store = { version = "0.14.3", default-features = false, features = ["azure"] }
 hebbian-rua = { path = "../sdk", default-features = false }
 
 [lints]

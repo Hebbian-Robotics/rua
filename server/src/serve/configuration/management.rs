@@ -23,7 +23,7 @@ pub(super) fn start(
     arguments: &ServeArguments,
     capabilities: &MediaCapabilities,
     directory: &Path,
-    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
+    extensions: crate::ServerExtensions,
 ) -> Result<()> {
     let Some(token) = std::env::var_os("RUA_MANAGEMENT_TOKEN") else {
         ensure!(
@@ -37,7 +37,7 @@ pub(super) fn start(
             &arguments.http_address,
             capabilities,
             None,
-            workspace_catalog,
+            extensions,
         );
     };
     ensure!(
@@ -86,7 +86,7 @@ pub(super) fn start(
         &arguments.http_address,
         capabilities,
         Some(manager.clone()),
-        workspace_catalog,
+        extensions,
     );
     drop(manager);
     result

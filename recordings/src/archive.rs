@@ -4,11 +4,8 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
-use object_store::azure::MicrosoftAzureBuilder;
 use object_store::path::Path as ObjectPath;
-use object_store::{
-    GetOptions, GetResult, ObjectStore, ObjectStoreExt, RetryConfig, WriteMultipart,
-};
+use object_store::{GetOptions, GetResult, ObjectStore, ObjectStoreExt, WriteMultipart};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -178,29 +175,6 @@ pub fn archive_read_stream(
 }
 
 impl RecordingArchive {
-    pub fn azure(account: &str, container: &str, namespace: &str) -> Result<Self, Error> {
-        let is_storage_name = |value: &str| {
-            !value.is_empty()
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        };
-        if !is_storage_name(account) || !is_storage_name(container) {
-            return Err(Error::InvalidArchiveLocation);
-        }
-        let store = MicrosoftAzureBuilder::new()
-            .with_account(account)
-            .with_container_name(container)
-            .with_credential_type("managed_identity")
-            .with_retry(RetryConfig {
-                max_retries: 3,
-                retry_timeout: Duration::from_secs(25),
-                ..RetryConfig::default()
-            })
-            .build()?;
-        Self::new(Arc::new(store), namespace)
-    }
-
     pub fn new(store: Arc<dyn ObjectStore>, namespace: &str) -> Result<Self, Error> {
         if namespace.is_empty() || !namespace.split('/').all(valid_segment) {
             return Err(Error::InvalidArchiveLocation);

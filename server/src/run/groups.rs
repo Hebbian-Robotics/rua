@@ -34,6 +34,7 @@ pub(super) struct Group {
     draining: tokio::sync::watch::Sender<()>,
     telemetry: web::TelemetrySource,
     capabilities: web::MediaCapabilities,
+    recording_archive: Option<crate::RecordingArchiveFactory>,
 }
 
 pub(super) struct Installed {
@@ -172,7 +173,12 @@ impl Installed {
                 }),
             }
         });
-        let api = RunningApi::start(deployment, parked, activation.as_ref())?;
+        let api = RunningApi::start(
+            deployment,
+            parked,
+            activation.as_ref(),
+            group.recording_archive.as_ref(),
+        )?;
         let (routes, mounted, job_runtime) = api.mount(
             &group.runtime,
             group.telemetry.clone(),
@@ -714,10 +720,10 @@ fn controller_scope(
     }
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct MountOptions {
     pub(super) require_gateway_membership: bool,
     pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
+    pub(super) recording_archive: Option<crate::RecordingArchiveFactory>,
 }
 
 pub(super) fn mount(
@@ -732,6 +738,7 @@ pub(super) fn mount(
     let MountOptions {
         require_gateway_membership,
         workspace_catalog,
+        recording_archive,
     } = options;
     let identity = workspaces::WorkspaceIdentityProvider::from_environment(address)?;
     anyhow::ensure!(
@@ -777,6 +784,7 @@ pub(super) fn mount(
             draining: tokio::sync::watch::Sender::new(()),
             telemetry,
             capabilities: capabilities.clone(),
+            recording_archive: recording_archive.clone(),
         });
         let revision = management
             .map(|store| {
@@ -814,24 +822,41 @@ pub(super) fn mount(
         group.watch_assignment();
         groups.push(group);
     }
-    if let Some(identity) = identity {
-        // INVARIANT: Shared identity only exposes explicitly authorized runtime routes.
-        listener = listener.merge(workspaces::authenticated_routes(
-            Directory(groups.clone()),
-            identity,
-            workspace_stores,
-            recover_shared_camera_journal(runtime, capabilities)?,
-        ));
-    } else if !require_gateway_membership {
-        listener = mount_local_routes(
-            listener,
-            Directory(groups.clone()),
-            address,
-            workspace_stores,
-        );
-    }
+    let listener = mount_workspace_routes(
+        listener,
+        Directory(groups.clone()),
+        address,
+        identity,
+        workspace_stores,
+        require_gateway_membership,
+        (runtime, capabilities),
+    )?;
     let listener = listener.layer(axum::middleware::from_fn(crate::telemetry::trace_request));
     Ok((listener, groups))
+}
+
+fn mount_workspace_routes(
+    listener: Router,
+    directory: Directory,
+    address: SocketAddr,
+    identity: Option<workspaces::WorkspaceIdentityProvider>,
+    stores: workspaces::WorkspaceStores,
+    require_gateway_membership: bool,
+    media: (&Handle, &web::MediaCapabilities),
+) -> Result<Router> {
+    if let Some(identity) = identity {
+        // INVARIANT: Shared identity only exposes explicitly authorized runtime routes.
+        Ok(listener.merge(workspaces::authenticated_routes(
+            directory,
+            identity,
+            stores,
+            recover_shared_camera_journal(media.0, media.1)?,
+        )))
+    } else if require_gateway_membership {
+        Ok(listener)
+    } else {
+        Ok(mount_local_routes(listener, directory, address, stores))
+    }
 }
 
 fn mount_local_routes(

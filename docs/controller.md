@@ -454,14 +454,14 @@ keep separate trace directories.
 
 HTTPS controllers queue completed segments and retry uploads on reconnect
 with the same enrollment. They retain files until the server confirms the
-digest. With [Azure storage](recording.md#azure-blob-recording-storage),
+digest. With an [object store archive](recording.md#recording-archives),
 confirmation follows upload to a separate prefix in the recording container.
 Archived traces remain available after server disk replacement.
 On managed servers, operators can list completed segments with
 `GET /v1/trace-archives/{controller}` and download one with
 `GET /v1/trace-archives/{controller}/{trace}`. Use the archive scope (the API group's `storage_id`, or its name if
 unset) and the management bearer credential. These endpoints
-read Azure storage directly, including after the controller is removed.
+read the object store directly, including after the controller is removed.
 
 ### Measure cycle timing
 
