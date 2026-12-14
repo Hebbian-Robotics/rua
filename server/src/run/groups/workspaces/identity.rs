@@ -1,5 +1,3 @@
-mod supabase;
-
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -19,6 +17,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
+use crate::workspace_catalog::{
+    IdentityVerifierConfiguration, WorkspaceIdentityFactory, WorkspaceIdentityKind,
+    WorkspaceIdentityVerifier,
+};
+
 use super::{
     Actor, Directory, Workspaces, api_routes, inventory_routes, participant_error,
     run_database_operation, tokens, workspace_unavailable,
@@ -34,20 +37,12 @@ struct Configuration {
     scopes: Option<Vec<String>>,
     introspection_url: Option<String>,
     introspection_client_id: Option<String>,
-    #[serde(default)]
-    verifier: VerifierKind,
-    supabase_publishable_key: Option<String>,
+    verifier: Option<String>,
+    #[serde(flatten)]
+    verifier_options: serde_json::Map<String, serde_json::Value>,
     operator_subject: String,
     #[serde(default)]
     account_token_namespace: tokens::TokenIssuer,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum VerifierKind {
-    #[default]
-    Introspection,
-    Supabase,
 }
 
 #[derive(Clone)]
@@ -57,14 +52,14 @@ enum Verifier {
         client_id: String,
         secret: String,
     },
-    Supabase(supabase::Supabase),
+    Extension(Arc<dyn WorkspaceIdentityVerifier>),
 }
 
 impl Configuration {
-    fn load_verifier(&self) -> Result<Verifier> {
+    fn load_verifier(&self, factory: Option<WorkspaceIdentityFactory>) -> Result<Verifier> {
         let config = self;
-        Ok(match config.verifier {
-            VerifierKind::Introspection => {
+        Ok(match config.verifier.as_deref() {
+            None | Some("introspection") => {
                 let url = provider_url(
                     config
                         .introspection_url
@@ -87,16 +82,20 @@ impl Configuration {
                     secret,
                 }
             }
-            VerifierKind::Supabase => {
+            Some(name) => {
                 ensure!(
                     config.introspection_url.is_none() && config.introspection_client_id.is_none(),
-                    "Supabase verification uses the OAuth UserInfo endpoint"
+                    "An identity extension owns its verification endpoint"
                 );
-                uuid::Uuid::parse_str(&config.cli_client_id)
-                    .context("Supabase CLI client ID must be a UUID")?;
-                Verifier::Supabase(supabase::Supabase::new(
-                    &config.issuer,
-                    config.supabase_publishable_key.clone(),
+                Verifier::Extension(factory
+                    .context("The configured identity verifier requires a server extension")?(
+                    IdentityVerifierConfiguration {
+                        name,
+                        issuer: provider_url(&config.issuer)?,
+                        audience: &config.audience,
+                        cli_client_id: &config.cli_client_id,
+                        options: &config.verifier_options,
+                    },
                 )?)
             }
         })
@@ -236,7 +235,10 @@ fn provider_url(value: &str) -> Result<Url> {
 }
 
 impl Provider {
-    pub(in super::super) fn from_environment(address: SocketAddr) -> Result<Option<Self>> {
+    pub(in super::super) fn from_environment(
+        address: SocketAddr,
+        factory: Option<WorkspaceIdentityFactory>,
+    ) -> Result<Option<Self>> {
         let Some(path) = std::env::var_os("RUA_WORKSPACE_OIDC_CONFIG") else {
             return Ok(None);
         };
@@ -244,10 +246,10 @@ impl Provider {
             address.ip().to_canonical().is_loopback(),
             "Bind the shared workspace server to loopback behind an HTTPS reverse proxy"
         );
-        Self::load(Path::new(&path)).map(Some)
+        Self::load(Path::new(&path), factory).map(Some)
     }
 
-    fn load(path: &Path) -> Result<Self> {
+    fn load(path: &Path, factory: Option<WorkspaceIdentityFactory>) -> Result<Self> {
         let config: Configuration = serde_json::from_slice(&std::fs::read(path)?)
             .context("Invalid RUA workspace OIDC configuration")?;
         let api_url = provider_url(&config.api_url)?;
@@ -266,7 +268,7 @@ impl Provider {
             "Set client_ip_header to the single client IP field overwritten by your HTTPS proxy"
         );
         provider_url(&config.issuer)?;
-        let verifier = config.load_verifier()?;
+        let verifier = config.load_verifier(factory)?;
         ensure!(
             [
                 &config.audience,
@@ -295,9 +297,9 @@ impl Provider {
                 "clientId": config.cli_client_id,
                 "scopes": scopes,
             }),
-            Verifier::Supabase(supabase) => json!({
+            Verifier::Extension(verifier) => json!({
                 "apiUrl": api_url.origin().ascii_serialization(),
-                "authUrl": supabase.origin.origin().ascii_serialization(),
+                "authUrl": verifier.login_origin().origin().ascii_serialization(),
                 "clientId": config.cli_client_id,
             }),
         };
@@ -337,10 +339,10 @@ impl Provider {
         }
     }
 
-    pub(in super::super) fn kind(&self) -> crate::workspace_catalog::WorkspaceIdentityKind {
+    pub(in super::super) fn kind(&self) -> WorkspaceIdentityKind {
         match self.verifier {
-            Verifier::Introspection { .. } => crate::workspace_catalog::WorkspaceIdentityKind::Oidc,
-            Verifier::Supabase(_) => crate::workspace_catalog::WorkspaceIdentityKind::Supabase,
+            Verifier::Introspection { .. } => WorkspaceIdentityKind::Oidc,
+            Verifier::Extension(_) => WorkspaceIdentityKind::Extension,
         }
     }
 
@@ -351,18 +353,16 @@ impl Provider {
                 client_id,
                 secret,
             } => (url, client_id, secret),
-            Verifier::Supabase(supabase) => {
-                return Ok(supabase
+            Verifier::Extension(verifier) => {
+                return Ok(verifier
                     .verify(
                         &self.client,
                         token,
-                        &self.issuer,
-                        &self.audience,
                         client_id,
                         client_id == self.cli_client_id,
                     )
                     .await?
-                    .map(|(subject, expires_at)| self.account_actor(subject, expires_at)));
+                    .map(|identity| self.account_actor(identity.subject, identity.expires_at)));
             }
         };
         let status: TokenStatus = self

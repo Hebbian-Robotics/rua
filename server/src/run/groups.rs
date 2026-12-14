@@ -1,6 +1,8 @@
 mod workspaces;
 
-use crate::workspace_catalog::{WorkspaceCatalogFactory, participant_error};
+use crate::workspace_catalog::{
+    WorkspaceCatalogFactory, WorkspaceIdentityFactory, participant_error,
+};
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -723,6 +725,7 @@ fn controller_scope(
 pub(super) struct MountOptions {
     pub(super) require_gateway_membership: bool,
     pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
+    pub(super) workspace_identity: Option<WorkspaceIdentityFactory>,
     pub(super) recording_archive: Option<crate::RecordingArchiveFactory>,
 }
 
@@ -738,9 +741,11 @@ pub(super) fn mount(
     let MountOptions {
         require_gateway_membership,
         workspace_catalog,
+        workspace_identity,
         recording_archive,
     } = options;
-    let identity = workspaces::WorkspaceIdentityProvider::from_environment(address)?;
+    let identity =
+        workspaces::WorkspaceIdentityProvider::from_environment(address, workspace_identity)?;
     anyhow::ensure!(
         identity.is_none()
             || deployments

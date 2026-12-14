@@ -174,17 +174,14 @@ workspaces, membership, or other credentials.
 For multiple controllers, define an `api_groups` entry for each controller.
 Separate API groups keep controller-wide access scoped to the correct arms.
 
-### Use Supabase Auth for shared Workspaces
+### Integrate a workspace identity provider
 
-Set `"verifier": "supabase"` in the shared identity configuration. Use the
-project's Auth issuer, ending in `/auth/v1`, and the `authenticated` audience.
-The shared server verifies OAuth access tokens through the project's OAuth
-UserInfo endpoint. The Supabase user's UUID is the workspace subject.
-For an onboarding site using Supabase Auth directly, set
-`supabase_publishable_key` in the identity configuration. The server verifies
-first-party sessions at the project's Auth user endpoint. OAuth tokens still
-require the configured client ID. Use the project's publishable key here.
-Never supply a service role key.
+RUA's built-in provider uses OAuth token introspection. Server integrators
+can supply a verifier through `ServerExtensions::workspace_identity`.
+Set `verifier` in the shared identity configuration to the name understood
+by the extension. The extension defines its provider-specific options and
+verifies account credentials. RUA applies the workspace access policy to
+the verified identity.
 
 The server uses the built-in SQLite catalog. Keep `RUA_WORKSPACE_DATABASE`
 on persistent storage for workspace assignments and account API tokens.
