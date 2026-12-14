@@ -507,6 +507,15 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            "list_shared_cameras",
+            "get",
+            "/media/shared-cameras",
+            "List the current shared camera assignments without issuing LiveKit credentials.",
+            None,
+            Reply::Json(schema_of::<Vec<hebbian_contracts::CameraName>>),
+            false,
+        ),
+        route(
             "list_local_preview_cameras",
             "get",
             "/media/local-cameras",

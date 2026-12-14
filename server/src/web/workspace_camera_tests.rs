@@ -11,8 +11,16 @@ struct RemoveParticipantRequest {
     revoke_token_ts: i64,
 }
 
+fn seed_previous_camera_grant(path: &std::path::Path) -> rusqlite::Result<()> {
+    let database = rusqlite::Connection::open(path.with_extension("camera-viewers.sqlite3"))?;
+    database.execute_batch(
+        "CREATE TABLE viewer_grants (identity TEXT PRIMARY KEY NOT NULL, rooms TEXT NOT NULL);
+         INSERT INTO viewer_grants VALUES ('previous-session', '[\"previous-room\"]');",
+    )
+}
+
 #[tokio::test]
-async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> anyhow::Result<()> {
+async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let credentials = Credentials::from_values([
         Some(format!("http://{}", listener.local_addr()?)),
@@ -52,16 +60,8 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
     let capacity = Arc::new(tokio::sync::Semaphore::new(2));
     let database = tempfile::tempdir()?;
     let database_path = database.path().join("workspaces.sqlite3");
+    seed_previous_camera_grant(&database_path)?;
     let runtime = tokio::runtime::Handle::current();
-    let previous_process =
-        SharedCameraJournal::recover(&runtime, &database_path, credentials.clone())?;
-    previous_process
-        .record(
-            "previous-session".into(),
-            BTreeSet::from(["previous-room".into()]),
-        )
-        .await?;
-    drop(previous_process);
     let recovered = SharedCameraJournal::recover(&runtime, &database_path, credentials.clone())?;
     let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
         .await?
@@ -81,36 +81,62 @@ async fn revoked_workspace_access_removes_a_viewer_from_each_livekit_room() -> a
         ]),
         recovered,
     );
+    let shared_revoked = Arc::new(AtomicBool::new(false));
     let watcher = tokio::spawn(watch_shared_viewer(
         credentials,
         viewer,
-        rooms.clone(),
+        rooms,
         identity.into(),
+        BTreeMap::from([("test-shared".into(), Arc::clone(&shared_revoked))]),
     ));
     tokio::time::timeout(Duration::from_secs(3), first_check.notified()).await?;
+    shared_revoked.store(true, Ordering::Release);
+    let removed = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await?
+        .context("LiveKit did not receive the shared camera removal")?;
+    let removal = RemoveParticipantRequest::decode(removed)?;
+    assert_eq!(removal.room, "test-shared");
+    assert_eq!(removal.identity, identity);
     assert!(received.try_recv().is_err());
     let revoked_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     allowed.store(false, std::sync::atomic::Ordering::Release);
-    let mut requests = Vec::new();
-    for _ in 0..rooms.len() {
-        let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
-            .await?
-            .context("LiveKit did not receive viewer removal")?;
-        let removal: RemoveParticipantRequest = prost::Message::decode(body)?;
-        assert_eq!(removal.identity, identity);
-        let cutoff = u128::try_from(removal.revoke_token_ts)?;
-        assert!(cutoff >= revoked_at.as_millis());
-        assert!(
-            cutoff
-                <= std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_millis()
-        );
-        requests.push(removal.room);
-    }
-    assert_eq!(requests.into_iter().collect::<BTreeSet<_>>(), rooms);
+    let removed = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await?
+        .context("LiveKit did not receive the controller room removal")?;
+    let removal = RemoveParticipantRequest::decode(removed)?;
+    assert_eq!(removal.room, "test-controller");
+    assert_eq!(removal.identity, identity);
+    let cutoff = u128::try_from(removal.revoke_token_ts)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    assert!((revoked_at.as_millis()..=now.as_millis()).contains(&cutoff));
     tokio::time::timeout(Duration::from_secs(5), watcher).await??;
     assert_eq!(capacity.available_permits(), 2);
     server.abort();
+    Ok(())
+}
+
+#[test]
+fn only_removed_camera_grants_are_revoked_and_readding_issues_a_new_grant() -> anyhow::Result<()> {
+    let wrist = CameraName::try_from("wrist")?;
+    let overview = CameraName::try_from("overview")?;
+    let camera = |room: &str| SharedCameraRoom {
+        room: room.into(),
+        can_publish: false,
+        recording_notice: SharedRecordingNotice::default(),
+    };
+    let grants = SharedCameraGrants::from(BTreeMap::from([
+        (wrist.clone(), camera("wrist-room")),
+        (overview.clone(), camera("overview-room")),
+    ]));
+    let initial = grants.snapshot();
+    grants.replace(BTreeMap::from([(wrist.clone(), camera("wrist-room"))]));
+    assert!(initial[&overview].revoked.load(Ordering::Acquire));
+    assert!(!initial[&wrist].revoked.load(Ordering::Acquire));
+    grants.replace(BTreeMap::from([
+        (wrist, camera("wrist-room")),
+        (overview.clone(), camera("overview-room")),
+    ]));
+    assert!(initial[&overview].revoked.load(Ordering::Acquire));
+    assert!(!grants.snapshot()[&overview].revoked.load(Ordering::Acquire));
     Ok(())
 }

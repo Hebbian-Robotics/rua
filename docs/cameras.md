@@ -143,8 +143,8 @@ and which other groups can watch it. Add this entry to the server JSON alongside
 For a hosted server with `api_groups`, set a top-level
 `media_room_namespace` to a deployment-specific UUID to keep controller and
 shared camera rooms stable across server restarts. Use a distinct UUID for
-each deployment. Rotate the namespace when changing workspace
-ownership or revoking room access, and reconnect publishers after rotation.
+each deployment. When changing workspace ownership, rotate the namespace and
+reconnect publishers.
 
 The keys under `shared_cameras` are camera names. Any native or external RUA
 publisher can use a configured name. For a webcam attached to the camera host,
@@ -350,3 +350,10 @@ For a custom application, use SDK snapshots or publish compatible tracks to
 the server’s LiveKit room for discovery, required-camera checks and recording.
 Snapshot timestamps describe capture age. Robot feedback and camera frames
 are separate observations.
+
+For managed groups, add or remove a provisioned shared camera in the viewer
+group's `cameras` configuration. Leave its port unset because the publisher
+owns capture. On managed workspace connections with revocable LiveKit
+credentials, the server revokes removed viewer grants while the workspace
+viewer discovers added feeds. Active recordings drop removed rooms. Newly
+assigned shared cameras are included when the next recording starts.

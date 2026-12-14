@@ -148,6 +148,7 @@ app.get("/api/media/status", forwardServerApi);
 app.get("/api/media/local-cameras", forwardServerApi);
 app.get("/api/cameras/:name", forwardServerApi);
 app.get("/api/media/access-token", forwardServerApi);
+app.get("/api/media/shared-cameras", forwardServerApi);
 app.post("/api/media/phone-invites", forwardServerApi);
 app.get("/api/recording/enabled", forwardServerApi);
 app.get("/api/recording/status", forwardServerApi);

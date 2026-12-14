@@ -12,7 +12,7 @@ use tokio::process::Child;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use super::{server_command, tls::wait_for_http_address};
+use super::{server_command, server_command_with_media, tls::wait_for_http_address};
 
 const CONFIRMED: Confirmations = Confirmations {
     layout: true,
@@ -45,6 +45,23 @@ impl Server {
         remote: Option<(std::net::SocketAddr, &str)>,
         require_membership: bool,
     ) -> Result<Self> {
+        Self::configured_with_camera_catalog(
+            directory,
+            authority,
+            remote,
+            require_membership,
+            false,
+        )
+        .await
+    }
+
+    async fn configured_with_camera_catalog(
+        directory: &Path,
+        authority: &Path,
+        remote: Option<(std::net::SocketAddr, &str)>,
+        require_membership: bool,
+        shared_camera: bool,
+    ) -> Result<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let path = directory.join("server.json");
         let media = TcpListener::bind("127.0.0.1:0").await?;
@@ -60,7 +77,20 @@ impl Server {
                 "bench": {"media_address":other_media.local_addr()?}
             }
         });
-        let mut command = server_command(&root, directory, &path);
+        let mut command = if shared_camera {
+            configuration["shared_cameras"] = json!({
+                "overview": {"publisher_group": "bench", "viewer_groups": ["pair"]}
+            });
+            let mut command = server_command_with_media(&root, directory, &path);
+            command
+                .arg("--no-recording")
+                .env("LIVEKIT_URL", "http://127.0.0.1:1")
+                .env("LIVEKIT_API_KEY", "fixture-key")
+                .env("LIVEKIT_API_SECRET", "fixture-secret");
+            command
+        } else {
+            server_command(&root, directory, &path)
+        };
         if let Some((address, credential)) = remote {
             let fixtures = root.join("server/tests/fixtures");
             configuration["controllers"]["pair"]["deployment"] = json!({
@@ -393,6 +423,44 @@ async fn camera_edits_keep_an_enabled_controller_attached() -> Result<()> {
     server.group.apply(&plan, CONFIRMED, None).await?;
     let restored = wait_pair(&server, ArmMode::Holding).await?;
     assert_eq!(restored.configuration_id, initial.configuration_id);
+    set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_camera_catalog_and_grants_follow_live_configuration() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let server = Server::configured_with_camera_catalog(
+        directory.path(),
+        &directory.path().join("configurations"),
+        None,
+        false,
+        true,
+    )
+    .await?;
+    let ready = server.ready(&["left", "right"]).await?;
+    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    let mut updated = ready.desired.configuration.clone();
+    assert!(updated.cameras.remove("overview").is_some());
+
+    for (configuration, names) in [
+        (updated, json!([])),
+        (ready.desired.configuration, json!(["overview"])),
+    ] {
+        let plan = server.group.plan(configuration).await?;
+        server.group.apply(&plan, CONFIRMED, None).await?;
+        assert_eq!(server.get("media/shared-cameras").await?, names);
+        let access = server.get("media/access-token").await?;
+        let grants: Vec<&Value> = access["shared_cameras"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|camera| &camera["name"])
+            .collect();
+        assert_eq!(json!(grants), names);
+        let current = wait_pair(&server, ArmMode::Holding).await?;
+        assert_eq!(current.configuration_id, ready.configuration_id);
+    }
     set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
     Ok(())
 }

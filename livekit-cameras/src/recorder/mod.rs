@@ -48,6 +48,9 @@ pub struct Arguments {
     room: String,
     #[arg(long = "camera-room")]
     camera_rooms: Vec<String>,
+    /// Current shared rooms allowed for this recording. Rooms can only be removed.
+    #[arg(long)]
+    camera_rooms_file: Option<PathBuf>,
     #[arg(long)]
     directory: PathBuf,
     #[command(flatten)]
@@ -108,8 +111,14 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         state_stopped.cancel();
         result
     });
-    let rooms = std::iter::once(arguments.room).chain(arguments.camera_rooms);
-    let result = record_camera_rooms(rooms, &archive, &stopped).await;
+    let result = record_camera_rooms(
+        arguments.room,
+        arguments.camera_rooms,
+        arguments.camera_rooms_file.as_deref(),
+        &archive,
+        &stopped,
+    )
+    .await;
     stopped.cancel();
     let state_result = state_task.await;
     signal_task.abort();
@@ -185,7 +194,9 @@ async fn probe_hardware_encoder() -> bool {
 }
 
 async fn record_camera_rooms(
-    rooms: impl Iterator<Item = String>,
+    primary_room: String,
+    shared_rooms: Vec<String>,
+    rooms_file: Option<&std::path::Path>,
     archive: &RecordingArchive,
     stopped: &CancellationToken,
 ) -> Result<(), RecorderError> {
@@ -201,22 +212,60 @@ async fn record_camera_rooms(
     };
     tracing::info!(encoder, "Selected recording encoder");
     let mut camera_tasks = tokio::task::JoinSet::new();
-    for room in rooms {
+    let mut shared_subscriptions = std::collections::BTreeMap::new();
+    for (room, shared) in std::iter::once((primary_room, false))
+        .chain(shared_rooms.into_iter().map(|room| (room, true)))
+    {
         let camera_archive = archive.clone();
-        let camera_stopped = stopped.clone();
+        let camera_stopped = stopped.child_token();
+        if shared {
+            shared_subscriptions.insert(room.clone(), camera_stopped.clone());
+        }
         camera_tasks.spawn(async move {
             record_camera_room(&room, &camera_archive, hardware, camera_stopped).await
         });
     }
     let mut result = Ok(());
-    while let Some(completed) = camera_tasks.join_next().await {
-        if let Err(error) = completed
-            .map_err(RecorderError::from)
-            .and_then(|result| result)
-        {
-            stopped.cancel();
-            if result.is_ok() {
-                result = Err(error);
+    let mut refresh = tokio::time::interval(Duration::from_millis(250));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut unreadable_since = None;
+    while !camera_tasks.is_empty() {
+        tokio::select! {
+            completed = camera_tasks.join_next() => {
+                if let Some(Err(error)) = completed.map(|result| result
+                    .map_err(RecorderError::from).and_then(|result| result))
+                {
+                    stopped.cancel();
+                    if result.is_ok() {
+                        result = Err(error);
+                    }
+                }
+            }
+            _ = refresh.tick(), if rooms_file.is_some() && !shared_subscriptions.is_empty() => {
+                if let Some(file) = rooms_file {
+                    let allowed = match crate::read_rooms(file).await {
+                        Ok(rooms) => {
+                            unreadable_since = None;
+                            rooms
+                        }
+                        Err(error) => {
+                            let since = unreadable_since.get_or_insert_with(tokio::time::Instant::now);
+                            if since.elapsed() < Duration::from_secs(1) {
+                                continue;
+                            }
+                            tracing::warn!(%error, "Could not read recording camera permissions; dropping shared rooms");
+                            std::collections::BTreeSet::new()
+                        }
+                    };
+                    shared_subscriptions.retain(|room, token| {
+                        if allowed.contains(room) {
+                            true
+                        } else {
+                            token.cancel();
+                            false
+                        }
+                    });
+                }
             }
         }
     }
