@@ -463,6 +463,15 @@ On managed servers, operators can list completed segments with
 unset) and the management bearer credential. These endpoints
 read the object store directly, including after the controller is removed.
 
+### Export motor health snapshots
+
+Set `RUA_MOTOR_METRICS_PATH` on the motor runtime to publish a Prometheus
+textfile every 30 seconds. The file reports the last window's deadline
+misses, longest cycle, maximum feedback age and number of arms without
+feedback. Compare `rua_pi_motor_sample_unixtime` with the current time to
+exclude stale snapshots from stopped runtimes. File writes run on the
+diagnostics worker outside the control loop.
+
 ### Measure cycle timing
 
 From the checkout root, supply the deadline from the profile used for the

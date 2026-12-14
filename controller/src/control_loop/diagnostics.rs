@@ -1,5 +1,7 @@
+use std::io::Write as _;
+use std::path::Path;
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(30);
 const STALE_FEEDBACK: Duration = Duration::from_millis(250);
@@ -13,6 +15,25 @@ struct Window {
 }
 
 impl Window {
+    fn write_metrics(&self, path: &Path) -> anyhow::Result<()> {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        writeln!(
+            file,
+            "rua_pi_motor_deadline_misses {}\nrua_pi_motor_maximum_cycle_seconds {}\nrua_pi_motor_maximum_feedback_age_seconds {}\nrua_pi_motor_arms_without_feedback {}\nrua_pi_motor_sample_unixtime {}",
+            self.deadline_misses,
+            self.longest_cycle.as_secs_f64(),
+            self.maximum_feedback_age.as_secs_f64(),
+            self.arms_without_feedback,
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+        )?;
+        file.persist(path)?;
+        Ok(())
+    }
+
     fn report(&self) {
         let maximum_cycle_ms = self.longest_cycle.as_secs_f64() * 1_000.0;
         let maximum_feedback_age_ms = self.maximum_feedback_age.as_secs_f64() * 1_000.0;
@@ -57,12 +78,18 @@ pub(super) struct Diagnostics {
 impl Diagnostics {
     pub(super) fn start(arms: usize) -> Option<Self> {
         let (reports, receiver) = sync_channel::<Window>(1);
+        let metrics = std::env::var_os("RUA_MOTOR_METRICS_PATH").map(std::path::PathBuf::from);
         // INVARIANT: Logging never owns the timing thread or blocks a control cycle.
         std::thread::Builder::new()
             .name("motor-diagnostics".into())
             .spawn(move || {
                 while let Ok(report) = receiver.recv() {
                     report.report();
+                    if let Some(path) = &metrics
+                        && let Err(error) = report.write_metrics(path)
+                    {
+                        tracing::warn!(%error, "Cannot publish motor health metrics");
+                    }
                 }
             })
             .ok()?;
