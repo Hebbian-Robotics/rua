@@ -215,10 +215,15 @@ h3 {
 }
 .robot-scene :where(details span) {
   display: inline-block;
-  min-width: 11ch;
   margin: 6px 10px 0 0;
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+/* WHY: reserve room for the widest reading ("-180.0°") so the name stays put. */
+.robot-scene .robot-scene-joint-value {
+  min-width: 7ch;
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .control-panel {
   min-width: 0;

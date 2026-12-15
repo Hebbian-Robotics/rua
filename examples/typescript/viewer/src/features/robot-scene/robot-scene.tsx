@@ -450,9 +450,11 @@ export function RobotScene(props: RobotSceneProps) {
                   <span key={props.jointNames[index] ?? index}>
                     {" "}
                     {props.jointNames[index] ?? `J${index + 1}`}:{" "}
-                    {joint === null
-                      ? "—"
-                      : `${THREE.MathUtils.radToDeg(joint).toFixed(1)}°`}
+                    <span className="robot-scene-joint-value">
+                      {joint === null
+                        ? "—"
+                        : `${THREE.MathUtils.radToDeg(joint).toFixed(1)}°`}
+                    </span>
                   </span>
                 ))}
               </div>
