@@ -7,8 +7,9 @@ use crate::commands::{Arguments, Command};
 use crate::workspace_catalog::{WorkspaceCatalogFactory, WorkspaceIdentityFactory};
 use crate::{commands, companion, media, run, serve, so101, status, telemetry, tools};
 
+/// Opens the recording archive for one robot's storage ID.
 pub type RecordingArchiveFactory =
-    Arc<dyn Fn(Option<&str>) -> anyhow::Result<recordings::RecordingArchive> + Send + Sync>;
+    Arc<dyn Fn(&str) -> anyhow::Result<recordings::RecordingArchive> + Send + Sync>;
 
 #[derive(Default)]
 pub struct ServerExtensions {
@@ -44,7 +45,7 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
             companion::run_camera_publisher(&arguments)
         }
         Command::So101 { arguments } => companion::run_so101(&arguments),
-        Command::Serve { arguments, web } => serve::serve(*arguments, web.settings(), extensions),
+        Command::Serve { arguments, web } => serve::serve(*arguments, &web.settings(), extensions),
         Command::Controller(arguments) => run::run_controller(arguments),
         Command::MotorRuntime {
             directory,

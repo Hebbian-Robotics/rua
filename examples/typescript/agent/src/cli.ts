@@ -4,7 +4,11 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
-import { DEFAULT_RUA_URL } from "hebbian-rua";
+import {
+  createRuaApi,
+  DEFAULT_RUA_URL,
+  parseRobotSelection,
+} from "hebbian-rua";
 import type { LoopConfig } from "./loop.js";
 import { cameraNames } from "./observation.js";
 import {
@@ -31,8 +35,12 @@ function createCommand(): Command {
     .allowExcessArguments()
     .option("--arm <name>", "Arm name. Defaults to the server's sole arm.")
     .option(
-      "--server <url>",
-      `RUA server URL. Defaults to HEBBIAN_RUA_SERVER_URL or ${DEFAULT_RUA_URL}.`,
+      "--api-url <url>",
+      `RUA API URL. Defaults to RUA_API_URL or ${DEFAULT_RUA_URL}.`,
+    )
+    .option(
+      "--robot <robot>",
+      "Robot ID, alias or location. Defaults to RUA_ROBOT, else the API's only robot.",
     )
     .option("--camera <names>", "Comma-separated cameras to show the model.")
     .option(
@@ -69,7 +77,8 @@ function createCommand(): Command {
 
 interface CommandOptions {
   arm?: string;
-  server?: string;
+  apiUrl?: string;
+  robot?: string;
   camera?: string;
   optionalCamera?: string;
   provider: Provider;
@@ -81,7 +90,8 @@ interface CommandOptions {
 
 export interface CommandLine {
   config: LoopConfig;
-  server: string;
+  apiUrl: string;
+  robot: string | undefined;
 }
 
 export function parseCommandLine(
@@ -125,10 +135,9 @@ export function parseCommandLine(
     unsupportedReasoningEffort(provider, model, reasoningEffort) ??
     unsupportedInferenceMode(provider, model, inferenceMode);
   if (settingsProblem !== null) throw new Error(settingsProblem);
-  const server =
-    values.server ?? environment["HEBBIAN_RUA_SERVER_URL"] ?? DEFAULT_RUA_URL;
   return {
-    server,
+    apiUrl: values.apiUrl ?? environment["RUA_API_URL"] ?? DEFAULT_RUA_URL,
+    robot: values.robot ?? environment["RUA_ROBOT"],
     config: {
       ...(arm === undefined ? {} : { arm }),
       task,
@@ -164,9 +173,14 @@ async function main(): Promise<number> {
     createCommand().outputHelp();
     return 0;
   }
-  const { config, server } = commandLine;
+  const { config, apiUrl, robot } = commandLine;
   const apiKey = apiKeyFromEnvironment(config.provider, process.env);
   const bearerToken = process.env["RUA_API_TOKEN"];
+  const api = createRuaApi(
+    apiUrl,
+    bearerToken === undefined ? {} : { bearerToken },
+  );
+  const selected = await api.findRobot(parseRobotSelection(robot));
   const cancellation = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const)
     process.once(signal, () => {
@@ -177,7 +191,7 @@ async function main(): Promise<number> {
   const outcome = await runAgent(
     {
       ...config,
-      serverUrl: server,
+      serverUrl: api.robotUrl(selected.id),
       apiKey,
       ...(bearerToken === undefined ? {} : { bearerToken }),
     },

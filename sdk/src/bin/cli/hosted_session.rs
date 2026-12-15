@@ -60,6 +60,11 @@ fn now() -> Result<u64> {
         .as_secs())
 }
 
+/// Where the CLI keeps its sign-in and saved robot.
+pub(super) fn configuration_directory() -> Result<PathBuf> {
+    session_directory()
+}
+
 fn session_directory() -> Result<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -289,14 +294,13 @@ pub(super) async fn resolve_saved_account(required_origin: Option<&Url>) -> Resu
     Ok((session.origin, session.access_token))
 }
 
-pub(super) async fn signed_in_robot_origin(server_url: &str) -> Result<Option<Url>> {
-    let Ok(mut url) = Url::parse(server_url) else {
+/// The saved sign-in's API origin, when it is the origin of `api_url`.
+pub(super) async fn signed_in_api_origin(api_url: &str) -> Result<Option<Url>> {
+    let Ok(mut url) = Url::parse(api_url) else {
         return Ok(None);
     };
-    if !url.path_segments().is_some_and(|segments| {
-        let parts: Vec<_> = segments.collect();
-        matches!(parts.as_slice(), ["v1", "arms" | "controllers", id] | ["v1", "arms" | "controllers", id, ""] if !id.is_empty())
-    }) || !url.username().is_empty()
+    if !matches!(url.path(), "" | "/")
+        || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()

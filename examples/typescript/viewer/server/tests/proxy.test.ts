@@ -7,9 +7,24 @@ import { expect, test } from "vitest";
 
 const checkout = fileURLToPath(new URL("../../../../../", import.meta.url));
 
-test("viewer forwards routes under their configured upstream prefixes", async () => {
+test("viewer forwards its routes to the selected robot", async () => {
+  const robotId = "00000000-0000-4000-8000-0000000000aa";
   const upstream = createServer((request, response) =>
-    response.end(request.url),
+    response.end(
+      request.url === "/v1/robots"
+        ? JSON.stringify([
+            {
+              id: robotId,
+              workspace_id: "lab",
+              arms: [],
+              cameras: null,
+              readiness: "ready",
+              reservation: "available",
+              can_control: true,
+            },
+          ])
+        : request.url,
+    ),
   );
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
@@ -32,7 +47,8 @@ test("viewer forwards routes under their configured upstream prefixes", async ()
           ...process.env,
           AGENT_HOST: "127.0.0.1",
           AGENT_PORT: "0",
-          HEBBIAN_RUA_SERVER_URL: `${origin}/gateway/rua///`,
+          RUA_API_URL: origin,
+          RUA_ROBOT: "",
         },
         stdio: ["ignore", "pipe", "inherit"],
       },
@@ -51,7 +67,7 @@ test("viewer forwards routes under their configured upstream prefixes", async ()
       clearTimeout(startupTimeout);
 
       const requests = [
-        "/api/controllers?detail=1",
+        "/api/controller?detail=1",
         "/api/cameras/wrist%20camera",
         "/model/arm/robot.urdf",
       ];
@@ -64,9 +80,9 @@ test("viewer forwards routes under their configured upstream prefixes", async ()
         }),
       );
       expect(paths).toEqual([
-        "/gateway/rua/controllers?detail=1",
-        "/gateway/rua/cameras/wrist%20camera",
-        "/gateway/rua/model/arm/robot.urdf",
+        `/v1/robots/${robotId}/controller?detail=1`,
+        `/v1/robots/${robotId}/cameras/wrist%20camera`,
+        `/v1/robots/${robotId}/model/arm/robot.urdf`,
       ]);
     } finally {
       clearTimeout(startupTimeout);

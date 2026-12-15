@@ -1,30 +1,23 @@
-//! Read-only checks for the selected server and hosted account.
+//! Read-only checks for the selected API and robot.
 
 use std::process::ExitCode;
 
-use clap::{Arg, ArgMatches, Command};
-use hebbian_rua::Error;
+use clap::{ArgMatches, Command};
+use hebbian_rua::{Error, RobotSelector};
 use serde_json::{Value, json};
 
-use super::{hosted_session, version};
+use super::target::{self, Target};
+use super::version;
 
 pub(super) fn command() -> Command {
     Command::new("doctor")
-        .about("Report server connectivity and optional hosted account access as JSON")
-        .arg(
-            Arg::new("api-url")
-                .long("api-url")
-                .env("RUA_API_URL")
-                .value_name("URL")
-                .help("Check credentials and arm assignments for this hosted API origin"),
-        )
+        .about("Report API connectivity, credentials and the selected robot as JSON")
 }
 
-pub(super) async fn run(arguments: &ArgMatches, server_url: &str) -> ExitCode {
-    let api_url = arguments.get_one::<String>("api-url").map(String::as_str);
-    let (server, (account, arms, hosted_ok)) = tokio::join!(
-        version::fetch_server_version(server_url),
-        hosted_checks(api_url),
+pub(super) async fn run(_arguments: &ArgMatches, selection: &Target) -> ExitCode {
+    let (server, (robots, robots_ok)) = tokio::join!(
+        version::fetch_server_version(&selection.api_url),
+        robot_checks(selection),
     );
     let server_ok = server.is_ok();
     let server = match server {
@@ -37,14 +30,12 @@ pub(super) async fn run(arguments: &ArgMatches, server_url: &str) -> ExitCode {
     println!(
         "{}",
         json!({
-            "server_url": display_url(server_url),
-            "api_url": api_url.and_then(display_url),
+            "api_url": display_url(&selection.api_url),
             "server": server,
-            "account": account,
-            "arms": arms,
+            "robots": robots,
         })
     );
-    ExitCode::from(u8::from(!(server_ok && hosted_ok)))
+    ExitCode::from(u8::from(!(server_ok && robots_ok)))
 }
 
 fn display_url(value: &str) -> Option<String> {
@@ -56,40 +47,29 @@ fn display_url(value: &str) -> Option<String> {
     Some(url.into())
 }
 
-async fn hosted_checks(api_url: Option<&str>) -> (Value, Value, bool) {
-    let skipped = || json!({ "status": "skipped" });
-    let Some(api_url) = api_url else {
-        return (skipped(), skipped(), true);
-    };
-    let (origin, bearer) = match hosted_session::resolve_account(Some(api_url)).await {
-        Ok(credentials) => credentials,
-        Err(error) => {
-            return (
-                json!({ "status": "error", "detail": error.to_string() }),
-                skipped(),
-                false,
-            );
+async fn robot_checks(selection: &Target) -> (Value, bool) {
+    let listed = target::with_api(&selection.api_url, async |api| api.list_robots().await).await;
+    match listed {
+        Ok(robots) => {
+            let selector = RobotSelector::parse(selection.robot.as_deref());
+            let selected = selector.select(&robots);
+            let selected_ok = selected.is_ok();
+            (
+                json!({
+                    "status": "ok",
+                    "available": robots,
+                    "selected": match selected {
+                        Ok(robot) => json!({ "status": "ok", "id": robot.id }),
+                        Err(error) => json!({ "status": "error", "detail": error.to_string() }),
+                    },
+                }),
+                selected_ok,
+            )
         }
-    };
-    match async {
-        super::hosted::directory_client(&origin, Some(&bearer))?
-            .list_arm_assignments()
-            .await
-    }
-    .await
-    {
-        Ok(arms) => (
-            json!({ "status": "authenticated" }),
-            json!({ "status": "ok", "assigned": arms.arms }),
-            true,
-        ),
-        Err(Error::Http { status: 401, .. }) => (
-            json!({ "status": "rejected", "http_status": 401 }),
-            skipped(),
-            false,
-        ),
+        Err(Error::Http { status: 401, .. }) => {
+            (json!({ "status": "rejected", "http_status": 401 }), false)
+        }
         Err(error) => (
-            json!({ "status": "credential_available" }),
             json!({ "status": "error", "detail": error.to_string() }),
             false,
         ),

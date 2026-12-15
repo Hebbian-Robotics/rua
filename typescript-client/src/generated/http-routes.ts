@@ -8,7 +8,7 @@ import {
 } from "../server-request.js";
 import * as schemas from "./api-schemas.js";
 
-/** Effect-native server routes; the caller supplies the HTTP client service. */
+/** Effect-native routes of one robot, relative to its robot URL; the caller supplies the HTTP client service. */
 export function createServerEffectApi(serverUrl: string | URL) {
   return {
     /** The cameras the media service knows. */
@@ -328,6 +328,12 @@ export function createServerEffectApi(serverUrl: string | URL) {
         "GET",
       );
     },
+  };
+}
+
+/** Effect-native account, workspace and robot directory routes, relative to the API URL. */
+export function createAccountEffectApi(serverUrl: string | URL) {
+  return {
     /** List active API tokens owned by the signed-in account. Requires an account session. */
     listAccountTokens() {
       return serverParsedJsonEffect(
@@ -359,40 +365,40 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.revokeAccountTokenResponseSchema.parse(payload),
       );
     },
-    /** List arms and their workspace assignments. */
-    listArmAssignments() {
+    /** List the robots the caller can use, with capabilities, feedback and reservations. */
+    listRobots() {
       return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/v1/arm-assignments`),
+        () => serverRouteUrl(serverUrl, `/v1/robots`),
         "GET",
-        (payload) => schemas.workspaceArmAssignmentsSchema.parse(payload),
+        (payload) => z.array(schemas.robotSchema).parse(payload),
       );
     },
-    /** List configured arms and their owning controllers. */
-    listArms() {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/v1/arms`),
-        "GET",
-        (payload) => z.array(schemas.armDescriptorSchema).parse(payload),
-      );
-    },
-    /** Read live state for a single arm. */
-    getArmState(armId: string) {
+    /** Read one robot's capabilities, feedback and reservation. */
+    getRobot(robotId: string) {
       return serverParsedJsonEffect(
         () =>
           serverRouteUrl(
             serverUrl,
-            `/v1/arms/${encodeURIComponent(armId)}/state`,
+            `/v1/robots/${encodeURIComponent(robotId)}`,
           ),
         "GET",
-        (payload) => schemas.armStateSchema.parse(payload),
+        (payload) => schemas.robotSchema.parse(payload),
       );
     },
-    /** List configured controllers and their arm membership. */
-    listControllers() {
+    /** Set your personal alias for a robot within its workspace. */
+    setRobotAlias(
+      robotId: string,
+      body: z.input<typeof schemas.setRobotAliasRequestSchema>,
+    ) {
       return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/v1/controllers`),
-        "GET",
-        (payload) => z.array(schemas.controllerDescriptorSchema).parse(payload),
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/robots/${encodeURIComponent(robotId)}/alias`,
+          ),
+        "PUT",
+        (payload) => schemas.robotAliasSchema.parse(payload),
+        body,
       );
     },
     /** List the workspaces accessible to the current operator. */
@@ -403,33 +409,16 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.workspaceMembershipsSchema.parse(payload),
       );
     },
-    /** List the workspace's coordinated robots, capabilities, feedback and reservations. */
-    listWorkspaceRobots(workspaceId: string) {
+    /** List the workspace's arms and the robots that serve them. */
+    listWorkspaceArms(workspaceId: string) {
       return serverParsedJsonEffect(
         () =>
           serverRouteUrl(
             serverUrl,
-            `/v1/workspaces/${encodeURIComponent(workspaceId)}/robots`,
+            `/v1/workspaces/${encodeURIComponent(workspaceId)}/arms`,
           ),
         "GET",
-        (payload) => z.array(schemas.workspaceRobotSchema).parse(payload),
-      );
-    },
-    /** Set a personal alias within the workspace. */
-    setRobotAlias(
-      workspaceId: string,
-      robotId: string,
-      body: z.input<typeof schemas.setRobotAliasRequestSchema>,
-    ) {
-      return serverParsedJsonEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/v1/workspaces/${encodeURIComponent(workspaceId)}/robots/${encodeURIComponent(robotId)}/alias`,
-          ),
-        "POST",
-        (payload) => schemas.robotAliasSchema.parse(payload),
-        body,
+        (payload) => schemas.workspaceArmsSchema.parse(payload),
       );
     },
     /** Return the running server's package version and source revision. */

@@ -42,6 +42,9 @@ pub enum Error {
     /// An HTTP route answered with an error status.
     #[error("HTTP {status}: {body}")]
     Http { status: u16, body: String },
+    /// No single robot matches the requested robot ID or alias.
+    #[error("{0}")]
+    RobotSelection(String),
 }
 
 impl From<hebbian_contracts::InvalidCameraName> for Error {

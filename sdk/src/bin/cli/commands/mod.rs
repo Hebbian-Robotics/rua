@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use clap::{Args, Parser, Subcommand};
-use hebbian_rua::DEFAULT_SERVER;
 
 /// A minimal `Job`, shown in `job run --help`; a unit test parses it so the
 /// help cannot drift from the contract.
@@ -49,15 +48,20 @@ pub(super) static CLI_VERSION: LazyLock<String> = LazyLock::new(|| match CLI_BUI
 #[derive(Debug, Parser)]
 #[command(name = "rua", bin_name = "rua", version = CLI_VERSION.as_str(), about = "Connect to a running RUA server", long_about = ABOUT)]
 pub struct Cli {
-    /// Direct RUA runtime endpoint. For a hosted robot, use --robot.
-    #[arg(long, global = true, env = "HEBBIAN_RUA_SERVER_URL", default_value = DEFAULT_SERVER, value_name = "URL")]
-    pub server: String,
-    /// Select a hosted robot by UUID, personal alias, or location.
-    #[arg(long, global = true)]
+    /// The RUA API URL. Defaults to the API saved by `rua select`, else the local
+    /// server at http://127.0.0.1:8792.
+    #[arg(
+        long,
+        global = true,
+        alias = "server",
+        env = "RUA_API_URL",
+        value_name = "URL"
+    )]
+    pub api_url: Option<String>,
+    /// The robot's ID, your alias for it, or its location. Defaults to the robot
+    /// saved by `rua select`, else the API's only robot.
+    #[arg(long, global = true, env = "RUA_ROBOT")]
     pub robot: Option<String>,
-    /// Limit hosted robot lookup to this workspace name or UUID.
-    #[arg(long, global = true, requires = "robot")]
-    pub workspace: Option<String>,
     /// Print the server's full records in their native units instead of the compact
     /// millimetre and degree form.
     #[arg(long, global = true)]
@@ -346,7 +350,6 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(command_first.robot.as_deref(), Some("picker"));
-        assert_eq!(command_first.workspace, None);
     }
 
     #[test]

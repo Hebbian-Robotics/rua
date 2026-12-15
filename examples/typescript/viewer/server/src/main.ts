@@ -36,10 +36,10 @@ const { values } = parseArgs({
   },
 });
 if (values.help) {
-  console.log(`Usage: pnpm start:viewer [--api-url ORIGIN [--workspace NAME_OR_ID] [--robot NAME_OR_ID | --arm ID]]
+  console.log(`Usage: pnpm start:viewer [--api-url ORIGIN] [--workspace NAME_OR_ID] [--robot ROBOT | --arm ID]
 
-Use --api-url for workspace discovery. Loopback servers can run without sign-in.
-Select a robot by alias, location or UUID, or use one of its assigned arm IDs.
+--api-url (or RUA_API_URL) defaults to the local server at http://127.0.0.1:8792, which needs no sign-in.
+Select a robot by alias, location or UUID (or RUA_ROBOT), or by one of its arm IDs. With one robot, it is used.
 Set RUA_API_TOKEN to a production Rua Cloud account token to connect directly. Use --api-url for another instance.
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
@@ -53,37 +53,27 @@ const apiToken =
   staticToken === undefined
     ? undefined
     : staticBearerTokenProvider(staticToken);
-const explicitServerUrl = environment["HEBBIAN_RUA_SERVER_URL"];
+const credentialCommand = environment["HEBBIAN_RUA_BEARER_COMMAND"];
 const apiUrl =
   values["api-url"] ??
-  (staticToken !== undefined && !explicitServerUrl
-    ? (environment["RUA_API_URL"] ?? defaultApiUrlForToken(staticToken))
-    : undefined);
-if (
-  (values.robot !== undefined ||
-    values.arm !== undefined ||
-    values.workspace !== undefined) &&
-  apiUrl === undefined
-)
-  throw new Error("Select a workspace robot with --api-url or RUA_API_TOKEN.");
-const workspaceConnection =
-  apiUrl === undefined
-    ? undefined
-    : await workspaceViewerConnection(apiUrl, values, environment, apiToken);
+  environment["RUA_API_URL"] ??
+  (staticToken === undefined
+    ? "http://127.0.0.1:8792"
+    : defaultApiUrlForToken(staticToken));
+const workspaceConnection = await workspaceViewerConnection(
+  apiUrl,
+  { ...values, robot: values.robot ?? environment["RUA_ROBOT"] },
+  environment,
+  apiToken ??
+    (credentialCommand === undefined
+      ? undefined
+      : createBearerTokenProvider(credentialCommand)),
+);
 
 const port = Number(environment["AGENT_PORT"] ?? 8793);
 const host = environment["AGENT_HOST"] ?? "127.0.0.1";
-const credentialCommand = environment["HEBBIAN_RUA_BEARER_COMMAND"];
-const serverUrl =
-  workspaceConnection?.serverUrl ??
-  explicitServerUrl ??
-  "http://127.0.0.1:8792";
-const bearerToken =
-  workspaceConnection?.bearerToken ??
-  apiToken ??
-  (credentialCommand === undefined
-    ? undefined
-    : createBearerTokenProvider(credentialCommand));
+const serverUrl = workspaceConnection.serverUrl;
+const bearerToken = workspaceConnection.bearerToken;
 if (bearerToken) {
   if (host !== "127.0.0.1")
     throw new Error("The authenticated viewer must listen on 127.0.0.1");
@@ -128,22 +118,8 @@ app.post("/api/recording/stop", protectRecordingWrite, forwardServerApi);
 app.route("/api/manual", manualSessions(serverUrl, bearerToken));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
-const workspaceOrigin = URL.parse(serverUrl);
-if (
-  host === "127.0.0.1" &&
-  workspaceOrigin?.protocol === "http:" &&
-  ["127.0.0.1", "[::1]", "localhost"].includes(workspaceOrigin.hostname) &&
-  workspaceOrigin.pathname === "/"
-) {
-  app.get("/api/workspaces", (context) =>
-    forwardServerRequest(context, "/v1/workspaces"),
-  );
-  app.get("/api/arm-assignments", (context) =>
-    forwardServerRequest(context, "/v1/arm-assignments"),
-  );
-}
-app.get("/api/controllers", forwardServerApi);
-app.post("/api/controllers/:group/reconnect", forwardServerApi);
+app.get("/api/controller", forwardServerApi);
+app.post("/api/controller/reconnect", forwardServerApi);
 app.get("/api/media/status", forwardServerApi);
 app.get("/api/media/local-cameras", forwardServerApi);
 app.get("/api/cameras/:name", forwardServerApi);

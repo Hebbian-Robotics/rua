@@ -21,13 +21,6 @@ pub struct CameraListing {
     pub available: bool,
 }
 
-/// A configured arm and the controller that owns it.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ArmDescriptor {
-    pub id: String,
-    pub controller_id: String,
-}
-
 /// A configured controller and its coordinated set of arms.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ControllerDescriptor {

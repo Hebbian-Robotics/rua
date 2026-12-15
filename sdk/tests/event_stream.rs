@@ -9,7 +9,7 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::get;
 use futures_util::{StreamExt, stream};
-use hebbian_rua::{ConnectOptions, Error, RuaClient};
+use hebbian_rua::{ConnectOptions, Error, RuaApi, RuaClient};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -57,7 +57,19 @@ async fn open_event_stream(
     Ok((client, received))
 }
 
-async fn start_router(app: Router) -> Result<String, Box<dyn std::error::Error>> {
+/// The only robot the loopback API serves.
+const ROBOT_ID: &str = "00000000-0000-4000-8000-0000000000aa";
+
+/// Serve `robot` as the API's only robot and return the API URL.
+async fn start_router(robot: Router) -> Result<String, Box<dyn std::error::Error>> {
+    let listed = json!([{
+        "id": ROBOT_ID, "workspace_id": "lab", "alias": null, "location_name": null,
+        "arms": [], "cameras": null, "readiness": "ready", "reservation": "available",
+        "can_control": true
+    }]);
+    let app = Router::new()
+        .route("/v1/robots", get(move || async move { axum::Json(listed) }))
+        .nest(&format!("/v1/robots/{ROBOT_ID}"), robot);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -115,12 +127,8 @@ async fn bearer_authentication_stays_on_the_configured_origin() -> TestResult {
             ),
     )
     .await?;
-    let options = ConnectOptions {
-        server: gateway,
-        ..ConnectOptions::default()
-    };
-    let token = Some("test-team-token");
-    let client = RuaClient::open_with_token(options, token)?;
+    let api = RuaApi::open(&gateway, Some("test-team-token"))?;
+    let client = RuaClient::open_robot(&api, ROBOT_ID, None)?;
     assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [1, 2, 3]);
     assert!(client.camera_jpeg("redirect").await.is_err());
     Ok(())
@@ -226,10 +234,8 @@ async fn recording_requests_are_independent_of_the_shared_reader() -> TestResult
                 }
             }),
         );
-    let client = RuaClient::open(ConnectOptions {
-        server: start_router(app).await?,
-        ..ConnectOptions::default()
-    })?;
+    let api = RuaApi::open(&start_router(app).await?, None)?;
+    let client = RuaClient::open_robot(&api, ROBOT_ID, None)?;
     let other = client.clone();
     client.recording_status().await?;
     assert!(received.is_empty());

@@ -21,7 +21,6 @@ from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     AgentHistoryEventReceipt,
     AgentHistoryPage,
-    ArmDescriptor,
     ArmRecord,
     ArmState,
     CameraListing,
@@ -29,7 +28,6 @@ from hebbian_rua.client.contract.server_api import (
     CommandRefused,
     CompilationOutcome,
     CompiledJob,
-    ControllerDescriptor,
     ExecutionTrace,
     HistoryMatches,
     HistoryQuery,
@@ -52,6 +50,7 @@ from hebbian_rua.client.contract.server_api import (
     PosePreviewCandidate,
     RecordingStatus,
     RejectionReason,
+    Robot,
     RobotAlias,
     RobotDescription,
     RobotState,
@@ -60,9 +59,8 @@ from hebbian_rua.client.contract.server_api import (
     RunResync,
     RunSpanRecord,
     TraceFile,
-    WorkspaceArmAssignments,
+    WorkspaceArms,
     WorkspaceMemberships,
-    WorkspaceRobot,
 )
 from hebbian_rua.client.contract.trace_spans import TraceSpan
 from hebbian_rua.client.server_types import (
@@ -97,9 +95,7 @@ log = logging.getLogger(__name__)
 type RunUpdate = RunEventRecord | RunSpanRecord | RunResync | RunMessage
 _run_update = TypeAdapter(RunUpdate)
 _arm_records = TypeAdapter(list[ArmRecord])
-_robot_inventory = TypeAdapter(list[WorkspaceRobot])
-_arm_inventory = TypeAdapter(list[ArmDescriptor])
-_controller_inventory = TypeAdapter(list[ControllerDescriptor])
+_robot_inventory = TypeAdapter(list[Robot])
 
 
 def _job_trace_payload(explicit: JobTraceContext | None) -> dict[str, object] | None:
@@ -234,17 +230,23 @@ class RuaClient:
         self,
         server: str | None = None,
         *,
+        robot: str | None = None,
         run_after: int | None = None,
         bearer_token: str | None = None,
     ) -> None:
-        """Create a client. Live reads and connect() start a shared event stream.
+        """Create a client for one robot. Live reads and connect() start a shared event stream.
 
+        `server` is the RUA API URL; it defaults to `RUA_API_URL`, else the local server.
+        `robot` is the robot's ID, your alias for it, or its location; it defaults to
+        `RUA_ROBOT`, else the API's only robot. An alias is resolved once, here.
         `run_after` starts buffering `run_telemetry` after that sequence number immediately.
-        `bearer_token` authenticates requests and reconnects to the server origin.
+        `bearer_token` authenticates requests and reconnects to the API origin.
         """
         if server is None:
-            server = os.environ.get("HEBBIAN_RUA_SERVER_URL") or DEFAULT_SERVER
-        self._native = _native.NativeRuaClient(server, run_after, bearer_token)
+            server = os.environ.get("RUA_API_URL") or DEFAULT_SERVER
+        if robot is None:
+            robot = os.environ.get("RUA_ROBOT") or None
+        self._native = _native.NativeRuaClient(server, robot, run_after, bearer_token)
 
     async def __aenter__(self) -> Self:
         return self
@@ -267,42 +269,24 @@ class RuaClient:
         return RobotState.model_validate(await self._native.state())
 
     async def list_workspaces(self) -> WorkspaceMemberships:
-        """List the workspaces available at the instance origin."""
+        """List the workspaces available at the API."""
         return WorkspaceMemberships.model_validate(await self._native.list_workspaces())
 
-    async def list_arm_assignments(self) -> WorkspaceArmAssignments:
-        """List the registered arms and their workspaces."""
-        return WorkspaceArmAssignments.model_validate(
-            await self._native.list_arm_assignments()
+    async def list_robots(self) -> list[Robot]:
+        """Observe every robot you can use at the API."""
+        return _robot_inventory.validate_python(await self._native.list_robots())
+
+    async def list_workspace_arms(self, workspace_id: str) -> WorkspaceArms:
+        """List a workspace's arms and the robots that serve them."""
+        return WorkspaceArms.model_validate(
+            await self._native.list_workspace_arms(workspace_id)
         )
 
-    async def list_workspace_robots(self, workspace_id: str) -> list[WorkspaceRobot]:
-        """Observe the coordinated robots available in this workspace."""
-        return _robot_inventory.validate_python(
-            await self._native.list_workspace_robots(workspace_id)
-        )
-
-    async def set_robot_alias(
-        self, workspace_id: str, robot_id: str, alias: str
-    ) -> RobotAlias:
-        """Give a workspace robot a name personal to this session's account."""
+    async def set_robot_alias(self, robot_id: str, alias: str) -> RobotAlias:
+        """Give a robot a name personal to this account, within its workspace."""
         return RobotAlias.model_validate(
-            await self._native.set_robot_alias(workspace_id, robot_id, alias)
+            await self._native.set_robot_alias(robot_id, alias)
         )
-
-    async def list_arms(self) -> list[ArmDescriptor]:
-        """List arms and their controllers at the server API root."""
-        return _arm_inventory.validate_python(await self._native.list_arms())
-
-    async def list_controllers(self) -> list[ControllerDescriptor]:
-        """List controllers and their arm membership at the server API root."""
-        return _controller_inventory.validate_python(
-            await self._native.list_controllers()
-        )
-
-    async def get_arm_state(self, arm_id: str) -> ArmState:
-        """Read the state of one arm by its API ID."""
-        return ArmState.model_validate(await self._native.get_arm_state(arm_id))
 
     async def describe_robot(self) -> RobotDescription:
         """Report configured robot capabilities."""

@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use hebbian_rua::{
-    ConnectOptions, RetainedJobSubmissionOptions, RuaClient, RunUpdate, contracts::ServerMessage,
+    RetainedJobSubmissionOptions, RobotSelector, RuaApi, RuaClient, RunUpdate,
+    contracts::ServerMessage,
 };
 use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError},
@@ -16,6 +17,7 @@ use crate::error::server_error;
 
 #[pyclass(module = "hebbian_rua.bindings._native")]
 pub struct NativeRuaClient {
+    api: RuaApi,
     server: Option<RuaClient>,
     closed: watch::Sender<bool>,
     initial_telemetry: Option<broadcast::Receiver<RunUpdate>>,
@@ -36,13 +38,38 @@ impl NativeRuaClient {
     where
         T: Serialize + Send,
         F: FnOnce(RuaClient) -> Fut + Send + 'static,
-        Fut: Future<Output = hebbian_rua::Result<T>> + Send,
+        Fut: Future<Output = hebbian_rua::Result<T>> + Send + 'static,
     {
         let server = self.current()?;
-        let mut closed = self.closed.subscribe();
+        Self::guarded(py, self.closed.subscribe(), operation(server))
+    }
+
+    /// Run an account or directory request on the API root.
+    fn api_operation<'py, T, F, Fut>(
+        &self,
+        py: Python<'py>,
+        operation: F,
+    ) -> PyResult<Bound<'py, PyAny>>
+    where
+        T: Serialize + Send,
+        F: FnOnce(RuaApi) -> Fut + Send + 'static,
+        Fut: Future<Output = hebbian_rua::Result<T>> + Send + 'static,
+    {
+        Self::guarded(py, self.closed.subscribe(), operation(self.api.clone()))
+    }
+
+    fn guarded<T, Fut>(
+        py: Python<'_>,
+        mut closed: watch::Receiver<bool>,
+        request: Fut,
+    ) -> PyResult<Bound<'_, PyAny>>
+    where
+        T: Serialize + Send,
+        Fut: Future<Output = hebbian_rua::Result<T>> + Send + 'static,
+    {
         future_into_py(py, async move {
             tokio::select! {
-                result = operation(server) => {
+                result = request => {
                     let value = result.map_err(server_error)?;
                     Python::attach(|py| Ok(pythonize(py, &value)?.unbind()))
                 }
@@ -55,13 +82,28 @@ impl NativeRuaClient {
 #[pymethods]
 impl NativeRuaClient {
     #[new]
-    #[pyo3(signature = (server, run_after=None, bearer_token=None))]
-    fn new(server: String, run_after: Option<u64>, bearer_token: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (server, robot=None, run_after=None, bearer_token=None))]
+    fn new(
+        py: Python<'_>,
+        server: &str,
+        robot: Option<&str>,
+        run_after: Option<u64>,
+        bearer_token: Option<&str>,
+    ) -> PyResult<Self> {
         let _runtime = get_runtime().enter();
-        let server = RuaClient::open_with_diagnostic_reporter(
-            ConnectOptions { server, run_after },
-            bearer_token,
-            |message| {
+        let api = RuaApi::open(server, bearer_token).map_err(server_error)?;
+        let robot_id = match RobotSelector::parse(robot) {
+            RobotSelector::Id(id) => id.to_string(),
+            // WHY: Telemetry, cursors and robot tools read the client synchronously.
+            // Resolve an alias or the only robot once, here, with the GIL released.
+            selector => {
+                py.detach(|| get_runtime().block_on(api.find_robot(&selector)))
+                    .map_err(server_error)?
+                    .id
+            }
+        };
+        let server =
+            RuaClient::open_robot_with_diagnostic_reporter(&api, &robot_id, run_after, |message| {
                 Python::attach(|py| {
                     let result = py
                         .import("logging")
@@ -73,11 +115,11 @@ impl NativeRuaClient {
                         error.write_unraisable(py, None);
                     }
                 });
-            },
-        )
-        .map_err(server_error)?;
+            })
+            .map_err(server_error)?;
         let initial_telemetry = run_after.map(|_| server.run_updates());
         Ok(Self {
+            api,
             server: Some(server),
             closed: watch::channel(false).0,
             initial_telemetry,
@@ -112,55 +154,35 @@ impl NativeRuaClient {
     }
 
     fn list_workspaces<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, |server| async move { server.list_workspaces().await })
+        self.api_operation(py, |api| async move { api.list_workspaces().await })
     }
 
-    fn list_arm_assignments<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(
-            py,
-            |server| async move { server.list_arm_assignments().await },
-        )
+    fn list_robots<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.api_operation(py, |api| async move { api.list_robots().await })
     }
 
-    fn list_workspace_robots<'py>(
+    fn list_workspace_arms<'py>(
         &self,
         py: Python<'py>,
         workspace_id: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, move |server| async move {
-            server.list_workspace_robots(&workspace_id).await
+        self.api_operation(py, move |api| async move {
+            api.list_workspace_arms(&workspace_id).await
         })
     }
 
     fn set_robot_alias<'py>(
         &self,
         py: Python<'py>,
-        workspace_id: String,
         robot_id: String,
         alias: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, move |server| async move {
-            server
-                .set_robot_alias(
-                    &workspace_id,
-                    &robot_id,
-                    &hebbian_rua::contracts::SetRobotAliasRequest { alias },
-                )
-                .await
-        })
-    }
-
-    fn list_arms<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, |server| async move { server.list_arms().await })
-    }
-
-    fn list_controllers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, |server| async move { server.list_controllers().await })
-    }
-
-    fn get_arm_state<'py>(&self, py: Python<'py>, arm_id: String) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, move |server| async move {
-            server.get_arm_state(&arm_id).await
+        self.api_operation(py, move |api| async move {
+            api.set_robot_alias(
+                &robot_id,
+                &hebbian_rua::contracts::SetRobotAliasRequest { alias },
+            )
+            .await
         })
     }
 

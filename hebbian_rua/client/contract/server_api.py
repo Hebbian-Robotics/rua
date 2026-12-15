@@ -102,15 +102,6 @@ class ArmControlMode(StrEnum):
     observation_only = "observation_only"
 
 
-class ArmDescriptor(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    controller_id: str
-    id: str
-
-
 class ArmMode(StrEnum):
     disabled = "disabled"
     holding = "holding"
@@ -441,15 +432,6 @@ class ClearFaultControl(BaseModel):
         frozen=True,
     )
     kind: Literal["clear_fault"] = "clear_fault"
-
-
-class ControllerDescriptor(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm_ids: list[str]
-    id: str
 
 
 class ControllerKind(StrEnum):
@@ -1801,48 +1783,28 @@ class JointsWaypoint(BaseModel):
     kind: Literal["joints"] = "joints"
 
 
-class WorkspaceArmAssignment(BaseModel):
+class WorkspaceArm(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    controller_id: Annotated[
-        str | None,
-        Field(
-            description="The controller currently serving this arm, if installed and accessible."
-        ),
-    ] = None
     id: str
     name: str
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="The robot this arm belongs to. None while the robot's arms span workspaces\nor its controller is not installed."
+        ),
+    ] = None
     workspace_id: str
 
 
-class WorkspaceArmAssignments(BaseModel):
+class WorkspaceArms(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    arms: list[WorkspaceArmAssignment]
-
-
-class WorkspaceRobotArm(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    capabilities: RobotArmCapabilities | None = None
-    feedback_age_ms: Annotated[
-        int | None,
-        Field(
-            description="The server measures elapsed time without relying on the client's clock.",
-            ge=0,
-        ),
-    ] = None
-    feedback_fresh: bool
-    id: str
-    mode: ArmMode | None = None
-    name: str
-    role: str
+    arms: list[WorkspaceArm]
 
 
 class WorkspaceRole(StrEnum):
@@ -2403,6 +2365,26 @@ class RequestedOrientation(BaseModel):
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
 
 
+class RobotArm(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    capabilities: RobotArmCapabilities | None = None
+    feedback_age_ms: Annotated[
+        int | None,
+        Field(
+            description="The server measures elapsed time without relying on the client's clock.",
+            ge=0,
+        ),
+    ] = None
+    feedback_fresh: bool
+    id: str
+    mode: ArmMode | None = None
+    name: str
+    role: str
+
+
 class MoveToPoseCommand(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2536,47 +2518,6 @@ class WorkspaceMemberships(BaseModel):
         frozen=True,
     )
     workspaces: list[WorkspaceMembership]
-
-
-class WorkspaceRobot(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    alias: str | None = None
-    arms: list[WorkspaceRobotArm]
-    cameras: Annotated[
-        list[CameraListing] | None,
-        Field(description="None if the media inventory could not be observed."),
-    ] = None
-    can_control: Annotated[
-        bool,
-        Field(
-            description="Whether this credential has control scope in addition to read access."
-        ),
-    ]
-    controller_id: str
-    id: Annotated[
-        str,
-        Field(
-            description="Stable across changes to the robot's alias, location or installed arm hardware."
-        ),
-    ]
-    location_name: str | None = None
-    readiness: RobotReadiness
-    reservation: Annotated[
-        RobotReservation,
-        Field(
-            description="Job reservations are acquired atomically by submission. This is a snapshot."
-        ),
-    ]
-    shared_runtime: Annotated[
-        bool,
-        Field(
-            description="A local server can run several controllers together at its root API.\nIn that case the service exposes all of their arms and job reservations."
-        ),
-    ]
-    workspace_id: str
 
 
 class Achieved(BaseModel):
@@ -2953,6 +2894,40 @@ class PreviewProjected(BaseModel):
     )
     projection: PoseProjection
     status: Literal["projected"] = "projected"
+
+
+class Robot(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    alias: str | None = None
+    arms: list[RobotArm]
+    cameras: Annotated[
+        list[CameraListing] | None,
+        Field(description="None if the media inventory could not be observed."),
+    ] = None
+    can_control: Annotated[
+        bool,
+        Field(
+            description="Whether this credential has control scope in addition to read access."
+        ),
+    ]
+    id: Annotated[
+        str,
+        Field(
+            description="Stable across changes to the robot's alias, location or installed arm hardware."
+        ),
+    ]
+    location_name: str | None = None
+    readiness: RobotReadiness
+    reservation: Annotated[
+        RobotReservation,
+        Field(
+            description="Job reservations are acquired atomically by submission. This is a snapshot."
+        ),
+    ]
+    workspace_id: str
 
 
 class RunSpansRequest(BaseModel):

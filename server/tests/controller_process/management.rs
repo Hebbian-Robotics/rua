@@ -71,12 +71,10 @@ impl Server {
         let mut configuration = json!({
             "arms":{"left":stand_in(0.2), "right":stand_in(-0.2), "spare":stand_in(0.0)},
             "controllers":{
-                "pair": {"arms":["left","right"], "deployment":{"mode":"stand_in"}},
-                "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"}},
-            },
-            "api_groups": {
-                "pair": {"media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
-                "bench": {"media_address":other_media.local_addr()?}
+                "pair": {"arms":["left","right"], "deployment":{"mode":"stand_in"},
+                    "media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
+                "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"},
+                    "media_address":other_media.local_addr()?},
             }
         });
         let mut command = if shared_camera {

@@ -26,7 +26,7 @@ pub struct CameraJpeg {
 
 const CAPTURED_AT_HEADER: &str = "X-Captured-At-Unix-Ns";
 
-async fn checked(response: Response) -> Result<Response> {
+pub(crate) async fn checked(response: Response) -> Result<Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);

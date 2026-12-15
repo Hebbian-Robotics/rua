@@ -43,33 +43,26 @@ test("the viewer uses a token from .env without calling the Rua CLI", async () =
       authorization: request.headers.authorization,
     });
     const result =
-      request.url === "/v1/workspaces"
-        ? {
-            workspaces: [
-              { workspace: { id: "a", name: "Lab" }, role: "member" },
-            ],
-          }
-        : request.url === "/v1/workspaces/a/robots"
-          ? [
-              {
-                id: "robot",
-                workspace_id: "a",
-                controller_id: "lab",
-                shared_runtime: false,
-                arms: [
-                  {
-                    id: "hardware-id",
-                    name: "Arm",
-                    role: "left",
-                    feedback_fresh: false,
-                  },
-                ],
-                readiness: "offline",
-                reservation: "unknown",
-                can_control: true,
-              },
-            ]
-          : [];
+      request.url === "/v1/robots"
+        ? [
+            {
+              id: "robot",
+              workspace_id: "a",
+              arms: [
+                {
+                  id: "hardware-id",
+                  name: "Arm",
+                  role: "left",
+                  feedback_fresh: false,
+                },
+              ],
+              cameras: null,
+              readiness: "offline",
+              reservation: "unknown",
+              can_control: true,
+            },
+          ]
+        : { phase: "online" };
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify(result));
   });
@@ -95,8 +88,8 @@ test("the viewer uses a token from .env without calling the Rua CLI", async () =
   };
   delete environment["RUA_API_TOKEN"];
   delete environment["HEBBIAN_RUA_BEARER_COMMAND"];
-  delete environment["HEBBIAN_RUA_SERVER_URL"];
   delete environment["RUA_API_URL"];
+  delete environment["RUA_ROBOT"];
   const child = spawn(
     process.execPath,
     ["--conditions=development", "--import", tsx, entry],
@@ -123,25 +116,15 @@ test("the viewer uses a token from .env without calling the Rua CLI", async () =
     }
     if (!viewerOrigin)
       throw new Error(`The viewer did not start: ${startupError}`);
-    const response = await fetch(`${viewerOrigin}/api/controllers`, {
+    const response = await fetch(`${viewerOrigin}/api/controller`, {
       signal: AbortSignal.timeout(2000),
     });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual([]);
-    expect(
-      requests
-        .slice(0, 2)
-        .map(({ path }) => path)
-        .sort(),
-    ).toEqual(["/v1/workspaces", "/v1/workspaces/a/robots"]);
-    expect(
-      requests.every(
-        ({ authorization }) => authorization === `Bearer ${token}`,
-      ),
-    ).toBe(true);
-    expect(requests.slice(2)).toEqual([
+    expect(await response.json()).toEqual({ phase: "online" });
+    expect(requests).toEqual([
+      { path: "/v1/robots", authorization: `Bearer ${token}` },
       {
-        path: "/v1/controllers/lab/controllers",
+        path: "/v1/robots/robot/controller",
         authorization: `Bearer ${token}`,
       },
     ]);

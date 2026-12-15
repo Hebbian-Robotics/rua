@@ -6,152 +6,183 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Extension, Router};
 use hebbian_rua_core::runtime::SessionAuthorization;
+use hebbian_rua_schema::HttpMethod;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tower::ServiceExt;
 
 use super::identity::{Provider, request_bearer};
+use super::robots::robot_unavailable;
 use super::{Actor, Workspaces, catalog_failure, participant_error};
 use crate::run::groups::Group;
 
 const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
 const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(10);
 
-pub(super) fn routes(provider: Provider) -> Router<Workspaces> {
-    // INVARIANT: Only participant operations belong here. Deployment, pairing and
-    // configuration use a separately authenticated controller scope.
+/// Every robot operation in the published route table, served under
+/// `/v1/robots/{robot_id}` after the caller's workspace grants the robot.
+pub(super) fn routes(provider: Option<Provider>) -> Router<Workspaces> {
     let mut routes = Router::new();
-    for path in [
-        "/health",
-        "/version",
-        "/state",
-        "/robot",
-        "/instance",
-        "/run",
-        "/capabilities",
-        "/events",
-        "/model/{arm}/{*asset}",
-        "/controllers",
-        "/controllers/{group}",
-        "/jobs/compiled/{id}",
-        "/job-runs/{id}",
-        "/job-runs/{id}/completion",
-        "/job-runs/{id}/trace",
-        "/job-runs/{id}/images",
-        "/operations/{id}",
-        "/cameras",
-        "/cameras/{name}",
-        "/media/access-token",
-        "/media/shared-cameras",
-        "/media/local-cameras",
-        "/media/status",
-        "/recording/enabled",
-        "/recording/status",
-        "/recordings",
-        "/history/tasks/{id}/events/{after}",
-        "/history/changes",
-        "/traces",
-        "/traces/{id}",
-    ] {
-        routes = routes.route(path, get(controller_request));
+    for operation in hebbian_rua_schema::robot_operations() {
+        let handler = match operation.method {
+            HttpMethod::Get => get(robot_request),
+            HttpMethod::Post => post(robot_request),
+            HttpMethod::Put => put(robot_request),
+            HttpMethod::Delete => delete(robot_request),
+        };
+        routes = routes.route(operation.path, handler);
     }
-    for path in [
-        "/commands",
-        "/pose_previews",
-        "/jobs/compile",
-        "/jobs/compiled/import",
-        "/job-runs",
-        "/job-runs/{id}/cancel",
-        "/operations/{id}/completion",
-        "/observations",
-        "/controllers/{group}/reconnect",
-        "/media/phone-invites",
-        "/media/camera-publish-token",
-        "/recording/start",
-        "/recording/ensure",
-        "/recording/stop",
-        "/history/events",
-        "/history/search",
-        "/run/events",
-        "/run/spans",
-    ] {
-        routes = routes.route(path, post(controller_request));
-    }
-    routes = routes.route(
-        "/recordings/{*path}",
-        get(controller_request).delete(controller_request),
-    );
     Router::new()
-        .nest("/v1/controllers/{controller}", routes)
-        .layer(Extension(provider))
+        .nest("/v1/robots/{robot_id}", routes)
+        .layer(Extension(Revalidation(provider)))
 }
 
-async fn controller_request(
+/// Re-checks a long-lived shared session. A local operator has no credential to revoke.
+#[derive(Clone)]
+struct Revalidation(Option<Provider>);
+
+/// The controller runtime serves its status and reconnect routes by controller name.
+fn runtime_path(path: &str, controller_id: &str) -> Option<String> {
+    match path {
+        "/controller" => Some(format!("/controllers/{controller_id}")),
+        "/controller/reconnect" => Some(format!("/controllers/{controller_id}/reconnect")),
+        _ => None,
+    }
+}
+
+/// What a robot request does, read from its path and method.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RobotRequestKind {
+    EventStream,
+    Download,
+    JobSubmission,
+    CameraPublishing,
+    CameraPreview,
+    /// A POST that only reads: observation and history queries.
+    ReadOnlyQuery,
+    Ordinary,
+}
+
+/// The bounded session a long-lived or costly request holds.
+enum SessionKind {
+    Download,
+    Events,
+    Job,
+    Camera,
+}
+
+impl RobotRequestKind {
+    fn classify(path: &str, method: &Method) -> Self {
+        let get = method == Method::GET;
+        match path {
+            "/events" | "/history/changes" if get => Self::EventStream,
+            _ if get && (path.starts_with("/recordings/") || path.starts_with("/traces/")) => {
+                Self::Download
+            }
+            "/job-runs" if method == Method::POST => Self::JobSubmission,
+            "/media/phone-invites" | "/media/camera-publish-token" => Self::CameraPublishing,
+            "/media/access-token" => Self::CameraPreview,
+            "/observations" | "/history/search" => Self::ReadOnlyQuery,
+            _ => Self::Ordinary,
+        }
+    }
+
+    const fn streaming(self) -> bool {
+        matches!(self, Self::EventStream | Self::Download)
+    }
+
+    /// Refuse what the caller's role does not allow.
+    fn permit(self, method: &Method, actor: &Actor) -> Result<(), Response> {
+        if (self == Self::CameraPublishing || method == Method::DELETE)
+            && !matches!(actor, Actor::Account { .. } | Actor::Local)
+        {
+            return Err(participant_error(
+                StatusCode::FORBIDDEN,
+                "Sign in to manage recordings or publish cameras",
+            ));
+        }
+        if !method.is_safe() && self != Self::ReadOnlyQuery && !actor.can_control() {
+            return Err(participant_error(
+                StatusCode::FORBIDDEN,
+                "Robot control permission required",
+            ));
+        }
+        Ok(())
+    }
+
+    const fn session(self) -> Option<SessionKind> {
+        match self {
+            Self::Download => Some(SessionKind::Download),
+            Self::EventStream => Some(SessionKind::Events),
+            Self::JobSubmission => Some(SessionKind::Job),
+            Self::CameraPreview => Some(SessionKind::Camera),
+            Self::CameraPublishing | Self::ReadOnlyQuery | Self::Ordinary => None,
+        }
+    }
+}
+
+async fn robot_request(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
-    Extension(provider): Extension<Provider>,
+    Extension(Revalidation(provider)): Extension<Revalidation>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(parameters): Path<std::collections::HashMap<String, String>>,
     mut request: Request,
 ) -> Response {
-    let Some(controller) = parameters.get("controller") else {
-        return controller_unavailable();
+    let Some(robot_id) = parameters
+        .get("robot_id")
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+    else {
+        return robot_unavailable();
     };
-    let (group, workspace) = match authorized_group(&state, &actor, controller).await {
+    let (group, workspace) = match authorized_robot(&state, &actor, robot_id).await {
         Ok(group) => group,
         Err(response) => return response,
     };
-    let path = request.uri().path();
-    let events = matches!(path, "/events" | "/history/changes");
-    let download = path.starts_with("/recordings/") || path.starts_with("/traces/");
-    let streaming = (events || download) && request.method() == Method::GET;
-    let submission = path == "/job-runs" && request.method() == Method::POST;
-    let publishing = matches!(path, "/media/phone-invites" | "/media/camera-publish-token");
-    if (publishing || request.method() == Method::DELETE) && !matches!(actor, Actor::Account { .. })
-    {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Sign in to manage recordings or publish cameras",
-        );
+    let path = request.uri().path().to_owned();
+    let kind = RobotRequestKind::classify(&path, request.method());
+    if let Err(refusal) = kind.permit(request.method(), &actor) {
+        return refusal;
     }
-    if !request.method().is_safe()
-        && !matches!(path, "/observations" | "/history/search")
-        && !actor.can_control()
-    {
-        return participant_error(
-            StatusCode::FORBIDDEN,
-            "Controller control permission required",
-        );
-    }
-    let camera = path == "/media/access-token";
-    let limits = if streaming && download {
-        Some(&state.download_sessions)
-    } else if streaming {
-        Some(&state.event_sessions)
-    } else if submission {
-        Some(&state.job_sessions)
-    } else {
-        camera.then_some(&state.camera_sessions)
-    };
-    let access = if let Some(limits) = limits {
-        let Some(permits) = limits.reserve(&actor) else {
-            return participant_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Active workspace session limit reached",
-            );
+    if let Some(runtime_path) = runtime_path(&path, &group.provisioned.id) {
+        let Ok(uri) = runtime_path.parse() else {
+            return robot_unavailable();
         };
-        Some(SharedControllerAccess {
-            state,
-            provider,
-            headers: request.headers().clone(),
-            controller: controller.clone(),
-            workspace,
-            permits: Arc::new(permits),
-        })
-    } else {
-        None
+        *request.uri_mut() = uri;
+    }
+    let streaming = kind.streaming();
+    let submission = kind == RobotRequestKind::JobSubmission;
+    let publishing = kind == RobotRequestKind::CameraPublishing;
+    let camera = kind == RobotRequestKind::CameraPreview;
+    let limits = match kind.session() {
+        Some(SessionKind::Download) => Some(&state.download_sessions),
+        Some(SessionKind::Events) => Some(&state.event_sessions),
+        Some(SessionKind::Job) => Some(&state.job_sessions),
+        Some(SessionKind::Camera) => Some(&state.camera_sessions),
+        None => None,
+    };
+    // INVARIANT: Shared sessions hold bounded capacity and are revoked with their
+    // credential. A local operator's sessions need neither.
+    let access = match (limits, provider) {
+        (Some(limits), Some(provider)) if !matches!(actor, Actor::Local) => {
+            let Some(permits) = limits.reserve(&actor) else {
+                return participant_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Active workspace session limit reached",
+                );
+            };
+            Some(SharedControllerAccess {
+                state,
+                provider,
+                headers: request.headers().clone(),
+                robot_id,
+                workspace,
+                permits: Arc::new(permits),
+            })
+        }
+        _ => None,
     };
     super::super::reset_request_scope(&mut request, peer);
     if submission && let Some(access) = access.clone() {
@@ -194,26 +225,23 @@ async fn controller_request(
     guard_stream(response, access)
 }
 
-fn controller_unavailable() -> Response {
-    participant_error(StatusCode::NOT_FOUND, "Controller unavailable")
-}
-
-async fn authorized_group(
+/// Resolve a robot the actor's workspace grants, and the workspace that grants it.
+async fn authorized_robot(
     state: &Workspaces,
     actor: &Actor,
-    controller_id: &str,
+    robot_id: uuid::Uuid,
 ) -> Result<(Arc<Group>, String), Response> {
-    let Some((group, controller)) = state.directory.workspace_controller(controller_id)? else {
-        return Err(controller_unavailable());
-    };
+    let controllers = state.directory.workspace_topology();
     let view = state
-        .catalog(actor.clone(), std::slice::from_ref(&controller))
+        .catalog(actor.clone(), &controllers)
         .await
         .map_err(|error| catalog_failure(&error))?;
-    let workspace = view
-        .controller_workspace(&controller)
-        .ok_or_else(controller_unavailable)?;
-    Ok((group, workspace.to_owned()))
+    let robot = view.robot(robot_id).ok_or_else(robot_unavailable)?;
+    let group = state
+        .directory
+        .group(&robot.controller_id)
+        .ok_or_else(robot_unavailable)?;
+    Ok((Arc::clone(group), robot.workspace_id.clone()))
 }
 
 #[derive(Clone)]
@@ -221,7 +249,7 @@ struct SharedControllerAccess {
     state: Workspaces,
     provider: Provider,
     headers: HeaderMap,
-    controller: String,
+    robot_id: uuid::Uuid,
     workspace: String,
     permits: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
 }
@@ -265,7 +293,7 @@ impl SharedControllerAccess {
             Ok(_) => return Authorization::Denied,
             Err(_) => return Authorization::Unavailable,
         };
-        match authorized_group(&self.state, &actor, &self.controller).await {
+        match authorized_robot(&self.state, &actor, self.robot_id).await {
             Ok((_, workspace)) if workspace == self.workspace => Authorization::Authorized,
             Ok(_) => Authorization::Denied,
             Err(response) if response.status() == StatusCode::NOT_FOUND => Authorization::Denied,

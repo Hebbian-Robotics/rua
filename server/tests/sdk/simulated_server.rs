@@ -9,7 +9,8 @@ use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::control_loop::{ArmSetup, run_arms};
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_controller::plant::Plant;
-use hebbian_rua_core::server_api::HttpServer;
+use hebbian_rua_core::runtime::JobRuntime;
+use hebbian_rua_core::server_api::{HttpListener, HttpScope};
 use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::profile::{JointLimitSource, controller_config, load_robot_profile};
 use hebbian_rua_server::run_telemetry::LiveRunStore;
@@ -19,6 +20,29 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub const ARM: &str = "arm";
 pub const REST: [f64; 5] = [0.0, -0.5, 0.5, 0.0, 0.0];
+/// The one robot the simulated API serves.
+pub const SIMULATED_ROBOT_ID: &str = "00000000-0000-4000-8000-00000000a11a";
+
+/// Serve the runtime as the API's only robot, as the server does.
+fn robot_api(robot_routes: axum::Router) -> axum::Router {
+    let robot = serde_json::json!({
+        "id": SIMULATED_ROBOT_ID,
+        "workspace_id": "00000000-0000-4000-8000-000000000001",
+        "alias": null,
+        "location_name": null,
+        "arms": [],
+        "cameras": null,
+        "readiness": "ready",
+        "reservation": "available",
+        "can_control": true
+    });
+    axum::Router::new()
+        .route(
+            "/v1/robots",
+            axum::routing::get(move || async move { axum::Json(serde_json::json!([robot])) }),
+        )
+        .nest(&format!("/v1/robots/{SIMULATED_ROBOT_ID}"), robot_routes)
+}
 
 // CONSTRAINT: The profile loader requires a LeRobot calibration for every configured motor.
 fn write_calibration(root: &Path) -> TestResult {
@@ -57,10 +81,13 @@ fn simulated_web_settings(media_address: Option<std::net::SocketAddr>) -> WebSet
 }
 
 pub struct SimulatedServer {
-    server: Option<HttpServer>,
+    server: Option<HttpListener>,
     shutdown: Arc<AtomicBool>,
     loop_thread: Option<JoinHandle<()>>,
+    /// The API URL clients connect to.
     pub url: String,
+    /// The robot's base URL, for raw HTTP requests.
+    pub robot_url: String,
     pub trace_directory: PathBuf,
 }
 
@@ -110,42 +137,34 @@ impl SimulatedServer {
                 .iter()
                 .map(|(name, config, _, _)| (name.as_str(), config)),
         );
-        let (server, mounted) = tokio::task::spawn_blocking(move || {
-            let mut mounted = None;
-            HttpServer::start(
-                "127.0.0.1:0",
-                trace_directories,
-                Arc::new(LiveRunStore::default()),
-                Arc::default(),
-                |runtime, address| {
-                    let (web_routes, web) = web::mount(
-                        runtime,
-                        address,
-                        simulated_web_settings(media_address),
-                        web::MediaCapabilities::LocalOnly,
-                        || true,
-                    );
-                    mounted = Some(web);
-                    Ok(routes.fallback_service(web_routes))
-                },
-            )
-            .map(|server| (server, mounted))
+        let (server, (job_runtime, mounted)) = tokio::task::spawn_blocking(move || {
+            HttpListener::start("127.0.0.1:0", |runtime, address| {
+                let job_runtime = JobRuntime::new(runtime, Arc::default());
+                let scope = HttpScope::new(
+                    Arc::clone(&job_runtime),
+                    trace_directories,
+                    Arc::new(LiveRunStore::default()),
+                );
+                let (web_routes, web) = web::mount(
+                    runtime,
+                    address,
+                    simulated_web_settings(media_address),
+                    web::MediaCapabilities::LocalOnly,
+                    || true,
+                );
+                let robot_routes = scope.routes().merge(routes.fallback_service(web_routes));
+                Ok((robot_api(robot_routes), (job_runtime, web)))
+            })
         })
         .await??;
-        server
-            .job_runtime()
-            .attach_job_history(&directory.join("history.sqlite3"), || None)?;
+        job_runtime.attach_job_history(&directory.join("history.sqlite3"), || None)?;
         let handles = links
             .iter()
             .map(|(name, _, link, _)| (name.clone(), link.handle()))
             .collect();
-        if let Some(mounted) = mounted {
-            mounted.attach_job_cameras(server.job_runtime());
-            mounted.attach_arms(&handles);
-        }
-        server
-            .job_runtime()
-            .attach_arms(handles, shared_motion_authority);
+        mounted.attach_job_cameras(&job_runtime);
+        mounted.attach_arms(&handles);
+        job_runtime.attach_arms(handles, shared_motion_authority);
         let shutdown = Arc::new(AtomicBool::new(false));
         let loop_shutdown = Arc::clone(&shutdown);
         let loop_thread = std::thread::spawn(move || {
@@ -165,6 +184,7 @@ impl SimulatedServer {
             server: Some(server),
             shutdown,
             loop_thread: Some(loop_thread),
+            robot_url: format!("{url}/v1/robots/{SIMULATED_ROBOT_ID}"),
             url,
             trace_directory,
         };

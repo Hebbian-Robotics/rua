@@ -8,10 +8,11 @@ import { Button } from "@/components/ui/button.js";
 import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 
-const controllerGroupsSchema = z.record(z.string(), controllerStatusSchema);
 const controllerGroupsKey = ["controller-groups"];
 type ControllerStatus = z.infer<typeof controllerStatusSchema>;
-type ControllerGroups = z.infer<typeof controllerGroupsSchema>;
+/** The robot's controller, keyed by its display name. */
+type ControllerGroups = Record<string, ControllerStatus>;
+const CONTROLLER = "Controller";
 
 function lastReport(reports: string[]): string | null {
   const report = reports.at(-1);
@@ -27,8 +28,11 @@ function lastReport(reports: string[]): string | null {
 export function useControllerGroups() {
   return useQuery({
     queryKey: controllerGroupsKey,
-    queryFn: async () =>
-      controllerGroupsSchema.parse(await serverJson("/api/controllers")),
+    queryFn: async (): Promise<ControllerGroups> => ({
+      [CONTROLLER]: controllerStatusSchema.parse(
+        await serverJson("/api/controller"),
+      ),
+    }),
     refetchInterval: 1000,
     refetchIntervalInBackground: true,
     retry: false,
@@ -108,14 +112,11 @@ function ControllerGroupRecovery({
   const reconnect = useMutation({
     mutationFn: async () =>
       controllerStatusSchema.parse(
-        await serverJson(
-          `/api/controllers/${encodeURIComponent(group)}/reconnect`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ supported: true }),
-          },
-        ),
+        await serverJson("/api/controller/reconnect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ supported: true }),
+        }),
       ),
     onSuccess: (updatedStatus) => {
       queryClient.setQueryData<ControllerGroups>(

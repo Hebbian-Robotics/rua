@@ -1,8 +1,10 @@
 import { createInterface } from "node:readline/promises";
 import {
-  createRuaClient,
+  createRuaApi,
+  parseRobotSelection,
+  type RobotSchemaType,
   RuaHttpError,
-  type WorkspaceRobotSchemaType,
+  selectRobot,
 } from "hebbian-rua";
 import { createBearerTokenProvider } from "./bearer-token-provider.js";
 
@@ -12,6 +14,14 @@ interface Selection {
   robot?: string | undefined;
 }
 
+function isLoopback(url: URL): boolean {
+  return (
+    url.protocol === "http:" &&
+    ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
+  );
+}
+
+/** Resolve the robot the viewer operates and the credential to reach it. */
 export async function workspaceViewerConnection(
   apiUrlInput: string,
   selection: Selection,
@@ -19,17 +29,13 @@ export async function workspaceViewerConnection(
   bearerToken?: () => Promise<string>,
 ) {
   const origin = URL.parse(apiUrlInput);
-  const loopback =
-    origin?.protocol === "http:" &&
-    ["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname);
+  const loopback = origin !== null && isLoopback(origin);
   if (
     !origin ||
     (origin.protocol !== "https:" && !loopback) ||
     origin.href !== `${origin.origin}/`
   )
-    throw new Error(
-      "Controller discovery requires an HTTPS or loopback API origin.",
-    );
+    throw new Error("The RUA API must be an HTTPS or loopback origin.");
   const apiUrl = origin.origin;
   if (selection.arm && selection.robot)
     throw new Error("Select either --robot or --arm.");
@@ -45,7 +51,7 @@ export async function workspaceViewerConnection(
       ]),
     );
   if (!loopback && !credential) credential = login();
-  let robots: WorkspaceRobotSchemaType[];
+  let robots: RobotSchemaType[];
   try {
     robots = await discoverRobots(apiUrl, credential, selection.workspace);
   } catch (cause) {
@@ -56,15 +62,12 @@ export async function workspaceViewerConnection(
   }
   if (!robots.length)
     throw new Error(
-      "No assigned robots. Ask the workspace administrator to check your membership and arm assignments.",
+      "No robots are available. Ask the workspace administrator to check your membership and arm assignments.",
     );
   const selected = await chooseRobot(robots, selection);
-  if (!/^[A-Za-z0-9_-]+$/.test(selected.controller_id))
-    throw new Error("Invalid controller identifier.");
+  const api = createRuaApi(apiUrl);
   return {
-    serverUrl: selected.shared_runtime
-      ? apiUrl
-      : `${apiUrl}/v1/controllers/${selected.controller_id}`,
+    serverUrl: api.robotUrl(selected.id),
     bearerToken: credential,
   };
 }
@@ -72,52 +75,39 @@ export async function workspaceViewerConnection(
 async function discoverRobots(
   apiUrl: string,
   credential: (() => Promise<string>) | undefined,
-  selection: string | undefined,
-) {
-  const directory = createRuaClient(
+  workspace: string | undefined,
+): Promise<RobotSchemaType[]> {
+  const api = createRuaApi(
     apiUrl,
     credential ? { bearerToken: credential } : {},
   );
-  try {
-    const { workspaces } = await directory
-      .listWorkspaces()
-      .catch((cause: unknown) => {
-        if (
-          !credential &&
-          cause instanceof RuaHttpError &&
-          cause.status === 401
-        )
-          throw cause;
-        throw new Error(
-          `Could not list robots at ${apiUrl}. Check your API token or run rua auth login for this instance.`,
-          { cause },
-        );
-      });
-    const selected = workspaces.filter(
-      ({ workspace }) =>
-        selection === undefined ||
-        workspace.id === selection ||
-        workspace.name.toLowerCase() === selection.toLowerCase(),
+  const listed = await Promise.all([
+    api.listRobots(),
+    workspace === undefined ? undefined : api.listWorkspaces(),
+  ]).catch((cause: unknown) => {
+    if (!credential && cause instanceof RuaHttpError && cause.status === 401)
+      throw cause;
+    throw new Error(
+      `Could not list robots at ${apiUrl}. Check your API token or run rua auth login for this instance.`,
+      { cause },
     );
-    if (selection !== undefined && selected.length !== 1)
-      throw new Error(
-        "Choose a unique --workspace name or ID from rua workspaces list.",
-      );
-    const catalogues = await Promise.all(
-      selected.map(({ workspace }) =>
-        directory.listWorkspaceRobots(workspace.id),
-      ),
+  });
+  const [robots, memberships] = listed;
+  if (workspace === undefined || memberships === undefined) return robots;
+  const matching = memberships.workspaces.filter(
+    ({ workspace: candidate }) =>
+      candidate.id === workspace ||
+      candidate.name.toLowerCase() === workspace.toLowerCase(),
+  );
+  const [chosen] = matching;
+  if (!chosen || matching.length !== 1)
+    throw new Error(
+      "Choose a unique --workspace name or ID from rua workspaces list.",
     );
-    return catalogues.flat();
-  } finally {
-    directory.close();
-  }
+  return robots.filter((robot) => robot.workspace_id === chosen.workspace.id);
 }
 
-async function chooseRobot(
-  robots: WorkspaceRobotSchemaType[],
-  selection: Selection,
-) {
+async function chooseRobot(robots: RobotSchemaType[], selection: Selection) {
   if (selection.arm !== undefined) {
     const matches = robots.filter((robot) =>
       robot.arms.some((arm) => arm.id === selection.arm),
@@ -127,9 +117,7 @@ async function chooseRobot(
     return matches[0];
   }
   let requested = selection.robot;
-  if (requested === undefined && robots.length === 1 && robots[0])
-    return robots[0];
-  if (requested === undefined) {
+  if (requested === undefined && robots.length > 1) {
     const choices = robots
       .map((robot) =>
         [robot.id, robot.alias, robot.location_name, robot.readiness]
@@ -153,12 +141,5 @@ async function chooseRobot(
       terminal.close();
     }
   }
-  const matches = robots.filter((robot) =>
-    [robot.id, robot.alias, robot.location_name].includes(requested),
-  );
-  if (matches.length !== 1 || !matches[0])
-    throw new Error(
-      "Choose a unique robot ID, location or alias. Use --workspace to narrow the choices.",
-    );
-  return matches[0];
+  return selectRobot(robots, parseRobotSelection(requested));
 }

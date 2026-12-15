@@ -1,14 +1,12 @@
 use hebbian_contracts::{
-    ArmDescriptor, AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, CameraListing,
-    CameraPublishRequest, CommandAnswer, CommandRecord, CommandSubmissionRequest,
-    CompilationOutcome, CompiledJob, ControllerDescriptor, ControllerPairingCode, ControllerStatus,
-    CreateWorkspaceRequest, CreateWorkspaceResponse, Job, JobCameraHistory, JobRun, LiveRun,
-    MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
-    PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
-    ReconnectRequest, RecordingStatus, Recordings, RobotState, RoomAccess, RunEvent,
-    RunSpansRequest, ServerCapabilities, ServerInstance, ServerMessage, ServerVersion,
-    SimPlantContract, SubmitJobRunRequest, TraceFile, WorkspaceArmAssignments,
-    WorkspaceMemberships,
+    AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, CameraListing, CameraPublishRequest,
+    CommandAnswer, CommandRecord, CommandSubmissionRequest, CompilationOutcome, CompiledJob,
+    ControllerPairingCode, ControllerStatus, CreateWorkspaceRequest, CreateWorkspaceResponse, Job,
+    JobCameraHistory, JobRun, LiveRun, MediaStatusReport, ObservationAnswer, ObservationRequest,
+    OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
+    PosePreviewBatchResponse, ReconnectRequest, RecordingStatus, Recordings, RobotState,
+    RoomAccess, RunEvent, RunSpansRequest, ServerCapabilities, ServerInstance, ServerMessage,
+    ServerVersion, SimPlantContract, SubmitJobRunRequest, TraceFile, WorkspaceMemberships,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -49,9 +47,80 @@ enum Reply {
     NoContent,
 }
 
+/// Who an operation is for, and where it is served. Metering charges robot operations.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
+    /// Process liveness and version, at the API root.
+    Root,
+    /// Accounts, workspaces and the robot directory.
+    Account,
+    /// Operations on one robot, served under [`ROBOT_PREFIX`].
+    Robot,
+    /// Fleet operator configuration of a controller.
+    Operator,
+}
+
+impl Scope {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::Account => "account",
+            Self::Robot => "robot",
+            Self::Operator => "operator",
+        }
+    }
+}
+
+/// Every robot operation is served under this prefix, by robot ID.
+pub const ROBOT_PREFIX: &str = "/v1/robots/{robot_id}";
+
+/// A robot operation's method and its path below [`ROBOT_PREFIX`], in router syntax.
+#[derive(Clone, Copy, Debug)]
+pub struct RobotOperation {
+    pub method: HttpMethod,
+    pub path: &'static str,
+}
+
+/// The robot operations a server must route. Shared with the server router so
+/// the documented and the served operations cannot drift apart.
+#[must_use]
+pub fn robot_operations() -> Vec<RobotOperation> {
+    routes()
+        .into_iter()
+        .filter(|route| route.scope == Scope::Robot)
+        .map(|route| RobotOperation {
+            method: route.method,
+            path: route.path,
+        })
+        .collect()
+}
+
+/// The HTTP methods the API uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Delete,
+}
+
+impl HttpMethod {
+    /// The lowercase name an `OpenAPI` path item uses as the operation key.
+    #[must_use]
+    pub const fn openapi_key(self) -> &'static str {
+        match self {
+            Self::Get => "get",
+            Self::Post => "post",
+            Self::Put => "put",
+            Self::Delete => "delete",
+        }
+    }
+}
+
 struct Route {
+    scope: Scope,
     operation: &'static str,
-    method: &'static str,
+    method: HttpMethod,
     path: &'static str,
     summary: &'static str,
     request: Option<SchemaOf>,
@@ -59,9 +128,11 @@ struct Route {
     sdk: bool,
 }
 
+#[expect(clippy::too_many_arguments, reason = "One row of the route table.")]
 const fn route(
+    scope: Scope,
     operation: &'static str,
-    method: &'static str,
+    method: HttpMethod,
     path: &'static str,
     summary: &'static str,
     request: Option<SchemaOf>,
@@ -69,6 +140,7 @@ const fn route(
     sdk: bool,
 ) -> Route {
     Route {
+        scope,
         operation,
         method,
         path,
@@ -84,8 +156,9 @@ const fn route(
 fn routes() -> Vec<Route> {
     vec![
         route(
+            Scope::Robot,
             "preview_poses",
-            "post",
+            HttpMethod::Post,
             "/pose_previews",
             "Preview independent pose candidates for one arm in input order.",
             Some(schema_of::<PosePreviewBatchRequest>),
@@ -93,8 +166,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "stream_events",
-            "get",
+            HttpMethod::Get,
             "/events",
             "Stream server events with resumable event IDs.",
             None,
@@ -102,8 +176,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "get_server_instance",
-            "get",
+            HttpMethod::Get,
             "/instance",
             "Identify the current server process.",
             None,
@@ -111,8 +186,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Root,
             "get_health",
-            "get",
+            HttpMethod::Get,
             "/health",
             "Answers while the process runs.",
             None,
@@ -120,8 +196,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Root,
             "get_server_version",
-            "get",
+            HttpMethod::Get,
             "/version",
             "Return the running server's package version and source revision.",
             None,
@@ -129,8 +206,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_server_capabilities",
-            "get",
+            HttpMethod::Get,
             "/capabilities",
             "Report configured optional features for this server or controller.",
             None,
@@ -138,8 +216,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "list_traces",
-            "get",
+            HttpMethod::Get,
             "/traces",
             "The controller's trace files, newest first.",
             None,
@@ -147,8 +226,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_trace_file",
-            "get",
+            HttpMethod::Get,
             "/traces/{id}",
             "Download a trace by its listed ID as gzip-compressed bytes.",
             None,
@@ -156,17 +236,19 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_robot_model_asset",
-            "get",
-            "/model/{arm}/{asset}",
+            HttpMethod::Get,
+            "/model/{arm}/{*asset}",
             "The configured arm's URDF as robot.urdf, or a referenced mesh (asset may contain slashes).",
             None,
             Reply::File(&["application/xml", "application/octet-stream"]),
             false,
         ),
         route(
+            Scope::Account,
             "list_account_tokens",
-            "get",
+            HttpMethod::Get,
             "/v1/account/api-tokens",
             "List active API tokens owned by the signed-in account. Requires an account session.",
             None,
@@ -174,8 +256,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Account,
             "create_account_token",
-            "post",
+            HttpMethod::Post,
             "/v1/account/api-tokens",
             "Issue an account API token. Requires an account session. Save the secret when it is returned.",
             Some(schema_of::<hebbian_contracts::CreateAccountTokenRequest>),
@@ -183,8 +266,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Account,
             "revoke_account_token",
-            "delete",
+            HttpMethod::Delete,
             "/v1/account/api-tokens/{token_id}",
             "Revoke an account API token. Requires an account session.",
             None,
@@ -192,8 +276,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Account,
             "list_workspaces",
-            "get",
+            HttpMethod::Get,
             "/v1/workspaces",
             "List the workspaces accessible to the current operator.",
             None,
@@ -201,8 +286,49 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Account,
+            "list_robots",
+            HttpMethod::Get,
+            "/v1/robots",
+            "List the robots the caller can use, with capabilities, feedback and reservations.",
+            None,
+            Reply::Json(schema_of::<Vec<hebbian_contracts::Robot>>),
+            true,
+        ),
+        route(
+            Scope::Account,
+            "get_robot",
+            HttpMethod::Get,
+            "/v1/robots/{robot_id}",
+            "Read one robot's capabilities, feedback and reservation.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::Robot>),
+            true,
+        ),
+        route(
+            Scope::Account,
+            "set_robot_alias",
+            HttpMethod::Put,
+            "/v1/robots/{robot_id}/alias",
+            "Set your personal alias for a robot within its workspace.",
+            Some(schema_of::<hebbian_contracts::SetRobotAliasRequest>),
+            Reply::Json(schema_of::<hebbian_contracts::RobotAlias>),
+            true,
+        ),
+        route(
+            Scope::Account,
+            "list_workspace_arms",
+            HttpMethod::Get,
+            "/v1/workspaces/{workspace_id}/arms",
+            "List the workspace's arms and the robots that serve them.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::WorkspaceArms>),
+            true,
+        ),
+        route(
+            Scope::Account,
             "create_workspace",
-            "post",
+            HttpMethod::Post,
             "/v1/workspaces",
             "Create a workspace.",
             Some(schema_of::<CreateWorkspaceRequest>),
@@ -210,8 +336,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Account,
             "update_workspace_member",
-            "post",
+            HttpMethod::Post,
             "/v1/workspaces/{workspace_id}/members",
             "Grant, change or remove an account's workspace membership.",
             Some(schema_of::<hebbian_contracts::UpdateWorkspaceMemberRequest>),
@@ -219,35 +346,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
-            "list_arm_assignments",
-            "get",
-            "/v1/arm-assignments",
-            "List arms and their workspace assignments.",
-            None,
-            Reply::Json(schema_of::<WorkspaceArmAssignments>),
-            true,
-        ),
-        route(
-            "list_workspace_robots",
-            "get",
-            "/v1/workspaces/{workspace_id}/robots",
-            "List the workspace's coordinated robots, capabilities, feedback and reservations.",
-            None,
-            Reply::Json(schema_of::<Vec<hebbian_contracts::WorkspaceRobot>>),
-            true,
-        ),
-        route(
-            "set_robot_alias",
-            "post",
-            "/v1/workspaces/{workspace_id}/robots/{robot_id}/alias",
-            "Set a personal alias within the workspace.",
-            Some(schema_of::<hebbian_contracts::SetRobotAliasRequest>),
-            Reply::Json(schema_of::<hebbian_contracts::RobotAlias>),
-            true,
-        ),
-        route(
+            Scope::Account,
             "assign_workspace_arm",
-            "post",
+            HttpMethod::Post,
             "/v1/workspaces/{workspace_id}/arms",
             "Move an arm to a workspace.",
             Some(schema_of::<AssignWorkspaceArmRequest>),
@@ -255,35 +356,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
-            "list_arms",
-            "get",
-            "/v1/arms",
-            "List configured arms and their owning controllers.",
-            None,
-            Reply::Json(schema_of::<Vec<ArmDescriptor>>),
-            true,
-        ),
-        route(
-            "get_arm_state",
-            "get",
-            "/v1/arms/{arm_id}/state",
-            "Read live state for a single arm.",
-            None,
-            Reply::Json(schema_of::<hebbian_contracts::ArmState>),
-            true,
-        ),
-        route(
-            "list_controllers",
-            "get",
-            "/v1/controllers",
-            "List configured controllers and their arm membership.",
-            None,
-            Reply::Json(schema_of::<Vec<ControllerDescriptor>>),
-            true,
-        ),
-        route(
+            Scope::Robot,
             "get_state",
-            "get",
+            HttpMethod::Get,
             "/state",
             "The whole server.",
             None,
@@ -291,8 +366,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "describe_robot",
-            "get",
+            HttpMethod::Get,
             "/robot",
             "Describe configured arms, supported motions, grippers, and cameras.",
             None,
@@ -300,8 +376,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "compile_job",
-            "post",
+            HttpMethod::Post,
             "/jobs/compile",
             "Compile a job without acquiring control or moving hardware.",
             Some(schema_of::<Job>),
@@ -309,8 +386,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "import_compiled_job",
-            "post",
+            HttpMethod::Post,
             "/jobs/compiled/import",
             "Load an exported compilation by recompiling its source against this server.",
             Some(schema_of::<CompiledJob>),
@@ -318,8 +396,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "inspect_compiled_job",
-            "get",
+            HttpMethod::Get,
             "/jobs/compiled/{id}",
             "Inspect a retained server-owned compilation.",
             None,
@@ -327,8 +406,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "submit_job_run_http",
-            "post",
+            HttpMethod::Post,
             "/job-runs",
             "Submit a source, compiled, or continuation program.",
             Some(schema_of::<SubmitJobRunRequest>),
@@ -336,8 +416,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "cancel_job_run_http",
-            "post",
+            HttpMethod::Post,
             "/job-runs/{id}/cancel",
             "Cancel a job.",
             None,
@@ -345,8 +426,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_latest_job_run",
-            "get",
+            HttpMethod::Get,
             "/job-runs/latest",
             "The newest job, if any.",
             None,
@@ -354,8 +436,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "inspect_run",
-            "get",
+            HttpMethod::Get,
             "/job-runs/{id}",
             "A running or recently finished job by identifier.",
             None,
@@ -363,8 +446,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "record_agent_history_event_http",
-            "post",
+            HttpMethod::Post,
             "/history/events",
             "Record an agent history event idempotently.",
             Some(schema_of::<hebbian_contracts::AgentHistoryEvent>),
@@ -372,8 +456,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "search_history",
-            "post",
+            HttpMethod::Post,
             "/history/search",
             "Search saved tasks and job runs by text, task, model, operator, or failure.",
             Some(schema_of::<hebbian_contracts::HistoryQuery>),
@@ -381,8 +466,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "stream_history_changes",
-            "get",
+            HttpMethod::Get,
             "/history/changes",
             "Stream a history refresh notice on connection and after durable changes.",
             None,
@@ -390,8 +476,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "read_task_history_events",
-            "get",
+            HttpMethod::Get,
             "/history/tasks/{id}/events/{after}",
             "Read a page of durable agent events for a task. Start at cursor 0.",
             None,
@@ -399,8 +486,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "inspect_execution_trace",
-            "get",
+            HttpMethod::Get,
             "/job-runs/{id}/trace",
             "Inspect a saved job submission, compilation, outcome, and recording references.",
             None,
@@ -408,8 +496,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "wait_job_run_completion",
-            "get",
+            HttpMethod::Get,
             "/job-runs/{id}/completion",
             "Wait for one retained execution to finish. Returns null if still running after twenty seconds.",
             None,
@@ -417,8 +506,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_job_camera_history",
-            "get",
+            HttpMethod::Get,
             "/job-runs/{id}/images",
             "Read the server's retained camera images for one execution.",
             None,
@@ -426,8 +516,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "submit_command_http",
-            "post",
+            HttpMethod::Post,
             "/commands",
             "Submit an individual arm command.",
             Some(schema_of::<CommandSubmissionRequest>),
@@ -435,8 +526,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "capture_observation_http",
-            "post",
+            HttpMethod::Post,
             "/observations",
             "Capture selected arm state and camera frames under the same observation revisions.",
             Some(schema_of::<ObservationRequest>),
@@ -444,8 +536,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_operation",
-            "get",
+            HttpMethod::Get,
             "/operations/{id}",
             "The retained status and outcomes of an operation.",
             None,
@@ -453,8 +546,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "wait_operation_http",
-            "post",
+            HttpMethod::Post,
             "/operations/{id}/completion",
             "Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting.",
             Some(schema_of::<ServerInstance>),
@@ -462,8 +556,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "record_run_event_http",
-            "post",
+            HttpMethod::Post,
             "/run/events",
             "Record a model-loop event.",
             Some(schema_of::<RunEvent>),
@@ -471,8 +566,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "record_run_spans_http",
-            "post",
+            HttpMethod::Post,
             "/run/spans",
             "Record model-loop span updates.",
             Some(schema_of::<RunSpansRequest>),
@@ -480,8 +576,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_live_run",
-            "get",
+            HttpMethod::Get,
             "/run",
             "The model loop's live telemetry.",
             None,
@@ -489,8 +586,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "get_recording_enabled",
-            "get",
+            HttpMethod::Get,
             "/recording/enabled",
             "Whether the server can record.",
             None,
@@ -498,8 +596,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_room_access",
-            "get",
+            HttpMethod::Get,
             "/media/access-token",
             "Watch-only LiveKit access to every camera in the room.",
             None,
@@ -507,8 +606,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "list_shared_cameras",
-            "get",
+            HttpMethod::Get,
             "/media/shared-cameras",
             "List the current shared camera assignments without issuing LiveKit credentials.",
             None,
@@ -516,8 +616,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "list_local_preview_cameras",
-            "get",
+            HttpMethod::Get,
             "/media/local-cameras",
             "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
             None,
@@ -525,8 +626,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "camera_publish_token",
-            "post",
+            HttpMethod::Post,
             "/media/camera-publish-token",
             "Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway.",
             Some(schema_of::<CameraPublishRequest>),
@@ -534,8 +636,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "phone_invite",
-            "post",
+            HttpMethod::Post,
             "/media/phone-invites",
             "Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach.",
             Some(schema_of::<PhoneInviteRequest>),
@@ -543,17 +646,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
-            "list_controller_groups",
-            "get",
-            "/controllers",
-            "List controller groups and their current availability and guard reports.",
-            None,
-            Reply::Json(schema_of::<std::collections::BTreeMap<String, ControllerStatus>>),
-            false,
-        ),
-        route(
+            Scope::Operator,
             "list_archived_traces",
-            "get",
+            HttpMethod::Get,
             "/v1/trace-archives/{controller}",
             "List retained motor traces by archive scope, including retired controllers.",
             None,
@@ -561,8 +656,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Operator,
             "download_archived_trace",
-            "get",
+            HttpMethod::Get,
             "/v1/trace-archives/{controller}/{trace}",
             "Download a retained motor trace as gzip-compressed bytes.",
             None,
@@ -570,8 +666,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Operator,
             "get_group_configuration",
-            "get",
+            HttpMethod::Get,
             "/v1/controllers/{controller_id}/configuration",
             "Read the immutable desired configuration and its strong entity tag.",
             None,
@@ -579,8 +676,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Operator,
             "apply_group_configuration",
-            "put",
+            HttpMethod::Put,
             "/v1/controllers/{controller_id}/configuration",
             "Commit an approved configuration to an idle group. Read status before retrying.",
             Some(schema_of::<hebbian_contracts::GroupConfiguration>),
@@ -588,8 +686,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Operator,
             "get_group_configuration_status",
-            "get",
+            HttpMethod::Get,
             "/v1/controllers/{controller_id}/configuration/status",
             "Collect authorized bindings, applied revision, feedback ages and camera availability.",
             None,
@@ -597,8 +696,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Operator,
             "verify_group_configuration",
-            "post",
+            HttpMethod::Post,
             "/v1/controllers/{controller_id}/configuration/verify",
             "Advance the baseline if the approved revision has fresh independent evidence.",
             None,
@@ -606,8 +706,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Operator,
             "reserve_group_maintenance",
-            "post",
+            HttpMethod::Post,
             "/v1/controllers/{controller_id}/configuration/maintenance",
             "Reserve an idle group for a bounded operator change.",
             None,
@@ -615,8 +716,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Operator,
             "reserve_controller_update",
-            "post",
+            HttpMethod::Post,
             "/v1/controllers/{controller_id}/configuration/maintenance/controller-update",
             "Reserve a settled group to replace its controller while the motor runtime stays active. Configuration writes are forbidden.",
             None,
@@ -624,8 +726,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Operator,
             "release_group_maintenance",
-            "delete",
+            HttpMethod::Delete,
             "/v1/controllers/{controller_id}/configuration/maintenance",
             "Release a maintenance reservation. Admission still requires a live assignment.",
             None,
@@ -633,35 +736,39 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "get_controller_group",
-            "get",
-            "/controllers/{group}",
+            HttpMethod::Get,
+            "/controller",
             "The availability and guard reports for one controller group.",
             None,
             Reply::Json(schema_of::<ControllerStatus>),
             false,
         ),
         route(
+            Scope::Operator,
             "issue_controller_pairing_code",
-            "post",
-            "/controllers/{group}/pairing-code",
+            HttpMethod::Post,
+            "/v1/controllers/{controller_id}/pairing-code",
             "Issue a one-time pairing code with the configured group's bearer credential. A new code replaces the pending code and expires after 15 minutes.",
             None,
             Reply::Json(schema_of::<ControllerPairingCode>),
             false,
         ),
         route(
+            Scope::Robot,
             "reconnect_controller_group",
-            "post",
-            "/controllers/{group}/reconnect",
+            HttpMethod::Post,
+            "/controller/reconnect",
             "Reconnect one locally supervised controller after the operator supports its arms.",
             Some(schema_of::<ReconnectRequest>),
             Reply::Json(schema_of::<ControllerStatus>),
             false,
         ),
         route(
+            Scope::Robot,
             "get_media_status",
-            "get",
+            HttpMethod::Get,
             "/media/status",
             "The media service and the current state of each configured camera.",
             None,
@@ -669,8 +776,9 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "start_recording",
-            "post",
+            HttpMethod::Post,
             "/recording/start",
             "Start recording and return the recording's name.",
             None,
@@ -678,8 +786,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "ensure_recording",
-            "post",
+            HttpMethod::Post,
             "/recording/ensure",
             "Start or join a recording and return its name. Refuse while a recording is stopping.",
             None,
@@ -687,8 +796,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "recording_status",
-            "get",
+            HttpMethod::Get,
             "/recording/status",
             "Whether the server is recording.",
             None,
@@ -696,8 +806,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "stop_recording",
-            "post",
+            HttpMethod::Post,
             "/recording/stop",
             "Stop the active recording and wait for local finalization. A mismatched name has no effect.",
             None,
@@ -705,8 +816,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "list_recordings",
-            "get",
+            HttpMethod::Get,
             "/recordings",
             "The recordings on disk.",
             None,
@@ -714,26 +826,29 @@ fn routes() -> Vec<Route> {
             false,
         ),
         route(
+            Scope::Robot,
             "get_recording_file",
-            "get",
-            "/recordings/{path}",
+            HttpMethod::Get,
+            "/recordings/{*path}",
             "A file of a recording.",
             None,
             Reply::File(&["application/octet-stream"]),
             false,
         ),
         route(
+            Scope::Robot,
             "delete_recording",
-            "delete",
-            "/recordings/{path}",
+            HttpMethod::Delete,
+            "/recordings/{*path}",
             "Delete a recording.",
             None,
             Reply::NoContent,
             false,
         ),
         route(
+            Scope::Robot,
             "list_cameras",
-            "get",
+            HttpMethod::Get,
             "/cameras",
             "The cameras the media service knows.",
             None,
@@ -741,8 +856,9 @@ fn routes() -> Vec<Route> {
             true,
         ),
         route(
+            Scope::Robot,
             "get_camera",
-            "get",
+            HttpMethod::Get,
             "/cameras/{name}",
             "The newest JPEG frame from a camera, with `X-Captured-At-Unix-Ns` when known.",
             None,
@@ -830,7 +946,7 @@ fn path_parameters(path: &str) -> Vec<Value> {
     path.split('/')
         .filter_map(|segment| segment.strip_circumfix('{', '}'))
         .map(|name| {
-            let schema = if path == "/cameras/{name}" {
+            let schema = if path.ends_with("/cameras/{name}") {
                 json!({"type": "string", "pattern": hebbian_contracts::SnapshotName::PATTERN})
             } else {
                 json!({"type":"string"})
@@ -928,16 +1044,28 @@ pub fn openapi_json(server_version: &str) -> String {
     text
 }
 
+/// The documented path: robot operations gain their prefix, and catch-all
+/// parameters drop the router's `*` marker.
+fn public_path(route: &Route) -> String {
+    let path = route.path.replace("{*", "{");
+    if route.scope == Scope::Robot {
+        format!("{ROBOT_PREFIX}{path}")
+    } else {
+        path
+    }
+}
+
 fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<String, Value> {
     let mut paths: Map<String, Value> = Map::new();
     for route in routes {
+        let path = public_path(&route);
         let mut operation = json!({
             "operationId": route.operation,
             "summary": route.summary,
             "x-sdk": route.sdk,
-            "x-server": "server",
+            "x-rua-scope": route.scope.label(),
         });
-        let mut parameters = path_parameters(route.path);
+        let mut parameters = path_parameters(&path);
         if route.operation == "stop_recording" {
             parameters.push(json!({
                 "name": "name", "in": "query", "required": false, "schema": {"type": "string"},
@@ -945,7 +1073,7 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
             }));
         }
         if !parameters.is_empty() {
-            operation["parameters"] = Value::Array(parameters.clone());
+            operation["parameters"] = Value::Array(parameters);
         }
         if let Some(request) = route.request {
             operation["requestBody"] = json!({
@@ -962,34 +1090,14 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
                 "required": ["detail"],
             }}},
         });
-        if route
-            .path
-            .starts_with("/v1/controllers/{controller_id}/configuration")
-        {
-            management_contract(&mut operation, &mut responses, route.method);
+        if path.starts_with("/v1/controllers/{controller_id}/configuration") {
+            management_contract(&mut operation, &mut responses, route.method.openapi_key());
         }
-        if route.path.starts_with("/v1/trace-archives/") {
-            operation["security"] = json!([{"management": []}]);
-        }
-        if route.path.starts_with("/v1/trace-archives/") {
+        if path.starts_with("/v1/trace-archives/") {
             operation["security"] = json!([{"management": []}]);
         }
         operation["responses"] = responses;
-        if !route.path.starts_with("/v1/") && route.path != "/controllers/{group}/pairing-code" {
-            let mut scoped_operation = operation.clone();
-            scoped_operation["operationId"] = json!(format!("controller_{}", route.operation));
-            // WHY: A controller-scoped SDK client uses the same methods with a scoped base URL.
-            scoped_operation["x-sdk"] = json!(false);
-            let mut scoped_parameters = path_parameters("/{controller_id}");
-            scoped_parameters.extend(parameters);
-            scoped_operation["parameters"] = Value::Array(scoped_parameters);
-            paths
-                .entry(format!("/v1/controllers/{{controller_id}}{}", route.path))
-                .or_insert_with(|| json!({}))[route.method] = scoped_operation;
-        }
-        paths
-            .entry(route.path.to_owned())
-            .or_insert_with(|| json!({}))[route.method] = operation;
+        paths.entry(path).or_insert_with(|| json!({}))[route.method.openapi_key()] = operation;
     }
     paths
 }

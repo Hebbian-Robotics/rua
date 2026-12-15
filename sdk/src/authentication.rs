@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use reqwest::redirect::Policy;
@@ -10,14 +11,15 @@ use reqwest::{Client, ClientBuilder, Method, RequestBuilder, Url};
 use crate::error::{Error, Result};
 
 type TokenFuture = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
-type TokenProvider = Box<dyn Fn() -> TokenFuture + Send + Sync>;
+type TokenProvider = Arc<dyn Fn() -> TokenFuture + Send + Sync>;
 
+#[derive(Clone)]
 pub(crate) enum BearerCredential {
     Fixed(HeaderValue),
     Refreshing(TokenProvider),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) enum ServerAuthentication {
     #[default]
     Unauthenticated,
@@ -45,7 +47,7 @@ impl ServerAuthentication {
     {
         Self::Bearer {
             server_url,
-            credential: BearerCredential::Refreshing(Box::new(move || Box::pin(provider()))),
+            credential: BearerCredential::Refreshing(Arc::new(move || Box::pin(provider()))),
         }
     }
 

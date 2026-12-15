@@ -6,11 +6,8 @@ import {
   type AgentHistoryEventReceiptSchemaType,
   type AgentHistoryEventSchemaType,
   type AgentHistoryPageSchemaType,
-  type ArmDescriptorSchemaType,
-  type ArmStateSchemaType,
   type CompilationOutcomeSchemaType,
   type CompiledJobSchemaType,
-  type ControllerDescriptorSchemaType,
   commandSubmissionRequestSchema,
   compiledJobSchema,
   type ExecutionTraceSchemaType,
@@ -26,15 +23,10 @@ import {
   type PosePreviewBatchResponseSchemaType,
   posePreviewBatchRequestSchema,
   type RecordingStatusSchemaType,
-  type RobotAliasSchemaType,
   type RobotDescriptionSchemaType,
   runSpansRequestSchema,
   type ServerCapabilitiesSchemaType,
-  type ServerVersionSchemaType,
   submitJobRunRequestSchema,
-  type WorkspaceArmAssignmentsSchemaType,
-  type WorkspaceMembershipsSchemaType,
-  type WorkspaceRobotSchemaType,
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
@@ -153,7 +145,6 @@ export interface RuaClient extends JobRequests, LiveServer {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
   getServerCapabilities(): Promise<ServerCapabilitiesSchemaType>;
-  getServerVersion(): Promise<ServerVersionSchemaType>;
   recordingEnabled(): Promise<boolean>;
   startRecording(): Promise<string>;
   ensureRecording(): Promise<string>;
@@ -184,17 +175,6 @@ export interface RuaClient extends JobRequests, LiveServer {
   inspectCompiledJob(compilationId: string): Promise<CompiledJobSchemaType>;
   inspectRun(jobRunId: string): Promise<JobRun>;
   describeRobot(): Promise<RobotDescriptionSchemaType>;
-  listWorkspaces(): Promise<WorkspaceMembershipsSchemaType>;
-  listArmAssignments(): Promise<WorkspaceArmAssignmentsSchemaType>;
-  listWorkspaceRobots(workspaceId: string): Promise<WorkspaceRobotSchemaType[]>;
-  setRobotAlias(
-    workspaceId: string,
-    robotId: string,
-    alias: string,
-  ): Promise<RobotAliasSchemaType>;
-  listArms(): Promise<ArmDescriptorSchemaType[]>;
-  listControllers(): Promise<ControllerDescriptorSchemaType[]>;
-  getArmState(armId: string): Promise<ArmStateSchemaType>;
   inspectExecutionTrace(runId: string): Promise<ExecutionTraceSchemaType>;
   getJobCameraHistory?(
     executionId: string,
@@ -235,6 +215,10 @@ export function newOperationId(): string {
   return `${hexadecimal.slice(0, 8)}-${hexadecimal.slice(8, 12)}-${hexadecimal.slice(12, 16)}-${hexadecimal.slice(16, 20)}-${hexadecimal.slice(20)}`;
 }
 
+/**
+ * A client for one robot, at its robot URL (`{api}/v1/robots/{robot_id}`).
+ * Use `connectRobot` or `createRuaApi(...).openRobot` to address a robot by API URL.
+ */
 export function createRuaClient(
   serverUrl: string | (() => string),
   options: RuaClientOptions = {},
@@ -550,8 +534,6 @@ export function createRuaClient(
     ...live,
     getServerCapabilities: () =>
       runServerEffect(api.getServerCapabilities(), requestSignal()),
-    getServerVersion: () =>
-      runServerEffect(api.getServerVersion(), requestSignal()),
     recordingEnabled: () =>
       runServerEffect(api.getRecordingEnabled(), requestSignal()),
     startRecording: () =>
@@ -594,22 +576,6 @@ export function createRuaClient(
     inspectCompiledJob: (id) =>
       runServerEffect(api.inspectCompiledJob(id), requestSignal()),
     describeRobot: () => runServerEffect(api.describeRobot(), requestSignal()),
-    listWorkspaces: () =>
-      runServerEffect(api.listWorkspaces(), requestSignal()),
-    listArmAssignments: () =>
-      runServerEffect(api.listArmAssignments(), requestSignal()),
-    listWorkspaceRobots: (workspaceId) =>
-      runServerEffect(api.listWorkspaceRobots(workspaceId), requestSignal()),
-    setRobotAlias: (workspaceId, robotId, alias) =>
-      runServerEffect(
-        api.setRobotAlias(workspaceId, robotId, { alias }),
-        requestSignal(),
-      ),
-    listArms: () => runServerEffect(api.listArms(), requestSignal()),
-    listControllers: () =>
-      runServerEffect(api.listControllers(), requestSignal()),
-    getArmState: (armId) =>
-      runServerEffect(api.getArmState(armId), requestSignal()),
     inspectExecutionTrace: (runId) =>
       runServerEffect(api.inspectExecutionTrace(runId), requestSignal()),
     previewPoses: (body, signal) =>
