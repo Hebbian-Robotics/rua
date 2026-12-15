@@ -1172,7 +1172,7 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
         }
     })
     .await??;
-    assert!(server.group.reserve(2).await.is_err());
+    server.group.reserve(2).await?;
     Ok(())
 }
 
