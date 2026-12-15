@@ -73,7 +73,7 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
         .build()?;
     for managed in [false, true] {
         let directory = tempfile::tempdir()?;
-        let mut configuration = json!({"arms": {}, "controllers": {}});
+        let configuration = json!({"arms": {}, "controllers": {}});
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
         command
             .current_dir(directory.path())
@@ -89,7 +89,6 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         if managed {
-            configuration["api_groups"] = json!({});
             command
                 .env("RUA_MANAGEMENT_TOKEN", uuid::Uuid::new_v4().to_string())
                 .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true")
@@ -108,25 +107,12 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
             .await?
             .error_for_status()?;
         assert_eq!(health.json::<Value>().await?, json!({"status":"ok"}));
-        for resource in ["controllers", "arms"] {
-            let response = client.get(format!("{root}/v1/{resource}")).send().await?;
-            if managed {
-                assert_eq!(response.status(), StatusCode::NOT_FOUND);
-            } else {
-                assert_eq!(
-                    response.error_for_status()?.json::<Value>().await?,
-                    json!([])
-                );
-            }
+        let robots = client.get(format!("{root}/v1/robots")).send().await?;
+        assert_eq!(robots.error_for_status()?.json::<Value>().await?, json!([]));
+        for removed in ["v1/controllers", "v1/arms", "v1/controllers/main/state"] {
+            let response = client.get(format!("{root}/{removed}")).send().await?;
+            assert_eq!(response.status(), StatusCode::GONE, "{removed}");
         }
-        assert_eq!(
-            client
-                .get(format!("{root}/v1/controllers/main/state"))
-                .send()
-                .await?
-                .status(),
-            StatusCode::NOT_FOUND
-        );
         server.kill().await?;
     }
     Ok(())
@@ -162,24 +148,30 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
         let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
         let root = tls::wait_for_http_address(&mut output).await?;
         let workspaces_url = format!("{root}/v1/workspaces");
-        let assignments_url = format!("{root}/v1/arm-assignments");
-        let workspaces: Value = client
-            .get(&workspaces_url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let assigned: Value = client
-            .get(&assignments_url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let read = |url: String| {
+            let client = &client;
+            async move {
+                client
+                    .get(url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Value>()
+                    .await
+            }
+        };
+        let workspaces = read(workspaces_url.clone()).await?;
+        let home = workspace
+            .clone()
+            .unwrap_or_else(|| workspaces["workspaces"][0]["workspace"]["id"].clone());
+        let home_id = home.as_str().unwrap_or_default();
+        let assigned = read(format!("{workspaces_url}/{home_id}/arms")).await?;
         assert_eq!(assigned["arms"][0]["id"], "left");
+        assert_eq!(assigned["arms"][0]["workspace_id"], home);
+        let robots = read(format!("{root}/v1/robots")).await?;
+        assert_eq!(robots[0]["workspace_id"], home);
+        assert_eq!(assigned["arms"][0]["robot_id"], robots[0]["id"]);
         if let Some(expected) = &workspace {
-            assert_eq!(&assigned["arms"][0]["workspace_id"], expected);
             assert!(
                 workspaces["workspaces"]
                     .as_array()
@@ -192,10 +184,6 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
             );
         } else {
             assert_eq!(workspaces["workspaces"][0]["workspace"]["name"], "Default");
-            assert_eq!(
-                assigned["arms"][0]["workspace_id"],
-                workspaces["workspaces"][0]["workspace"]["id"]
-            );
             let response = client
                 .post(&workspaces_url)
                 .header("Origin", "https://elsewhere.example")
@@ -310,7 +298,8 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
                 .send()
                 .await?
                 .status(),
-            StatusCode::NOT_FOUND
+            StatusCode::GONE,
+            "{path}"
         );
     }
     verify_shared_membership(&client, &root).await?;
@@ -365,7 +354,6 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
     use serde_json::{Value, json};
 
     let workspaces = format!("{root}/v1/workspaces");
-    let assignments = format!("{root}/v1/arm-assignments");
     let catalog: Value = client
         .get(&workspaces)
         .bearer_auth("operator")
@@ -379,15 +367,9 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
         .unwrap();
     let right_members = assign_right_arm_to_new_workspace(client, &workspaces).await?;
     let members = format!("{workspaces}/{default}/members");
-    let get_arms = || client.get(&assignments).bearer_auth("teammate").send();
-    assert_eq!(
-        get_arms()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?,
-        json!({"arms":[]})
-    );
+    let default_arms = format!("{workspaces}/{default}/arms");
+    let get_arms = || client.get(&default_arms).bearer_auth("teammate").send();
+    assert_eq!(get_arms().await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         client
             .post(&members)
@@ -448,14 +430,7 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
     verify_shared_discovery(client, root, &["left", "right"], true).await?;
     set_test_membership(client, &right_members, "remove").await?;
     set_test_membership(client, &members, "remove").await?;
-    assert_eq!(
-        get_arms()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?,
-        json!({"arms":[]})
-    );
+    assert_eq!(get_arms().await?.status(), StatusCode::NOT_FOUND);
     verify_shared_discovery(client, root, &[], false).await?;
     Ok(())
 }
@@ -500,6 +475,8 @@ async fn assign_right_arm_to_new_workspace(
     Ok(format!("{workspaces}/{workspace}/members"))
 }
 
+/// What the teammate sees: the arms of their workspaces, and the robot only
+/// once all of its arms are in one workspace they belong to.
 async fn verify_shared_discovery(
     client: &reqwest::Client,
     root: &str,
@@ -507,56 +484,45 @@ async fn verify_shared_discovery(
     coordinated: bool,
 ) -> anyhow::Result<()> {
     use reqwest::StatusCode;
-    use serde_json::{Value, json};
-    let controllers = if coordinated {
-        json!([{"id":"main","arm_ids":["left","right"]}])
-    } else {
-        json!([])
-    };
-    let arms: Vec<_> = visible_arms
-        .iter()
-        .map(|id| json!({"id":id,"controller_id":"main"}))
-        .collect();
-    for (path, expected) in [("/v1/controllers", controllers), ("/v1/arms", json!(arms))] {
-        let response = client
+    use serde_json::Value;
+    let teammate = |path: String| {
+        client
             .get(format!("{root}{path}"))
             .header("x-rua-client-ip", "192.0.2.2")
             .bearer_auth("teammate")
             .send()
+    };
+    let memberships: Value = teammate("/v1/workspaces".into())
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut arms = Vec::new();
+    for membership in memberships["workspaces"].as_array().into_iter().flatten() {
+        let workspace = membership["workspace"]["id"].as_str().unwrap_or_default();
+        let listed: Value = teammate(format!("/v1/workspaces/{workspace}/arms"))
             .await?
             .error_for_status()?
-            .json::<Value>()
+            .json()
             .await?;
-        assert_eq!(response, expected);
-    }
-    let controller = client
-        .get(format!("{root}/v1/controllers/main/state"))
-        .header("x-rua-client-ip", "192.0.2.2")
-        .bearer_auth("teammate")
-        .send()
-        .await?;
-    assert_eq!(
-        controller.status(),
-        if coordinated {
-            StatusCode::OK
-        } else {
-            StatusCode::NOT_FOUND
+        for arm in listed["arms"].as_array().into_iter().flatten() {
+            arms.push(arm["id"].as_str().unwrap_or_default().to_owned());
         }
-    );
-    for arm in ["left", "right"] {
-        let feedback = client
-            .get(format!("{root}/v1/arms/{arm}/state"))
-            .header("x-rua-client-ip", "192.0.2.2")
-            .bearer_auth("teammate")
-            .send()
-            .await?;
-        let expected = if visible_arms.contains(&arm) {
-            StatusCode::OK
-        } else {
-            StatusCode::NOT_FOUND
-        };
-        assert_eq!(feedback.status(), expected);
     }
+    arms.sort();
+    assert_eq!(arms, visible_arms);
+    let robots: Vec<hebbian_contracts::Robot> = teammate("/v1/robots".into())
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(robots.len(), usize::from(coordinated), "{robots:?}");
+    if let Some(robot) = robots.first() {
+        let state = teammate(format!("/v1/robots/{}/state", robot.id)).await?;
+        assert_eq!(state.status(), StatusCode::OK);
+    }
+    let unknown = teammate(format!("/v1/robots/{}/state", uuid::Uuid::new_v4())).await?;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     Ok(())
 }
 
@@ -608,9 +574,9 @@ fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> 
                 "mode":"remote","address":"127.0.0.1:8793",
                 "credential_env":"RUA_CHECK_SETUP_UNSET_CREDENTIAL",
                 "pairing_code_file":"pairing", "tls_certificate":"unused.pem", "tls_key":"unused.key"
-            }
-        }},
-        "api_groups":{"pair":{"media_address":"127.0.0.1:8871","usb_cameras":{"wrist":"/dev/not-attached"}}}
+            },
+            "media_address":"127.0.0.1:8871","usb_cameras":{"wrist":"/dev/not-attached"}
+        }}
     });
     std::fs::write(&source, serde_json::to_vec(&setup)?)?;
     let check = Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))

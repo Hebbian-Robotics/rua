@@ -179,9 +179,10 @@ async fn verify_account_token_api(
     let listing: hebbian_contracts::AccountTokens = serde_json::from_str(&listing)?;
     assert_eq!(listing.tokens[0].id, created.id);
     assert_eq!(listing.tokens[0].label, "SDK automation");
+    let robot = robot_url(client, base, &created.token).await?;
     assert_eq!(
         client
-            .post(format!("{base}/v1/controllers/main/commands"))
+            .post(format!("{robot}/commands"))
             .bearer_auth(&created.token)
             .json(&json!({}))
             .send()
@@ -189,7 +190,7 @@ async fn verify_account_token_api(
             .status(),
         StatusCode::FORBIDDEN,
     );
-    let mut events = open_controller_events_with_budget(base, &created.token).await?;
+    let mut events = open_controller_events_with_budget(&robot, &created.token).await?;
     set_workspace_member(client, base, workspace_id, "remove").await?;
     tokio::time::timeout(Duration::from_secs(8), async {
         while events.chunk().await?.is_some() {}
@@ -264,7 +265,8 @@ async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
             .await?
             .error_for_status()?;
     }
-    let state = format!("{base}/v1/controllers/main/state");
+    let robot = robot_url(&client, base, "operator-cli").await?;
+    let state = format!("{robot}/state");
     assert_eq!(
         client.get(&state).send().await?.status(),
         StatusCode::UNAUTHORIZED
@@ -275,7 +277,7 @@ async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
         .send()
         .await?
         .error_for_status()?;
-    let history = format!("{base}/v1/controllers/main/history/changes");
+    let history = format!("{robot}/history/changes");
     assert!(
         client
             .get(history)
@@ -286,6 +288,22 @@ async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
             .is_success()
     );
     Ok(())
+}
+
+/// The URL of the server's only robot, as the token holder sees it.
+async fn robot_url(client: &Client, base: &str, token: &str) -> anyhow::Result<String> {
+    let robots: Vec<hebbian_contracts::Robot> = client
+        .get(format!("{base}/v1/robots"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let [robot] = robots.as_slice() else {
+        anyhow::bail!("expected one robot, found {robots:?}");
+    };
+    Ok(format!("{base}/v1/robots/{}", robot.id))
 }
 
 fn workspace_client(peer: &'static str) -> reqwest::Result<Client> {
@@ -314,7 +332,7 @@ async fn verify_revoked_control_token_cancels_job(
         .json()
         .await?;
     let token = &created.token;
-    let controller = format!("{base}/v1/controllers/main");
+    let controller = robot_url(client, base, token).await?;
     let instance: hebbian_contracts::ServerInstance = client
         .get(format!("{controller}/instance"))
         .bearer_auth(token)
@@ -468,17 +486,17 @@ async fn submit_slow_job(
 }
 
 async fn open_controller_events_with_budget(
-    base: &str,
+    robot: &str,
     token: &str,
 ) -> anyhow::Result<reqwest::Response> {
     let client = workspace_client("192.0.2.8")?;
-    let first = open_controller_events(&client, base, token).await?;
+    let first = open_controller_events(&client, robot, token).await?;
     let mut other_streams = Vec::new();
     for _ in 0..3 {
-        other_streams.push(open_controller_events(&client, base, token).await?);
+        other_streams.push(open_controller_events(&client, robot, token).await?);
     }
     let other_peer = workspace_client("192.0.2.9")?;
-    let url = format!("{base}/v1/controllers/main/events");
+    let url = format!("{robot}/events");
     assert_eq!(
         other_peer
             .get(url)
@@ -494,10 +512,10 @@ async fn open_controller_events_with_budget(
 
 async fn open_controller_events(
     client: &Client,
-    base: &str,
+    robot: &str,
     token: &str,
 ) -> anyhow::Result<reqwest::Response> {
-    let url = format!("{base}/v1/controllers/main/events");
+    let url = format!("{robot}/events");
     let mut stream = client
         .get(url)
         .bearer_auth(token)
@@ -513,7 +531,7 @@ async fn open_controller_events(
 }
 
 async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Result<()> {
-    let arms = format!("{base}/v1/arms");
+    let arms = format!("{base}/v1/robots");
     let forged = format!("rua_account_{}", "0".repeat(64));
     let mut response_status = StatusCode::UNAUTHORIZED;
     for _ in 0..33 {

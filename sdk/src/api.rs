@@ -123,7 +123,7 @@ impl RuaApi {
         Fut: Future<Output = Result<String>> + Send + 'static,
     {
         let url = parse_api_url(api_url)?;
-        let authentication = ServerAuthentication::refreshing(url.clone(), provider);
+        let authentication = ServerAuthentication::refreshing(url.clone(), provider)?;
         Self::with_authentication(url, authentication)
     }
 
@@ -173,6 +173,24 @@ impl RuaApi {
             };
         }
         selector.select(&self.list_robots().await?)
+    }
+
+    /// Send a JSON request to an API path that has no typed method, such as a
+    /// host's own account routes. Returns the JSON reply, or `None` for no content.
+    ///
+    /// # Errors
+    /// The request fails, or the API answers with an error status.
+    pub async fn send_json(
+        &self,
+        method: Method,
+        segments: &[&str],
+        body: Option<&serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
+        let response = self.request(method, segments, body).await?;
+        if response.status() == reqwest::StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        Ok(Some(response.json().await?))
     }
 
     pub(crate) async fn request(

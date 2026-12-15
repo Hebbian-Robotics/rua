@@ -257,22 +257,6 @@ pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, St
     resolve_saved_account(requested_origin.as_ref()).await
 }
 
-pub(super) async fn resolve_workspace_account(
-    api_origin: Option<&str>,
-) -> Result<(Url, Option<String>)> {
-    if let Some(origin) = api_origin.map(parse_origin).transpose()?
-        && origin.scheme() == "http"
-        && crate::read_bearer_token()?.is_none()
-    {
-        let session = saved_bearer(session_directory()?, Some(&origin), true).await?;
-        return Ok(session.map_or((origin, None), |session| {
-            (session.origin, Some(session.access_token))
-        }));
-    }
-    let (origin, bearer) = resolve_account(api_origin).await?;
-    Ok((origin, Some(bearer)))
-}
-
 fn default_api_origin_for_token(token: &str) -> Result<Url> {
     if token
         .strip_prefix("rua_cloud_account_")
@@ -292,6 +276,17 @@ pub(super) async fn resolve_saved_account(required_origin: Option<&Url>) -> Resu
         .await?
         .ok_or_else(sign_in_required)?;
     Ok((session.origin, session.access_token))
+}
+
+/// The API a command uses when none is named: the one an account token
+/// belongs to, else the saved sign-in's.
+pub(super) async fn default_api_origin() -> Result<Option<String>> {
+    if let Some(token) = crate::read_bearer_token()? {
+        return Ok(default_api_origin_for_token(&token).ok().map(String::from));
+    }
+    Ok(saved_bearer(session_directory()?, None, false)
+        .await?
+        .map(|session| session.origin.into()))
 }
 
 /// The saved sign-in's API origin, when it is the origin of `api_url`.

@@ -106,7 +106,9 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
     let target = match target::Target::resolve(
         matches.get_one::<String>("api_url").map(String::as_str),
         matches.get_one::<String>("robot").map(String::as_str),
-    ) {
+    )
+    .await
+    {
         Ok(target) => target,
         Err(error) => {
             let failure = Failure::from(error);
@@ -183,7 +185,7 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 }
 
 async fn execute(cli: Cli) -> Result<Value, Failure> {
-    let target = target::Target::resolve(cli.api_url.as_deref(), cli.robot.as_deref())?;
+    let target = target::Target::resolve(cli.api_url.as_deref(), cli.robot.as_deref()).await?;
     target::with_robot(&target, async |server| {
         execute_with_client(server, cli).await
     })

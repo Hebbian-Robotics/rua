@@ -107,12 +107,17 @@ async fn observe_robots(
     while let Some(observation) = observations.join_next().await {
         robots.push(observation.map_err(|error| catalog_failure(&error.into()))?);
     }
+    // WHY: Robots the caller has named come first, by name.
     robots.sort_unstable_by(|left, right| {
-        (&left.workspace_id, &left.alias, &left.id).cmp(&(
-            &right.workspace_id,
-            &right.alias,
-            &right.id,
-        ))
+        let order = |robot: &Robot| {
+            (
+                robot.workspace_id.clone(),
+                robot.alias.is_none(),
+                robot.alias.clone(),
+                robot.id.clone(),
+            )
+        };
+        order(left).cmp(&order(right))
     });
     Ok(robots)
 }

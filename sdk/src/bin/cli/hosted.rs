@@ -8,7 +8,6 @@ use reqwest::{Method, redirect::Policy};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::Duration;
-use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::hosted_session;
@@ -45,11 +44,11 @@ enum ArmsCommand {
         #[arg(long, env = "RUA_API_URL")]
         api_url: Option<String>,
     },
-    /// List a workspace's arms and the robots that serve them.
+    /// List your workspaces' arms and the robots that serve them.
     List {
-        /// The workspace, by name or ID.
+        /// Only this workspace, by name or ID.
         #[arg(long)]
-        workspace: String,
+        workspace: Option<String>,
         /// The RUA API origin.
         #[arg(long, env = "RUA_API_URL")]
         api_url: Option<String>,
@@ -71,29 +70,42 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
             | ArmsCommand::Robots { api_url, .. }
             | ArmsCommand::Alias { api_url, .. } => api_url.as_deref(),
         };
-        let (origin, bearer) = hosted_session::resolve_workspace_account(api_url).await?;
-        let api = directory_client(&origin, bearer.as_deref())?;
-        match arguments.command {
+        let target = Target::resolve(api_url, None).await?;
+        crate::target::with_api(&target.api_url, async |api| match arguments.command {
             ArmsCommand::Robots { workspace, .. } => {
                 let mut robots = api.list_robots().await?;
                 if let Some(workspace) = workspace {
-                    let workspace = resolve_workspace(&api, &workspace).await?.to_string();
+                    let workspace = resolve_workspace(api, &workspace).await?.to_string();
                     robots.retain(|robot| robot.workspace_id == workspace);
                 }
                 json_value(&robots)
             }
             ArmsCommand::Alias { robot, alias, .. } => {
-                let robot = crate::target::find_robot(&api, Some(&robot)).await?;
+                let robot = crate::target::find_robot(api, Some(&robot)).await?;
                 json_value(
                     &api.set_robot_alias(&robot.id, &SetRobotAliasRequest { alias })
                         .await?,
                 )
             }
             ArmsCommand::List { workspace, .. } => {
-                let workspace = resolve_workspace(&api, &workspace).await?;
-                json_value(&api.list_workspace_arms(&workspace.to_string()).await?.arms)
+                let workspaces = match workspace {
+                    Some(workspace) => vec![resolve_workspace(api, &workspace).await?.to_string()],
+                    None => api
+                        .list_workspaces()
+                        .await?
+                        .workspaces
+                        .into_iter()
+                        .map(|membership| membership.workspace.id)
+                        .collect(),
+                };
+                let mut arms = Vec::new();
+                for workspace in workspaces {
+                    arms.extend(api.list_workspace_arms(&workspace).await?.arms);
+                }
+                json_value(&arms)
             }
-        }
+        })
+        .await
     }
     .await;
     print_result(result)
@@ -367,104 +379,63 @@ pub(super) async fn run_workspaces_matches(matches: &clap::ArgMatches) -> ExitCo
 
 #[tracing::instrument(name = "rua.workspaces", target = "rua::client", skip_all)]
 async fn run_workspace_command(arguments: HostedWorkspaces) -> Result<Value, Failure> {
-    let (origin, bearer) = hosted_session::resolve_workspace_account(arguments.api_url.as_deref())
-        .instrument(tracing::info_span!(target: "rua::client", "rua.credentials.resolve"))
-        .await?;
-    let bearer = bearer.as_deref();
-    let client = directory_client(&origin, bearer)?;
-    let (workspace, endpoint, payload) = match arguments.command {
-        WorkspacesCommand::List => return json_value(&client.list_workspaces().await?),
-        WorkspacesCommand::Create { name } => (
-            None,
-            None,
-            json!(hebbian_rua::contracts::CreateWorkspaceRequest { name }),
-        ),
-        WorkspacesCommand::AssignArm { workspace, arm_id } => (
-            Some(workspace),
-            Some("arms"),
-            json!(hebbian_rua::contracts::AssignWorkspaceArmRequest { arm_id }),
-        ),
-        WorkspacesCommand::Invite { workspace, email } => (
-            Some(workspace),
-            Some("email-invites"),
-            json!({ "email": email }),
-        ),
-        WorkspacesCommand::SetMember {
-            workspace,
-            subject,
-            role,
-        } => (
-            Some(workspace),
-            Some("members"),
-            json!({ "subject": subject, "role": role }),
-        ),
-        WorkspacesCommand::RemoveMember { workspace, subject } => (
-            Some(workspace),
-            Some("members"),
-            json!({ "subject": subject, "role": "remove" }),
-        ),
-    };
-    let mut segments = vec!["v1", "workspaces"];
-    let workspace_id;
-    if let (Some(workspace), Some(endpoint)) = (workspace, endpoint) {
-        workspace_id = resolve_workspace(&client, &workspace).await?.to_string();
-        segments.extend([workspace_id.as_str(), endpoint]);
-    }
-    let response = workspace_request(&origin, bearer, &segments, Some(payload)).await?;
-    if response.status() == reqwest::StatusCode::NO_CONTENT {
-        return Ok(json!({}));
-    }
-    Ok(response.json().await.map_err(Error::from)?)
-}
-
-pub(super) fn directory_client(
-    origin: &reqwest::Url,
-    bearer: Option<&str>,
-) -> Result<RuaApi, Error> {
-    RuaApi::open(origin.as_str(), bearer)
-}
-
-async fn workspace_request(
-    origin: &reqwest::Url,
-    bearer: Option<&str>,
-    segments: &[&str],
-    body: Option<Value>,
-) -> Result<reqwest::Response, Failure> {
-    let mut url = origin.clone();
-    url.path_segments_mut()
-        .map_err(|()| Error::Connection("Invalid RUA API origin".into()))?
-        .pop_if_empty()
-        .extend(segments);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(Policy::none())
-        .build()
-        .map_err(Error::from)?;
-    let mut request = match body {
-        Some(body) => client.post(url).json(&body),
-        None => client.get(url),
-    };
-    if let Some(bearer) = bearer {
-        request = request.bearer_auth(bearer);
-    }
-    let response = request.send().await.map_err(Error::from)?;
-    let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED && bearer.is_none() {
-        return Err(Error::Connection("Run rua auth login to use this RUA API".into()).into());
-    }
-    if !status.is_success() {
-        let detail = response.json::<Value>().await.ok().and_then(|body| {
-            body.get("detail")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-        return Err(Error::Http {
-            status: status.as_u16(),
-            body: detail.unwrap_or_else(|| "Workspace request failed".into()),
+    let target = Target::resolve(arguments.api_url.as_deref(), None).await?;
+    crate::target::with_api(&target.api_url, async |api| {
+        let (workspace, endpoint, payload) = match arguments.command {
+            WorkspacesCommand::List => return json_value(&api.list_workspaces().await?),
+            WorkspacesCommand::Create { name } => (
+                None,
+                None,
+                json!(hebbian_rua::contracts::CreateWorkspaceRequest { name }),
+            ),
+            WorkspacesCommand::AssignArm { workspace, arm_id } => (
+                Some(workspace),
+                Some("arms"),
+                json!(hebbian_rua::contracts::AssignWorkspaceArmRequest { arm_id }),
+            ),
+            WorkspacesCommand::Invite { workspace, email } => (
+                Some(workspace),
+                Some("email-invites"),
+                json!({ "email": email }),
+            ),
+            WorkspacesCommand::SetMember {
+                workspace,
+                subject,
+                role,
+            } => (
+                Some(workspace),
+                Some("members"),
+                json!({ "subject": subject, "role": role }),
+            ),
+            WorkspacesCommand::RemoveMember { workspace, subject } => (
+                Some(workspace),
+                Some("members"),
+                json!({ "subject": subject, "role": "remove" }),
+            ),
+        };
+        let mut segments = vec!["v1", "workspaces"];
+        let workspace_id;
+        if let (Some(workspace), Some(endpoint)) = (workspace, endpoint) {
+            workspace_id = resolve_workspace(api, &workspace).await?.to_string();
+            segments.extend([workspace_id.as_str(), endpoint]);
         }
-        .into());
+        let reply = api
+            .send_json(reqwest::Method::POST, &segments, Some(&payload))
+            .await
+            .map_err(sign_in_hint)?;
+        Ok(reply.unwrap_or_else(|| json!({})))
+    })
+    .await
+}
+
+/// A local API refuses an unauthenticated account request only when it is shared.
+fn sign_in_hint(error: Error) -> Failure {
+    match error {
+        Error::Http { status: 401, .. } if crate::read_bearer_token().ok().flatten().is_none() => {
+            Error::Connection("Run rua auth login to use this RUA API".into()).into()
+        }
+        error => error.into(),
     }
-    Ok(response)
 }
 
 async fn resolve_workspace(client: &RuaApi, selection: &str) -> Result<Uuid, Failure> {

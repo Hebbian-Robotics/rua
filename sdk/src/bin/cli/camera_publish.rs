@@ -41,7 +41,7 @@ pub(super) async fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
-    let target = Target::resolve(arguments.api_url.as_deref(), None)?;
+    let target = Target::resolve(arguments.api_url.as_deref(), None).await?;
     let selections: Vec<Option<String>> = if arguments.robots.is_empty() {
         vec![target.robot.clone()]
     } else {

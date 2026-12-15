@@ -50,7 +50,14 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
         .env("RUA_CONTROLLER_CREDENTIAL", &credential)
         .spawn()?;
     let mut server_output = BufReader::new(server.stderr.take().unwrap()).lines();
-    let http_address = wait_for_http_address(&mut server_output).await?;
+    let api = wait_for_http_address(&mut server_output).await?;
+    // The server's only robot serves the remote controller.
+    let robots: Vec<hebbian_contracts::Robot> = reqwest::get(format!("{api}/v1/robots"))
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let http_address = format!("{api}/v1/robots/{}", robots[0].id);
     let _drain_output = tokio::spawn(async move {
         while server_output
             .next_line()

@@ -1,7 +1,9 @@
 //! Which API and robot a command uses, and the credentials to reach them.
 //!
 //! Precedence: `--api-url`/`--robot`, then `RUA_API_URL`/`RUA_ROBOT` (clap reads
-//! both), then the choice saved by `rua select`, then the local server's only robot.
+//! both), then the choice saved by `rua select`, then the account's API (from an
+//! account token or the saved sign-in), then the local server. Without a robot,
+//! the API's only robot is used.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,16 +30,27 @@ struct SavedTarget {
 impl Target {
     /// Combine explicit settings with the saved choice. A saved robot applies
     /// only to the API it was chosen on.
-    pub(super) fn resolve(api_url: Option<&str>, robot: Option<&str>) -> Result<Self, Error> {
+    pub(super) async fn resolve(api_url: Option<&str>, robot: Option<&str>) -> Result<Self, Error> {
         let saved = read_saved()?;
-        Ok(choose(api_url, robot, saved))
+        let account_api = if api_url.is_none() && saved.is_none() {
+            hosted_session::default_api_origin().await?
+        } else {
+            None
+        };
+        Ok(choose(api_url, robot, saved, account_api.as_deref()))
     }
 }
 
-fn choose(api_url: Option<&str>, robot: Option<&str>, saved: Option<SavedTarget>) -> Target {
+fn choose(
+    api_url: Option<&str>,
+    robot: Option<&str>,
+    saved: Option<SavedTarget>,
+    account_api: Option<&str>,
+) -> Target {
     let api_url = api_url
         .map(str::to_owned)
         .or_else(|| saved.as_ref().map(|saved| saved.api_url.clone()))
+        .or_else(|| account_api.map(|origin| origin.trim_end_matches('/').to_owned()))
         .unwrap_or_else(|| hebbian_rua::DEFAULT_SERVER.to_owned());
     let robot = robot.map(str::to_owned).or_else(|| {
         saved
@@ -161,22 +174,26 @@ mod tests {
             })
         };
         assert_eq!(
-            choose(None, None, saved()),
+            choose(None, None, saved(), None),
             Target {
                 api_url: "https://api.example.com/".into(),
                 robot: Some("picker".into())
             }
         );
         assert_eq!(
-            choose(Some("https://api.example.com"), Some("left"), saved()).robot,
+            choose(Some("https://api.example.com"), Some("left"), saved(), None).robot,
             Some("left".into())
         );
         assert_eq!(
-            choose(Some("http://127.0.0.1:8792"), None, saved()).robot,
+            choose(Some("http://127.0.0.1:8792"), None, saved(), None).robot,
             None
         );
         assert_eq!(
-            choose(None, None, None),
+            choose(None, None, None, Some("https://signed-in.example/")).api_url,
+            "https://signed-in.example"
+        );
+        assert_eq!(
+            choose(None, None, None, None),
             Target {
                 api_url: hebbian_rua::DEFAULT_SERVER.into(),
                 robot: None
