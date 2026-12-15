@@ -69,7 +69,10 @@ fn saved_target_path() -> Result<PathBuf, Error> {
 }
 
 fn read_saved() -> Result<Option<SavedTarget>, Error> {
-    let path = saved_target_path()?;
+    // WHY: Without a configuration directory, no robot can have been selected.
+    let Ok(path) = saved_target_path() else {
+        return Ok(None);
+    };
     match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)

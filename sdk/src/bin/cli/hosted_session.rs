@@ -74,6 +74,12 @@ fn session_directory() -> Result<PathBuf> {
         .ok_or_else(|| Error::Connection("RUA needs a home directory to store the sign-in".into()))
 }
 
+// WHY: Without a home directory nothing can have been saved, so lookups find
+// nothing instead of failing. Only saving a sign-in needs the directory.
+fn saved_session_directory() -> Option<PathBuf> {
+    session_directory().ok()
+}
+
 fn io_error(error: &std::io::Error) -> Error {
     Error::Connection(format!("RUA sign-in storage: {error}"))
 }
@@ -284,7 +290,10 @@ pub(super) async fn default_api_origin() -> Result<Option<String>> {
     if let Some(token) = crate::read_bearer_token()? {
         return Ok(default_api_origin_for_token(&token).ok().map(String::from));
     }
-    Ok(saved_bearer(session_directory()?, None, false)
+    let Some(directory) = saved_session_directory() else {
+        return Ok(None);
+    };
+    Ok(saved_bearer(directory, None, false)
         .await?
         .map(|session| session.origin.into()))
 }
@@ -303,7 +312,10 @@ pub(super) async fn signed_in_api_origin(api_url: &str) -> Result<Option<Url>> {
         return Ok(None);
     }
     url.set_path("/");
-    Ok(saved_bearer(session_directory()?, Some(&url), false)
+    let Some(directory) = saved_session_directory() else {
+        return Ok(None);
+    };
+    Ok(saved_bearer(directory, Some(&url), false)
         .await?
         .map(|session| session.origin))
 }
