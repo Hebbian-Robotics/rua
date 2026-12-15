@@ -74,14 +74,16 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
             so101_config_directory,
         } => so101::print_discovered(so101_config_directory.as_deref()),
         Command::Status {
-            server,
+            api_url,
+            robot,
             camera,
             require_livekit_video,
         } => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(status::check(
-                &server,
+                &api_url,
+                robot.as_deref(),
                 camera.as_deref(),
                 require_livekit_video,
             )),

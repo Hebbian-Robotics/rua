@@ -93,13 +93,12 @@ pub(crate) enum Command {
     },
     /// Check server connectivity, arm feedback, `LiveKit` and an optional camera snapshot.
     Status {
-        /// HTTP address of the running server.
-        #[arg(
-            long,
-            env = "HEBBIAN_RUA_SERVER_URL",
-            default_value = "http://127.0.0.1:8792"
-        )]
-        server: reqwest::Url,
+        /// RUA API URL.
+        #[arg(long, env = "RUA_API_URL", default_value = "http://127.0.0.1:8792")]
+        api_url: String,
+        /// Robot ID or alias. Defaults to the API's only robot.
+        #[arg(long, env = "RUA_ROBOT")]
+        robot: Option<String>,
         /// Camera whose latest frame must be available.
         #[arg(long)]
         camera: Option<String>,

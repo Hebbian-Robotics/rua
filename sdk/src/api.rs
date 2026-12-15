@@ -4,7 +4,7 @@
 
 use std::future::Future;
 
-use hebbian_contracts::Robot;
+use hebbian_contracts::{Robot, RobotSelectionFailure, RobotWanted, select_robot};
 use opentelemetry::propagation::TextMapPropagator;
 use opentelemetry_http::HeaderInjector;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
@@ -53,34 +53,30 @@ impl RobotSelector {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let mut matching: Vec<_> = match self {
-            Self::Only => robots.iter().collect(),
-            Self::Id(id) => {
-                let id = id.to_string();
-                robots.iter().filter(|robot| robot.id == id).collect()
+        let id;
+        let wanted = match self {
+            Self::Only => RobotWanted::Only,
+            Self::Id(uuid) => {
+                id = uuid.to_string();
+                RobotWanted::Id(&id)
             }
-            Self::Alias(alias) => robots
-                .iter()
-                .filter(|robot| {
-                    robot.alias.as_deref() == Some(alias.as_str())
-                        || robot.location_name.as_deref() == Some(alias.as_str())
-                })
-                .collect(),
+            Self::Alias(alias) => RobotWanted::Alias(alias),
         };
-        match (matching.pop(), matching.is_empty(), self) {
-            (Some(robot), true, _) => Ok(robot.clone()),
-            (None, _, Self::Only) => Err(Error::RobotSelection(
-                "No robot is available to this account".into(),
-            )),
-            (None, _, _) => Err(Error::RobotSelection(format!(
-                "No robot matches {self}. Available: {}",
-                described()
-            ))),
-            (Some(_), false, _) => Err(Error::RobotSelection(format!(
-                "Choose a robot with --robot, RUA_ROBOT or `rua select`. Available: {}",
-                described()
-            ))),
-        }
+        select_robot(robots, wanted)
+            .cloned()
+            .map_err(|failure| match failure {
+                RobotSelectionFailure::NoneAvailable => {
+                    Error::RobotSelection("No robot is available to this account".into())
+                }
+                RobotSelectionFailure::NoMatch => Error::RobotSelection(format!(
+                    "No robot matches {self}. Available: {}",
+                    described()
+                )),
+                RobotSelectionFailure::SeveralMatch => Error::RobotSelection(format!(
+                    "Choose a robot with --robot, RUA_ROBOT or `rua select`. Available: {}",
+                    described()
+                )),
+            })
     }
 }
 
