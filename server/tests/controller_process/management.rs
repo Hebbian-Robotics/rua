@@ -515,7 +515,8 @@ async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
 }
 
 #[tokio::test]
-async fn shared_camera_catalog_and_grants_follow_live_configuration() -> Result<()> {
+async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_controller()
+-> Result<()> {
     let directory = tempfile::tempdir()?;
     let server = Server::configured_with_camera_catalog(
         directory.path(),
@@ -528,24 +529,61 @@ async fn shared_camera_catalog_and_grants_follow_live_configuration() -> Result<
     .await?;
     let ready = server.ready(&["left", "right"]).await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
-    let mut updated = ready.desired.configuration.clone();
-    assert!(updated.cameras.remove("overview").is_some());
 
-    for (configuration, names) in [
-        (updated, json!([])),
-        (ready.desired.configuration, json!(["overview"])),
+    let cameras = format!("{}/v1/cameras", server.root);
+    let listed: Vec<Value> = server
+        .http
+        .get(&cameras)
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let [imported] = listed.as_slice() else {
+        anyhow::bail!("Expected the shared camera to be imported: {listed:?}");
+    };
+    assert_eq!(imported["camera"]["publisher"]["controller"], "bench");
+    let camera_url = format!(
+        "{cameras}/{}",
+        imported["id"].as_str().context("Missing ID")?
+    );
+    let publish = || async {
+        Ok::<_, anyhow::Error>(
+            server
+                .http
+                .post(server.url("media/camera-publish-token"))
+                .json(&json!({"name": "overview"}))
+                .send()
+                .await?
+                .status(),
+        )
+    };
+    assert_eq!(publish().await?, reqwest::StatusCode::FORBIDDEN);
+
+    let mut unlinked = imported["camera"].clone();
+    unlinked["robots"] = json!({});
+    let mut moved = imported["camera"].clone();
+    moved["publisher"] = json!({"kind": "external", "controller": "pair"});
+    for (revision, camera, names, pair_publishes) in [
+        (1, unlinked, json!([]), None),
+        (2, moved, json!(["overview"]), Some(true)),
     ] {
-        let plan = server.group.plan(configuration).await?;
-        server.group.apply(&plan, CONFIRMED, None).await?;
+        server
+            .http
+            .put(&camera_url)
+            .bearer_auth(&server.token)
+            .header("If-Match", format!("\"{revision}\""))
+            .json(&camera)
+            .send()
+            .await?
+            .error_for_status()?;
         assert_eq!(server.get("media/shared-cameras").await?, names);
-        let access = server.get("media/access-token").await?;
-        let grants: Vec<&Value> = access["shared_cameras"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|camera| &camera["name"])
-            .collect();
-        assert_eq!(json!(grants), names);
+        // WHY: Without a grant, a name falls back to the controller's own room, so
+        // only a granted camera says who may publish into the shared room.
+        if let Some(allowed) = pair_publishes {
+            assert_eq!(publish().await? != reqwest::StatusCode::FORBIDDEN, allowed);
+        }
         let current = wait_pair(&server, ArmMode::Holding).await?;
         assert_eq!(current.configuration_id, ready.configuration_id);
     }

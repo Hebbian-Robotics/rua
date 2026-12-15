@@ -52,6 +52,10 @@ pub(super) enum Store {
 }
 
 impl Store {
+    pub(super) fn is_local(&self) -> bool {
+        matches!(self, Self::Local(_))
+    }
+
     pub(super) fn open(directory: Option<&Path>) -> Result<Self> {
         match std::env::var("RUA_CONFIGURATION_DATABASE_URL") {
             Ok(url) => {

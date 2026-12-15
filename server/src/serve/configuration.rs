@@ -720,6 +720,10 @@ enum MediaRoomKind {
     SharedCamera,
 }
 
+pub(super) fn camera_room(namespace: Option<uuid::Uuid>, camera: &str) -> String {
+    grouped_media_room(namespace, MediaRoomKind::SharedCamera, camera)
+}
+
 fn grouped_media_room(
     namespace: Option<uuid::Uuid>,
     room_kind: MediaRoomKind,
@@ -1140,6 +1144,7 @@ pub(super) fn serve(
         &arguments,
         &capabilities,
         directory,
+        configuration.media_room_namespace,
         extensions,
     )
 }

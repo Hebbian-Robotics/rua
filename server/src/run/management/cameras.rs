@@ -10,9 +10,11 @@ use hebbian_contracts::{CameraId, CameraRecord, CameraRevision};
 
 use super::{Problem, Result, authorize, management_token, single};
 use crate::run::Management;
+use crate::run::groups::Group;
 
 struct CameraApi {
     store: Arc<dyn Management>,
+    groups: Vec<Arc<Group>>,
     // INVARIANT: Publishers and robot links may name only controllers this
     // server provisions; robot = controller.
     controllers: BTreeSet<String>,
@@ -20,10 +22,12 @@ struct CameraApi {
 
 pub(in crate::run) fn routes(
     store: &Arc<dyn Management>,
-    controllers: BTreeSet<String>,
+    groups: Vec<Arc<Group>>,
 ) -> anyhow::Result<Router> {
+    let controllers = groups.iter().map(|group| group.id().to_owned()).collect();
     let cameras = Arc::new(CameraApi {
         store: Arc::clone(store),
+        groups,
         controllers,
     });
     Ok(Router::new()
@@ -68,6 +72,35 @@ fn tagged(revision: &CameraRevision) -> Response {
 }
 
 impl CameraApi {
+    fn commit_and_apply(
+        &self,
+        id: &CameraId,
+        expected: u64,
+        camera: &CameraRecord,
+        proof: Option<&str>,
+    ) -> anyhow::Result<CameraRevision> {
+        // INVARIANT: Camera names are unique: they name the track and the media room.
+        let taken = self
+            .store
+            .list_cameras()?
+            .iter()
+            .any(|other| other.id != *id && other.camera.name == camera.name);
+        if taken {
+            return Err(anyhow::Error::new(
+                crate::serve::ConfigurationDenial::Occupied,
+            ));
+        }
+        let saved = self.store.commit_camera(id, expected, camera, proof)?;
+        // WHY: The camera is saved even when a controller cannot take the change yet;
+        // that controller picks it up on its next install.
+        for group in &self.groups {
+            if let Err(error) = group.refresh_cameras() {
+                tracing::warn!(group = group.id(), %error, "Could not apply a camera change");
+            }
+        }
+        Ok(saved)
+    }
+
     fn check(&self, camera: &CameraRecord) -> Result<()> {
         let unknown = camera
             .publisher
@@ -143,9 +176,9 @@ async fn replace(
     cameras.check(&camera)?;
     let expected = super::Conditions::revision(&headers)?;
     let proof = single(&headers, "x-rua-operator-proof")?.map(str::to_owned);
-    let store = Arc::clone(&cameras.store);
+    let api = Arc::clone(&cameras);
     let saved = tokio::task::spawn_blocking(move || {
-        store.commit_camera(&id, expected, &camera, proof.as_deref())
+        api.commit_and_apply(&id, expected, &camera, proof.as_deref())
     })
     .await
     .map_err(|_| Problem::unavailable())?

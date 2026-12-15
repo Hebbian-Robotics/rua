@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use hebbian_contracts::{
-    ArmBinding, CameraBinding, CameraName, ConfigurationRevision, GroupConfiguration,
+    ArmBinding, CameraBinding, CameraId, CameraName, CameraPublisher, CameraRecord, CameraRevision,
+    ConfigurationRevision, GroupConfiguration,
 };
 use hebbian_rua_server::media_status::MediaStatus;
-use hebbian_rua_server::web::MediaCapabilities;
+use hebbian_rua_server::recording::SharedRecordingNotice;
+use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRoom};
 
 use crate::commands::ServeArguments;
 use crate::controller_setup::ConfiguredArm;
@@ -23,6 +25,7 @@ pub(super) fn start(
     arguments: &ServeArguments,
     capabilities: &MediaCapabilities,
     directory: &Path,
+    media_room_namespace: Option<uuid::Uuid>,
     extensions: crate::ServerExtensions,
 ) -> Result<()> {
     let Some(token) = std::env::var_os("RUA_MANAGEMENT_TOKEN") else {
@@ -64,9 +67,12 @@ pub(super) fn start(
             },
         );
     }
+    import_shared_cameras(&store, &groups)?;
     let manager = Arc::new(GroupManager {
         groups,
         store,
+        media_room_namespace,
+        camera_media: std::sync::Mutex::default(),
         staging: tempfile::Builder::new()
             .prefix("activations-")
             .tempdir_in(directory)?,
@@ -139,8 +145,111 @@ struct ProvisionedGroup {
 struct GroupManager {
     groups: BTreeMap<String, ProvisionedGroup>,
     store: Store,
+    media_room_namespace: Option<uuid::Uuid>,
+    // INVARIANT: One room and one recording notice per camera for the life of the
+    // server, so every controller that shares a camera joins the same room.
+    camera_media: std::sync::Mutex<BTreeMap<CameraName, (String, SharedRecordingNotice)>>,
     staging: tempfile::TempDir,
 }
+
+impl GroupManager {
+    // INVARIANT: A controller publishes the cameras it is the current publisher of,
+    // and, unless parked, watches the cameras linked to its robot.
+    fn registered_cameras(
+        &self,
+        group: &str,
+        configuration: &GroupConfiguration,
+        registered: &[CameraRevision],
+    ) -> BTreeMap<CameraName, SharedCameraRoom> {
+        let mut media = self
+            .camera_media
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        registered
+            .iter()
+            .filter_map(|revision| {
+                let camera = &revision.camera;
+                let can_publish = camera
+                    .publisher
+                    .as_ref()
+                    .is_some_and(|publisher| publisher.controller() == group);
+                let watches = !configuration.parked && camera.robots.contains_key(group);
+                (can_publish || watches).then(|| {
+                    let (room, recording_notice) = media
+                        .entry(camera.name.clone())
+                        .or_insert_with(|| {
+                            (
+                                super::camera_room(self.media_room_namespace, camera.name.as_str()),
+                                SharedRecordingNotice::default(),
+                            )
+                        })
+                        .clone();
+                    (
+                        camera.name.clone(),
+                        SharedCameraRoom {
+                            room,
+                            can_publish,
+                            recording_notice,
+                        },
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+// WHY: Cameras used to be declared in server.json as shared_cameras. Register
+// each once, the first time this server starts with an empty registry, so
+// existing rooms, track names and grants carry over.
+fn import_shared_cameras(store: &Store, groups: &BTreeMap<String, ProvisionedGroup>) -> Result<()> {
+    // CONSTRAINT: A hosted Postgres registry is populated by its own migration,
+    // which holds the operator authority this server lacks at startup.
+    if !store.is_local() || !store.list_cameras()?.is_empty() {
+        return Ok(());
+    }
+    let mut cameras: BTreeMap<CameraName, CameraRecord> = BTreeMap::new();
+    for (group, provisioned) in groups {
+        for (name, shared) in &provisioned.deployment.media.shared_cameras {
+            let camera = cameras.entry(name.clone()).or_insert_with(|| CameraRecord {
+                name: name.clone(),
+                publisher: None,
+                workspaces: std::collections::BTreeSet::new(),
+                robots: BTreeMap::new(),
+            });
+            if shared.can_publish {
+                let port = provisioned
+                    .initial
+                    .configuration
+                    .cameras
+                    .get(name)
+                    .and_then(|binding| binding.port.clone());
+                camera.publisher = Some(match port {
+                    Some(port) => CameraPublisher::Usb {
+                        controller: group.clone(),
+                        port,
+                    },
+                    None => CameraPublisher::External {
+                        controller: group.clone(),
+                    },
+                });
+            }
+            if !shared.can_publish || provisioned.initial.configuration.cameras.contains_key(name) {
+                camera.robots.insert(group.clone(), name.clone());
+            }
+        }
+    }
+    for (name, camera) in cameras {
+        // INVARIANT: The same camera name always imports to the same ID.
+        let id = CameraId::try_from(
+            uuid::Uuid::new_v5(&IMPORTED_CAMERA_NAMESPACE, name.as_str().as_bytes()).to_string(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        store.commit_camera(&id, 0, &camera, None)?;
+    }
+    Ok(())
+}
+
+const IMPORTED_CAMERA_NAMESPACE: uuid::Uuid = uuid::uuid!("0d9a4a8e-63b0-4c5e-9d0e-2f0a3b1c7d55");
 
 impl Management for GroupManager {
     fn initial(&self, group: &str) -> Result<ConfigurationRevision> {
@@ -227,11 +336,16 @@ impl Management for GroupManager {
         let mut media = template.media.clone();
         let mut web = template.web.clone();
         web.media_status = MediaStatus::default();
-        // WHY: Publisher ownership is provisioned independently of viewer assignment.
-        media.shared_cameras.retain(|name, camera| {
-            camera.can_publish
-                || (!configuration.parked && configuration.cameras.contains_key(name))
-        });
+        let registered = self.store.list_cameras()?;
+        if registered.is_empty() {
+            // WHY: Publisher ownership is provisioned independently of viewer assignment.
+            media.shared_cameras.retain(|name, camera| {
+                camera.can_publish
+                    || (!configuration.parked && configuration.cameras.contains_key(name))
+            });
+        } else {
+            media.shared_cameras = self.registered_cameras(group, configuration, &registered);
+        }
         web.shared_cameras.clone_from(&media.shared_cameras);
         media.cameras.retain(|name, _| {
             !configuration.parked && configuration.cameras.contains_key(name.as_str())

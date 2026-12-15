@@ -412,6 +412,28 @@ impl Group {
         Ok(())
     }
 
+    // WHY: Camera relationships live outside the group's own revision. Rebuilding
+    // the current revision picks them up through the same install path as a
+    // camera-only edit, which keeps the controller attached.
+    pub(super) fn refresh_cameras(self: &Arc<Self>) -> Result<()> {
+        let Some((store, id)) = &self.source else {
+            return Ok(());
+        };
+        let current = self.current.blocking_write();
+        let Some(revision) = current
+            .as_ref()
+            .and_then(|installed| installed.revision.clone())
+        else {
+            return Ok(());
+        };
+        let candidate = store.build(id, &revision.configuration, revision.revision)?;
+        self.install(current, candidate, &revision, revision.clone())
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.provisioned.id
+    }
+
     pub(super) fn begin_shutdown(&self) {
         if let Some(active) = self.current.blocking_read().as_ref() {
             active
@@ -703,13 +725,7 @@ pub(super) fn mount(
         workspaces::Access::LocalOperator { .. } => None,
     };
     let listener = match management {
-        Some(store) => listener.merge(management::cameras::routes(
-            store,
-            groups
-                .iter()
-                .map(|group| group.provisioned.id.clone())
-                .collect(),
-        )?),
+        Some(store) => listener.merge(management::cameras::routes(store, groups.clone())?),
         None => listener,
     };
     let listener = listener
