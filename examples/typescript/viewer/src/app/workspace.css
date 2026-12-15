@@ -203,6 +203,12 @@ h3 {
   color: var(--muted);
   font-size: 12px;
 }
+.robot-scene-destination-note {
+  height: 1lh;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .robot-scene details {
   padding: 4px 15px 14px;
   font-size: 13px;
@@ -210,6 +216,14 @@ h3 {
 .robot-scene :where(details span) {
   display: inline-block;
   margin: 6px 10px 0 0;
+  white-space: nowrap;
+}
+/* WHY: reserve room for the widest reading ("-180.0°") so the name stays put. */
+.robot-scene .robot-scene-joint-value {
+  min-width: 7ch;
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .control-panel {
   min-width: 0;
