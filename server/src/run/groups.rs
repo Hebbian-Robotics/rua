@@ -454,10 +454,6 @@ impl Group {
             .route("/state", get(service_request))
             .route("/instance", get(service_request))
             .route("/controllers/{group}", get(service_request))
-            .route(
-                "/controllers/{group}/deployment-readiness",
-                get(service_request),
-            )
             .route("/history/tasks/{id}/events/{after}", get(service_request))
             .route("/recordings", get(service_request))
             .route("/recordings/{*path}", get(service_request))

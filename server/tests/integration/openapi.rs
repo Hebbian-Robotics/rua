@@ -196,7 +196,6 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
         "/v1/controllers/{controller_id}",
     ));
     // CONSTRAINT: The Azure deployment preflight uses this origin-only route.
-    registered.remove("/controllers/{group}/deployment-readiness");
     let controller_paths = registered
         .iter()
         .filter(|path| {
