@@ -652,6 +652,8 @@ impl RuaClient {
     /// # Errors
     /// The event stream was closed, the initial connection failed, or the deadline elapsed.
     pub async fn wait_until_connected(&self) -> Result<()> {
+        // WHY: A robot that cannot be found is a selection error, not a stream outage.
+        self.reader.observations().url.url().await?;
         let stream = self.reader.start();
         // INVARIANT: A refused connection fails at once; a slow one gets CONNECT_TIMEOUT.
         let connected = tokio::time::timeout(
@@ -674,6 +676,7 @@ impl RuaClient {
     /// # Errors
     /// [`Error::Timeout`] when no state arrives or [`Error::Connection`] when the event stream is closed.
     pub async fn state(&self) -> Result<RobotState> {
+        self.reader.observations().url.url().await?;
         tokio::time::timeout(CONNECT_TIMEOUT, self.wait_for_live_state(|_| true))
             .await
             .map_err(|_| Error::Timeout("the server state"))?

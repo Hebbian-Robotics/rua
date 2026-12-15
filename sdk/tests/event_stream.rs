@@ -260,6 +260,14 @@ async fn a_selected_robot_is_found_when_first_used_not_when_opened() -> TestResu
         missing.recording_status().await,
         Err(Error::RobotSelection(_))
     ));
+    assert!(matches!(
+        missing.state().await,
+        Err(Error::RobotSelection(_))
+    ));
+    assert!(matches!(
+        missing.wait_until_connected().await,
+        Err(Error::RobotSelection(_))
+    ));
     Ok(())
 }
 

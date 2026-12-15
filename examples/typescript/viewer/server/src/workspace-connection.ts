@@ -115,7 +115,9 @@ async function discoverRobots(
     if (!credential && cause instanceof RuaHttpError && cause.status === 401)
       throw cause;
     const message = `Could not list robots at ${apiUrl}. Check your API token or run rua auth login for this instance.`;
-    if (!(cause instanceof RuaHttpError))
+    // CONSTRAINT: fetch reports a refused or unresolvable connection as a TypeError.
+    // Credential, response and schema failures must stop startup instead.
+    if (cause instanceof TypeError)
       throw new ApiUnreachableError(message, { cause });
     throw new Error(message, { cause });
   });

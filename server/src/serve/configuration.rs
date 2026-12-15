@@ -778,11 +778,21 @@ fn adopt_unscoped_recordings(recordings_directory: &Path, storage_id: &str) -> a
     if scoped_root.exists() || !recordings_directory.is_dir() {
         return Ok(());
     }
-    let entries = std::fs::read_dir(recordings_directory)?.collect::<std::io::Result<Vec<_>>>()?;
-    if entries.is_empty() {
+    // INVARIANT: The robot storage appears only once every file is inside it. An
+    // interrupted move resumes from the staging directory on the next start.
+    let staging_name = ".api-groups-adopting";
+    let staging_root = recordings_directory.join(staging_name);
+    let entries = std::fs::read_dir(recordings_directory)?
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .map_or(true, |entry| entry.file_name() != staging_name)
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    if entries.is_empty() && !staging_root.exists() {
         return Ok(());
     }
-    let target = RobotStorageRoots::new(recordings_directory)
+    let target = RobotStorageRoots::new(&staging_root)
         .recordings
         .join(storage_id);
     std::fs::create_dir_all(&target)?;
@@ -796,7 +806,9 @@ fn adopt_unscoped_recordings(recordings_directory: &Path, storage_id: &str) -> a
             )
         })?;
     }
-    tracing::info!(target = %target.display(), "Moved unscoped recordings into the robot's storage");
+    std::fs::rename(staging_root.join("api-groups"), &scoped_root)?;
+    std::fs::remove_dir(&staging_root)?;
+    tracing::info!(target = %scoped_root.display(), "Moved unscoped recordings into the robot's storage");
     Ok(())
 }
 
@@ -1243,6 +1255,36 @@ mod tests {
             }))?;
             assert!(validate_group_storage_ids(&controllers).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unscoped_recordings_move_into_the_robot_even_after_an_interrupted_move() -> anyhow::Result<()>
+    {
+        let recordings = tempfile::tempdir()?;
+        std::fs::write(recordings.path().join("history.sqlite3"), b"history")?;
+        std::fs::write(recordings.path().join("take.mcap"), b"take")?;
+        // WHY: Simulate an earlier start that moved one file before it stopped.
+        let interrupted = recordings
+            .path()
+            .join(".api-groups-adopting/api-groups/recordings/left");
+        std::fs::create_dir_all(&interrupted)?;
+        std::fs::write(interrupted.join("earlier.mcap"), b"earlier")?;
+
+        adopt_unscoped_recordings(recordings.path(), "left")?;
+        adopt_unscoped_recordings(recordings.path(), "left")?;
+
+        let robot = RobotStorageRoots::new(recordings.path())
+            .recordings
+            .join("left");
+        assert_eq!(std::fs::read(robot.join("history.sqlite3"))?, b"history");
+        assert_eq!(std::fs::read(robot.join("take.mcap"))?, b"take");
+        assert_eq!(std::fs::read(robot.join("earlier.mcap"))?, b"earlier");
+        let mut remaining: Vec<_> = std::fs::read_dir(recordings.path())?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<_>>()?;
+        remaining.sort();
+        assert_eq!(remaining, ["api-groups"]);
         Ok(())
     }
 

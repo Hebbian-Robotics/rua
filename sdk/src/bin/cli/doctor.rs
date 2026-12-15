@@ -52,17 +52,21 @@ async fn robot_checks(selection: &Target) -> (Value, bool) {
     match listed {
         Ok(robots) => {
             let selector = RobotSelector::parse(selection.robot.as_deref());
-            let selected = selector.select(&robots);
-            let selected_ok = selected.is_ok();
+            let (selected, selected_ok) = match (selector.select(&robots), &selection.robot) {
+                (Ok(robot), _) => (json!({ "status": "ok", "id": robot.id }), true),
+                // WHY: Several robots and no choice is a normal setup, not a fault:
+                // each command then names its robot.
+                (Err(error), None) => (
+                    json!({ "status": "unselected", "detail": error.to_string() }),
+                    true,
+                ),
+                (Err(error), Some(_)) => (
+                    json!({ "status": "error", "detail": error.to_string() }),
+                    false,
+                ),
+            };
             (
-                json!({
-                    "status": "ok",
-                    "available": robots,
-                    "selected": match selected {
-                        Ok(robot) => json!({ "status": "ok", "id": robot.id }),
-                        Err(error) => json!({ "status": "error", "detail": error.to_string() }),
-                    },
-                }),
+                json!({ "status": "ok", "available": robots, "selected": selected }),
                 selected_ok,
             )
         }

@@ -74,9 +74,12 @@ fn read_saved() -> Result<Option<SavedTarget>, Error> {
         return Ok(None);
     };
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| Error::Connection(format!("{}: {error}", path.display()))),
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+            Error::Connection(format!(
+                "{}: {error}. Run rua select --clear to forget the saved robot",
+                path.display()
+            ))
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Error::Connection(format!("{}: {error}", path.display()))),
     }
@@ -93,7 +96,10 @@ pub(super) fn save(api_url: &str, robot_id: &str) -> Result<(), Error> {
             api_url: api_url.to_owned(),
             robot: robot_id.to_owned(),
         };
-        std::fs::write(&path, serde_json::to_vec_pretty(&saved)?)
+        // INVARIANT: A reader sees the old choice or the new one, never a partial file.
+        let partial = path.with_extension("json.partial");
+        std::fs::write(&partial, serde_json::to_vec_pretty(&saved)?)?;
+        std::fs::rename(&partial, &path)
     };
     write().map_err(|error| Error::Connection(format!("{}: {error}", path.display())))
 }

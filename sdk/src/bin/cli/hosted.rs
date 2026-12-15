@@ -131,13 +131,18 @@ pub(super) fn select_command() -> clap::Command {
     SelectRobot::command()
 }
 
+/// `rua select --clear`, which runs before the saved choice is read.
+pub(super) fn clear_selection() -> ExitCode {
+    print_result(
+        crate::target::clear()
+            .map(|()| json!({ "robot": null }))
+            .map_err(Failure::from),
+    )
+}
+
 pub(super) async fn run_select(matches: &clap::ArgMatches, target: &Target) -> ExitCode {
     let arguments = SelectRobot::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
     let result: Result<Value, Failure> = async {
-        if arguments.clear {
-            crate::target::clear()?;
-            return Ok(json!({ "api_url": target.api_url, "robot": null }));
-        }
         crate::target::with_api(&target.api_url, async |api| {
             let Some(selection) = arguments.selection.as_deref() else {
                 return Ok(json!({

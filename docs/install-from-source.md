@@ -171,8 +171,9 @@ Tokens can have read-only or control access. Copy the token when it is created a
 days. They follow your current workspace memberships and cannot manage
 workspaces, membership, or other credentials.
 
-For multiple controllers, define an `api_groups` entry for each controller.
-Separate API groups keep controller-wide access scoped to the correct arms.
+For multiple controllers, give each `controllers` entry its own loopback
+`media_address`. Each controller is a separate robot, so access stays scoped to
+its arms.
 
 ### Integrate a workspace identity provider
 

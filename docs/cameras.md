@@ -119,9 +119,9 @@ cargo run --locked -p hebbian-rua-server -- camera livekit --name wrist --device
 
 ### Share a camera across arm groups
 
-On a server with API groups, declare which group publishes each shared camera
-and which other groups can watch it. Add this entry to the server JSON alongside
-`api_groups`:
+On a server with several controllers, declare which controller publishes each
+shared camera and which other controllers can watch it. Add this entry to the
+server JSON alongside `controllers`:
 
 ```json
 {
@@ -134,7 +134,7 @@ and which other groups can watch it. Add this entry to the server JSON alongside
 }
 ```
 
-For a hosted server with `api_groups`, set a top-level
+For a hosted server with several controllers, set a top-level
 `media_room_namespace` to a deployment-specific UUID to keep controller and
 shared camera rooms stable across server restarts. Use a distinct UUID for
 each deployment. When changing workspace ownership, rotate the namespace and

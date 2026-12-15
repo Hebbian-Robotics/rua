@@ -103,6 +103,13 @@ async fn run() -> ExitCode {
 }
 
 async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
+    // WHY: Clearing the saved robot must work even when that file is unreadable.
+    if matches
+        .subcommand_matches("select")
+        .is_some_and(|selection| selection.get_flag("clear"))
+    {
+        return hosted::clear_selection();
+    }
     let target = match target::Target::resolve(
         matches.get_one::<String>("api_url").map(String::as_str),
         matches.get_one::<String>("robot").map(String::as_str),

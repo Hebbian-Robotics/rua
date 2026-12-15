@@ -75,17 +75,22 @@ classical key exchange with the same listener.
 ### Serving independent controllers from one process
 
 To isolate jobs, events, history, recordings and LiveKit rooms behind one
-HTTP listener, merge this object into the example above. Include every
-controller group and give each a distinct loopback media address.
+HTTP listener, give every entry under `controllers` its own loopback
+`media_address`. Keep each entry's `arms` and `deployment` as in the example
+above.
 
 ```json
 {
-  "api_groups": {
+  "controllers": {
     "left_controller": { "media_address": "127.0.0.1:8871" },
     "right_controller": { "media_address": "127.0.0.1:8872" }
   }
 }
 ```
+
+A controller entry also holds its `storage_id`, `camera_publish_issuer`,
+`cameras` and `usb_cameras`. The server rejects the former top-level
+`api_groups` object and names the fields to move.
 
 Each controller group is one robot. The server serves it at
 `/v1/robots/{robot_id}`. Pass the server origin to the CLI or SDK and choose
@@ -99,7 +104,7 @@ mount also serves local media and health checks.
 | `GET /v1/robots/<robot-id>` | One robot |
 | `GET /v1/robots/<robot-id>/state` | State for that robot's arms |
 
-Set an API group's optional `storage_id` when renaming a controller route that
+Set a controller's optional `storage_id` when renaming a controller route that
 already has recordings or run history. Use the group's previous storage ID
 (or its previous group name if unset). The same ID selects local recordings,
 the recording archive, and Postgres run history. IDs must be distinct within

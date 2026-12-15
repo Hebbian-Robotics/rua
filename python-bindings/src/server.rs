@@ -54,6 +54,8 @@ impl NativeRuaClient {
         F: FnOnce(RuaApi) -> Fut + Send + 'static,
         Fut: Future<Output = hebbian_rua::Result<T>> + Send + 'static,
     {
+        // INVARIANT: A closed client starts no request, for the API as for its robot.
+        self.current()?;
         Self::guarded(py, self.closed.subscribe(), operation(self.api.clone()))
     }
 
