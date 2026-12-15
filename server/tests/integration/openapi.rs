@@ -50,6 +50,36 @@ fn registered_paths(source: &str, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The id of the server's only robot, after checking it reports a local
+/// server's capabilities.
+async fn only_robot_with_default_capabilities(address: SocketAddr) -> String {
+    let robots = reqwest::get(format!("http://{address}/v1/robots"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let robot_id = robots[0]["id"].as_str().unwrap().to_owned();
+    let capabilities = reqwest::get(format!(
+        "http://{address}/v1/robots/{robot_id}/capabilities"
+    ))
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    assert_eq!(
+        capabilities,
+        serde_json::json!({"remote_cameras": false, "recording": false}),
+    );
+
+    robot_id
+}
+
 #[tokio::test]
 async fn the_openapi_document_matches_the_routers() {
     let token = uuid::Uuid::new_v4().to_string();
@@ -105,29 +135,7 @@ async fn the_openapi_document_matches_the_routers() {
     .await
     .expect("The server starts within ten seconds");
 
-    let robots = reqwest::get(format!("http://{address}/v1/robots"))
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    let robot_id = robots[0]["id"].as_str().unwrap().to_owned();
-    let capabilities = reqwest::get(format!(
-        "http://{address}/v1/robots/{robot_id}/capabilities"
-    ))
-    .await
-    .unwrap()
-    .error_for_status()
-    .unwrap()
-    .json::<Value>()
-    .await
-    .unwrap();
-    assert_eq!(
-        capabilities,
-        serde_json::json!({"remote_cameras": false, "recording": false}),
-    );
+    let robot_id = only_robot_with_default_capabilities(address).await;
 
     let document: Value = serde_json::from_str(&openapi_json(env!("CARGO_PKG_VERSION"))).unwrap();
     let mut documented = BTreeMap::new();

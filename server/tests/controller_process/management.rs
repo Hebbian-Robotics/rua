@@ -164,13 +164,13 @@ impl Server {
                 }
             }
         });
-        let robot = robot_paths(&root)
+        let pair_robot = robot_paths(&root)
             .await?
             .remove("pair")
             .context("Missing the pair robot")?;
         Ok(Self {
             _child: child,
-            robot,
+            robot: pair_robot,
             token: token.clone(),
             group: ConfigurationClient::new(&root, "pair", &token)?,
             root,
@@ -314,13 +314,13 @@ async fn assert_single_arm_discovery(server: &Server) -> Result<()> {
             .collect::<Vec<_>>(),
         ["left"]
     );
-    let stale = server
+    let outdated_revision = server
         .http
         .get(server.url("state"))
         .header("x-rua-expected-controller-revision", "1")
         .send()
         .await?;
-    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(outdated_revision.status(), StatusCode::CONFLICT);
     let stale_membership = server
         .http
         .get(server.operator_url("configuration"))

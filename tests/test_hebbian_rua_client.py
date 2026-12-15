@@ -1,4 +1,5 @@
 import asyncio
+import json
 import socket
 import threading
 from collections.abc import Iterator
@@ -35,6 +36,7 @@ from hebbian_rua.client.rua_client import (
 )
 from hebbian_rua.client.server_types import CameraUnavailable
 from tests.fixture_server import ARM, running_server
+from tests.fixture_server_http import ROBOT_LISTING, ROBOT_PREFIX
 
 
 def test_closing_a_client_ends_its_telemetry_stream() -> None:
@@ -206,11 +208,16 @@ def test_command_result_reports_plan_limits_independently_of_completion() -> Non
 
 class _MediaWithOneStalledCamera(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        if self.path == "/cameras":
+        path = self.path.removeprefix(ROBOT_PREFIX)
+        if path == "/v1/robots":
+            body = json.dumps(ROBOT_LISTING).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+        elif path == "/cameras":
             body = b'[{"name": "wrist", "available": false}]'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-        elif self.path == "/media/status":
+        elif path == "/media/status":
             body = (
                 b'{"service":{"state":"running"},"cameras":{"wrist":{"state":"stalled"},'
                 b'"front":{"state":"capturing","publication":{"state":"publishing"}}}}'

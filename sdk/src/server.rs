@@ -24,6 +24,7 @@ use crate::connection::{
     DiagnosticReporter, EVENT_STREAM_CLOSED, EventReader, HandshakeError, RunUpdate, Shared,
 };
 use crate::error::{Error, Result};
+use crate::robot_location::RobotLocation;
 
 /// The robot ID a synchronous open needs. Aliases need an API lookup.
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8792";
@@ -594,44 +595,41 @@ impl RuaClient {
     /// # Errors
     /// The robot ID cannot extend the API URL, or the HTTP client could not be built.
     pub fn open_robot(api: &RuaApi, robot_id: &str, run_after: Option<u64>) -> Result<Self> {
-        Self::open_reporting_robot(api, robot_id, run_after, None)
+        Self::open_authenticated(
+            RobotLocation::known(api.robot_url(robot_id)?.as_str()),
+            run_after,
+            api.authentication().clone(),
+            None,
+        )
     }
 
-    /// [`Self::open_robot`], with background warnings sent to the caller's logger.
+    /// Open a client for the robot `selector` picks, sharing the API client's
+    /// credentials and sending background warnings to the caller's logger.
+    /// Starts no requests: an alias or the API's only robot is found on first use.
     ///
     /// # Errors
-    /// The robot ID cannot extend the API URL, or the HTTP client could not be built.
-    pub fn open_robot_with_diagnostic_reporter(
+    /// A robot ID cannot extend the API URL, or the HTTP client could not be built.
+    pub fn open_selected_robot_with_diagnostic_reporter(
         api: &RuaApi,
-        robot_id: &str,
+        selector: RobotSelector,
         run_after: Option<u64>,
         reporter: impl Fn(&str) + Send + Sync + 'static,
     ) -> Result<Self> {
-        Self::open_reporting_robot(api, robot_id, run_after, Some(Box::new(reporter)))
-    }
-
-    fn open_reporting_robot(
-        api: &RuaApi,
-        robot_id: &str,
-        run_after: Option<u64>,
-        diagnostic_reporter: Option<DiagnosticReporter>,
-    ) -> Result<Self> {
-        let url = api.robot_url(robot_id)?;
         Self::open_authenticated(
-            url.as_str(),
+            RobotLocation::selected(api, selector)?,
             run_after,
             api.authentication().clone(),
-            diagnostic_reporter,
+            Some(Box::new(reporter)),
         )
     }
 
     fn open_authenticated(
-        robot_url: &str,
+        location: RobotLocation,
         run_after: Option<u64>,
         authentication: ServerAuthentication,
         diagnostic_reporter: Option<DiagnosticReporter>,
     ) -> Result<Self> {
-        let server = robot_url.trim_end_matches('/').to_owned();
+        let server = location;
         let http = authentication
             .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
             .build()?;

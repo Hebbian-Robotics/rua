@@ -12,6 +12,7 @@ use hebbian_contracts::{
 use tokio::sync::{broadcast, watch};
 
 use crate::authentication::ServerAuthentication;
+use crate::robot_location::RobotLocation;
 
 pub(crate) type DiagnosticReporter = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -318,7 +319,7 @@ impl Drop for EventReader {
 }
 
 pub(crate) struct Shared {
-    pub(crate) url: String,
+    pub(crate) url: RobotLocation,
     pub(crate) authentication: ServerAuthentication,
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
@@ -327,7 +328,7 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub(crate) fn new(
-        url: String,
+        url: RobotLocation,
         run_after: Option<u64>,
         authentication: ServerAuthentication,
     ) -> Self {
@@ -507,7 +508,11 @@ impl Shared {
             .configure(reqwest::Client::builder().read_timeout(EVENT_READ_TIMEOUT))
             .build()
             .map_err(|error| StreamFailure::new(StreamFailureReason::RequestPreparation, &error))?;
-        let mut url = crate::transport::endpoint(&self.url, &["events"])
+        let robot_url =
+            self.url.url().await.map_err(|error| {
+                StreamFailure::new(StreamFailureReason::RequestPreparation, &error)
+            })?;
+        let mut url = crate::transport::endpoint(robot_url, &["events"])
             .map_err(|error| StreamFailure::new(StreamFailureReason::RequestPreparation, &error))?;
         url.set_query(None);
         url.set_fragment(None);

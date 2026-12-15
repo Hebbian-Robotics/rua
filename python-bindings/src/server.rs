@@ -84,7 +84,6 @@ impl NativeRuaClient {
     #[new]
     #[pyo3(signature = (server, robot=None, run_after=None, bearer_token=None))]
     fn new(
-        py: Python<'_>,
         server: &str,
         robot: Option<&str>,
         run_after: Option<u64>,
@@ -92,18 +91,11 @@ impl NativeRuaClient {
     ) -> PyResult<Self> {
         let _runtime = get_runtime().enter();
         let api = RuaApi::open(server, bearer_token).map_err(server_error)?;
-        let robot_id = match RobotSelector::parse(robot) {
-            RobotSelector::Id(id) => id.to_string(),
-            // WHY: Telemetry, cursors and robot tools read the client synchronously.
-            // Resolve an alias or the only robot once, here, with the GIL released.
-            selector => {
-                py.detach(|| get_runtime().block_on(api.find_robot(&selector)))
-                    .map_err(server_error)?
-                    .id
-            }
-        };
-        let server =
-            RuaClient::open_robot_with_diagnostic_reporter(&api, &robot_id, run_after, |message| {
+        let server = RuaClient::open_selected_robot_with_diagnostic_reporter(
+            &api,
+            RobotSelector::parse(robot),
+            run_after,
+            |message| {
                 Python::attach(|py| {
                     let result = py
                         .import("logging")
@@ -115,8 +107,9 @@ impl NativeRuaClient {
                         error.write_unraisable(py, None);
                     }
                 });
-            })
-            .map_err(server_error)?;
+            },
+        )
+        .map_err(server_error)?;
         let initial_telemetry = run_after.map(|_| server.run_updates());
         Ok(Self {
             api,

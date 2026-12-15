@@ -44,24 +44,29 @@ function describeSelection(selection: RobotSelection): string {
   }
 }
 
+function matchesSelection(
+  robot: RobotSchemaType,
+  selection: RobotSelection,
+): boolean {
+  switch (selection.kind) {
+    case "only":
+      return true;
+    case "id":
+      return robot.id === selection.id;
+    case "alias":
+      return (
+        robot.alias === selection.alias ||
+        robot.location_name === selection.alias
+      );
+  }
+}
+
 /** Pick the selected robot from the robots the caller can use. */
 export function selectRobot(
   robots: readonly RobotSchemaType[],
   selection: RobotSelection,
 ): RobotSchemaType {
-  const matching = robots.filter((robot) => {
-    switch (selection.kind) {
-      case "only":
-        return true;
-      case "id":
-        return robot.id === selection.id;
-      case "alias":
-        return (
-          robot.alias === selection.alias ||
-          robot.location_name === selection.alias
-        );
-    }
-  });
+  const matching = robots.filter((robot) => matchesSelection(robot, selection));
   const [robot] = matching;
   if (robot && matching.length === 1) return robot;
   const choices = robots

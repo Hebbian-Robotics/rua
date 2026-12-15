@@ -35,6 +35,8 @@ from hebbian_rua.client.server_types import jobs_traced_with
 from tests.fixture_server import (
     ARM,
     REPOSITORY_ROOT,
+    robot_history_database,
+    robot_url,
     running_server,
     server_process,
     wait_until_server_live,
@@ -105,6 +107,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
     success_status = 200
     with running_server(server_binary) as server:
         upstream_address = urlsplit(server.server)
+        robot_path = urlsplit(server.robot).path
         submissions: list[tuple[str, str]] = []
         submissions_lock = Lock()
 
@@ -128,7 +131,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
                     response = upstream.getresponse()
                     if (
                         self.command == "POST"
-                        and self.path == submission_path
+                        and self.path == robot_path + submission_path
                         and response.status == success_status
                     ):
                         answer_body = response.read()
@@ -189,7 +192,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
                             "tsx",
                             "--conditions=development",
                             "typescript-client/tests/simulated-command-recovery.ts",
-                            proxy_url,
+                            proxy_url + robot_path,
                             ARM,
                             operation,
                         ],
@@ -216,6 +219,8 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
     tmp_path: Path,
 ) -> None:
     recordings = tmp_path / "recordings"
+    # A restarted server on the same machine keeps its robot IDs.
+    workspace_database = tmp_path / "workspaces.sqlite3"
     turn = AgentHistoryEvent.model_validate(
         {
             "event_id": str(uuid4()),
@@ -246,7 +251,11 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
     )
 
     async def check() -> None:
-        with server_process(server_binary, recordings_directory=recordings) as original:
+        with server_process(
+            server_binary,
+            recordings_directory=recordings,
+            workspace_database=workspace_database,
+        ) as original:
             url = original.http_server()
             wait_until_server_live(url)
             async with RuaClient(url) as client:
@@ -270,6 +279,7 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
                 with server_process(
                     server_binary,
                     recordings_directory=recordings,
+                    workspace_database=workspace_database,
                     http_address=urlsplit(url).netloc,
                 ) as replacement:
                     assert replacement.http_server() == url
@@ -343,7 +353,9 @@ def test_retry_explains_a_restart_before_job_acceptance(
     async def check() -> None:
         with server_process(server_binary, recordings_directory=recordings) as original:
             await asyncio.to_thread(wait_until_server_live, original.http_server())
-            with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+            with closing(
+                sqlite3.connect(robot_history_database(recordings))
+            ) as journal:
                 journal.execute("""
                     CREATE TRIGGER fail_acceptance_checkpoint BEFORE INSERT ON job_events
                     WHEN NEW.kind IN ('run_state', 'rejected')
@@ -392,7 +404,9 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
         with server_process(server_binary, recordings_directory=recordings) as server:
             url = server.http_server()
             await asyncio.to_thread(wait_until_server_live, url)
-            with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+            with closing(
+                sqlite3.connect(robot_history_database(recordings))
+            ) as journal:
                 journal.execute("""
                     CREATE TRIGGER fail_dispatch_checkpoint BEFORE INSERT ON job_events
                     WHEN NEW.kind = 'run_state'
@@ -418,7 +432,7 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 ).gripper_opening == initial.gripper_opening
             server.crash()
 
-        with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+        with closing(sqlite3.connect(robot_history_database(recordings))) as journal:
             journal.execute("DROP TRIGGER fail_dispatch_checkpoint")
             journal.commit()
         with server_process(
@@ -478,12 +492,13 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
     }
 
     def submit(url: str, *, discard_response: bool) -> str | None:
+        robot_path = urlsplit(robot_url(url)).path
         with closing(HTTPConnection(urlsplit(url).netloc, timeout=10)) as http:
-            http.request("GET", "/instance")
+            http.request("GET", f"{robot_path}/instance")
             instance = json.loads(http.getresponse().read())["id"]
             http.request(
                 "POST",
-                "/job-runs",
+                f"{robot_path}/job-runs",
                 json.dumps({**submission, "server_instance_id": instance}),
                 {"Content-Type": "application/json"},
             )

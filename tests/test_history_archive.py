@@ -20,7 +20,12 @@ from hebbian_rua.client.contract.server_api import (
 )
 from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.history_archive import export_history, merge_history, query_history
-from tests.fixture_server import ARM, server_process, wait_until_server_live
+from tests.fixture_server import (
+    ARM,
+    robot_history_database,
+    server_process,
+    wait_until_server_live,
+)
 
 
 def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
@@ -194,7 +199,7 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
     with server_process(server_binary, recordings_directory=recordings) as server:
         url = server.http_server()
         wait_until_server_live(url)
-        with closing(sqlite3.connect(recordings / "history.sqlite3")) as history:
+        with closing(sqlite3.connect(robot_history_database(recordings))) as history:
             history.executescript(
                 """
                 CREATE TRIGGER refuse_step_checkpoint BEFORE INSERT ON job_events

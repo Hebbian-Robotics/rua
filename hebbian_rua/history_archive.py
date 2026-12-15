@@ -220,7 +220,30 @@ def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> N
         _merge_job_events(target, source, run_id)
 
 
+def robot_recordings(recordings: Path) -> Path:
+    """The directory holding one robot's job history and recordings.
+
+    Accepts that directory itself, or a server's recordings directory when the
+    server runs exactly one robot.
+    """
+    if (recordings / DATABASE_NAME).is_file():
+        return recordings
+    robots_root = recordings / "api-groups" / "recordings"
+    robots = sorted(path for path in robots_root.glob("*") if path.is_dir())
+    match robots:
+        case [robot]:
+            return robot
+        case []:
+            raise HistoryArchiveError(f"History database unavailable at {recordings}")
+        case _:
+            names = ", ".join(str(robot) for robot in robots)
+            raise HistoryArchiveError(
+                f"{recordings} holds several robots' history. Export one of: {names}"
+            )
+
+
 def export_history(source: Path, destination: Path) -> None:
+    source = robot_recordings(source)
     with _new_archive(destination):
         _snapshot(source, destination)
         with closing(sqlite3.connect(destination / DATABASE_NAME)) as history:

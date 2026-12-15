@@ -9,7 +9,7 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::get;
 use futures_util::{StreamExt, stream};
-use hebbian_rua::{ConnectOptions, Error, RuaApi, RuaClient};
+use hebbian_rua::{ConnectOptions, Error, RobotSelector, RuaApi, RuaClient};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -208,6 +208,59 @@ fn rotation_test_snapshot() -> Event {
         })
         .to_string(),
     )
+}
+
+#[tokio::test]
+async fn a_selected_robot_is_found_when_first_used_not_when_opened() -> TestResult {
+    let unreachable = RuaApi::open("http://127.0.0.1:9", None)?;
+    let offline = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &unreachable,
+        RobotSelector::Only,
+        None,
+        |_| {},
+    )?;
+    assert!(matches!(
+        offline.recording_status().await,
+        Err(Error::Connection(_))
+    ));
+
+    let app = Router::new()
+        .route(
+            "/recording/status",
+            get(|| async { axum::Json(json!({"state":"idle"})) }),
+        )
+        .route(
+            "/events",
+            get(|| async {
+                (
+                    [("x-rua-run-cursor", "server")],
+                    Sse::new(
+                        stream::iter([Ok::<_, Infallible>(rotation_test_snapshot())])
+                            .chain(stream::pending()),
+                    ),
+                )
+            }),
+        );
+    let api = RuaApi::open(&start_router(app).await?, None)?;
+    let only = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &api,
+        RobotSelector::Only,
+        None,
+        |_| {},
+    )?;
+    only.recording_status().await?;
+    only.wait_until_connected().await?;
+    let missing = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &api,
+        RobotSelector::Alias("bench".into()),
+        None,
+        |_| {},
+    )?;
+    assert!(matches!(
+        missing.recording_status().await,
+        Err(Error::RobotSelection(_))
+    ));
+    Ok(())
 }
 
 #[tokio::test]

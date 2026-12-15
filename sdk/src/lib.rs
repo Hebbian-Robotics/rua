@@ -15,6 +15,7 @@ mod history_tool;
 pub mod hosted;
 mod job_images;
 mod response_format;
+mod robot_location;
 mod robot_tools;
 mod server;
 mod transport;

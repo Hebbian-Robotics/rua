@@ -673,35 +673,26 @@ fn installed_cli() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
     Ok((install, rua))
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin() -> TestResult {
+/// An account API that serves one workspace, its arms and one robot to the
+/// account token, and redirects the redirect-test token.
+fn account_api(
+    workspace: &'static str,
+    robot: &'static str,
+    arms: serde_json::Value,
+    redirected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> axum::Router {
     use axum::http::{HeaderMap, StatusCode, header};
     use axum::response::{IntoResponse, Redirect};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
 
-    let (install, rua) = installed_cli()?;
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
-    let redirect_followed = Arc::new(AtomicBool::new(false));
-    let redirected = Arc::clone(&redirect_followed);
-    let workspace = "5cff7626-815b-41f8-9720-bc8045913d13";
-    let robot = "6d000000-0000-4000-8000-000000000001";
-    let expected = serde_json::json!([{
-        "id": "left",
-        "name": "Left SO-101",
-        "workspace_id": workspace,
-        "robot_id": robot,
-    }]);
-    let reply = expected.clone();
+    let reply = arms;
     let authorized = |headers: &HeaderMap| {
         headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned)
     };
-    let router = axum::Router::new()
+    axum::Router::new()
         .route(
             "/v1/workspaces",
             axum::routing::get(move |headers: HeaderMap| async move {
@@ -748,7 +739,29 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
                 redirected.store(true, Ordering::Release);
                 axum::Json(serde_json::json!({ "arms": [] }))
             }),
-        );
+        )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin() -> TestResult {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (install, rua) = installed_cli()?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let redirect_followed = Arc::new(AtomicBool::new(false));
+    let redirected = Arc::clone(&redirect_followed);
+    let workspace = "5cff7626-815b-41f8-9720-bc8045913d13";
+    let robot = "6d000000-0000-4000-8000-000000000001";
+    let expected = serde_json::json!([{
+        "id": "left",
+        "name": "Left SO-101",
+        "workspace_id": workspace,
+        "robot_id": robot,
+    }]);
+    let router = account_api(workspace, robot, expected.clone(), redirected);
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
 
     let run = |subcommand: &str, api: &str, bearer: &str| {

@@ -53,7 +53,12 @@ export async function workspaceViewerConnection(
   if (!loopback && !credential) credential = login();
   let robots: RobotSchemaType[];
   try {
-    robots = await discoverRobots(apiUrl, credential, selection.workspace);
+    robots = await discoverWhenReachable(
+      apiUrl,
+      loopback,
+      credential,
+      selection.workspace,
+    );
   } catch (cause) {
     if (!credential && cause instanceof RuaHttpError && cause.status === 401) {
       credential = login();
@@ -72,6 +77,29 @@ export async function workspaceViewerConnection(
   };
 }
 
+/** A local API may still be starting, as under `pnpm dev`: wait for it. */
+async function discoverWhenReachable(
+  apiUrl: string,
+  loopback: boolean,
+  credential: (() => Promise<string>) | undefined,
+  workspace: string | undefined,
+): Promise<RobotSchemaType[]> {
+  let announced = false;
+  for (;;) {
+    try {
+      return await discoverRobots(apiUrl, credential, workspace);
+    } catch (cause) {
+      if (!loopback || !(cause instanceof ApiUnreachableError)) throw cause;
+      if (!announced) console.log(`Waiting for the RUA API at ${apiUrl}`);
+      announced = true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+}
+
+/** No answer from the API, as opposed to an answer refusing the request. */
+class ApiUnreachableError extends Error {}
+
 async function discoverRobots(
   apiUrl: string,
   credential: (() => Promise<string>) | undefined,
@@ -87,10 +115,10 @@ async function discoverRobots(
   ]).catch((cause: unknown) => {
     if (!credential && cause instanceof RuaHttpError && cause.status === 401)
       throw cause;
-    throw new Error(
-      `Could not list robots at ${apiUrl}. Check your API token or run rua auth login for this instance.`,
-      { cause },
-    );
+    const message = `Could not list robots at ${apiUrl}. Check your API token or run rua auth login for this instance.`;
+    if (!(cause instanceof RuaHttpError))
+      throw new ApiUnreachableError(message, { cause });
+    throw new Error(message, { cause });
   });
   const [robots, memberships] = listed;
   if (workspace === undefined || memberships === undefined) return robots;

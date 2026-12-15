@@ -49,13 +49,13 @@ try {
   writeFileSync(
     join(consumerDirectory, "consumer.mjs"),
     `import assert from "node:assert/strict";
-import { createRuaClient, robotStateSchema } from "hebbian-rua";
+import { connectRobot, robotStateSchema } from "hebbian-rua";
 assert.ok(import.meta.resolve("hebbian-rua").endsWith("/dist/index.js"));
-assert.equal(typeof createRuaClient, "function");
+assert.equal(typeof connectRobot, "function");
 assert.ok(robotStateSchema);
-const serverUrl = process.env.RUA_PACKAGE_CHECK_SERVER;
-if (serverUrl) {
-  const connection = createRuaClient(serverUrl);
+const apiUrl = process.env.RUA_PACKAGE_CHECK_SERVER;
+if (apiUrl) {
+  const connection = await connectRobot(apiUrl);
   try {
     const state = await connection.state();
     assert.equal(state.arms.length, 1);
@@ -84,8 +84,8 @@ if (serverUrl) {
   });
   writeFileSync(
     join(consumerDirectory, "consumer.mts"),
-    `import { createRuaClient, type RobotState } from "hebbian-rua";
-const connection = createRuaClient("http://127.0.0.1:8792");
+    `import { connectRobot, type RobotState } from "hebbian-rua";
+const connection = await connectRobot("http://127.0.0.1:8792", { robot: "bench" });
 const state: Promise<RobotState> = connection.state();
 void state;
 `,

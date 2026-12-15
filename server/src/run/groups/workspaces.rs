@@ -288,7 +288,11 @@ fn initialize_database(path: &FilePath) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let mut database = open_database(path)?;
-    let transaction = database.transaction()?;
+    // CONSTRAINT: Local servers on one machine share this database. A deferred
+    // transaction that reads the schema and then writes fails at once when
+    // another server is migrating; an immediate one waits on the busy timeout.
+    let transaction =
+        database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
             id TEXT PRIMARY KEY NOT NULL,

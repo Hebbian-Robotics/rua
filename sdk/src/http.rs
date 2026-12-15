@@ -62,7 +62,7 @@ impl RuaClient {
         query: &[(&str, Option<&str>)],
     ) -> Result<Response> {
         let shared = self.reader.observations();
-        let mut url = endpoint(&shared.url, segments)?;
+        let mut url = endpoint(shared.url.url().await?, segments)?;
         url.set_query(None);
         for &(key, value) in query {
             if let Some(value) = value {

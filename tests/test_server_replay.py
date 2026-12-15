@@ -27,7 +27,7 @@ def read_event(lines: Iterator[str], name: str) -> tuple[str, dict[str, object]]
 @pytest.mark.server
 def test_expired_run_cursor_can_resume_live_state(server_binary: Path) -> None:
     with running_server(server_binary, enabled=False) as server:
-        with httpx2.stream("GET", f"{server.server}/events") as stream:
+        with httpx2.stream("GET", f"{server.robot}/events") as stream:
             state_cursor, snapshot = read_event(stream.iter_lines(), "snapshot")
             instance = snapshot["server_instance_id"]
             assert stream.headers["X-RUA-Run-Cursor"] == instance
@@ -41,11 +41,11 @@ def test_expired_run_cursor_can_resume_live_state(server_binary: Path) -> None:
             "end_time_unix_nano": "2",
         }
         httpx2.post(
-            f"{server.server}/run/spans", json={"spans": [span] * 4200}, timeout=10
+            f"{server.robot}/run/spans", json={"spans": [span] * 4200}, timeout=10
         ).raise_for_status()
         with httpx2.stream(
             "GET",
-            f"{server.server}/events",
+            f"{server.robot}/events",
             headers={
                 "Last-Event-ID": state_cursor,
                 "X-RUA-Run-Cursor": f"{instance}:{run_cursor}",
@@ -71,7 +71,7 @@ def test_server_restart_sends_a_snapshot_and_resyncs_the_old_run_epoch(
         running_server(server_binary, enabled=False) as replacement,
         httpx2.stream(
             "GET",
-            f"{replacement.server}/events",
+            f"{replacement.robot}/events",
             headers={
                 "Last-Event-ID": f"{old_instance}:0",
                 "X-RUA-Run-Cursor": f"{old_instance}:0",
@@ -95,11 +95,11 @@ def test_interrupted_run_replay_resumes_after_last_delivered_record(
     with running_server(server_binary, enabled=False) as server:
         for note in ["first", "second", "third"]:
             httpx2.post(
-                f"{server.server}/run/events",
+                f"{server.robot}/run/events",
                 json={"type": "notes_update", "notes": [note]},
             ).raise_for_status()
         with httpx2.stream(
-            "GET", f"{server.server}/events", headers={"X-RUA-Run-Cursor": "0"}
+            "GET", f"{server.robot}/events", headers={"X-RUA-Run-Cursor": "0"}
         ) as stream:
             stream.raise_for_status()
             lines = stream.iter_lines()
@@ -111,7 +111,7 @@ def test_interrupted_run_replay_resumes_after_last_delivered_record(
         instance = snapshot["server_instance_id"]
         with httpx2.stream(
             "GET",
-            f"{server.server}/events",
+            f"{server.robot}/events",
             headers={
                 "Last-Event-ID": state_cursor,
                 "X-RUA-Run-Cursor": f"{instance}:{delivered['seq']}",
