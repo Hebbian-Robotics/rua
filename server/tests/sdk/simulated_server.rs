@@ -20,10 +20,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub const ARM: &str = "arm";
 pub const REST: [f64; 5] = [0.0, -0.5, 0.5, 0.0, 0.0];
-/// The one robot the simulated API serves.
 pub const SIMULATED_ROBOT_ID: &str = "00000000-0000-4000-8000-00000000a11a";
 
-/// Serve the runtime as the API's only robot, as the server does.
 fn robot_api(robot_routes: axum::Router) -> axum::Router {
     let robot = serde_json::json!({
         "id": SIMULATED_ROBOT_ID,
@@ -84,9 +82,7 @@ pub struct SimulatedServer {
     server: Option<HttpListener>,
     shutdown: Arc<AtomicBool>,
     loop_thread: Option<JoinHandle<()>>,
-    /// The API URL clients connect to.
     pub url: String,
-    /// The robot's base URL, for raw HTTP requests.
     pub robot_url: String,
     pub trace_directory: PathBuf,
 }

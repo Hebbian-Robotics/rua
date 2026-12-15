@@ -7,7 +7,6 @@ use crate::commands::{Arguments, Command};
 use crate::workspace_catalog::{WorkspaceCatalogFactory, WorkspaceIdentityFactory};
 use crate::{commands, companion, media, run, serve, so101, status, telemetry, tools};
 
-/// Opens the recording archive for one robot's storage ID.
 pub type RecordingArchiveFactory =
     Arc<dyn Fn(&str) -> anyhow::Result<recordings::RecordingArchive> + Send + Sync>;
 

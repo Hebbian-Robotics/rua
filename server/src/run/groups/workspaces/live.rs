@@ -21,8 +21,8 @@ use crate::run::groups::Group;
 const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
 const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Every robot operation in the published route table, served under
-/// `/v1/robots/{robot_id}` after the caller's workspace grants the robot.
+// INVARIANT: Robot operations are served under `/v1/robots/{robot_id}` only after
+// the caller's workspace grants the robot.
 pub(super) fn routes(provider: Option<Provider>) -> Router<Workspaces> {
     let mut routes = Router::new();
     for operation in hebbian_rua_schema::robot_operations() {
@@ -39,11 +39,11 @@ pub(super) fn routes(provider: Option<Provider>) -> Router<Workspaces> {
         .layer(Extension(Revalidation(provider)))
 }
 
-/// Re-checks a long-lived shared session. A local operator has no credential to revoke.
+// WHY: Re-checks a long-lived shared session. A local operator has no credential to revoke.
 #[derive(Clone)]
 struct Revalidation(Option<Provider>);
 
-/// The controller runtime serves its status and reconnect routes by controller name.
+// CONSTRAINT: The controller runtime serves its status and reconnect routes by controller name.
 fn runtime_path(path: &str, controller_id: &str) -> Option<String> {
     match path {
         "/controller" => Some(format!("/controllers/{controller_id}")),
@@ -52,7 +52,6 @@ fn runtime_path(path: &str, controller_id: &str) -> Option<String> {
     }
 }
 
-/// What a robot request does, read from its path and method.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RobotRequestKind {
     EventStream,
@@ -60,12 +59,11 @@ enum RobotRequestKind {
     JobSubmission,
     CameraPublishing,
     CameraPreview,
-    /// A POST that only reads: observation and history queries.
+    // WHY: Some POSTs only read: observation and history queries.
     ReadOnlyQuery,
     Ordinary,
 }
 
-/// The bounded session a long-lived or costly request holds.
 enum SessionKind {
     Download,
     Events,
@@ -93,7 +91,6 @@ impl RobotRequestKind {
         matches!(self, Self::EventStream | Self::Download)
     }
 
-    /// Refuse what the caller's role does not allow.
     fn permit(self, method: &Method, actor: &Actor) -> Result<(), Response> {
         if (self == Self::CameraPublishing || method == Method::DELETE)
             && !matches!(actor, Actor::Account { .. } | Actor::Local)
@@ -225,7 +222,6 @@ async fn robot_request(
     guard_stream(response, access)
 }
 
-/// Resolve a robot the actor's workspace grants, and the workspace that grants it.
 async fn authorized_robot(
     state: &Workspaces,
     actor: &Actor,

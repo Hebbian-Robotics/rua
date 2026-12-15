@@ -50,8 +50,6 @@ fn registered_paths(source: &str, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The id of the server's only robot, after checking it reports a local
-/// server's capabilities.
 async fn only_robot_with_default_capabilities(address: SocketAddr) -> String {
     let robots = reqwest::get(format!("http://{address}/v1/robots"))
         .await
@@ -174,8 +172,8 @@ async fn the_openapi_document_matches_the_routers() {
     server.kill().await.unwrap();
 }
 
-/// Robot operations are routed from the schema's own table, so only the
-/// account, operator and root routes can drift from the document.
+// WHY: Robot operations are routed from the schema's own table, so only the
+// account, operator and root routes can drift from the document.
 fn is_robot_operation(path: &str) -> bool {
     path.starts_with("/v1/robots/{robot_id}/") && path != "/v1/robots/{robot_id}/alias"
 }

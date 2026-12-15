@@ -40,7 +40,7 @@ impl Actor {
     }
 }
 
-/// What one actor can see. `robots` covers every visible workspace.
+// INVARIANT: `robots` covers every visible workspace.
 #[derive(Default)]
 pub struct CatalogView {
     pub workspaces: Vec<WorkspaceMembership>,
@@ -57,13 +57,11 @@ pub struct RobotIdentity {
     pub alias: Option<String>,
 }
 
-/// An inventory arm assigned to a workspace and installed on a controller.
 pub struct CatalogArm {
     pub id: String,
     pub name: String,
     pub workspace_id: String,
     pub controller_id: String,
-    /// The arm's name inside its controller's configuration.
     pub server_arm: String,
 }
 

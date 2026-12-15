@@ -137,7 +137,6 @@ class ScriptedHttpServer:
             }
             content_length = int(headers.get("content-length", "0"))
             request_body = await reader.readexactly(content_length)
-            # The API serves this one robot's operations under its robot URL.
             path = path.removeprefix(ROBOT_PREFIX) if path != "/v1/robots" else path
             if path == "/events":
                 writer.write(

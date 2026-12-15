@@ -183,6 +183,8 @@ async fn doctor_and_version_report_the_api_and_the_selected_robot()
     Ok(())
 }
 
+// CONSTRAINT: Saved sign-ins are private files, which this test creates with Unix permissions.
+#[cfg(unix)]
 #[tokio::test]
 async fn version_uses_the_saved_sign_in_for_the_api() -> Result<(), Box<dyn std::error::Error>> {
     let (origin, server) = start_api().await?;

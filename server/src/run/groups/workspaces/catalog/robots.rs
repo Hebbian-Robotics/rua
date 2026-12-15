@@ -21,8 +21,8 @@ fn principal(actor: &Actor) -> (&str, &str) {
     }
 }
 
-/// Give every installed controller a robot ID once. The ID survives workspace
-/// moves and alias changes.
+// INVARIANT: Every installed controller gets a robot ID once. The ID survives workspace
+// moves and alias changes.
 pub(super) fn ensure_identities(
     database: &Connection,
     controllers: &[ControllerDescriptor],
@@ -55,7 +55,6 @@ pub(super) fn ensure_identities(
     Ok(())
 }
 
-/// The robots in the actor's visible workspaces, with the actor's own aliases.
 pub(super) fn read_identities(
     database: &Connection,
     actor: &Actor,

@@ -23,15 +23,13 @@ const STARTUP: Duration = Duration::from_secs(15);
 struct Server {
     _child: Child,
     root: String,
-    /// `/v1/robots/{id}` of the robot the `pair` controller serves.
     robot: String,
     token: String,
     http: Client,
     group: ConfigurationClient,
 }
 
-/// The robot each controller serves, by controller name. The robot's arms
-/// identify it: `pair` has `left` and `right`, `bench` has `spare`.
+// WHY: The robot's arms identify it: `pair` has `left` and `right`, `bench` has `spare`.
 async fn robot_paths(root: &str) -> Result<std::collections::BTreeMap<String, String>> {
     let http = Client::new();
     timeout(STARTUP, async {
@@ -178,12 +176,10 @@ impl Server {
         })
     }
 
-    /// A robot operation on the `pair` robot.
     fn url(&self, suffix: &str) -> String {
         format!("{}/{suffix}", self.robot)
     }
 
-    /// An operator route of the `pair` controller.
     fn operator_url(&self, suffix: &str) -> String {
         format!("{}/v1/controllers/pair/{suffix}", self.root)
     }
@@ -295,8 +291,6 @@ impl Server {
     }
 }
 
-/// After the right arm is removed, the robot serves only the left arm at
-/// revision 2, and a caller holding a stale revision is refused.
 async fn assert_single_arm_discovery(server: &Server) -> Result<()> {
     let state = server
         .http

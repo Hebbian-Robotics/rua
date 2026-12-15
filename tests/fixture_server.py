@@ -129,8 +129,6 @@ class ServerProcess:
 
 @dataclass(frozen=True)
 class RunningServer:
-    """The API URL clients connect to, and its only robot's URL for raw requests."""
-
     server: str
     robot: str
 
@@ -141,7 +139,6 @@ class RunningServer:
 
 
 def robot_url(server: str) -> str:
-    """The URL of the server's only robot."""
     response = httpx2.get(f"{server}/v1/robots", timeout=10)
     response.raise_for_status()
     [robot] = response.json()
@@ -149,7 +146,6 @@ def robot_url(server: str) -> str:
 
 
 def robot_history_database(recordings: Path) -> Path:
-    """The job history of a server's only robot, under its recordings directory."""
     return robot_recordings(recordings) / DATABASE_NAME
 
 

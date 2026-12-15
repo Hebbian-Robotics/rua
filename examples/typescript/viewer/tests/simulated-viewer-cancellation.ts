@@ -4,7 +4,6 @@ import { setTimeout } from "node:timers/promises";
 import { executionTraceSchema, jobRunSchema } from "hebbian-rua";
 import { serverConnection } from "../src/viewer-connection.js";
 
-// The viewer URL, and the robot URL to inspect the job on.
 const [viewerUrl, robotUrl] = process.argv.slice(2);
 assert.ok(viewerUrl && robotUrl);
 

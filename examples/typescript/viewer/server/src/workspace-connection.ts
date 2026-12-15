@@ -21,7 +21,6 @@ function isLoopback(url: URL): boolean {
   );
 }
 
-/** Resolve the robot the viewer operates and the credential to reach it. */
 export async function workspaceViewerConnection(
   apiUrlInput: string,
   selection: Selection,
@@ -77,7 +76,7 @@ export async function workspaceViewerConnection(
   };
 }
 
-/** A local API may still be starting, as under `pnpm dev`: wait for it. */
+// WHY: A local API may still be starting, as under `pnpm dev`: wait for it.
 async function discoverWhenReachable(
   apiUrl: string,
   loopback: boolean,
@@ -97,7 +96,7 @@ async function discoverWhenReachable(
   }
 }
 
-/** No answer from the API, as opposed to an answer refusing the request. */
+// WHY: Distinguishes no answer from the API from an answer refusing the request.
 class ApiUnreachableError extends Error {}
 
 async function discoverRobots(

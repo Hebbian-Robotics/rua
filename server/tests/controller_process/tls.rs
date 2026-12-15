@@ -51,7 +51,6 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
         .spawn()?;
     let mut server_output = BufReader::new(server.stderr.take().unwrap()).lines();
     let api = wait_for_http_address(&mut server_output).await?;
-    // The server's only robot serves the remote controller.
     let robots: Vec<hebbian_contracts::Robot> = reqwest::get(format!("{api}/v1/robots"))
         .await?
         .error_for_status()?

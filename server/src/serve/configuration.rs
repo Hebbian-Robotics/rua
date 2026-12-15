@@ -70,9 +70,9 @@ struct ArmConfiguration {
 struct GroupConfiguration {
     arms: Vec<String>,
     deployment: DeploymentConfiguration,
-    /// Defaults to the controller name. Keep it stable to keep the robot's stored data.
+    // INVARIANT: Defaults to the controller name. Keep it stable to keep the robot's stored data.
     storage_id: Option<String>,
-    /// Required when the server runs more than one controller.
+    // CONSTRAINT: Required when the server runs more than one controller.
     media_address: Option<SocketAddr>,
     #[serde(default)]
     camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy,
@@ -294,7 +294,7 @@ impl ServerConfiguration {
         self.validate_robots(web, purpose)
     }
 
-    /// `--camera` names a camera on the only robot; it cannot choose between robots.
+    // CONSTRAINT: `--camera` names a camera on the only robot; it cannot choose between robots.
     fn apply_command_line_cameras(&mut self, arguments: &mut ServeArguments) -> anyhow::Result<()> {
         if arguments.cameras.is_empty() {
             return Ok(());
@@ -666,8 +666,8 @@ fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration
     Ok((configuration, directory))
 }
 
-/// Name the change for configuration keys this version no longer reads, rather
-/// than reporting a generic unknown field.
+// WHY: Name the change for configuration keys this version no longer reads, rather
+// than reporting a generic unknown field.
 fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> {
     if document.get("api_groups").is_some() {
         anyhow::bail!(
@@ -753,8 +753,8 @@ fn validate_group_storage_ids(
     Ok(())
 }
 
-/// Where each robot keeps recordings and traces. These paths predate the
-/// one-robot-per-API model and must not change, or hosted robots lose their data.
+// INVARIANT: These storage paths predate the one-robot-per-API model and must not
+// change, or hosted robots lose their data.
 struct RobotStorageRoots {
     recordings: PathBuf,
     default_traces: PathBuf,
@@ -770,9 +770,9 @@ impl RobotStorageRoots {
     }
 }
 
-/// WHY: Before every controller became its own robot, a single-controller
-/// server kept recordings and job history directly in the recordings directory.
-/// Move that data into the robot's storage once, so it stays visible.
+// WHY: Before every controller became its own robot, a single-controller
+// server kept recordings and job history directly in the recordings directory.
+// Move that data into the robot's storage once, so it stays visible.
 fn adopt_unscoped_recordings(recordings_directory: &Path, storage_id: &str) -> anyhow::Result<()> {
     let scoped_root = recordings_directory.join("api-groups");
     if scoped_root.exists() || !recordings_directory.is_dir() {
@@ -916,7 +916,6 @@ struct PreparedGroup {
     media: RobotMedia,
 }
 
-/// A robot's media and storage settings with defaults resolved.
 struct RobotMedia {
     storage_id: String,
     media_address: SocketAddr,

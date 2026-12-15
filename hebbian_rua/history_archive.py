@@ -220,12 +220,9 @@ def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> N
         _merge_job_events(target, source, run_id)
 
 
+# WHY: Accepts the robot's directory itself, or a server's recordings directory when the
+# server runs exactly one robot.
 def robot_recordings(recordings: Path) -> Path:
-    """The directory holding one robot's job history and recordings.
-
-    Accepts that directory itself, or a server's recordings directory when the
-    server runs exactly one robot.
-    """
     if (recordings / DATABASE_NAME).is_file():
         return recordings
     robots_root = recordings / "api-groups" / "recordings"

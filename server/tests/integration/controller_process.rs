@@ -475,8 +475,8 @@ async fn assign_right_arm_to_new_workspace(
     Ok(format!("{workspaces}/{workspace}/members"))
 }
 
-/// What the teammate sees: the arms of their workspaces, and the robot only
-/// once all of its arms are in one workspace they belong to.
+// INVARIANT: The teammate sees the arms of their workspaces, and the robot only
+// once all of its arms are in one workspace they belong to.
 async fn verify_shared_discovery(
     client: &reqwest::Client,
     root: &str,
@@ -967,7 +967,6 @@ async fn losing_one_robots_controller_leaves_the_other_robot_in_control()
     Ok(())
 }
 
-/// The arm's current tool pose previews as reachable. Returns that pose.
 async fn verify_current_pose_projects(
     robot: &hebbian_rua::RuaClient,
     arm: &str,
@@ -995,8 +994,6 @@ async fn verify_current_pose_projects(
     Ok(pose)
 }
 
-/// A robot runs only its own arms, unknown robots are not found, and paths
-/// outside the robot API tell old clients to update.
 async fn verify_robot_boundaries(
     http: &reqwest::Client,
     address: &str,
@@ -1065,7 +1062,6 @@ async fn verify_preview_refuses_disconnected_arm(
     Ok(())
 }
 
-/// A loopback port nothing listens on now, for a media companion.
 fn free_loopback_port() -> std::io::Result<u16> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?

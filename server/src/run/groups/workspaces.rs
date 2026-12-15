@@ -35,12 +35,10 @@ use uuid::Uuid;
 
 use super::{Directory, participant_error};
 
-/// How the server identifies callers. Both serve the same routes.
 pub(super) enum Access {
-    /// No identity provider is configured. Only callers on this computer may
-    /// connect, and each acts as the instance operator.
+    // INVARIANT: Without an identity provider, only callers on this computer may
+    // connect, and each acts as the instance operator.
     LocalOperator { address: SocketAddr },
-    /// Account sessions and API tokens, verified by the configured provider.
     SharedIdentity(Box<WorkspaceIdentityProvider>),
 }
 
@@ -122,7 +120,7 @@ struct Workspaces {
 }
 
 impl CatalogView {
-    /// A robot belongs to a workspace only while every one of its arms does.
+    // INVARIANT: A robot belongs to a workspace only while every one of its arms does.
     fn controller_workspace(&self, controller: &ControllerDescriptor) -> Option<&str> {
         let mut workspace = None;
         for role in &controller.arm_ids {
@@ -161,8 +159,8 @@ struct WorkspaceDatabase {
     initialized: Arc<OnceCell<()>>,
 }
 
-/// Account and workspace administration. Shared identity requires a signed-in
-/// account session for these; API tokens cannot use them.
+// INVARIANT: Shared identity requires a signed-in account session for account and
+// workspace administration; API tokens cannot use these routes.
 fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
     Router::new()
         .merge(tokens::api_routes(token_issuer))
@@ -172,7 +170,6 @@ fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
         .layer(DefaultBodyLimit::max(4096))
 }
 
-/// Workspaces, robots and robot operations, for sessions and API tokens alike.
 fn robot_routes(provider: Option<WorkspaceIdentityProvider>) -> Router<Workspaces> {
     Router::new()
         .route("/v1/workspaces", get(list))

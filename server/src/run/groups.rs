@@ -26,7 +26,6 @@ use tower::ServiceExt;
 use super::{ApiDeployment, ControllerActivation, Management, RunningApi, management};
 use crate::media::{MediaPlan, MediaSupervisor};
 
-/// One robot's controller and the API installation currently serving it.
 pub(super) struct Group {
     provisioned: ControllerDescriptor,
     pub(super) current: RwLock<Option<Installed>>,
@@ -459,7 +458,7 @@ impl Group {
             .with_state(Arc::clone(self))
     }
 
-    /// Routes for the fleet and this server's own processes, never for robot users.
+    // INVARIANT: These routes serve the fleet and this server's own processes, never robot users.
     fn internal_routes(self: &Arc<Self>, credential: Arc<str>) -> Router {
         let telemetry = Router::new()
             .route("/events", get(service_request))
@@ -588,7 +587,6 @@ fn tagged_response(mut response: Response, revision: Option<u64>) -> Response {
     response
 }
 
-/// The robots this server runs, one controller each.
 #[derive(Clone)]
 struct Directory(Vec<Arc<Group>>);
 
@@ -716,7 +714,6 @@ pub(super) fn mount(
     Ok((listener, groups))
 }
 
-/// The text every client shows when it calls a path this server no longer serves.
 const REMOVED_ROUTE_MESSAGE: &str = "This RUA API path does not exist. Robot operations are \
 served under /v1/robots/{robot_id}. Update your RUA CLI, SDK or app to the latest version.";
 

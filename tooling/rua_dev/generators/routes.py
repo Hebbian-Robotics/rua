@@ -17,8 +17,6 @@ ROBOT_PREFIX = "/v1/robots/{robot_id}"
 
 
 class Scope(Enum):
-    """Where an operation is served. Robot operations are relative to one robot's URL."""
-
     ROOT = "root"
     ACCOUNT = "account"
     ROBOT = "robot"
@@ -100,7 +98,7 @@ class Operation:
     name: str
     method: str
     scope: Scope
-    # Robot operations: relative to the robot URL. Others: relative to the API URL.
+    # INVARIANT: Robot operations are relative to the robot URL; others to the API URL.
     path: str
     summary: str
     body: SchemaReference | None

@@ -210,11 +210,10 @@ impl Drop for ControllerGroups {
     }
 }
 
-/// One robot: a single controller with its own API, media service and storage.
 #[derive(Clone)]
 pub(crate) struct ApiDeployment {
     pub(crate) activation_directory: Option<Arc<tempfile::TempDir>>,
-    /// Stable name for this robot's recordings, history and archived traces.
+    // INVARIANT: Stable name for this robot's recordings, history and archived traces.
     pub storage_id: String,
     pub group: ControllerGroup,
     pub web: WebSettings,

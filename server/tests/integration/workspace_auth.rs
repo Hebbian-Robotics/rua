@@ -290,7 +290,6 @@ async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The URL of the server's only robot, as the token holder sees it.
 async fn robot_url(client: &Client, base: &str, token: &str) -> anyhow::Result<String> {
     let robots: Vec<hebbian_contracts::Robot> = client
         .get(format!("{base}/v1/robots"))

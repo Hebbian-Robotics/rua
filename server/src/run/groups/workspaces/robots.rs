@@ -52,7 +52,6 @@ pub(super) fn robot_unavailable() -> Response {
     participant_error(StatusCode::NOT_FOUND, "Robot unavailable")
 }
 
-/// Observe every robot the actor can see, or only the requested one.
 async fn observe_robots(
     state: &Workspaces,
     actor: Actor,

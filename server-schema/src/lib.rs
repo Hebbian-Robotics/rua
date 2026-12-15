@@ -47,16 +47,12 @@ enum Reply {
     NoContent,
 }
 
-/// Who an operation is for, and where it is served. Metering charges robot operations.
+// WHY: Metering charges robot operations.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
-    /// Process liveness and version, at the API root.
     Root,
-    /// Accounts, workspaces and the robot directory.
     Account,
-    /// Operations on one robot, served under [`ROBOT_PREFIX`].
     Robot,
-    /// Fleet operator configuration of a controller.
     Operator,
 }
 
@@ -71,18 +67,16 @@ impl Scope {
     }
 }
 
-/// Every robot operation is served under this prefix, by robot ID.
 pub const ROBOT_PREFIX: &str = "/v1/robots/{robot_id}";
 
-/// A robot operation's method and its path below [`ROBOT_PREFIX`], in router syntax.
 #[derive(Clone, Copy, Debug)]
 pub struct RobotOperation {
     pub method: HttpMethod,
     pub path: &'static str,
 }
 
-/// The robot operations a server must route. Shared with the server router so
-/// the documented and the served operations cannot drift apart.
+// WHY: Shared with the server router so the documented and the served operations
+// cannot drift apart.
 #[must_use]
 pub fn robot_operations() -> Vec<RobotOperation> {
     routes()
@@ -95,7 +89,6 @@ pub fn robot_operations() -> Vec<RobotOperation> {
         .collect()
 }
 
-/// The HTTP methods the API uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     Get,
@@ -105,7 +98,6 @@ pub enum HttpMethod {
 }
 
 impl HttpMethod {
-    /// The lowercase name an `OpenAPI` path item uses as the operation key.
     #[must_use]
     pub const fn openapi_key(self) -> &'static str {
         match self {
@@ -1044,8 +1036,6 @@ pub fn openapi_json(server_version: &str) -> String {
     text
 }
 
-/// The documented path: robot operations gain their prefix, and catch-all
-/// parameters drop the router's `*` marker.
 fn public_path(route: &Route) -> String {
     let path = route.path.replace("{*", "{");
     if route.scope == Scope::Robot {

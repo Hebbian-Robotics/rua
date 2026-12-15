@@ -30,8 +30,8 @@ impl ControllerScope {
         &self.provisioned
     }
 
-    /// Serve operator routes under `/v1/controllers/{id}`. A required membership
-    /// rejects requests that do not state the provisioned arms they expect.
+    // INVARIANT: A required membership rejects requests that do not state the
+    // provisioned arms they expect.
     pub fn nest(&self, listener: Router, routes: Router, require_membership: bool) -> Router {
         listener.nest(
             &self.path,

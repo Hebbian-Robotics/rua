@@ -44,7 +44,6 @@ impl NativeRuaClient {
         Self::guarded(py, self.closed.subscribe(), operation(server))
     }
 
-    /// Run an account or directory request on the API root.
     fn api_operation<'py, T, F, Fut>(
         &self,
         py: Python<'py>,

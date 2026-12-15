@@ -96,7 +96,6 @@ fn cli_binary() -> &'static Path {
     })
 }
 
-/// A configuration directory no developer setting can leak into.
 fn isolated_configuration() -> PathBuf {
     std::env::temp_dir().join(format!("rua-cli-tests-{}", std::process::id()))
 }
@@ -673,8 +672,6 @@ fn installed_cli() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
     Ok((install, rua))
 }
 
-/// An account API that serves one workspace, its arms and one robot to the
-/// account token, and redirects the redirect-test token.
 fn account_api(
     workspace: &'static str,
     robot: &'static str,

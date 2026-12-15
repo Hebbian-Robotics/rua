@@ -219,7 +219,7 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
     tmp_path: Path,
 ) -> None:
     recordings = tmp_path / "recordings"
-    # A restarted server on the same machine keeps its robot IDs.
+    # WHY: A restarted server on the same machine keeps its robot IDs.
     workspace_database = tmp_path / "workspaces.sqlite3"
     turn = AgentHistoryEvent.model_validate(
         {

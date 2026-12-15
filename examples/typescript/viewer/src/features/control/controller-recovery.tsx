@@ -10,7 +10,6 @@ import { errorMessage } from "../../errors.js";
 
 const controllerGroupsKey = ["controller-groups"];
 type ControllerStatus = z.infer<typeof controllerStatusSchema>;
-/** The robot's controller, keyed by its display name. */
 type ControllerGroups = Record<string, ControllerStatus>;
 const CONTROLLER = "Controller";
 

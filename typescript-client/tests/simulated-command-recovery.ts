@@ -5,7 +5,6 @@ import {
   createRuaClient,
 } from "hebbian-rua";
 
-// The robot URL the operations go to.
 const [serverUrl, arm, operation] = process.argv.slice(2);
 assert.ok(serverUrl && arm);
 assert.ok(
