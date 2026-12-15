@@ -209,6 +209,15 @@ JSONB [configuration revision](../contracts/src/server/configuration.rs).
 | `read_group` | namespace text, group text |
 | `commit_group` | namespace text, group text, expected revision bigint, target jsonb, `p_proof` text |
 | `verify_group` | namespace text, group text, expected revision bigint, `p_proof` text |
+| `list_cameras` | namespace text |
+| `read_camera` | namespace text, camera ID text |
+| `read_camera_revision` | namespace text, camera ID text, revision bigint |
+| `commit_camera` | namespace text, camera ID text, expected revision bigint, camera jsonb, `p_proof` text |
+
+The camera functions return a JSONB [camera revision](../contracts/src/server/camera_registry.rs),
+or an array of them for `list_cameras`. `read_camera` returns null for an
+unknown camera. `commit_camera` creates the camera when the expected revision
+is 0, and otherwise advances it by one. Keep every revision readable.
 
 The server passes the credential by the argument name `p_proof`. Restrict
 the runtime role to its namespace and grant execution of these
