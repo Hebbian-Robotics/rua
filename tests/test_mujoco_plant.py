@@ -7,6 +7,43 @@ import pytest
 from hebbian_rua.simulator import PlantConnection, SimStep
 
 
+def test_camera_poses_match_the_integrated_joint_position(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mujoco = pytest.importorskip("mujoco")
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[1] / "examples/mujoco_sim")
+    )
+    scene = importlib.import_module("scene")
+    model = mujoco.MjModel.from_xml_string("""
+        <mujoco>
+          <option timestep="0.005" gravity="0 0 0"/>
+          <worldbody>
+            <body>
+              <joint type="slide" axis="1 0 0"/>
+              <geom type="sphere" size="0.01" mass="1"/>
+              <camera name="wrist" pos="0 0 0.1"/>
+            </body>
+          </worldbody>
+        </mujoco>
+    """)
+    data = mujoco.MjData(model)
+    data.qvel[0] = 0.4
+    mujoco.mj_step(model, data)
+    position = float(data.qpos[0])
+    camera_before = data.cam_xpos.copy()
+    geometry_before = data.geom_xpos.copy()
+    assert position == pytest.approx(0.002)
+
+    frame = scene.camera_snapshot(model, data)
+    assert frame.cam_xpos[0, 0] == pytest.approx(position)
+    assert frame.geom_xpos[0, 0] == pytest.approx(position)
+    assert data.time == pytest.approx(model.opt.timestep)
+    assert data.qpos[0] == position
+    assert (data.cam_xpos == camera_before).all()
+    assert (data.geom_xpos == geometry_before).all()
+
+
 def test_unpowered_actuators_release_and_powered_commands_restore_torque(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
