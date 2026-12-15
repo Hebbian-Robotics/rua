@@ -28,7 +28,8 @@ without LiveKit or FFmpeg, use the [local snapshots option](install-from-source.
 
 1. From the checkout root in a second terminal, run `pnpm start:viewer`.
    Manual control needs no model key.
-2. Wait for `measured_joints` in [server state](http://127.0.0.1:8792/state).
+2. Wait for `measured_joints` in
+   `cargo run --locked -p hebbian-rua --bin rua -- state --raw`.
    The API can respond before feedback arrives. With torque off, open the
    [viewer](http://127.0.0.1:8793/viewer/) and
    [check that the 3D model matches the arm](so101-manual-control.md#check-the-model-before-enabling).

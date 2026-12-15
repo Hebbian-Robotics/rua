@@ -32,6 +32,16 @@ export type {
   ToolCallWrapper,
 } from "./robot-tool-types.js";
 export { createRobotTools, type RobotToolsOptions } from "./robot-tools.js";
+export {
+  connectRobot,
+  createRuaApi,
+  parseRobotSelection,
+  type RobotSelection,
+  RobotSelectionError,
+  type RuaApi,
+  type RuaApiOptions,
+  selectRobot,
+} from "./rua-api.js";
 export type {
   ArmCommandOptions,
   JobRunHandle,

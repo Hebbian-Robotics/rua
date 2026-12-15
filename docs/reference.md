@@ -32,16 +32,14 @@ configuration on a running server.
 ### Diagnose a CLI connection
 
 ```sh
-rua doctor --server http://127.0.0.1:8792
-rua doctor --server http://127.0.0.1:8792 --api-url "$RUA_API_URL"
-rua capabilities --server http://127.0.0.1:8792
+rua doctor
+rua doctor --api-url "$RUA_API_URL"
+rua capabilities --robot ROBOT
 ```
 
-`rua doctor` fetches server build metadata and prints separate JSON results
-for the server, hosted account and arm assignments. Set `--api-url` or
-`RUA_API_URL` to include the hosted checks. That origin can be different from
-`--server`. A successful arm lookup can return an empty list. The command exits
-with code 1 if any requested check fails.
+`rua doctor` prints JSON with the `api_url` it used, the server's build
+metadata and the robots you can use. A successful robot lookup can return an
+empty list. The command exits with code 1 if any check fails.
 
 `rua capabilities` reports whether remote cameras and new recordings are
 enabled on the selected server or controller. Use the result to decide which
@@ -64,6 +62,17 @@ The check requires advancing arm feedback even with torque off. Pass
   Add `--require-livekit-video` to require published video.
 
 ### HTTP and event access
+
+Robot routes in this guide are relative to `/v1/robots/{robot_id}`. For
+example, `GET /events` means `GET /v1/robots/{robot_id}/events`. List robots
+with `GET /v1/robots`. `/health` and `/version` stay at the server root. A
+removed path returns HTTP 410 with an update message.
+
+```sh
+curl http://127.0.0.1:8792/v1/robots
+ROBOT=ROBOT_ID_FROM_THE_LIST
+curl "http://127.0.0.1:8792/v1/robots/$ROBOT/state"
+```
 
 `GET /events` carries state and run telemetry on one SSE stream with idle
 keepalives. The SDKs [resume each independently](../server-core/src/server_api/http.rs).

@@ -60,6 +60,11 @@ fn now() -> Result<u64> {
         .as_secs())
 }
 
+/// Where the CLI keeps its sign-in and saved robot.
+pub(super) fn configuration_directory() -> Result<PathBuf> {
+    session_directory()
+}
+
 fn session_directory() -> Result<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -67,6 +72,12 @@ fn session_directory() -> Result<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .map(|path| path.join("rua"))
         .ok_or_else(|| Error::Connection("RUA needs a home directory to store the sign-in".into()))
+}
+
+// WHY: Without a home directory nothing can have been saved, so lookups find
+// nothing instead of failing. Only saving a sign-in needs the directory.
+fn saved_session_directory() -> Option<PathBuf> {
+    session_directory().ok()
 }
 
 fn io_error(error: &std::io::Error) -> Error {
@@ -252,22 +263,6 @@ pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, St
     resolve_saved_account(requested_origin.as_ref()).await
 }
 
-pub(super) async fn resolve_workspace_account(
-    api_origin: Option<&str>,
-) -> Result<(Url, Option<String>)> {
-    if let Some(origin) = api_origin.map(parse_origin).transpose()?
-        && origin.scheme() == "http"
-        && crate::read_bearer_token()?.is_none()
-    {
-        let session = saved_bearer(session_directory()?, Some(&origin), true).await?;
-        return Ok(session.map_or((origin, None), |session| {
-            (session.origin, Some(session.access_token))
-        }));
-    }
-    let (origin, bearer) = resolve_account(api_origin).await?;
-    Ok((origin, Some(bearer)))
-}
-
 fn default_api_origin_for_token(token: &str) -> Result<Url> {
     if token
         .strip_prefix("rua_cloud_account_")
@@ -289,14 +284,27 @@ pub(super) async fn resolve_saved_account(required_origin: Option<&Url>) -> Resu
     Ok((session.origin, session.access_token))
 }
 
-pub(super) async fn signed_in_robot_origin(server_url: &str) -> Result<Option<Url>> {
-    let Ok(mut url) = Url::parse(server_url) else {
+/// The API a command uses when none is named: the one an account token
+/// belongs to, else the saved sign-in's.
+pub(super) async fn default_api_origin() -> Result<Option<String>> {
+    if let Some(token) = crate::read_bearer_token()? {
+        return Ok(default_api_origin_for_token(&token).ok().map(String::from));
+    }
+    let Some(directory) = saved_session_directory() else {
         return Ok(None);
     };
-    if !url.path_segments().is_some_and(|segments| {
-        let parts: Vec<_> = segments.collect();
-        matches!(parts.as_slice(), ["v1", "arms" | "controllers", id] | ["v1", "arms" | "controllers", id, ""] if !id.is_empty())
-    }) || !url.username().is_empty()
+    Ok(saved_bearer(directory, None, false)
+        .await?
+        .map(|session| session.origin.into()))
+}
+
+/// The saved sign-in's API origin, when it is the origin of `api_url`.
+pub(super) async fn signed_in_api_origin(api_url: &str) -> Result<Option<Url>> {
+    let Ok(mut url) = Url::parse(api_url) else {
+        return Ok(None);
+    };
+    if !matches!(url.path(), "" | "/")
+        || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
@@ -304,7 +312,10 @@ pub(super) async fn signed_in_robot_origin(server_url: &str) -> Result<Option<Ur
         return Ok(None);
     }
     url.set_path("/");
-    Ok(saved_bearer(session_directory()?, Some(&url), false)
+    let Some(directory) = saved_session_directory() else {
+        return Ok(None);
+    };
+    Ok(saved_bearer(directory, Some(&url), false)
         .await?
         .map(|session| session.origin))
 }

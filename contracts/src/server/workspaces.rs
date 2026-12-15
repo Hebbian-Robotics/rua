@@ -61,21 +61,21 @@ pub struct UpdateWorkspaceMemberRequest {
     pub role: MembershipChange,
 }
 
-/// An arm's assignment to an accessible workspace.
+/// An arm assigned to a workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct WorkspaceArmAssignment {
+pub struct WorkspaceArm {
     pub id: String,
     pub name: String,
     pub workspace_id: String,
-    /// The controller currently serving this arm, if installed and accessible.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub controller_id: Option<String>,
+    /// The robot this arm belongs to. None while the robot's arms span workspaces
+    /// or its controller is not installed.
+    pub robot_id: Option<String>,
 }
 
-/// Arms assigned to the current operator's accessible workspaces.
+/// The arms assigned to one workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct WorkspaceArmAssignments {
-    pub arms: Vec<WorkspaceArmAssignment>,
+pub struct WorkspaceArms {
+    pub arms: Vec<WorkspaceArm>,
 }
 
 /// Move an arm to the workspace identified by the request path.
@@ -91,19 +91,16 @@ pub struct AssignWorkspaceArmResponse {
     pub assigned: bool,
 }
 
-/// A controller and all of its authorized devices, as seen by one workspace member.
+/// A robot: one controller and all of its authorized devices, as seen by one
+/// workspace member. Its operations are served under `/v1/robots/{id}`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct WorkspaceRobot {
+pub struct Robot {
     /// Stable across changes to the robot's alias, location or installed arm hardware.
     pub id: String,
     pub workspace_id: String,
-    pub controller_id: String,
-    /// A local server can run several controllers together at its root API.
-    /// In that case the service exposes all of their arms and job reservations.
-    pub shared_runtime: bool,
     pub alias: Option<String>,
     pub location_name: Option<String>,
-    pub arms: Vec<WorkspaceRobotArm>,
+    pub arms: Vec<RobotArm>,
     /// None if the media inventory could not be observed.
     pub cameras: Option<Vec<crate::CameraListing>>,
     pub readiness: RobotReadiness,
@@ -115,7 +112,7 @@ pub struct WorkspaceRobot {
 
 /// An installed device and its role inside one robot's commands.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct WorkspaceRobotArm {
+pub struct RobotArm {
     pub id: String,
     pub name: String,
     pub role: String,

@@ -21,36 +21,61 @@ fn principal(actor: &Actor) -> (&str, &str) {
     }
 }
 
+// INVARIANT: Every installed controller gets a robot ID once. The ID survives workspace
+// moves and alias changes.
+pub(super) fn ensure_identities(
+    database: &Connection,
+    controllers: &[ControllerDescriptor],
+) -> Result<()> {
+    let mut missing = Vec::new();
+    for controller in controllers {
+        let known = database
+            .query_row(
+                "SELECT 1 FROM workspace_robots WHERE controller_id = ?1",
+                [&controller.id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !known {
+            missing.push(&controller.id);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let transaction = Transaction::new_unchecked(database, TransactionBehavior::Immediate)?;
+    for controller_id in missing {
+        transaction.execute(
+            "INSERT OR IGNORE INTO workspace_robots (id, controller_id) VALUES (?1, ?2)",
+            params![Uuid::new_v4().to_string(), controller_id],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
 pub(super) fn read_identities(
     database: &Connection,
     actor: &Actor,
     controllers: &[ControllerDescriptor],
     view: &CatalogView,
-    workspace: &str,
 ) -> Result<Vec<RobotIdentity>> {
     let (issuer, subject) = principal(actor);
     let mut identities = Vec::new();
     for controller in controllers {
-        if view.controller_workspace(controller) != Some(workspace) {
+        let Some(workspace) = view.controller_workspace(controller) else {
             continue;
-        }
-        // INVARIANT: Persist identity independently of a workspace move or alias change.
-        let existing = database
+        };
+        let Some(id) = database
             .query_row(
                 "SELECT id FROM workspace_robots WHERE controller_id = ?1",
                 [&controller.id],
                 |row| row.get::<_, String>(0),
             )
-            .optional()?;
-        let id = if let Some(id) = existing {
-            id
-        } else {
-            let id = Uuid::new_v4().to_string();
-            database.execute(
-                "INSERT INTO workspace_robots (id, controller_id) VALUES (?1, ?2)",
-                params![id, controller.id],
-            )?;
-            id
+            .optional()?
+        else {
+            continue;
         };
         let alias = database
             .query_row(
@@ -90,8 +115,12 @@ impl Catalog {
             let transaction = Transaction::new_unchecked(database, TransactionBehavior::Immediate)?;
             let workspace = workspace.to_string();
             let robot_id = robot_id.to_string();
-            let view = super::local_view(&transaction, &actor, &controllers, Some(&workspace))?;
-            if !view.robots.iter().any(|robot| robot.id == robot_id) {
+            let view = super::local_view(&transaction, &actor, &controllers)?;
+            if !view
+                .robots
+                .iter()
+                .any(|robot| robot.id == robot_id && robot.workspace_id == workspace)
+            {
                 return Ok(participant_error(StatusCode::NOT_FOUND, "Robot unavailable"));
             }
             let (issuer, subject) = principal(&actor);

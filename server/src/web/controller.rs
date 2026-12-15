@@ -30,19 +30,9 @@ impl ControllerScope {
         &self.provisioned
     }
 
+    // INVARIANT: A required membership rejects requests that do not state the
+    // provisioned arms they expect.
     pub fn nest(&self, listener: Router, routes: Router, require_membership: bool) -> Router {
-        listener.nest_service(
-            &self.path,
-            self.check_membership(routes, require_membership),
-        )
-    }
-
-    pub fn nest_management(
-        &self,
-        listener: Router,
-        routes: Router,
-        require_membership: bool,
-    ) -> Router {
         listener.nest(
             &self.path,
             self.check_membership(routes, require_membership),

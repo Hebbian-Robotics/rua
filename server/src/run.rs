@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::{ConfigurationRevision, ControllerDescriptor, GroupConfiguration};
+use hebbian_contracts::{ConfigurationRevision, GroupConfiguration};
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
@@ -92,6 +92,15 @@ pub(crate) struct ControllerGroup {
     pub name: String,
     pub arms: Vec<ConfiguredArm>,
     pub deployment: ControllerDeployment,
+}
+
+impl ControllerGroup {
+    pub(crate) fn runs_simulator(&self) -> bool {
+        matches!(
+            self.deployment,
+            ControllerDeployment::Local(PlantSelection::Simulator { .. })
+        )
+    }
 }
 
 fn start_controller_groups(
@@ -204,8 +213,9 @@ impl Drop for ControllerGroups {
 #[derive(Clone)]
 pub(crate) struct ApiDeployment {
     pub(crate) activation_directory: Option<Arc<tempfile::TempDir>>,
-    pub storage_scope: Option<String>,
-    pub groups: Vec<ControllerGroup>,
+    // INVARIANT: Stable name for this robot's recordings, history and archived traces.
+    pub storage_id: String,
+    pub group: ControllerGroup,
     pub web: WebSettings,
     pub media: crate::media::MediaPlan,
 }
@@ -236,8 +246,7 @@ pub(crate) trait Management: Send + Sync {
 }
 
 struct RunningApi {
-    topology: Vec<ControllerDescriptor>,
-    storage_scope: Option<String>,
+    storage_id: String,
     trace_directories: Vec<PathBuf>,
     controllers: ControllerGroups,
     web: WebSettings,
@@ -255,41 +264,22 @@ impl RunningApi {
         archive: Option<&crate::RecordingArchiveFactory>,
     ) -> anyhow::Result<Self> {
         deployment.web.recording_archive = archive
-            .map(|open| open(deployment.storage_scope.as_deref()))
+            .map(|open| open(&deployment.storage_id))
             .transpose()?;
-        let trace_directories = deployment
-            .groups
-            .iter()
-            .flat_map(|group| {
-                server_api::controller_trace_directories(
-                    group
-                        .arms
-                        .iter()
-                        .map(|arm| (arm.name.as_str(), &arm.config)),
-                )
-            })
-            .collect::<Vec<_>>();
-        let topology = deployment
-            .groups
-            .iter()
-            .map(|group| ControllerDescriptor {
-                id: group.name.clone(),
-                arm_ids: group
-                    .arms
-                    .iter()
-                    .filter(|_| !parked)
-                    .map(|arm| arm.name.as_str().into())
-                    .collect(),
-            })
-            .collect();
+        let group = &deployment.group;
+        let trace_directories = server_api::controller_trace_directories(
+            group
+                .arms
+                .iter()
+                .map(|arm| (arm.name.as_str(), &arm.config)),
+        );
         Ok(Self {
-            topology,
-            storage_scope: deployment.storage_scope,
+            storage_id: deployment.storage_id,
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
             ),
             controllers: start_controller_groups(
-                deployment.groups,
+                vec![deployment.group],
                 deployment.web.recording_archive.as_ref(),
                 &Arc::new(AtomicBool::new(false)),
                 parked,
@@ -322,10 +312,7 @@ impl RunningApi {
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
                 "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
             );
-            let namespace = self.storage_scope.as_ref().map_or_else(
-                || format!("{namespace}/"),
-                |group| format!("{namespace}/groups/{group}"),
-            );
+            let namespace = format!("{namespace}/groups/{}", self.storage_id);
             let _runtime = runtime.enter();
             job_runtime.attach_postgres_job_history(
                 &database_url,
@@ -420,7 +407,9 @@ pub(crate) fn run_supervised(
     management: Option<Arc<dyn Management>>,
     extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
-    let require_gateway_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
+    // WHY: A gateway that states each controller's provisioned arms can require it
+    // on operator routes, so a stale fleet record cannot configure the wrong robot.
+    let require_controller_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
         Ok(value) => value
             .parse::<bool>()
             .context("RUA_REQUIRE_CONTROLLER_MEMBERSHIP must be true or false")?,
@@ -447,7 +436,7 @@ pub(crate) fn run_supervised(
             management.as_ref(),
             &stopping,
             groups::MountOptions {
-                require_gateway_membership,
+                require_controller_membership,
                 workspace_catalog,
                 workspace_identity,
                 recording_archive,

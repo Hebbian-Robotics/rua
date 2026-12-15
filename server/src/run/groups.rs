@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::Router;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
-use hebbian_contracts::{ArmDescriptor, ConfigurationRevision, ControllerDescriptor};
-use hebbian_rua_core::runtime::{self, AssignmentCheck, JobRuntime};
+use hebbian_contracts::{ConfigurationRevision, ControllerDescriptor};
+use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
 use hebbian_rua_core::server_api::health_routes;
 use hebbian_rua_server::web;
 use tokio::runtime::Handle;
@@ -27,7 +27,7 @@ use super::{ApiDeployment, ControllerActivation, Management, RunningApi, managem
 use crate::media::{MediaPlan, MediaSupervisor};
 
 pub(super) struct Group {
-    provisioned: Vec<ControllerDescriptor>,
+    provisioned: ControllerDescriptor,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
     pub(super) shutdown_requested: Arc<AtomicBool>,
@@ -275,16 +275,13 @@ impl Group {
         current.same_service(target, self.capabilities.remote_cameras())
     }
 
-    fn provisioned_controller(&self) -> Option<ControllerDescriptor> {
-        let [controller] = self.provisioned.as_slice() else {
-            return None;
-        };
-        let mut controller = controller.clone();
+    fn provisioned_controller(&self) -> ControllerDescriptor {
+        let mut controller = self.provisioned.clone();
         if let Some((management, id)) = &self.source {
             controller.arm_ids = management.provisioned_arms(id);
             controller.arm_ids.sort_unstable();
         }
-        Some(controller)
+        controller
     }
 
     // INVARIANT: A store lookup can outlive a replacement or a camera-only edit.
@@ -461,6 +458,7 @@ impl Group {
             .with_state(Arc::clone(self))
     }
 
+    // INVARIANT: These routes serve the fleet and this server's own processes, never robot users.
     fn internal_routes(self: &Arc<Self>, credential: Arc<str>) -> Router {
         let telemetry = Router::new()
             .route("/events", get(service_request))
@@ -470,7 +468,8 @@ impl Group {
             ));
         Router::new()
             .nest("/internal/telemetry", telemetry)
-            .route("/controllers/{group}/pairing-code", post(service_request))
+            // WHY: The runtime authenticates the pairing issuer's own bearer credential.
+            .route("/pairing-code", post(issue_pairing_code))
             .with_state(Arc::clone(self))
     }
 
@@ -509,6 +508,19 @@ async fn service_request(
             .insert(web::AuthorizedCameraPublisher);
     }
     dispatch(State(group), request).await
+}
+
+async fn issue_pairing_code(
+    State(group): State<Arc<Group>>,
+    connection: ConnectInfo<SocketAddr>,
+    mut request: Request,
+) -> Response {
+    let path = format!("/controllers/{}/pairing-code", group.provisioned.id);
+    let Ok(uri) = path.parse() else {
+        return participant_error(StatusCode::NOT_FOUND, "Controller unavailable");
+    };
+    *request.uri_mut() = uri;
+    service_request(State(group), connection, request).await
 }
 
 fn maintenance() -> Response {
@@ -579,43 +591,10 @@ fn tagged_response(mut response: Response, revision: Option<u64>) -> Response {
 struct Directory(Vec<Arc<Group>>);
 
 impl Directory {
-    fn routes(self) -> Router {
-        Router::new()
-            .route("/v1/controllers", get(list_controllers))
-            .route("/v1/arms", get(list_arms))
-            .route("/v1/arms/{arm_id}/state", get(arm_state))
-            .with_state(self)
-    }
-
-    fn render(
-        &self,
-        headers: &HeaderMap,
-        render: impl FnOnce(Vec<ControllerDescriptor>) -> Response,
-    ) -> Response {
-        let Some((controllers, revision)) = self.topology() else {
-            return maintenance();
-        };
-        if !expected_revision_matches(headers, revision) {
-            return participant_error(StatusCode::CONFLICT, "Controller revision changed");
-        }
-        tagged_response(render(controllers), revision)
-    }
-
-    fn workspace_controller(
-        &self,
-        controller_id: &str,
-    ) -> Result<Option<(Arc<Group>, ControllerDescriptor)>, Response> {
-        let Some(group) = self.scoped_group(controller_id) else {
-            return Ok(None);
-        };
-        let controller = group.provisioned_controller().ok_or_else(maintenance)?;
-        Ok(Some((Arc::clone(group), controller)))
-    }
-
-    fn scoped_group(&self, controller_id: &str) -> Option<&Arc<Group>> {
-        self.0.iter().find(|group| {
-            matches!(group.provisioned.as_slice(), [controller] if controller.id == controller_id)
-        })
+    fn group(&self, controller_id: &str) -> Option<&Arc<Group>> {
+        self.0
+            .iter()
+            .find(|group| group.provisioned.id == controller_id)
     }
 
     // INVARIANT: Keep assignments visible during a controller handoff. Never
@@ -623,117 +602,36 @@ impl Directory {
     fn workspace_topology(&self) -> Vec<ControllerDescriptor> {
         self.0
             .iter()
-            .flat_map(|group| {
-                group
-                    .provisioned_controller()
-                    .map_or_else(|| group.provisioned.clone(), |controller| vec![controller])
-            })
+            .map(|group| group.provisioned_controller())
             .collect()
     }
-
-    fn topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
-        let mut controllers = Vec::new();
-        let mut revision = None;
-        for group in &self.0 {
-            let current = group.current.try_read().ok()?;
-            let active = current.as_ref()?;
-            if self.0.len() == 1 {
-                revision = active.revision.as_ref().map(|applied| applied.revision);
-            }
-            controllers.extend_from_slice(&active.api.topology);
-        }
-        Some((controllers, revision))
-    }
-}
-
-async fn list_controllers(State(directory): State<Directory>, headers: HeaderMap) -> Response {
-    directory.render(&headers, |controllers| Json(controllers).into_response())
-}
-
-async fn list_arms(State(directory): State<Directory>, headers: HeaderMap) -> Response {
-    directory.render(&headers, |controllers| {
-        Json(
-            controllers
-                .into_iter()
-                .flat_map(|controller| {
-                    controller.arm_ids.into_iter().map(move |id| ArmDescriptor {
-                        id,
-                        controller_id: controller.id.clone(),
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response()
-    })
-}
-
-async fn arm_state(
-    State(directory): State<Directory>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    scoped_arm_state(directory, &id, &id, &headers).await
-}
-
-async fn scoped_arm_state(
-    directory: Directory,
-    server_arm: &str,
-    public_arm: &str,
-    headers: &HeaderMap,
-) -> Response {
-    let mut unavailable = false;
-    for group in directory.0 {
-        let Ok(current) = group.current.try_read() else {
-            unavailable = true;
-            continue;
-        };
-        let Some(active) = current.as_ref() else {
-            unavailable = true;
-            continue;
-        };
-        let Some(link) = active.api.controllers.links.get(server_arm) else {
-            continue;
-        };
-        let revision = active.revision.as_ref().map(|applied| applied.revision);
-        if !expected_revision_matches(headers, revision) {
-            return participant_error(StatusCode::CONFLICT, "Controller revision changed");
-        }
-        let handle = link.handle();
-        drop(current);
-        let state = runtime::arm_state(public_arm, &handle).await;
-        return tagged_response(Json(state).into_response(), revision);
-    }
-    if unavailable {
-        return maintenance();
-    }
-    participant_error(StatusCode::NOT_FOUND, "Arm unavailable")
 }
 
 fn controller_scope(
     deployment: &ApiDeployment,
     management: Option<&Arc<dyn Management>>,
-) -> Option<(String, web::ControllerScope)> {
-    match deployment.groups.as_slice() {
-        [controller] => {
-            let id = &controller.name;
-            let arms = management.map_or_else(
-                || {
-                    controller
-                        .arms
-                        .iter()
-                        .map(|arm| arm.name.as_str().to_owned())
-                        .collect()
-                },
-                |store| store.provisioned_arms(id).into_iter().collect(),
-            );
-            Some((id.clone(), web::ControllerScope::new(id, Arc::new(arms))))
-        }
-        _ => None,
-    }
+) -> web::ControllerScope {
+    let controller = &deployment.group;
+    let arms = management.map_or_else(
+        || {
+            controller
+                .arms
+                .iter()
+                .map(|arm| arm.name.as_str().to_owned())
+                .collect()
+        },
+        |store| {
+            store
+                .provisioned_arms(&controller.name)
+                .into_iter()
+                .collect()
+        },
+    );
+    web::ControllerScope::new(&controller.name, Arc::new(arms))
 }
 
 pub(super) struct MountOptions {
-    pub(super) require_gateway_membership: bool,
+    pub(super) require_controller_membership: bool,
     pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
     pub(super) workspace_identity: Option<WorkspaceIdentityFactory>,
     pub(super) recording_archive: Option<crate::RecordingArchiveFactory>,
@@ -749,145 +647,86 @@ pub(super) fn mount(
     options: MountOptions,
 ) -> Result<(Router, Vec<Arc<Group>>)> {
     let MountOptions {
-        require_gateway_membership,
+        require_controller_membership,
         workspace_catalog,
         workspace_identity,
         recording_archive,
     } = options;
-    let identity =
-        workspaces::WorkspaceIdentityProvider::from_environment(address, workspace_identity)?;
-    anyhow::ensure!(
-        identity.is_none()
-            || deployments
-                .iter()
-                .all(|deployment| deployment.groups.len() == 1),
-        "Shared Workspaces requires an api_groups entry for each controller when serving multiple controllers"
-    );
-    let workspace_stores =
-        workspaces::configured_catalog(runtime, identity.as_ref(), workspace_catalog)?;
+    let access = workspaces::Access::from_environment(address, workspace_identity)?;
+    let workspace_stores = workspaces::configured_catalog(runtime, &access, workspace_catalog)?;
     let mut listener = health_routes();
     let mut groups = Vec::new();
     for deployment in deployments {
-        let controller = controller_scope(&deployment, management);
-        let scoped_only = deployment.storage_scope.is_some() || require_gateway_membership;
-        anyhow::ensure!(
-            !scoped_only || controller.is_some(),
-            "Controller-scoped access requires one controller per API group"
-        );
-        let id = controller.as_ref().map(|(id, _)| id.clone());
-        let mut telemetry =
-            web::TelemetrySource::new(address, controller.as_ref().map(|(_, scope)| scope.clone()));
-        let recorder_credential = identity.as_ref().map(|_| telemetry.restrict_to_recorder());
+        let scope = controller_scope(&deployment, management);
+        let id = deployment.group.name.clone();
+        let mut telemetry = web::TelemetrySource::new(address, Some(scope.clone()));
+        let recorder_credential = telemetry.restrict_to_recorder();
         let group = Arc::new(Group {
-            provisioned: deployment
-                .groups
-                .iter()
-                .map(|controller| ControllerDescriptor {
-                    id: controller.name.clone(),
-                    arm_ids: controller
-                        .arms
-                        .iter()
-                        .map(|arm| arm.name.as_str().to_owned())
-                        .collect(),
-                })
-                .collect(),
+            provisioned: ControllerDescriptor {
+                id: id.clone(),
+                arm_ids: deployment
+                    .group
+                    .arms
+                    .iter()
+                    .map(|arm| arm.name.as_str().to_owned())
+                    .collect(),
+            },
             current: RwLock::new(None),
             maintenance: Arc::default(),
             shutdown_requested: Arc::clone(shutdown_requested),
             runtime: runtime.clone(),
-            source: management.cloned().zip(id.clone()),
+            source: management.cloned().map(|store| (store, id.clone())),
             draining: tokio::sync::watch::Sender::new(()),
             telemetry,
             capabilities: capabilities.clone(),
             recording_archive: recording_archive.clone(),
         });
-        let revision = management
-            .map(|store| {
-                store.initial(
-                    id.as_deref()
-                        .context("Management requires isolated controllers")?,
-                )
-            })
-            .transpose()?;
+        let revision = management.map(|store| store.initial(&id)).transpose()?;
         let pending = Installed::start(&group, deployment, revision, None)?;
-        let participant_routes = group.routes();
-        if let Some((id, scope)) = controller {
-            let mut routes = if let Some(credential) = recorder_credential {
-                group.internal_routes(credential)
-            } else {
-                participant_routes
-                    .clone()
-                    .merge(Directory(vec![group.clone()]).routes())
-            };
-            if let Some(store) = management {
-                routes = routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
-            }
-            // INVARIANT: Shared mode retains the protected fleet management routes.
-            // Participant traffic can only reach the explicit workspace routes.
-            if identity.is_none() {
-                listener = scope.nest(listener, routes, require_gateway_membership);
-            } else {
-                listener = scope.nest_management(listener, routes, require_gateway_membership);
-            }
+        let mut operator_routes = group.internal_routes(recorder_credential);
+        if let Some(store) = management {
+            operator_routes =
+                operator_routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
         }
-        if identity.is_none() && !scoped_only {
-            listener = listener.fallback_service(participant_routes);
-        }
+        // INVARIANT: /v1/controllers serves only the fleet and this server's own
+        // processes. Robot users reach a controller through /v1/robots after
+        // workspace authorization.
+        listener = scope.nest(listener, operator_routes, require_controller_membership);
         pending.publish(group.current.blocking_write());
         group.watch_assignment();
         groups.push(group);
     }
-    let listener = mount_workspace_routes(
-        listener,
-        Directory(groups.clone()),
-        address,
-        identity,
-        workspace_stores,
-        require_gateway_membership,
-        (runtime, capabilities),
-    )?;
-    let listener = listener.layer(axum::middleware::from_fn(crate::telemetry::trace_request));
+    let camera_journal = match &access {
+        workspaces::Access::SharedIdentity(_) => {
+            recover_shared_camera_journal(runtime, capabilities)?
+        }
+        workspaces::Access::LocalOperator { .. } => None,
+    };
+    let listener = listener
+        .merge(workspaces::routes(
+            Directory(groups.clone()),
+            access,
+            workspace_stores,
+            camera_journal,
+        ))
+        .fallback(removed_route)
+        .layer(axum::middleware::from_fn(crate::telemetry::trace_request));
     Ok((listener, groups))
 }
 
-fn mount_workspace_routes(
-    listener: Router,
-    directory: Directory,
-    address: SocketAddr,
-    identity: Option<workspaces::WorkspaceIdentityProvider>,
-    stores: workspaces::WorkspaceStores,
-    require_gateway_membership: bool,
-    media: (&Handle, &web::MediaCapabilities),
-) -> Result<Router> {
-    if let Some(identity) = identity {
-        // INVARIANT: Shared identity only exposes explicitly authorized runtime routes.
-        Ok(listener.merge(workspaces::authenticated_routes(
-            directory,
-            identity,
-            stores,
-            recover_shared_camera_journal(media.0, media.1)?,
-        )))
-    } else if require_gateway_membership {
-        Ok(listener)
-    } else {
-        Ok(mount_local_routes(listener, directory, address, stores))
-    }
-}
+const REMOVED_ROUTE_MESSAGE: &str = "This RUA API path does not exist. Robot operations are \
+served under /v1/robots/{robot_id}. Update your RUA CLI, SDK or app to the latest version.";
 
-fn mount_local_routes(
-    mut listener: Router,
-    directory: Directory,
-    address: SocketAddr,
-    workspace_stores: workspaces::WorkspaceStores,
-) -> Router {
-    if address.ip().to_canonical().is_loopback() {
-        listener = listener.merge(workspaces::routes(
-            directory.clone(),
-            address,
-            workspace_stores,
-        ));
-    }
-    listener.merge(directory.routes())
+async fn removed_route() -> Response {
+    (
+        StatusCode::GONE,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-8",
+        )],
+        REMOVED_ROUTE_MESSAGE,
+    )
+        .into_response()
 }
 
 fn recover_shared_camera_journal(

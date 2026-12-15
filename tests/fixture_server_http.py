@@ -5,6 +5,21 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 SERVER_ID = "11111111-1111-4111-8111-111111111111"
+ROBOT_ID = "22222222-2222-4222-8222-222222222222"
+ROBOT_PREFIX = f"/v1/robots/{ROBOT_ID}"
+ROBOT_LISTING = [
+    {
+        "id": ROBOT_ID,
+        "workspace_id": "33333333-3333-4333-8333-333333333333",
+        "alias": None,
+        "location_name": None,
+        "arms": [],
+        "cameras": None,
+        "readiness": "ready",
+        "reservation": "available",
+        "can_control": True,
+    }
+]
 
 
 def command_record(
@@ -122,6 +137,7 @@ class ScriptedHttpServer:
             }
             content_length = int(headers.get("content-length", "0"))
             request_body = await reader.readexactly(content_length)
+            path = path.removeprefix(ROBOT_PREFIX) if path != "/v1/robots" else path
             if path == "/events":
                 writer.write(
                     (
@@ -158,8 +174,10 @@ class ScriptedHttpServer:
                     await writer.drain()
                 await reader.read()
                 return
-            if path == "/instance":
-                result: object = {"id": SERVER_ID}
+            if path == "/v1/robots":
+                result: object = ROBOT_LISTING
+            elif path == "/instance":
+                result = {"id": SERVER_ID}
             elif path == "/state":
                 result = state_message()["state"]
             elif method == "POST" and path == "/observations":

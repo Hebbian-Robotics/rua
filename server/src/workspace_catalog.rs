@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hebbian_contracts::{
     AccountTokenScope, AssignWorkspaceArmRequest, ControllerDescriptor,
-    UpdateWorkspaceMemberRequest, WorkspaceArmAssignment, WorkspaceMembership,
+    UpdateWorkspaceMemberRequest, WorkspaceMembership,
 };
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -40,6 +40,7 @@ impl Actor {
     }
 }
 
+// INVARIANT: `robots` covers every visible workspace.
 #[derive(Default)]
 pub struct CatalogView {
     pub workspaces: Vec<WorkspaceMembership>,
@@ -57,7 +58,10 @@ pub struct RobotIdentity {
 }
 
 pub struct CatalogArm {
-    pub assignment: WorkspaceArmAssignment,
+    pub id: String,
+    pub name: String,
+    pub workspace_id: String,
+    pub controller_id: String,
     pub server_arm: String,
 }
 

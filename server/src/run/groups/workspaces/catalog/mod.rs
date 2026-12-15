@@ -48,7 +48,6 @@ impl Catalog {
         &self,
         actor: Actor,
         controllers: &[ControllerDescriptor],
-        robot_workspace: Option<Uuid>,
     ) -> Result<CatalogView> {
         let database = match &self.0 {
             Backend::External(catalog) => return catalog.view(&actor, controllers).await,
@@ -56,14 +55,9 @@ impl Catalog {
         };
         let controllers = controllers.to_vec();
         run_database_operation(database, move |database| {
-            let workspace = robot_workspace.map(|id| id.to_string());
-            let behavior = if workspace.is_some() {
-                TransactionBehavior::Immediate
-            } else {
-                TransactionBehavior::Deferred
-            };
-            let transaction = Transaction::new_unchecked(database, behavior)?;
-            let view = local_view(&transaction, &actor, &controllers, workspace.as_deref())?;
+            robots::ensure_identities(database, &controllers)?;
+            let transaction = Transaction::new_unchecked(database, TransactionBehavior::Deferred)?;
+            let view = local_view(&transaction, &actor, &controllers)?;
             transaction.commit()?;
             Ok(view)
         })
@@ -198,19 +192,14 @@ fn local_view(
     database: &rusqlite::Connection,
     actor: &Actor,
     controllers: &[ControllerDescriptor],
-    robot_workspace: Option<&str>,
 ) -> Result<CatalogView> {
     let workspaces = visible_workspaces(database, actor)?;
-    let arms = read_assignments(database, controllers)?
+    let arms: Vec<CatalogArm> = read_assignments(database, controllers)?
         .into_iter()
         .filter(|arm| {
             workspaces
                 .iter()
                 .any(|membership| membership.workspace.id == arm.workspace_id)
-        })
-        .map(|assignment| CatalogArm {
-            server_arm: assignment.id.clone(),
-            assignment,
         })
         .collect();
     let mut view = CatalogView {
@@ -218,8 +207,6 @@ fn local_view(
         arms,
         robots: Vec::new(),
     };
-    if let Some(workspace) = robot_workspace {
-        view.robots = robots::read_identities(database, actor, controllers, &view, workspace)?;
-    }
+    view.robots = robots::read_identities(database, actor, controllers, &view)?;
     Ok(view)
 }

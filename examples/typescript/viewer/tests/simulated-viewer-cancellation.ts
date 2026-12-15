@@ -4,8 +4,8 @@ import { setTimeout } from "node:timers/promises";
 import { executionTraceSchema, jobRunSchema } from "hebbian-rua";
 import { serverConnection } from "../src/viewer-connection.js";
 
-const [viewerUrl, serverUrl] = process.argv.slice(2);
-assert.ok(viewerUrl && serverUrl);
+const [viewerUrl, robotUrl] = process.argv.slice(2);
+assert.ok(viewerUrl && robotUrl);
 
 // WHY: Supply the browser's URL resolution while using the real HTTP and SSE clients.
 const fetchFromNode = globalThis.fetch;
@@ -33,7 +33,7 @@ async function waitFor<T>(read: () => T | undefined | Promise<T | undefined>) {
 }
 
 const operationId = randomUUID();
-const jobRunUrl = new URL(`/job-runs/${operationId}`, serverUrl);
+const jobRunUrl = `${robotUrl}/job-runs/${operationId}`;
 async function jobRun() {
   const response = await fetchFromNode(jobRunUrl);
   if (response.status === 404) return undefined;
@@ -81,7 +81,7 @@ try {
   await aborted;
   const trace = await waitFor(async () => {
     const response = await fetchFromNode(
-      new URL(`/job-runs/${operationId}/trace`, serverUrl),
+      `${robotUrl}/job-runs/${operationId}/trace`,
     );
     if (!response.ok) throw new Error(await response.text());
     const saved = executionTraceSchema.parse(await response.json());

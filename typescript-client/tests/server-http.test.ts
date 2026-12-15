@@ -3,8 +3,10 @@ import type { AddressInfo } from "node:net";
 import { afterEach, expect, test, vi } from "vitest";
 
 import {
-  createRuaClient,
+  connectRobot,
+  createRuaApi,
   createRuaHttpClient,
+  RobotSelectionError,
   ruaRequest,
 } from "../src/index.js";
 
@@ -29,29 +31,48 @@ function stubFetch(answer: (url: URL) => Response) {
   return requested;
 }
 
-test("both public clients read metadata from a scoped server", async () => {
+test("robot clients use the robot URL and the API reads the version at its root", async () => {
   const capabilities = { remote_cameras: false, recording: true };
   const version = { version: "1.2.3", commit: null, binary_commit: null };
-  const baseUrl = "http://server:8792/v1/controllers/main";
+  const apiUrl = "http://server:8792";
+  const robotId = "00000000-0000-4000-8000-0000000000aa";
+  const robotUrl = `${apiUrl}/v1/robots/${robotId}`;
+  const robot = {
+    id: robotId,
+    workspace_id: "lab",
+    alias: "bench",
+    location_name: null,
+    arms: [],
+    cameras: null,
+    readiness: "ready",
+    reservation: "available",
+    can_control: true,
+  };
   const requested = stubFetch((url) => {
-    if (url.href === `${baseUrl}/capabilities`)
+    if (url.href === `${apiUrl}/v1/robots`) return Response.json([robot]);
+    if (url.href === `${robotUrl}/capabilities`)
       return Response.json(capabilities);
-    if (url.href === `${baseUrl}/version`) return Response.json(version);
+    if (url.href === `${apiUrl}/version`) return Response.json(version);
     return new Response(null, { status: 404 });
   });
-  const live = createRuaClient(baseUrl);
+  const live = await connectRobot(apiUrl, { robot: "bench" });
   try {
-    for (const client of [createRuaHttpClient({ serverUrl: baseUrl }), live]) {
+    for (const client of [createRuaHttpClient({ serverUrl: robotUrl }), live])
       await expect(client.getServerCapabilities()).resolves.toEqual(
         capabilities,
       );
-      await expect(client.getServerVersion()).resolves.toEqual(version);
-    }
-    expect(requested.map(({ method }) => method)).toEqual([
-      "GET",
-      "GET",
-      "GET",
-      "GET",
+    await expect(createRuaApi(apiUrl).getServerVersion()).resolves.toEqual(
+      version,
+    );
+    await expect(
+      connectRobot(apiUrl, { robot: "missing" }),
+    ).rejects.toBeInstanceOf(RobotSelectionError);
+    expect(requested.map(({ url }) => new URL(url).pathname)).toEqual([
+      "/v1/robots",
+      `/v1/robots/${robotId}/capabilities`,
+      `/v1/robots/${robotId}/capabilities`,
+      "/version",
+      "/v1/robots",
     ]);
   } finally {
     live.close();

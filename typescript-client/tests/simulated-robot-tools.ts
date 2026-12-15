@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   commandRecordSchema,
+  connectRobot,
   createHistoryTool,
   createRobotTools,
-  createRuaClient,
   executionTraceSchema,
   historyMatchesSchema,
   runAgentTask,
@@ -20,9 +20,9 @@ const examples = JSON.parse(
   partial_gripper_opening: number;
   requested_speed_degrees_per_second: number;
 };
-const server = process.argv[2];
-assert.ok(server);
-const connection = createRuaClient(server);
+const apiUrl = process.argv[2];
+assert.ok(apiUrl);
+const connection = await connectRobot(apiUrl);
 await connection.waitUntilConnected();
 const robot = createRobotTools({
   tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],

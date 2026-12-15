@@ -6,6 +6,7 @@ mod hosted;
 mod hosted_session;
 mod oauth;
 mod output;
+mod target;
 mod telemetry;
 mod update;
 mod version;
@@ -21,7 +22,7 @@ use hebbian_rua::contracts::{
     CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, ObservationAnswer, ObservationFrame,
     ObservationRequest, PhoneInviteRequest, PosePreviewBatchResponse, PreviewPose, SnapshotName,
 };
-use hebbian_rua::{CommandOptions, ConnectOptions, Error, JobRunHandle, RuaClient};
+use hebbian_rua::{CommandOptions, Error, JobRunHandle, RuaClient};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -67,7 +68,7 @@ async fn run() -> ExitCode {
         )
     {
         eprintln!(
-            "error: put the command before its options. For example: rua state --robot ROBOT_ID"
+            "error: put the command before its options. For example: rua state --robot ROBOT"
         );
         return ExitCode::from(2);
     }
@@ -79,6 +80,7 @@ async fn run() -> ExitCode {
         .subcommand(hosted::auth_command())
         .subcommand(hosted::arms_command())
         .subcommand(hosted::workspaces_command())
+        .subcommand(hosted::select_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
     if let Some(updater) = matches.subcommand_matches("update") {
@@ -101,43 +103,37 @@ async fn run() -> ExitCode {
 }
 
 async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
-    if matches.value_source("server") == Some(clap::parser::ValueSource::CommandLine)
-        && matches.get_one::<String>("robot").is_some()
+    // WHY: Clearing the saved robot must work even when that file is unreadable.
+    if matches
+        .subcommand_matches("select")
+        .is_some_and(|selection| selection.get_flag("clear"))
     {
-        let failure = Failure::Usage("--server cannot be used with --robot".into());
-        eprintln!("{}", print_compactable(failure.to_json(), true));
-        return failure.exit_code();
+        return hosted::clear_selection();
     }
-    let selected_server = match select_special_command_server(matches).await {
-        Ok(server) => server,
-        Err(failure) => {
+    let target = match target::Target::resolve(
+        matches.get_one::<String>("api_url").map(String::as_str),
+        matches.get_one::<String>("robot").map(String::as_str),
+    )
+    .await
+    {
+        Ok(target) => target,
+        Err(error) => {
+            let failure = Failure::from(error);
             eprintln!("{}", print_compactable(failure.to_json(), true));
             return failure.exit_code();
         }
     };
     if let Some(version) = matches.subcommand_matches("version") {
-        let server = selected_server.as_deref().unwrap_or_else(|| {
-            matches
-                .get_one::<String>("server")
-                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
-        });
-        return version::run(version, server).await;
+        return version::run(version, &target.api_url).await;
     }
     if let Some(diagnostics) = matches.subcommand_matches("doctor") {
-        let server = selected_server.as_deref().unwrap_or_else(|| {
-            matches
-                .get_one::<String>("server")
-                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
-        });
-        return doctor::run(diagnostics, server).await;
+        return doctor::run(diagnostics, &target).await;
     }
     if let Some(configuration) = matches.subcommand_matches("configuration") {
-        let server = selected_server.as_deref().unwrap_or_else(|| {
-            matches
-                .get_one::<String>("server")
-                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
-        });
-        return configuration::run(configuration, server).await;
+        return configuration::run(configuration, &target.api_url).await;
+    }
+    if let Some(selection) = matches.subcommand_matches("select") {
+        return hosted::run_select(selection, &target).await;
     }
     if let Some(exit_code) = run_hosted_command(matches).await {
         return exit_code;
@@ -185,33 +181,6 @@ async fn run_hosted_command(matches: &clap::ArgMatches) -> Option<ExitCode> {
     }
 }
 
-async fn select_special_command_server(
-    matches: &clap::ArgMatches,
-) -> Result<Option<String>, Failure> {
-    if matches.subcommand_name() == Some("configuration")
-        && matches.get_one::<String>("robot").is_some()
-    {
-        return Err(Failure::Usage(
-            "Configuration requires its management origin and group. Omit --robot and --workspace."
-                .into(),
-        ));
-    }
-    if !matches!(matches.subcommand_name(), Some("version" | "doctor")) {
-        return Ok(None);
-    }
-    if let Some(version) = matches.subcommand_matches("version")
-        && !version.get_flag("server-only")
-        && !version.get_flag("check-server")
-    {
-        return Ok(None);
-    }
-    let Some(robot) = matches.get_one::<String>("robot") else {
-        return Ok(None);
-    };
-    let workspace = matches.get_one::<String>("workspace").map(String::as_str);
-    hosted::resolve_robot(workspace, robot).await.map(Some)
-}
-
 fn read_bearer_token() -> Result<Option<String>, Error> {
     std::env::var_os("RUA_API_TOKEN")
         .map(|token| {
@@ -222,44 +191,12 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
         .transpose()
 }
 
-async fn execute(mut cli: Cli) -> Result<Value, Failure> {
-    if let Some(robot) = &cli.robot {
-        cli.server = hosted::resolve_robot(cli.workspace.as_deref(), robot).await?;
-    }
-    let options = ConnectOptions {
-        server: cli.server.clone(),
-        run_after: None,
-    };
-    with_server_client(options, async |server| {
+async fn execute(cli: Cli) -> Result<Value, Failure> {
+    let target = target::Target::resolve(cli.api_url.as_deref(), cli.robot.as_deref()).await?;
+    target::with_robot(&target, async |server| {
         execute_with_client(server, cli).await
     })
     .await
-}
-
-async fn with_server_client<T, E: From<Error>>(
-    options: ConnectOptions,
-    request: impl AsyncFnOnce(&RuaClient) -> Result<T, E>,
-) -> Result<T, E> {
-    let explicit_token = read_bearer_token()?;
-    if explicit_token.is_none()
-        && let Some(origin) = hosted_session::signed_in_robot_origin(&options.server).await?
-    {
-        let credentials = std::sync::Arc::new(hosted_session::RobotSession::new(origin)?);
-        let provider = std::sync::Arc::clone(&credentials);
-        let connection = RuaClient::open_with_token_provider(options, move || {
-            let provider = std::sync::Arc::clone(&provider);
-            async move { provider.bearer().await }
-        });
-        let result = match connection {
-            Ok(server) => request(&server).await,
-            Err(error) => Err(error.into()),
-        };
-        credentials.finish_refresh().await;
-        return result;
-    }
-
-    let server = RuaClient::open_with_token(options, explicit_token.as_deref())?;
-    request(&server).await
 }
 
 async fn execute_with_client(server: &RuaClient, cli: Cli) -> Result<Value, Failure> {

@@ -23,6 +23,7 @@ pub(crate) fn server_error(error: Error) -> PyErr {
     let message = error.to_string();
     match error {
         Error::Connection(_) => PyConnectionError::new_err(message),
+        Error::RobotSelection(_) => pyo3::exceptions::PyLookupError::new_err(message),
         Error::FrameTooLarge(_) => pyo3::exceptions::PyValueError::new_err(message),
         Error::Timeout(_) => PyTimeoutError::new_err(message),
         Error::Http { status, body } => with_error_details(HttpError::new_err(message), |error| {

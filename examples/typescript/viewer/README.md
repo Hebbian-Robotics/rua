@@ -8,9 +8,11 @@ and sign in to the viewer.
 
 The example Node server hosts the React viewer and agent loop. For a local
 server, [build and start the viewer](../../../docs/install-from-source.md#optional-viewer),
-then open <http://127.0.0.1:8793/viewer/>. Set
-`HEBBIAN_RUA_SERVER_URL` to connect to a server other than the local default.
-The server URL can include a path prefix such as `/rua`. Start a [server from the same checkout](../../../docs/install-from-source.md#start-the-server)
+then open <http://127.0.0.1:8793/viewer/>. Pass `--api-url` or set
+`RUA_API_URL` to connect to an API other than the local default
+`http://127.0.0.1:8792`. The viewer waits for a local API that is still
+starting. Pass `--robot` or set `RUA_ROBOT` when the API serves more than one
+robot. Start a [server from the same checkout](../../../docs/install-from-source.md#start-the-server)
 whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
 testing without hardware.
 The viewer and reference agent use the TypeScript SDK from this workspace.
@@ -20,10 +22,6 @@ Dragging previews a goal. Clicking **Move to goal** submits a one-step job
 that the server owns through completion, cancellation, or a safety stop. The browser renders the robot
 model, connects directly to LiveKit for live video, and decodes recordings
 served through the example backend. The server owns capture and storage.
-
-When the example connects to a local Rua instance with workspaces, the
-**Selected arm** menu groups available arms by workspace. Use
-`rua workspaces assign-arm` to change an assignment.
 
 For a controller with several arms, select **Agent** before enabling the arms.
 Enable each arm you plan to use from **Selected arm**. **Arms for this run**
@@ -73,7 +71,7 @@ docker network create rua-viewer-local
 docker run --rm --init --network rua-viewer-local \
   --publish 127.0.0.1:8793:8793 \
   --env AGENT_HOST=0.0.0.0 \
-  --env HEBBIAN_RUA_SERVER_URL=https://your-rua-server.example/ \
+  --env RUA_API_URL=https://your-rua-server.example/ \
   rua-viewer:local
 ```
 
@@ -105,14 +103,12 @@ RUA_API_TOKEN=your-token
 
 Run `pnpm start:viewer` to discover the robots available to the token.
 Use `--workspace NAME_OR_ID` to narrow the
-list and `--robot ALIAS_OR_ID` or `--arm ARM_ID` to select a robot. A paired
-robot uses one connection for both arms. If multiple local controllers share
-a single runtime, selecting one opens the shared API with all its arms.
-Configure separate API groups to isolate them.
+list and `--robot ROBOT` or `--arm ARM_ID` to select a robot. `ROBOT` is a
+robot ID, your alias for it or its location. A paired robot uses one
+connection for both arms. With exactly one robot available, it is used
+automatically.
 To specify the API origin for your token, pass `--api-url ORIGIN` or set
 `RUA_API_URL`.
-To connect directly to a known controller without discovery, set
-`HEBBIAN_RUA_SERVER_URL` to its full URL.
 
 Keep `.env` out of version control. If your token expires, replace it and
 restart the viewer. The viewer backend sends the token to the configured
@@ -132,7 +128,7 @@ credential command into the container. Open the same local viewer URL.
 
 ```sh
 docker run --rm --init --network host \
-  --env HEBBIAN_RUA_SERVER_URL=https://your-rua-server.example/ \
+  --env RUA_API_URL=https://your-rua-server.example/ \
   --env 'HEBBIAN_RUA_BEARER_COMMAND=["/run/rua-credentials"]' \
   --mount type=bind,source="$PWD/rua-credentials",target=/run/rua-credentials,readonly \
   rua-viewer:local

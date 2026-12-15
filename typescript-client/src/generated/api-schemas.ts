@@ -346,15 +346,6 @@ export const armControlModeSchema = z.enum([
 
 export type ArmControlModeSchemaType = z.infer<typeof armControlModeSchema>;
 
-export const armDescriptorSchema = z
-  .object({
-    controller_id: z.string(),
-    id: z.string(),
-  })
-  .describe("A configured arm and the controller that owns it.");
-
-export type ArmDescriptorSchemaType = z.infer<typeof armDescriptorSchema>;
-
 export const armModeSchema = z
   .xor([
     z.enum(["disabled"]),
@@ -1339,17 +1330,6 @@ export const configurationStatusSchema = z
 
 export type ConfigurationStatusSchemaType = z.infer<
   typeof configurationStatusSchema
->;
-
-export const controllerDescriptorSchema = z
-  .object({
-    arm_ids: z.array(z.string()),
-    id: z.string(),
-  })
-  .describe("A configured controller and its coordinated set of arms.");
-
-export type ControllerDescriptorSchemaType = z.infer<
-  typeof controllerDescriptorSchema
 >;
 
 export const controllerPairingCodeSchema = z
@@ -2605,15 +2585,6 @@ export type RevokeAccountTokenResponseSchemaType = z.infer<
   typeof revokeAccountTokenResponseSchema
 >;
 
-export const robotAliasSchema = z
-  .object({
-    alias: z.string(),
-    robot_id: z.string(),
-  })
-  .describe("The personal name saved for this workspace robot.");
-
-export type RobotAliasSchemaType = z.infer<typeof robotAliasSchema>;
-
 export const robotArmCapabilitiesSchema = z.object({
   has_gripper: z.boolean(),
   joint_count: z.int().min(0),
@@ -2625,6 +2596,84 @@ export const robotArmCapabilitiesSchema = z.object({
 export type RobotArmCapabilitiesSchemaType = z.infer<
   typeof robotArmCapabilitiesSchema
 >;
+
+export const robotArmSchema = z
+  .object({
+    capabilities: z
+      .union([robotArmCapabilitiesSchema, z.null().nullable()])
+      .optional(),
+    feedback_age_ms: z
+      .int()
+      .min(0)
+      .nullish()
+      .describe(
+        "The server measures elapsed time without relying on the client's clock.",
+      ),
+    feedback_fresh: z.boolean(),
+    id: z.string(),
+    mode: z.union([armModeSchema, z.null().nullable()]).optional(),
+    name: z.string(),
+    role: z.string(),
+  })
+  .describe("An installed device and its role inside one robot's commands.");
+
+export type RobotArmSchemaType = z.infer<typeof robotArmSchema>;
+
+export const robotReadinessSchema = z
+  .enum(["offline", "maintenance", "blocked", "busy", "disabled", "ready"])
+  .describe(
+    "Availability of the whole coordinated robot, independent of the caller's permissions.",
+  );
+
+export type RobotReadinessSchemaType = z.infer<typeof robotReadinessSchema>;
+
+export const robotReservationSchema = z
+  .enum(["unknown", "available", "reserved"])
+  .describe(
+    "A job reserves the participating motion resources until execution settles.",
+  );
+
+export type RobotReservationSchemaType = z.infer<typeof robotReservationSchema>;
+
+export const robotSchema = z
+  .object({
+    alias: z.string().nullish(),
+    arms: z.array(robotArmSchema),
+    cameras: z
+      .array(cameraListingSchema)
+      .nullish()
+      .describe("None if the media inventory could not be observed."),
+    can_control: z
+      .boolean()
+      .describe(
+        "Whether this credential has control scope in addition to read access.",
+      ),
+    id: z
+      .string()
+      .describe(
+        "Stable across changes to the robot's alias, location or installed arm hardware.",
+      ),
+    location_name: z.string().nullish(),
+    readiness: robotReadinessSchema,
+    reservation: robotReservationSchema.describe(
+      "Job reservations are acquired atomically by submission. This is a snapshot.",
+    ),
+    workspace_id: z.string(),
+  })
+  .describe(
+    "A robot: one controller and all of its authorized devices, as seen by one\nworkspace member. Its operations are served under `/v1/robots/{id}`.",
+  );
+
+export type RobotSchemaType = z.infer<typeof robotSchema>;
+
+export const robotAliasSchema = z
+  .object({
+    alias: z.string(),
+    robot_id: z.string(),
+  })
+  .describe("The personal name saved for this workspace robot.");
+
+export type RobotAliasSchemaType = z.infer<typeof robotAliasSchema>;
 
 export const robotCommandSchema = z
   .discriminatedUnion("kind", [
@@ -2732,22 +2781,6 @@ export const robotDescriptionSchema = z
   );
 
 export type RobotDescriptionSchemaType = z.infer<typeof robotDescriptionSchema>;
-
-export const robotReadinessSchema = z
-  .enum(["offline", "maintenance", "blocked", "busy", "disabled", "ready"])
-  .describe(
-    "Availability of the whole coordinated robot, independent of the caller's permissions.",
-  );
-
-export type RobotReadinessSchemaType = z.infer<typeof robotReadinessSchema>;
-
-export const robotReservationSchema = z
-  .enum(["unknown", "available", "reserved"])
-  .describe(
-    "A job reserves the participating motion resources until execution settles.",
-  );
-
-export type RobotReservationSchemaType = z.infer<typeof robotReservationSchema>;
 
 export const sharedCameraAccessSchema = z.object({
   name: z
@@ -2938,33 +2971,29 @@ export type UpdateWorkspaceMemberRequestSchemaType = z.infer<
   typeof updateWorkspaceMemberRequestSchema
 >;
 
-export const workspaceArmAssignmentSchema = z
+export const workspaceArmSchema = z
   .object({
-    controller_id: z
+    id: z.string(),
+    name: z.string(),
+    robot_id: z
       .string()
       .nullish()
       .describe(
-        "The controller currently serving this arm, if installed and accessible.",
+        "The robot this arm belongs to. None while the robot's arms span workspaces\nor its controller is not installed.",
       ),
-    id: z.string(),
-    name: z.string(),
     workspace_id: z.string(),
   })
-  .describe("An arm's assignment to an accessible workspace.");
+  .describe("An arm assigned to a workspace.");
 
-export type WorkspaceArmAssignmentSchemaType = z.infer<
-  typeof workspaceArmAssignmentSchema
->;
+export type WorkspaceArmSchemaType = z.infer<typeof workspaceArmSchema>;
 
-export const workspaceArmAssignmentsSchema = z
+export const workspaceArmsSchema = z
   .object({
-    arms: z.array(workspaceArmAssignmentSchema),
+    arms: z.array(workspaceArmSchema),
   })
-  .describe("Arms assigned to the current operator's accessible workspaces.");
+  .describe("The arms assigned to one workspace.");
 
-export type WorkspaceArmAssignmentsSchemaType = z.infer<
-  typeof workspaceArmAssignmentsSchema
->;
+export type WorkspaceArmsSchemaType = z.infer<typeof workspaceArmsSchema>;
 
 export const workspaceRoleSchema = z
   .enum(["admin", "member"])
@@ -3001,64 +3030,3 @@ export const workspaceMembershipsSchema = z
 export type WorkspaceMembershipsSchemaType = z.infer<
   typeof workspaceMembershipsSchema
 >;
-
-export const workspaceRobotArmSchema = z
-  .object({
-    capabilities: z
-      .union([robotArmCapabilitiesSchema, z.null().nullable()])
-      .optional(),
-    feedback_age_ms: z
-      .int()
-      .min(0)
-      .nullish()
-      .describe(
-        "The server measures elapsed time without relying on the client's clock.",
-      ),
-    feedback_fresh: z.boolean(),
-    id: z.string(),
-    mode: z.union([armModeSchema, z.null().nullable()]).optional(),
-    name: z.string(),
-    role: z.string(),
-  })
-  .describe("An installed device and its role inside one robot's commands.");
-
-export type WorkspaceRobotArmSchemaType = z.infer<
-  typeof workspaceRobotArmSchema
->;
-
-export const workspaceRobotSchema = z
-  .object({
-    alias: z.string().nullish(),
-    arms: z.array(workspaceRobotArmSchema),
-    cameras: z
-      .array(cameraListingSchema)
-      .nullish()
-      .describe("None if the media inventory could not be observed."),
-    can_control: z
-      .boolean()
-      .describe(
-        "Whether this credential has control scope in addition to read access.",
-      ),
-    controller_id: z.string(),
-    id: z
-      .string()
-      .describe(
-        "Stable across changes to the robot's alias, location or installed arm hardware.",
-      ),
-    location_name: z.string().nullish(),
-    readiness: robotReadinessSchema,
-    reservation: robotReservationSchema.describe(
-      "Job reservations are acquired atomically by submission. This is a snapshot.",
-    ),
-    shared_runtime: z
-      .boolean()
-      .describe(
-        "A local server can run several controllers together at its root API.\nIn that case the service exposes all of their arms and job reservations.",
-      ),
-    workspace_id: z.string(),
-  })
-  .describe(
-    "A controller and all of its authorized devices, as seen by one workspace member.",
-  );
-
-export type WorkspaceRobotSchemaType = z.infer<typeof workspaceRobotSchema>;

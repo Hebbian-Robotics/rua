@@ -14,9 +14,8 @@ const solo = {
   alias: "picker",
   location_name: "rack-a",
   workspace_id: "a",
-  controller_id: "solo",
-  shared_runtime: false,
   arms: [arm("one", "left")],
+  cameras: null,
   readiness: "offline",
   reservation: "unknown",
   can_control: true,
@@ -26,7 +25,6 @@ const pair = {
   id: "second",
   location_name: "rack-b",
   workspace_id: "b",
-  controller_id: "pair",
   arms: [arm("two", "left"), arm("three", "right")],
 };
 const directory = createServer((request, response) => {
@@ -37,16 +35,10 @@ const directory = createServer((request, response) => {
     { workspace: { id: "b", name: "Bench" }, role: "member" },
   ];
   if (request.url === "/v1/workspaces")
-    response.end(
-      JSON.stringify({
-        workspaces: account === "Bearer empty" ? [] : workspaces,
-      }),
-    );
+    response.end(JSON.stringify({ workspaces }));
   else
     response.end(
-      JSON.stringify(
-        request.url === "/v1/workspaces/a/robots" ? [solo] : [pair],
-      ),
+      JSON.stringify(account === "Bearer empty" ? [] : [solo, pair]),
     );
 });
 let apiOrigin: string;
@@ -70,7 +62,7 @@ describe("workspace viewer startup", () => {
       { workspace: "bench" },
       { RUA_EXECUTABLE: "/missing/rua" },
     );
-    expect(connection.serverUrl).toBe(`${apiOrigin}/v1/controllers/pair`);
+    expect(connection.serverUrl).toBe(`${apiOrigin}/v1/robots/second`);
     expect(connection.bearerToken).toBeUndefined();
   });
   test("selects a stable arm ID even when two robots use the same local role", async () => {
@@ -80,7 +72,7 @@ describe("workspace viewer startup", () => {
       {},
       async () => "token",
     );
-    expect(connection.serverUrl).toBe(`${apiOrigin}/v1/controllers/pair`);
+    expect(connection.serverUrl).toBe(`${apiOrigin}/v1/robots/second`);
     expect(await connection.bearerToken?.()).toBe("token");
     await expect(
       workspaceViewerConnection(apiOrigin, { arm: "left" }, {}),
@@ -89,14 +81,14 @@ describe("workspace viewer startup", () => {
   test("disambiguates personal aliases by workspace and lists offline robots", async () => {
     await expect(
       workspaceViewerConnection(apiOrigin, { robot: "picker" }, {}),
-    ).rejects.toThrow("unique robot ID");
+    ).rejects.toThrow("Several robots match");
     await expect(
       workspaceViewerConnection(
         apiOrigin,
         { workspace: "Lab", robot: "picker" },
         {},
       ),
-    ).resolves.toMatchObject({ serverUrl: `${apiOrigin}/v1/controllers/solo` });
+    ).resolves.toMatchObject({ serverUrl: `${apiOrigin}/v1/robots/first` });
     await expect(workspaceViewerConnection(apiOrigin, {}, {})).rejects.toThrow(
       "rack-b  offline",
     );
@@ -104,6 +96,6 @@ describe("workspace viewer startup", () => {
   test("explains an empty assignment list", async () => {
     await expect(
       workspaceViewerConnection(apiOrigin, {}, {}, async () => "empty"),
-    ).rejects.toThrow("No assigned robots");
+    ).rejects.toThrow("No robots are available");
   });
 });

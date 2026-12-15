@@ -76,6 +76,7 @@ impl Failure {
             Self::Io(_) | Self::JobRunStopped { .. } | Self::Rejected { .. } => 1,
             Self::Sdk(error) | Self::JobWait { error, .. } => match error {
                 Error::Connection(_) | Error::Timeout(_) => 3,
+                Error::RobotSelection(_) => 2,
                 Error::Refused { .. }
                 | Error::Incomplete { .. }
                 | Error::FrameTooLarge(_)
@@ -152,6 +153,7 @@ impl Failure {
                         put("status", json!(status));
                         put("detail", json!(body));
                     }
+                    Error::RobotSelection(_) => put("kind", json!("robot_selection")),
                 }
             }
         }

@@ -704,7 +704,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     };
     let submit = || {
         transport
-            .post(format!("{}/job-runs", server.url))
+            .post(format!("{}/job-runs", server.robot_url))
             .json(&submission)
             .send()
     };
@@ -724,7 +724,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     assert_eq!(after_retry.steps[0][0].record.command_id, command_id);
 
     let reused_for_command = transport
-        .post(format!("{}/commands", server.url))
+        .post(format!("{}/commands", server.robot_url))
         .json(&json!({
             "operation_id": submission.request_id,
             "server_instance_id": instance.id,
@@ -735,7 +735,8 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         .await?;
     assert_eq!(reused_for_command.status(), reqwest::StatusCode::CONFLICT);
 
-    assert_cancelled_program_cannot_start(&transport, &server.url, &client, &submission).await?;
+    assert_cancelled_program_cannot_start(&transport, &server.robot_url, &client, &submission)
+        .await?;
 
     let mut conflicting = submission;
     let conflicting_id = uuid::Uuid::new_v4().to_string();
@@ -744,14 +745,17 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         continuation: None,
     };
     let refused = transport
-        .post(format!("{}/job-runs", server.url))
+        .post(format!("{}/job-runs", server.robot_url))
         .json(&conflicting)
         .send()
         .await?;
     assert_eq!(refused.status(), reqwest::StatusCode::CONFLICT);
     assert!(refused.text().await?.contains("different work"));
     let missing = transport
-        .get(format!("{}/jobs/compiled/{}", server.url, conflicting_id))
+        .get(format!(
+            "{}/jobs/compiled/{}",
+            server.robot_url, conflicting_id
+        ))
         .send()
         .await?;
     assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
@@ -1049,6 +1053,7 @@ async fn run_telemetry_resumes_after_the_last_event_sequence_number() -> TestRes
 
     let options = |run_after| ConnectOptions {
         server: server.url.clone(),
+        robot: None,
         run_after,
     };
     let (watcher, mut updates) = RuaClient::connect_with(options(Some(0))).await?;
@@ -1863,6 +1868,7 @@ async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_fail
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(hebbian_rua::ConnectOptions {
         server: server.url.clone(),
+        robot: None,
         run_after: None,
     })
     .await?;
@@ -2050,6 +2056,7 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(ConnectOptions {
         server: server.url.clone(),
+        robot: None,
         run_after: None,
     })
     .await?;

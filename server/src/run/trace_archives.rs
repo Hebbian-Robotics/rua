@@ -71,7 +71,7 @@ fn controller_trace_archive(
         return Err(StatusCode::NOT_FOUND);
     }
     let open = factory.ok_or(StatusCode::NOT_FOUND)?;
-    open(Some(controller))
+    open(controller)
         .map_err(|error| {
             tracing::warn!(%error, "Cannot open controller trace archive");
             StatusCode::SERVICE_UNAVAILABLE
@@ -134,8 +134,7 @@ mod tests {
             .await?;
         let router = trace_archive_router(
             Arc::from("archive-test-operator-token"),
-            Some(Arc::new(move |scope| {
-                let scope = scope.ok_or_else(|| anyhow::anyhow!("Missing archive scope"))?;
+            Some(Arc::new(move |scope: &str| {
                 Ok(recordings::RecordingArchive::new(
                     store.clone(),
                     &format!("groups/{scope}"),

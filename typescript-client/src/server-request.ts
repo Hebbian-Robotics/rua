@@ -35,8 +35,14 @@ function authenticatedFetch(
   bearerToken: BearerToken,
 ): typeof fetch {
   const server = new URL(serverUrl);
-  if (server.protocol !== "https:" && server.protocol !== "http:")
-    throw new TypeError("Bearer authentication requires an HTTP(S) RUA URL");
+  // INVARIANT: Credentials travel only over HTTPS, or HTTP to this computer.
+  const loopback =
+    server.protocol === "http:" &&
+    ["127.0.0.1", "[::1]", "localhost"].includes(server.hostname);
+  if (server.protocol !== "https:" && !loopback)
+    throw new TypeError(
+      "RUA sends credentials only to an HTTPS or loopback HTTP API",
+    );
   const getAuthorization =
     typeof bearerToken === "function"
       ? async () => bearerAuthorization(await bearerToken())

@@ -89,31 +89,25 @@ On the camera computer, [prepare the checkout](install-from-source.md#prepare-th
 and run `cargo build --locked -p hebbian-rua --bin rua`. Use the
 [device list](#select-a-usb-camera) on that computer to identify `DEVICE`.
 
-To publish to a hosted arm, sign in with `target/debug/rua auth login` and
-find its ID with `target/debug/rua arms list`.
+To publish to a hosted robot, sign in with `target/debug/rua auth login` and
+find its ID or alias with `target/debug/rua arms robots`.
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_ID --name wrist --device DEVICE
+cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT --name wrist --device DEVICE
 ```
 
-For a controller with multiple arms, publish to its room using the controller
-ID returned by `GET /v1/controllers`.
-
-```sh
-cargo run --locked -p hebbian-rua-server -- camera publish --controller CONTROLLER_ID --name overview --device DEVICE
-```
-
-To send a camera to several separate arm rooms on the same LiveKit server,
-repeat `--arm`. RUA requests publishing access for each arm through
-the saved cloud session before starting one camera capture. Arms that share a
+To send a camera to several robots on the same LiveKit server, repeat
+`--robot`. RUA requests publishing access for each robot through
+the saved cloud session before starting one camera capture. Robots that share a
 LiveKit room receive one publication in that room.
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_A --arm ARM_B --name overview --device DEVICE
+cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT_A --robot ROBOT_B --name overview --device DEVICE
 ```
 
-For a RUA server with LiveKit configured on the same computer, omit `--arm`.
-Use `--server http://127.0.0.1:PORT` if it listens on a different port.
+For a RUA server with LiveKit configured on the same computer, omit `--robot`
+when it serves one robot. Use `--api-url http://127.0.0.1:PORT` if it listens
+on a different port.
 
 For a room outside RUA, set `LIVEKIT_URL` and `LIVEKIT_TOKEN` to the server
 URL and a publishing token issued for that room. Keep the token private and
@@ -125,9 +119,9 @@ cargo run --locked -p hebbian-rua-server -- camera livekit --name wrist --device
 
 ### Share a camera across arm groups
 
-On a server with API groups, declare which group publishes each shared camera
-and which other groups can watch it. Add this entry to the server JSON alongside
-`api_groups`:
+On a server with several controllers, declare which controller publishes each
+shared camera and which other controllers can watch it. Add this entry to the
+server JSON alongside `controllers`:
 
 ```json
 {
@@ -140,7 +134,7 @@ and which other groups can watch it. Add this entry to the server JSON alongside
 }
 ```
 
-For a hosted server with `api_groups`, set a top-level
+For a hosted server with several controllers, set a top-level
 `media_room_namespace` to a deployment-specific UUID to keep controller and
 shared camera rooms stable across server restarts. Use a distinct UUID for
 each deployment. When changing workspace ownership, rotate the namespace and
@@ -151,7 +145,7 @@ publisher can use a configured name. For a webcam attached to the camera host,
 request a publishing grant for the publisher group only:
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_A --name overview --device DEVICE
+cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT_A --name overview --device DEVICE
 ```
 
 If the camera is configured as a native input of the publisher group, the
@@ -174,9 +168,9 @@ macOS. Store it in the deployment secrets and configure both sides:
    for a hosted server that serves only one arm.
 2. Configure the gateway to check the user's arm assignment, then send the issuer
    credential as `Authorization: Bearer <issuer-credential>` when forwarding
-   `POST /media/camera-publish-token`. Replace the user's authorization header.
+   `POST /v1/robots/{robot_id}/media/camera-publish-token`. Replace the user's authorization header.
 3. Restart the server and apply the gateway configuration before trying
-   `cargo run --locked -p hebbian-rua-server -- camera publish --arm ARM_ID`. A missing or invalid issuer value on a
+   `cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT`. A missing or invalid issuer value on a
    grouped server leaves token issuance unavailable. A mismatch between the
    gateway and server returns an invalid issuer credential error.
 
@@ -189,7 +183,9 @@ regular RUA login.
    server host:
 
    ```sh
-   curl --fail http://127.0.0.1:8792/media/access-token
+   curl --fail http://127.0.0.1:8792/v1/robots
+   ROBOT=ROBOT_ID_FROM_THE_LIST
+   curl --fail "http://127.0.0.1:8792/v1/robots/$ROBOT/media/access-token"
    ```
 
 2. Open the [hosted LiveKit Cameras page](https://hebbian-robotics.github.io/livekit-cameras/)
@@ -224,7 +220,7 @@ the address bar and keeps the connection settings in memory.
 
 For a local server, run the viewer backend on the server host and connect it
 over loopback. For RUA Cloud, connect the viewer with an account session or
-control API key for the assigned controller. In **Workspace**, open
+control API key for the assigned robot. In **Workspace**, open
 **Camera setup**.
 Under **Remote camera**, enter a camera location and select
 **Create invite**. On your phone, open the invite link or scan its QR code.
@@ -234,7 +230,7 @@ and select **Use connection**. The server creates the room name by default
 and issues a one-hour publishing token with each invite. Keep the token private.
 
 ```sh
-curl --fail http://127.0.0.1:8792/media/phone-invites \
+curl --fail "http://127.0.0.1:8792/v1/robots/$ROBOT/media/phone-invites" \
   --json '{"label":"overhead"}'
 ```
 
@@ -316,12 +312,15 @@ Phone camera invites, remote feeds, and recording are disabled in this mode.
 
 The viewer previews each camera by fetching its latest JPEG snapshot several
 times a second, from the same USB capture used for model snapshots. Custom
-clients can list the local feeds at `GET /media/local-cameras` and fetch frames
-from `GET /cameras/{name}`. Simulator views are available as snapshots.
+clients can list the local feeds at `GET /v1/robots/{robot_id}/media/local-cameras`
+and fetch frames from `GET /v1/robots/{robot_id}/cameras/{name}`. Simulator
+views are available as snapshots.
 
 ```sh
-curl --fail http://127.0.0.1:8792/cameras
-curl --fail http://127.0.0.1:8792/cameras/wrist --output wrist.jpg
+curl --fail http://127.0.0.1:8792/v1/robots
+ROBOT=ROBOT_ID_FROM_THE_LIST
+curl --fail "http://127.0.0.1:8792/v1/robots/$ROBOT/cameras"
+curl --fail "http://127.0.0.1:8792/v1/robots/$ROBOT/cameras/wrist" --output wrist.jpg
 ```
 
 The server limits concurrent forwarded camera requests and returns `503` when

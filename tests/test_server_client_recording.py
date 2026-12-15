@@ -27,6 +27,7 @@ from tests.fixture_server import (
     ARM,
     MUJOCO_PROFILE,
     RunningServer,
+    robot_url,
     server_process,
     wait_until_server_live,
     write_server_config,
@@ -105,7 +106,7 @@ def test_server_can_start_without_ffmpeg(
     with server_process(
         server_binary, *arguments, local_cameras_only=local_cameras_only
     ) as process:
-        server = RunningServer(process.http_server())
+        server = RunningServer(process.http_server(), robot_url(process.http_server()))
         assert server.get("/recording/enabled").json() is False
         if not local_cameras_only:
             access = server.get("/media/access-token").json()
@@ -130,7 +131,7 @@ def server(
         ) as process:
             server = process.http_server()
             wait_until_server_live(server)
-            server = RunningServer(server)
+            server = RunningServer(server, robot_url(server))
             assert server.get("/recording/enabled").json() is True
             yield server
 

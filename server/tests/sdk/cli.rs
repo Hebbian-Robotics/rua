@@ -96,12 +96,20 @@ fn cli_binary() -> &'static Path {
     })
 }
 
+fn isolated_configuration() -> PathBuf {
+    std::env::temp_dir().join(format!("rua-cli-tests-{}", std::process::id()))
+}
+
 async fn cli(server: &str, arguments: &[&str]) -> Run {
     let output = tokio::time::timeout(
         Duration::from_secs(60),
         tokio::process::Command::new(cli_binary())
             .args(arguments)
             .args(["--server", server])
+            .env("XDG_CONFIG_HOME", isolated_configuration())
+            .env_remove("RUA_ROBOT")
+            .env_remove("RUA_API_URL")
+            .env_remove("RUA_API_TOKEN")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output(),
@@ -664,36 +672,32 @@ fn installed_cli() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
     Ok((install, rua))
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin() -> TestResult {
+fn account_api(
+    workspace: &'static str,
+    robot: &'static str,
+    arms: serde_json::Value,
+    redirected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> axum::Router {
     use axum::http::{HeaderMap, StatusCode, header};
     use axum::response::{IntoResponse, Redirect};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
 
-    let (install, rua) = installed_cli()?;
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
-    let redirect_followed = Arc::new(AtomicBool::new(false));
-    let redirected = Arc::clone(&redirect_followed);
-    let expected = serde_json::json!([{
-        "id": "left",
-        "name": "Left SO-101",
-        "workspace_id": "5cff7626-815b-41f8-9720-bc8045913d13",
-    }]);
-    let reply = expected.clone();
-    let router = axum::Router::new()
+    let reply = arms;
+    let authorized = |headers: &HeaderMap| {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    axum::Router::new()
         .route(
-            "/v1/arm-assignments",
+            "/v1/workspaces",
             axum::routing::get(move |headers: HeaderMap| async move {
-                match headers
-                    .get(header::AUTHORIZATION)
-                    .and_then(|value| value.to_str().ok())
-                {
-                    Some("Bearer account-test-token") => {
-                        axum::Json(serde_json::json!({ "arms": reply })).into_response()
-                    }
+                match authorized(&headers).as_deref() {
+                    Some("Bearer account-test-token") => axum::Json(serde_json::json!({
+                        "workspaces": [{"workspace": {"id": workspace, "name": "Lab"}, "role": "member"}]
+                    }))
+                    .into_response(),
                     Some("Bearer account-redirect-test") => {
                         Redirect::temporary("/destination").into_response()
                     }
@@ -702,15 +706,25 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
             }),
         )
         .route(
-            "/v1/controllers",
-            axum::routing::get(|headers: HeaderMap| async move {
-                if headers
-                    .get(header::AUTHORIZATION)
-                    .and_then(|value| value.to_str().ok())
-                    == Some("Bearer account-test-token")
-                {
-                    axum::Json(serde_json::json!([{"id": "controller", "arm_ids": ["left"]}]))
-                        .into_response()
+            "/v1/workspaces/{workspace}/arms",
+            axum::routing::get(move |headers: HeaderMap| async move {
+                if authorized(&headers).as_deref() == Some("Bearer account-test-token") {
+                    axum::Json(serde_json::json!({ "arms": reply })).into_response()
+                } else {
+                    StatusCode::UNAUTHORIZED.into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/robots",
+            axum::routing::get(move |headers: HeaderMap| async move {
+                if authorized(&headers).as_deref() == Some("Bearer account-test-token") {
+                    axum::Json(serde_json::json!([{
+                        "id": robot, "workspace_id": workspace, "alias": "bench",
+                        "location_name": null, "arms": [], "cameras": null,
+                        "readiness": "offline", "reservation": "unknown", "can_control": true
+                    }]))
+                    .into_response()
                 } else {
                     StatusCode::UNAUTHORIZED.into_response()
                 }
@@ -722,7 +736,29 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
                 redirected.store(true, Ordering::Release);
                 axum::Json(serde_json::json!({ "arms": [] }))
             }),
-        );
+        )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin() -> TestResult {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (install, rua) = installed_cli()?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let redirect_followed = Arc::new(AtomicBool::new(false));
+    let redirected = Arc::clone(&redirect_followed);
+    let workspace = "5cff7626-815b-41f8-9720-bc8045913d13";
+    let robot = "6d000000-0000-4000-8000-000000000001";
+    let expected = serde_json::json!([{
+        "id": "left",
+        "name": "Left SO-101",
+        "workspace_id": workspace,
+        "robot_id": robot,
+    }]);
+    let router = account_api(workspace, robot, expected.clone(), redirected);
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
 
     let run = |subcommand: &str, api: &str, bearer: &str| {
@@ -730,6 +766,8 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
         command
             .args(["arms", subcommand, "--api-url", api])
             .env("RUA_API_TOKEN", bearer)
+            .env("XDG_CONFIG_HOME", install.path().join("rua-config"))
+            .env_remove("RUA_ROBOT")
             .current_dir(install.path())
             .kill_on_drop(true);
         async move {
@@ -746,12 +784,9 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
     assert_eq!(listed.code(), Some(0), "{:?}", listed.output);
     assert_eq!(listed.stdout_json(), expected);
 
-    let controllers = run("controllers", &origin, "account-test-token").await;
-    assert_eq!(controllers.code(), Some(0), "{:?}", controllers.output);
-    assert_eq!(
-        controllers.stdout_json(),
-        serde_json::json!([{"id": "controller", "arm_ids": ["left"]}]),
-    );
+    let robots = run("robots", &origin, "account-test-token").await;
+    assert_eq!(robots.code(), Some(0), "{:?}", robots.output);
+    assert_eq!(robots.stdout_json()[0]["alias"], "bench");
 
     let refused = run("list", &origin, "invalid-account").await;
     assert_eq!(refused.code(), Some(1));
@@ -840,22 +875,31 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
             ),
         )
         .route(
-            "/v1/arm-assignments",
+            "/v1/workspaces",
             axum::routing::get(|headers: HeaderMap| async move {
                 if headers
                     .get(header::AUTHORIZATION)
                     .and_then(|value| value.to_str().ok())
                     == Some("Bearer current-test-access")
                 {
-                    axum::Json(serde_json::json!({
-                        "arms": [{"id":"arm","name":"Test arm","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13"}]
-                    }))
+                    axum::Json(serde_json::json!({"workspaces": [{
+                        "workspace": {"id": "5cff7626-815b-41f8-9720-bc8045913d13", "name": "Lab"},
+                        "role": "member"
+                    }]}))
                     .into_response()
                 } else if headers.contains_key(header::AUTHORIZATION) {
                     StatusCode::FORBIDDEN.into_response()
                 } else {
                     StatusCode::UNAUTHORIZED.into_response()
                 }
+            }),
+        )
+        .route(
+            "/v1/workspaces/{workspace}/arms",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "arms": [{"id":"arm","name":"Test arm","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13","robot_id":null}]
+                }))
             }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
@@ -867,6 +911,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
             .env("XDG_CONFIG_HOME", install.path().join("rua-config"))
             .env_remove("RUA_API_TOKEN")
             .env_remove("RUA_API_URL")
+            .env_remove("RUA_ROBOT")
             .kill_on_drop(true);
         async move {
             Run {

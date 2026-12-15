@@ -4,8 +4,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
+use hebbian_rua::Error;
 use hebbian_rua::contracts::ServerVersion;
-use hebbian_rua::{ConnectOptions, Error};
 use serde_json::json;
 
 use super::commands::{CLI_BUILD_COMMIT, CLI_PACKAGE_VERSION, CLI_VERSION};
@@ -119,13 +119,9 @@ async fn server_version_output(
     Ok((ExitCode::from(u8::from(comparison != "match")), output))
 }
 
-pub(super) async fn fetch_server_version(server_url: &str) -> Result<ServerVersion, Error> {
-    let options = ConnectOptions {
-        server: server_url.to_owned(),
-        ..ConnectOptions::default()
-    };
-    super::with_server_client(options, async |client| {
-        tokio::time::timeout(Duration::from_secs(5), client.get_server_version())
+pub(super) async fn fetch_server_version(api_url: &str) -> Result<ServerVersion, Error> {
+    super::target::with_api(api_url, async |api| {
+        tokio::time::timeout(Duration::from_secs(5), api.get_server_version())
             .await
             .map_err(|_| Error::Timeout("server version"))?
     })
@@ -225,7 +221,8 @@ mod tests {
             assert!(
                 error["error"]["detail"]
                     .as_str()
-                    .is_some_and(|detail| detail.contains("404"))
+                    .is_some_and(|detail| detail.contains("404")),
+                "{error}"
             );
         }
         server.abort();

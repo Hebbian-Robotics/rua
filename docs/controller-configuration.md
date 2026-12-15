@@ -183,7 +183,7 @@ step, including plan and apply.
 
 ```sh
 RUA_MANAGEMENT_TOKEN="$OPERATOR_SESSION" target/debug/rua configuration \
-  --server "$GATEWAY_ORIGIN" --api-prefix v1/fleet --group pair status
+  --api-url "$GATEWAY_ORIGIN" --api-prefix v1/fleet --group pair status
 ```
 
 The Rust equivalent is

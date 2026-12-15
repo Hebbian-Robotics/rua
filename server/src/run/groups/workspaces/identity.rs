@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -23,8 +23,7 @@ use crate::workspace_catalog::{
 };
 
 use super::{
-    Actor, Directory, Workspaces, api_routes, inventory_routes, participant_error,
-    run_database_operation, tokens, workspace_unavailable,
+    Actor, Workspaces, participant_error, run_database_operation, tokens, workspace_unavailable,
 };
 
 #[derive(Deserialize)]
@@ -235,7 +234,7 @@ fn provider_url(value: &str) -> Result<Url> {
 }
 
 impl Provider {
-    pub(in super::super) fn from_environment(
+    pub(super) fn from_environment(
         address: SocketAddr,
         factory: Option<WorkspaceIdentityFactory>,
     ) -> Result<Option<Self>> {
@@ -343,7 +342,7 @@ impl Provider {
         }
     }
 
-    pub(in super::super) fn kind(&self) -> WorkspaceIdentityKind {
+    pub(super) fn kind(&self) -> WorkspaceIdentityKind {
         match self.verifier {
             Verifier::Introspection { .. } => WorkspaceIdentityKind::Oidc,
             Verifier::Extension(_) => WorkspaceIdentityKind::Extension,
@@ -604,31 +603,21 @@ fn unauthorized() -> Response {
     response
 }
 
-pub(in super::super) fn routes(
-    directory: Directory,
-    provider: Provider,
-    stores: super::WorkspaceStores,
-    camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
-) -> Router {
-    let mut state = super::state(directory, stores);
-    state.camera_journal = camera_journal;
-    let discovery = super::discovery::routes()
-        .merge(super::live::routes(provider.clone()))
-        .merge(inventory_routes())
-        .route_layer(middleware::from_fn_with_state(
+pub(super) fn routes(provider: Provider, state: Workspaces) -> Router {
+    let robots =
+        super::robot_routes(Some(provider.clone())).route_layer(middleware::from_fn_with_state(
             (
                 provider.clone(),
                 Arc::new(ApiCredentials::SignInOrApiToken(state.clone())),
             ),
             authenticate,
         ));
-    let api = api_routes(provider.token_issuer)
-        .layer(DefaultBodyLimit::max(4096))
+    let api = super::account_routes(provider.token_issuer)
         .route_layer(middleware::from_fn_with_state(
             (provider.clone(), Arc::new(ApiCredentials::SignIn)),
             authenticate,
         ))
-        .merge(discovery)
+        .merge(robots)
         .with_state(state)
         .route("/rua-cloud.json", get(profile).with_state(provider));
     api.layer(axum::middleware::from_fn(

@@ -23,9 +23,49 @@ const STARTUP: Duration = Duration::from_secs(15);
 struct Server {
     _child: Child,
     root: String,
+    robot: String,
     token: String,
     http: Client,
     group: ConfigurationClient,
+}
+
+// WHY: The robot's arms identify it: `pair` has `left` and `right`, `bench` has `spare`.
+async fn robot_paths(root: &str) -> Result<std::collections::BTreeMap<String, String>> {
+    let http = Client::new();
+    timeout(STARTUP, async {
+        loop {
+            let robots: Vec<hebbian_contracts::Robot> = http
+                .get(format!("{root}/v1/robots"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let controller = |robot: &hebbian_contracts::Robot| {
+                if robot.arms.iter().any(|arm| arm.name == "spare") {
+                    "bench"
+                } else {
+                    "pair"
+                }
+            };
+            if robots.len() == 2 {
+                return Ok::<_, anyhow::Error>(
+                    robots
+                        .iter()
+                        .map(|robot| {
+                            (
+                                controller(robot).to_owned(),
+                                format!("{root}/v1/robots/{}", robot.id),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .context("Waiting for the robot catalog")?
 }
 
 fn stand_in(offset: f64) -> Value {
@@ -71,12 +111,10 @@ impl Server {
         let mut configuration = json!({
             "arms":{"left":stand_in(0.2), "right":stand_in(-0.2), "spare":stand_in(0.0)},
             "controllers":{
-                "pair": {"arms":["left","right"], "deployment":{"mode":"stand_in"}},
-                "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"}},
-            },
-            "api_groups": {
-                "pair": {"media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
-                "bench": {"media_address":other_media.local_addr()?}
+                "pair": {"arms":["left","right"], "deployment":{"mode":"stand_in"},
+                    "media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
+                "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"},
+                    "media_address":other_media.local_addr()?},
             }
         });
         let mut command = if shared_camera {
@@ -124,8 +162,13 @@ impl Server {
                 }
             }
         });
+        let pair_robot = robot_paths(&root)
+            .await?
+            .remove("pair")
+            .context("Missing the pair robot")?;
         Ok(Self {
             _child: child,
+            robot: pair_robot,
             token: token.clone(),
             group: ConfigurationClient::new(&root, "pair", &token)?,
             root,
@@ -134,6 +177,10 @@ impl Server {
     }
 
     fn url(&self, suffix: &str) -> String {
+        format!("{}/{suffix}", self.robot)
+    }
+
+    fn operator_url(&self, suffix: &str) -> String {
         format!("{}/v1/controllers/pair/{suffix}", self.root)
     }
 
@@ -245,39 +292,37 @@ impl Server {
 }
 
 async fn assert_single_arm_discovery(server: &Server) -> Result<()> {
-    let listing = server
+    let state = server
         .http
-        .get(server.url("v1/controllers"))
-        .header("x-rua-expected-controller-arms", r#"["left","right"]"#)
+        .get(server.url("state"))
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(listing.headers()["x-rua-controller-revision"], "2");
+    assert_eq!(state.headers()["x-rua-controller-revision"], "2");
+    let state: RobotState = state.json().await?;
     assert_eq!(
-        listing.json::<Value>().await?,
-        json!([{"id":"pair","arm_ids":["left"]}])
+        state
+            .arms
+            .iter()
+            .map(|arm| arm.arm.as_str())
+            .collect::<Vec<_>>(),
+        ["left"]
     );
-    for (header, value) in [
-        ("x-rua-expected-controller-arms", r#"["left"]"#),
-        ("x-rua-expected-controller-revision", "1"),
-    ] {
-        let response = server
-            .http
-            .get(server.url("state"))
-            .header(header, value)
-            .send()
-            .await?;
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-    }
-    assert_eq!(
-        server
-            .http
-            .get(server.url("v1/arms/right/state"))
-            .send()
-            .await?
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    let outdated_revision = server
+        .http
+        .get(server.url("state"))
+        .header("x-rua-expected-controller-revision", "1")
+        .send()
+        .await?;
+    assert_eq!(outdated_revision.status(), StatusCode::CONFLICT);
+    let stale_membership = server
+        .http
+        .get(server.operator_url("configuration"))
+        .bearer_auth(&server.token)
+        .header("x-rua-expected-controller-arms", r#"["left"]"#)
+        .send()
+        .await?;
+    assert_eq!(stale_membership.status(), StatusCode::CONFLICT);
     Ok(())
 }
 
@@ -287,7 +332,10 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
     let server = Server::start(temporary.path(), None).await?;
     let first = server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
-    let bench = format!("{}/v1/controllers/bench", server.root);
+    let bench = robot_paths(&server.root)
+        .await?
+        .remove("bench")
+        .context("Missing the bench robot")?;
     let bench_instance: Value = server
         .http
         .get(format!("{bench}/instance"))
@@ -397,10 +445,6 @@ async fn assert_parked(server: &Server) -> Result<()> {
         );
         assert!(response.text().await?.contains("parked"));
     }
-    assert_eq!(
-        server.get("v1/controllers").await?,
-        json!([{"id":"pair","arm_ids":[]}])
-    );
     server.get("recordings").await?;
     Ok(())
 }
@@ -517,7 +561,12 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
     let instance = server.get("instance").await?;
     let mut target = first.desired.configuration;
     target.arms.remove("right");
-    let put = || server.http.put(server.url("configuration")).json(&target);
+    let put = || {
+        server
+            .http
+            .put(server.operator_url("configuration"))
+            .json(&target)
+    };
     assert_eq!(put().send().await?.status(), StatusCode::UNAUTHORIZED);
     for (etag, expected) in [
         (None, StatusCode::PRECONDITION_REQUIRED),
@@ -750,7 +799,7 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
         true,
     )
     .await?;
-    let management = || server.http.get(server.url("configuration"));
+    let management = || server.http.get(server.operator_url("configuration"));
     let canonical = || management().bearer_auth(&server.token);
     let header = "x-rua-expected-controller-arms";
     let provisioned = r#"["left","right"]"#;
@@ -772,7 +821,6 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
         canonical()
             .header(header, provisioned)
             .header(header, provisioned),
-        server.http.get(server.url("v1/controllers")),
     ] {
         assert_eq!(rejected.send().await?.status(), StatusCode::CONFLICT);
     }
@@ -809,7 +857,8 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
                 .send()
                 .await?
                 .status(),
-            StatusCode::NOT_FOUND
+            StatusCode::GONE,
+            "{hidden}"
         );
     }
     Ok(())
@@ -1198,7 +1247,8 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     assert_eq!(
         server
             .http
-            .get(server.url("commands"))
+            .post(server.url("commands"))
+            .json(&json!({}))
             .send()
             .await?
             .status(),

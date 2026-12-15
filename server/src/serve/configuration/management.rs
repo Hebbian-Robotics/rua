@@ -47,9 +47,7 @@ pub(super) fn start(
     let store = Store::open(arguments.configuration_directory.as_deref())?;
     let mut groups = BTreeMap::new();
     for deployment in deployments {
-        let [group] = deployment.groups.as_slice() else {
-            anyhow::bail!("Use api_groups to manage multiple controllers independently");
-        };
+        let group = &deployment.group;
         let name = group.name.clone();
         let media = &deployment.media;
         let baseline = defaults(
@@ -163,8 +161,7 @@ impl Management for GroupManager {
         self.groups
             .get(group)
             .into_iter()
-            .flat_map(|source| &source.deployment.groups)
-            .flat_map(|source| &source.arms)
+            .flat_map(|source| &source.deployment.group.arms)
             .map(|arm| arm.name.as_str().to_owned())
             .collect()
     }
@@ -182,7 +179,7 @@ impl Management for GroupManager {
             "A host change requires an administrative handoff"
         );
         let template = &provisioned.deployment;
-        let source = &template.groups[0];
+        let source = &template.group;
         ensure!(
             configuration
                 .arms
@@ -244,12 +241,12 @@ impl Management for GroupManager {
         });
         Ok(ApiDeployment {
             activation_directory: Some(Arc::new(activation_directory)),
-            storage_scope: template.storage_scope.clone(),
-            groups: vec![ControllerGroup {
+            storage_id: template.storage_id.clone(),
+            group: ControllerGroup {
                 name: group.to_owned(),
                 arms,
                 deployment,
-            }],
+            },
             web,
             media,
         })

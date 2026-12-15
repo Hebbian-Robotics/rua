@@ -26,7 +26,7 @@ VIEWER_COMMAND = [
 def viewer_backend(server_url: str, run_directory: Path) -> Generator[str]:
     environment = {
         **os.environ,
-        "HEBBIAN_RUA_SERVER_URL": server_url,
+        "RUA_API_URL": server_url,
         "AGENT_HOST": "127.0.0.1",
         "AGENT_PORT": "0",
         "AGENT_RUNS_DIR": str(run_directory),
@@ -53,13 +53,16 @@ def viewer_backend(server_url: str, run_directory: Path) -> Generator[str]:
 @pytest.mark.server
 @pytest.mark.typescript
 def test_viewer_reads_provider_keys_from_the_process_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai")
     monkeypatch.setenv("GEMINI_API_KEY", "")
     monkeypatch.setenv("GOOGLE_API_KEY", "")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic")
-    with viewer_backend("http://127.0.0.1:1", tmp_path) as viewer:
+    with (
+        running_server(server_binary, enabled=False) as server,
+        viewer_backend(server.server, tmp_path) as viewer,
+    ):
         response = httpx2.get(f"{viewer}/api/model-providers", timeout=10)
         response.raise_for_status()
         assert {entry["provider"]: entry["available"] for entry in response.json()} == {
@@ -131,7 +134,7 @@ def test_a_viewer_move_completes_after_its_tab_disconnects(
 
                 def run_is_running() -> bool:
                     response = httpx2.get(
-                        f"{server.server}/job-runs/{run_id}", timeout=2
+                        f"{server.robot}/job-runs/{run_id}", timeout=2
                     )
                     return (
                         response.is_success
@@ -217,7 +220,7 @@ def test_viewer_abort_stops_an_admitted_move(
                 "--conditions=development",
                 "examples/typescript/viewer/tests/simulated-viewer-cancellation.ts",
                 viewer,
-                server.server,
+                server.robot,
             ],
             cwd=REPOSITORY_ROOT,
             check=True,

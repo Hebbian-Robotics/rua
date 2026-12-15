@@ -38,8 +38,8 @@ server command.
 
 ## 2. Run hello_robot
 
-Wait for populated `measured_joints` in [server state](http://127.0.0.1:8792/state)
-or run `cargo run --locked -p hebbian-rua --bin rua -- state --raw`. Then run the
+Wait for populated `measured_joints` in
+`cargo run --locked -p hebbian-rua --bin rua -- state --raw`. Then run the
 [Python example](../examples/python/hello_robot.py) in a third terminal:
 
 ```sh

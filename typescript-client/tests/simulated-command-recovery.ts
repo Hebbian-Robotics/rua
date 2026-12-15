@@ -28,7 +28,7 @@ try {
     let compilationId: string | undefined;
     const submissionPath = "/job-runs";
     if (operation === "compiled_sequence") {
-      const response = await fetch(new URL("/jobs/compile", serverUrl), {
+      const response = await fetch(`${serverUrl}/jobs/compile`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(source),
@@ -43,7 +43,7 @@ try {
       try {
         return await fetchFromNetwork(input, init);
       } catch (error) {
-        if (new URL(String(input)).pathname === submissionPath) {
+        if (new URL(String(input)).pathname.endsWith(submissionPath)) {
           selectedServer = "http://127.0.0.1:1";
           gripper.gripper_opening = 0;
           revisions[arm] = currentArm.revision + 1;
