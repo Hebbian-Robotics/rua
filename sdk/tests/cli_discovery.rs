@@ -4,7 +4,6 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::Path as RoutePath;
 use axum::http::{HeaderMap, StatusCode};
@@ -191,7 +190,10 @@ async fn version_uses_the_saved_sign_in_for_the_api() -> Result<(), Box<dyn std:
     let configuration = tempfile::tempdir()?;
     let session_directory = configuration.path().join("rua");
     std::fs::create_dir(&session_directory)?;
-    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3600;
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 3600;
     // CONSTRAINT: The CLI refuses a sign-in file other users can read.
     let session = {
         use std::os::unix::fs::OpenOptionsExt as _;
