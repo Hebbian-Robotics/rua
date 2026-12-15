@@ -23,6 +23,8 @@ use tokio::time::Instant;
 use super::Management;
 use super::groups::{Group, Installed};
 
+pub(super) mod cameras;
+
 struct OperatorApi {
     group: Arc<Group>,
     id: String,
@@ -284,15 +286,14 @@ struct Conditions {
 }
 
 impl Conditions {
-    fn parse(headers: &HeaderMap) -> Result<Self> {
+    fn revision(headers: &HeaderMap) -> Result<u64> {
         let etag = single(headers, "if-match")?.ok_or_else(|| {
             Problem(
                 StatusCode::PRECONDITION_REQUIRED,
                 "Supply the current configuration ETag in If-Match".into(),
             )
         })?;
-        let expected = etag
-            .strip_prefix('"')
+        etag.strip_prefix('"')
             .and_then(|value| value.strip_suffix('"'))
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|revision| etag == format!("\"{revision}\""))
@@ -301,7 +302,11 @@ impl Conditions {
                     StatusCode::BAD_REQUEST,
                     "If-Match must contain one quoted decimal revision".into(),
                 )
-            })?;
+            })
+    }
+
+    fn parse(headers: &HeaderMap) -> Result<Self> {
+        let expected = Self::revision(headers)?;
         Ok(Self {
             expected,
             operator_proof: single(headers, "x-rua-operator-proof")?.map(str::to_owned),

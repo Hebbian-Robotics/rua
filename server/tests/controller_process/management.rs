@@ -1528,3 +1528,74 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     stop_service(&mut second).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let authority = temporary.path().join("authority");
+    let server = Server::configured(temporary.path(), &authority, None, false).await?;
+    let cameras = format!("{}/v1/cameras", server.root);
+    let operator = |request: reqwest::RequestBuilder| request.bearer_auth(&server.token);
+
+    let anonymous = server.http.get(&cameras).send().await?;
+    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let camera = json!({
+        "name": "overview",
+        "publisher": {"kind": "usb", "controller": "bench", "port": "usb-1"},
+        "workspaces": ["lab"],
+        "robots": {"pair": "overview", "bench": "scene"}
+    });
+    let created: Value = operator(server.http.post(&cameras))
+        .json(&camera)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = created["id"].as_str().context("Missing camera ID")?;
+    let camera_url = format!("{cameras}/{id}");
+
+    let mut moved = camera.clone();
+    moved["publisher"] = json!({"kind": "usb", "controller": "pair", "port": "usb-3"});
+    let saved: Value = operator(server.http.put(&camera_url))
+        .header("If-Match", "\"1\"")
+        .json(&moved)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(saved["id"], created["id"]);
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["camera"]["publisher"]["controller"], "pair");
+
+    let stale = operator(server.http.put(&camera_url))
+        .header("If-Match", "\"1\"")
+        .json(&camera)
+        .send()
+        .await?;
+    assert_eq!(stale.status(), reqwest::StatusCode::PRECONDITION_FAILED);
+
+    let unknown = operator(server.http.post(&cameras))
+        .json(&json!({"name": "ghost", "robots": {"missing": "ghost"}}))
+        .send()
+        .await?;
+    assert_eq!(unknown.status(), reqwest::StatusCode::CONFLICT);
+
+    let first: Value = operator(server.http.get(format!("{camera_url}/revisions/1")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(first["camera"]["publisher"]["controller"], "bench");
+    let listed: Vec<Value> = operator(server.http.get(&cameras))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(listed, vec![saved]);
+    Ok(())
+}

@@ -702,6 +702,16 @@ pub(super) fn mount(
         }
         workspaces::Access::LocalOperator { .. } => None,
     };
+    let listener = match management {
+        Some(store) => listener.merge(management::cameras::routes(
+            store,
+            groups
+                .iter()
+                .map(|group| group.provisioned.id.clone())
+                .collect(),
+        )?),
+        None => listener,
+    };
     let listener = listener
         .merge(workspaces::routes(
             Directory(groups.clone()),

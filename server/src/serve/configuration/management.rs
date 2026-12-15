@@ -273,4 +273,34 @@ impl Management for GroupManager {
         ensure!(self.groups.contains_key(group), "Unprovisioned controller");
         self.store.verify(group, expected, operator_proof)
     }
+
+    fn list_cameras(&self) -> Result<Vec<hebbian_contracts::CameraRevision>> {
+        self.store.list_cameras()
+    }
+
+    fn read_camera(
+        &self,
+        id: &hebbian_contracts::CameraId,
+    ) -> Result<hebbian_contracts::CameraRevision> {
+        self.store.read_camera(id)
+    }
+
+    fn read_camera_revision(
+        &self,
+        id: &hebbian_contracts::CameraId,
+        revision: u64,
+    ) -> Result<hebbian_contracts::CameraRevision> {
+        self.store.read_camera_revision(id, revision)
+    }
+
+    fn commit_camera(
+        &self,
+        id: &hebbian_contracts::CameraId,
+        expected: u64,
+        camera: &hebbian_contracts::CameraRecord,
+        operator_proof: Option<&str>,
+    ) -> Result<hebbian_contracts::CameraRevision> {
+        self.store
+            .commit_camera(id, expected, camera, operator_proof)
+    }
 }

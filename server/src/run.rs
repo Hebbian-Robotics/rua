@@ -243,6 +243,23 @@ pub(crate) trait Management: Send + Sync {
         expected: u64,
         operator_proof: Option<&str>,
     ) -> anyhow::Result<ConfigurationRevision>;
+    fn list_cameras(&self) -> anyhow::Result<Vec<hebbian_contracts::CameraRevision>>;
+    fn read_camera(
+        &self,
+        id: &hebbian_contracts::CameraId,
+    ) -> anyhow::Result<hebbian_contracts::CameraRevision>;
+    fn read_camera_revision(
+        &self,
+        id: &hebbian_contracts::CameraId,
+        revision: u64,
+    ) -> anyhow::Result<hebbian_contracts::CameraRevision>;
+    fn commit_camera(
+        &self,
+        id: &hebbian_contracts::CameraId,
+        expected: u64,
+        camera: &hebbian_contracts::CameraRecord,
+        operator_proof: Option<&str>,
+    ) -> anyhow::Result<hebbian_contracts::CameraRevision>;
 }
 
 struct RunningApi {
