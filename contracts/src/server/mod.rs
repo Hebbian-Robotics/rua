@@ -1,4 +1,5 @@
 mod backoff;
+mod camera_registry;
 mod configuration;
 mod http_api;
 mod recording;
@@ -11,6 +12,7 @@ mod telemetry;
 mod workspaces;
 
 pub use backoff::*;
+pub use camera_registry::*;
 pub use configuration::*;
 pub use http_api::*;
 pub use recording::*;
