@@ -11,6 +11,7 @@ from scene import (
     FRAME_WIDTH,
     WRIST_CAMERA_NAME,
     build_scene,
+    camera_snapshot,
     command_delay_seconds,
     overview_camera,
     scene_name,
@@ -59,7 +60,8 @@ def main(socket_directory: Path, *, timestep_seconds: float | None = None) -> No
         # Created on first use, on this thread, which owns the GL context.
         if renderer is None:
             renderer = mujoco.Renderer(model, FRAME_HEIGHT, FRAME_WIDTH)
-        renderer.update_scene(data, camera=camera_views[camera])
+        snapshot = camera_snapshot(model, data)
+        renderer.update_scene(snapshot, camera=camera_views[camera])
         encoded = io.BytesIO()
         Image.fromarray(renderer.render()).save(encoded, format="JPEG", quality=85)
         return encoded.getvalue()

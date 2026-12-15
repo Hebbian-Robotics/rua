@@ -102,8 +102,9 @@ cargo run --locked -p hebbian-rua --bin rua -- camera snapshot sim_overview --ou
 Use `sim_wrist` for a single-arm wrist view or `sim_left_wrist` and
 `sim_right_wrist` for the bimanual fixture.
 
-MuJoCo serves JPEG snapshots through the simulator socket. For live USB or
-phone video, use the [LiveKit room viewer](cameras.md#watch-a-usb-camera).
+MuJoCo serves JPEG snapshots through the simulator socket. Each snapshot uses
+the joint positions reported for that simulation step. For live USB or phone
+video, use the [LiveKit room viewer](cameras.md#watch-a-usb-camera).
 
 If a listed camera returns HTTP 504, software rendering may have exceeded
 the [server's forwarding timeout](../server/src/camera_proxy.rs). Reduce CPU
