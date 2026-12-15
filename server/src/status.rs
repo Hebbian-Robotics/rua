@@ -1,7 +1,10 @@
 use std::{process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use hebbian_contracts::{ArmState, RobotState, RoomAccess, SnapshotName};
+use hebbian_contracts::{
+    ArmState, Robot, RobotSelectionFailure, RobotState, RobotWanted, RoomAccess, SnapshotName,
+    select_robot,
+};
 use reqwest::{Client, StatusCode, Url, header};
 use tokio::{io::AsyncWriteExt, process::Command, time::Instant};
 
@@ -29,7 +32,8 @@ impl LiveKitStatus {
 }
 
 pub(crate) async fn check(
-    server: &Url,
+    api_url: &str,
+    robot: Option<&str>,
     camera: Option<&str>,
     require_livekit_video: bool,
 ) -> Result<()> {
@@ -40,6 +44,9 @@ pub(crate) async fn check(
         .timeout(REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
+    let api_url = Url::parse(api_url).context("Expected an HTTP API URL")?;
+    let robot_url = find_robot(&client, &api_url, robot).await?;
+    let server = &robot_url;
     let state_url = endpoint(server, &["state"])?;
     let initial_state = read_state(&client, &state_url)
         .await
@@ -67,6 +74,45 @@ pub(crate) async fn check(
         "Server checks failed"
     );
     Ok(())
+}
+
+async fn find_robot(client: &Client, api_url: &Url, robot: Option<&str>) -> Result<Url> {
+    let robots: Vec<Robot> = client
+        .get(endpoint(api_url, &["v1", "robots"])?)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .context("Server did not list its robots")?
+        .json()
+        .await?;
+    let id;
+    let wanted = match robot.map(str::trim).filter(|robot| !robot.is_empty()) {
+        None => RobotWanted::Only,
+        Some(robot) => match uuid::Uuid::parse_str(robot) {
+            Ok(uuid) => {
+                id = uuid.to_string();
+                RobotWanted::Id(&id)
+            }
+            Err(_) => RobotWanted::Alias(robot),
+        },
+    };
+    let found = select_robot(&robots, wanted).map_err(|failure| {
+        let listed = robots
+            .iter()
+            .map(|robot| robot.alias.clone().unwrap_or_else(|| robot.id.clone()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match failure {
+            RobotSelectionFailure::NoneAvailable => anyhow::anyhow!("The server lists no robot"),
+            RobotSelectionFailure::NoMatch => {
+                anyhow::anyhow!("No robot matches. Available: {listed}")
+            }
+            RobotSelectionFailure::SeveralMatch => {
+                anyhow::anyhow!("Choose a robot with --robot or RUA_ROBOT. Available: {listed}")
+            }
+        }
+    })?;
+    endpoint(api_url, &["v1", "robots", &found.id])
 }
 
 fn endpoint(base: &Url, segments: &[&str]) -> Result<Url> {

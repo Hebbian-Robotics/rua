@@ -155,7 +155,7 @@ def test_agent_cli_validates_model_selection_and_credentials(
             "LIVEKIT_URL": "",
             "LIVEKIT_API_KEY": "",
             "LIVEKIT_API_SECRET": "",
-            "HEBBIAN_RUA_SERVER_URL": "http://127.0.0.1:1",
+            "RUA_API_URL": "http://127.0.0.1:1",
         },
         capture_output=True,
         text=True,

@@ -202,3 +202,45 @@ pub struct AccountTokens {
 pub struct RevokeAccountTokenResponse {
     pub revoked: bool,
 }
+
+/// Which listed robot a caller wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RobotWanted<'a> {
+    /// The list must hold exactly one robot.
+    Only,
+    /// A robot ID in the canonical form `GET /v1/robots` lists.
+    Id(&'a str),
+    /// A personal alias or location name.
+    Alias(&'a str),
+}
+
+/// Why no single listed robot was chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RobotSelectionFailure {
+    NoneAvailable,
+    NoMatch,
+    SeveralMatch,
+}
+
+/// Choose the wanted robot from the robots the caller can use.
+///
+/// # Errors
+/// No robot, or more than one, matches.
+pub fn select_robot<'a>(
+    robots: &'a [Robot],
+    wanted: RobotWanted<'_>,
+) -> Result<&'a Robot, RobotSelectionFailure> {
+    let mut matching = robots.iter().filter(|robot| match wanted {
+        RobotWanted::Only => true,
+        RobotWanted::Id(id) => robot.id == id,
+        RobotWanted::Alias(alias) => {
+            robot.alias.as_deref() == Some(alias) || robot.location_name.as_deref() == Some(alias)
+        }
+    });
+    match (matching.next(), matching.next(), wanted) {
+        (Some(robot), None, _) => Ok(robot),
+        (None, _, RobotWanted::Only) => Err(RobotSelectionFailure::NoneAvailable),
+        (None, _, _) => Err(RobotSelectionFailure::NoMatch),
+        (Some(_), Some(_), _) => Err(RobotSelectionFailure::SeveralMatch),
+    }
+}

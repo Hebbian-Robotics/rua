@@ -53,7 +53,9 @@ cargo run --locked -p hebbian-rua-server -- status --camera wrist
 ```
 
 The check requires advancing arm feedback even with torque off. Pass
-`--server URL` for another address. Failed checks exit nonzero.
+`--api-url URL` (or set `RUA_API_URL`) for another API, and `--robot ROBOT`
+(or `RUA_ROBOT`) when it serves more than one robot. Run it on the server's
+host: it sends no token. Failed checks exit nonzero.
 
 - `--camera NAME` also requests a fresh JPEG. The gateway forwards
   `X-Captured-At-Unix-Ns` (capture time in Unix nanoseconds) when present.

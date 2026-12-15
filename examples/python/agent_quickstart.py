@@ -768,7 +768,7 @@ async def main(
         ),
     ] = (),
     server: Annotated[
-        str | None, Parameter(help="RUA server URL. Overrides HEBBIAN_RUA_SERVER_URL.")
+        str | None, Parameter(help="RUA API URL. Overrides RUA_API_URL.")
     ] = None,
 ) -> int | None:
     print(
