@@ -760,7 +760,7 @@ impl OperatorApi {
                 .revision
                 .as_ref()
                 .is_some_and(|applied| applied.configuration.parked)
-                && !supervisor.awaiting_initial_connection())
+                && !supervisor.awaiting_remote_connection())
         {
             self.group
                 .runtime

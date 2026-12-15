@@ -203,7 +203,7 @@ impl ControllerSupervisor {
     }
 
     #[must_use]
-    pub fn awaiting_initial_connection(&self) -> bool {
+    pub fn awaiting_remote_connection(&self) -> bool {
         self.remote
             .as_ref()
             .is_some_and(|remote| remote.attachment.available_permits() == 1)
@@ -212,7 +212,7 @@ impl ControllerSupervisor {
                     .phase
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
-                ControllerPhase::AwaitingInitialRemote
+                ControllerPhase::AwaitingInitialRemote | ControllerPhase::AwaitingRemote { .. }
             )
     }
 
@@ -831,6 +831,28 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maintenance_accepts_a_remote_controller_after_it_disconnects() {
+        let attachment = Arc::new(tokio::sync::Semaphore::new(1));
+        let supervisor = ControllerSupervisor {
+            remote: Some(crate::controller_grpc::RemoteAdmissions {
+                maintenance: Arc::new(tokio::sync::Semaphore::new(1)),
+                attachment: Arc::clone(&attachment),
+            }),
+            ..ControllerSupervisor::unmanaged()
+        };
+        supervisor.set_phase(ControllerPhase::AwaitingInitialRemote);
+        assert!(supervisor.awaiting_remote_connection());
+
+        supervisor.set_phase(ControllerPhase::AwaitingRemote {
+            reason: "Controller connection ended".into(),
+        });
+        let pending_attachment = attachment.try_acquire().unwrap();
+        assert!(!supervisor.awaiting_remote_connection());
+        drop(pending_attachment);
+        assert!(supervisor.awaiting_remote_connection());
+    }
 
     #[test]
     fn deployment_readiness_distinguishes_initial_waiting_from_a_lost_connection()
