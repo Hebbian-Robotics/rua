@@ -221,7 +221,8 @@ mod tests {
             assert!(
                 error["error"]["detail"]
                     .as_str()
-                    .is_some_and(|detail| detail.contains("404"))
+                    .is_some_and(|detail| detail.contains("404")),
+                "{error}"
             );
         }
         server.abort();
