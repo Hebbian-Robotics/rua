@@ -284,7 +284,7 @@ function Playback({
         )}
       </div>
       {state && (
-        <details className="telemetry-panel">
+        <details className="telemetry-panel" open>
           <summary>Joint telemetry</summary>
           <JointCharts
             track={state}

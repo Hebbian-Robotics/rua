@@ -400,6 +400,7 @@ export function RobotScene(props: RobotSceneProps) {
   const supportedJoints =
     props.jointNames.length === SO101_JOINTS.length &&
     SO101_JOINTS.every((joint, index) => joint === props.jointNames[index]);
+  const destinationArms = props.arms.filter((arm) => arm.destinationJoints);
   return (
     <section className="robot-scene" aria-label="Robot visualization">
       <header>
@@ -422,20 +423,20 @@ export function RobotScene(props: RobotSceneProps) {
       </div>
       {props.showDetails !== false && (
         <>
-          {props.showTarget &&
-            props.arms.some((arm) => arm.destinationJoints) && (
-              <p className="robot-scene-note">
-                Destination:{" "}
-                {props.arms
-                  .filter((arm) => arm.destinationJoints)
-                  .map(
-                    (arm) =>
-                      `${arm.arm}${arm.destinationLimited ? " (limited stop)" : ""}`,
-                  )
-                  .join(", ")}
-                . Gripper shown at measured opening.
-              </p>
-            )}
+          {/* WHY: always reserve the note's line so the panel height stays
+              constant while destinations appear and disappear. */}
+          {props.showTarget && (
+            <p className="robot-scene-note robot-scene-destination-note">
+              {destinationArms.length > 0
+                ? `Destination: ${destinationArms
+                    .map(
+                      (arm) =>
+                        `${arm.arm}${arm.destinationLimited ? " (limited stop)" : ""}`,
+                    )
+                    .join(", ")}. Gripper shown at measured opening.`
+                : "\u00a0"}
+            </p>
+          )}
           <details>
             <summary>Scene details</summary>
             <p className="robot-scene-note">
