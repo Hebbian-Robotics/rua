@@ -28,45 +28,46 @@ organizer.
    tokens from another OpenID Connect provider can publish `oidcIssuer`
    in its place. See [configuring CLI sign-in for a gateway](#configure-cli-sign-in-for-a-gateway).
    Run `rua auth logout` to clear the session.
-4. Find your workspace and its robots. Replace `Lab` with your workspace
-   name or UUID. Use the UUID if two workspaces have the same name.
+4. List the robots you can use across your workspaces. Add
+   `--workspace Lab` to show one workspace, by name or UUID.
 
    ```sh
-   rua workspaces list
-   rua arms robots --workspace Lab
+   rua arms robots
    ```
 
 5. Choose a robot by its `id`. A two-arm robot appears once. Check the
-   listed arms and readiness, then read its state without moving it. Use
-   `rua arms list` if you need the individual assignment IDs, and match the
-   returned `workspace_id` to your workspace.
+   listed arms and readiness, then select it and read its state without
+   moving it. Use `rua arms list` if you need the individual arm IDs.
 
    ```sh
-   rua state --robot ROBOT_ID
+   rua select ROBOT_ID
+   rua state
    ```
+
+   `rua select` saves the API and robot for later commands. Pass `--robot`
+   or set `RUA_ROBOT` to use another robot for one command. Run
+   `rua select --clear` to forget the choice.
 
    If the robot is offline, its assignment is still visible. Wait for the
    controller to connect and report fresh feedback before starting a run.
 
-You can save a personal alias for that robot in this workspace. Other members
-can choose their own names.
+You can save a personal alias for that robot. Other members can choose their
+own names.
 
 ```sh
-rua arms alias --workspace Lab --robot ROBOT_ID picker
+rua arms alias --robot ROBOT_ID picker
 rua state --robot picker
 ```
 
-Once the state check succeeds, [operate the selected robot](../cli/README.md#commands)
-using the same robot ID on each command. If an alias matches several robots,
-use the robot ID.
+Once the state check succeeds, [operate the selected robot](../cli/README.md#commands).
+If an alias matches several robots, use the robot ID.
 
-Use `rua arms controllers` for controller addresses. To connect a viewer or
-agent directly, set
-`RUA_API_URL` to the API origin printed at sign-in. Use the selected robot's
-`controller_id` wherever the examples show `CONTROLLER_ID`.
+To connect a viewer or agent directly, set `RUA_API_URL` to the API origin
+printed at sign-in and `RUA_ROBOT` to the robot's ID or alias.
 
 ```sh
 export RUA_API_URL='API_URL'
+export RUA_ROBOT='ROBOT_ID'
 ```
 
 The CLI remembers the API origin for browser sign-in. Supply `--api-url` or
@@ -101,11 +102,11 @@ return without starting an interactive login.
 The Python and TypeScript examples take an explicit bearer token. Install
 [`jq`](https://jqlang.org/download/) to read the token from the CLI JSON output.
 Run `jq --version` before continuing. After CLI sign-in, use the same
-controller ID from the robot listing. Run these commands in the shell
+robot ID from the robot listing. Run these commands in the shell
 where you will start the agent:
 
 ```sh
-export HEBBIAN_RUA_SERVER_URL="${RUA_API_URL%/}/v1/controllers/CONTROLLER_ID"
+export RUA_ROBOT=ROBOT_ID
 unset RUA_API_TOKEN
 RUA_API_TOKEN="$(rua auth token --api-url "$RUA_API_URL" | jq -er '.access_token')" &&
   export RUA_API_TOKEN
@@ -136,10 +137,10 @@ build your own, see [Write your own loop](write-your-own-loop.md).
 
 4. With one robot, the viewer connects automatically, including when the
    robot has two arms. With several robots, choose one in the terminal or
-   start with a workspace and a robot ID, location or personal alias.
+   start with a robot ID, location or personal alias.
 
    ```sh
-   pnpm start:viewer --api-url "$RUA_API_URL" --workspace Lab --robot picker
+   pnpm start:viewer --api-url "$RUA_API_URL" --robot picker
    ```
 
    You can also pass `--arm ARM_ID` to select its robot. Open the URL printed
@@ -152,7 +153,7 @@ viewer and restart it with a different `--robot` value. To keep both viewers
 running, give the second one a different port:
 
 ```sh
-AGENT_PORT=8794 pnpm start:viewer --api-url "$RUA_API_URL" --workspace Lab --robot sorter
+AGENT_PORT=8794 pnpm start:viewer --api-url "$RUA_API_URL" --robot sorter
 ```
 
 For containers, follow the

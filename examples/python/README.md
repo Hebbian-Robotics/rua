@@ -3,8 +3,8 @@
 For an assigned arm, follow the [RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
 and use its [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent). For your own
 arm, [start a local server](../../docs/getting-started.md). Use
-[simulation](../../docs/simulation.md) for testing without hardware. The examples connect to the server at `HEBBIAN_RUA_SERVER_URL`
-or the local default.
+[simulation](../../docs/simulation.md) for testing without hardware. The examples connect to the API at `RUA_API_URL`
+or the local default, and to the robot in `RUA_ROBOT` or the only robot available.
 The example environment installs the published Python SDK pinned in
 `pyproject.toml`. Run a server of the same version. From the repository root:
 
@@ -61,9 +61,9 @@ options. See [Write your own loop](../../docs/write-your-own-loop.md) and
 [Model output](../../docs/model-output.md) when adapting the example.
 
 For RUA Cloud, follow the [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent)
-to set `HEBBIAN_RUA_SERVER_URL` to your controller URL and export a fresh
+to set `RUA_API_URL` and `RUA_ROBOT` and export a fresh
 `RUA_API_TOKEN` from `rua auth token`. The example passes the
-exported token to the SDK for the run. For another authenticated gateway,
+exported token to the SDK for the run. For another authenticated API,
 use its HTTPS URL and the credential supplied by its administrator.
 
 The agent continues each run using OpenAI Responses, Claude Message Threads,

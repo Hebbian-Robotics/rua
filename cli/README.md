@@ -103,32 +103,29 @@ current workspace permissions.
 These examples use `arm`, the name assigned by native SO-101 setup. Run
 `rua state` to discover the names served by a custom profile.
 
-`--server` (default `http://127.0.0.1:8792`) is the server URL, including for
-camera requests. Set
-`HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
-endpoint, use its HTTPS URL and set `RUA_API_TOKEN` in the environment.
-For hosted robot selection, use `--robot`. To override the cloud API origin,
-set `RUA_API_URL`.
+`--api-url` (env `RUA_API_URL`) is the RUA API URL, including for camera
+requests. Without it, the CLI uses the API saved by `rua select`, then the
+API of the signed-in account (`RUA_API_TOKEN` or `rua auth login`), then the
+local server at `http://127.0.0.1:8792`. The local server needs no sign-in.
+A token is only sent over HTTPS or to a loopback address.
 
-With a production Rua Cloud account token in `RUA_API_TOKEN`, account commands
-use Rua Cloud by default. For other tokens, set `--api-url` or `RUA_API_URL`
-to the instance that issued the token.
+One API serves many robots. `--robot` (env `RUA_ROBOT`) chooses one by its ID,
+your alias for it or its location. With exactly one robot available, it is
+used automatically. `rua select ROBOT` saves the API and robot for later
+commands. `rua select --clear` forgets it.
 
 To choose an assigned robot, [sign in](../docs/cloud-quickstart.md#connect-with-the-cli)
-and inspect the robots your workspace can access. Use the workspace name or
-UUID for discovery, then pass the robot ID to operation commands.
+and list the robots you can use:
 
 ```sh
-rua workspaces list
-rua arms robots --workspace Lab
-rua arms alias --workspace Lab --robot ROBOT_ID picker
-rua state --robot ROBOT_ID
+rua arms robots
+rua arms alias --robot ROBOT_ID picker
+rua select picker
+rua state
 ```
 
-`--robot` accepts a UUID, an alias or the current location label. Use the UUID
-for a stable selection across workspaces. To narrow an alias or location
-lookup to one workspace, add `--workspace` to the operation command. When connecting
-from another machine, see [remote sign-in](../docs/cloud-quickstart.md#sign-in-from-a-remote-machine).
+Use the robot ID for a stable selection. When connecting from another
+machine, see [remote sign-in](../docs/cloud-quickstart.md#sign-in-from-a-remote-machine).
 
 The CLI emits the concise model view with millimetres and degrees. Use
 `--raw` for full server output in native units. Gripper opening runs from
@@ -169,7 +166,8 @@ rua auth
   logout
   keys  list | create | revoke
 rua workspaces  list | create | assign-arm | invite | set-member | remove-member
-rua arms  list | controllers | robots | alias
+rua arms  list | robots | alias
+rua select [ROBOT] | --clear
 rua help [COMMAND]...
 ```
 

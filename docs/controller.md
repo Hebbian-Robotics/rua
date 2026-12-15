@@ -87,17 +87,17 @@ controller group and give each a distinct loopback media address.
 }
 ```
 
-Append `/v1/controllers/<group>` to the origin for a controller-specific SDK
-URL. The CLI accepts it via `--server` or `HEBBIAN_RUA_SERVER_URL`. This also
-works with one controller. Each isolated API has its own instance ID. The private `/groups/<group>`
+Each controller group is one robot. The server serves it at
+`/v1/robots/{robot_id}`. Pass the server origin to the CLI or SDK and choose
+the robot with `--robot` or `RUA_ROBOT`. Each isolated API has its own
+instance ID. The private `/groups/<group>`
 mount also serves local media and health checks.
 
 | Request | Result |
 | --- | --- |
-| `GET /v1/controllers` | Controllers and their arm IDs |
-| `GET /v1/arms` | Arm IDs and owning controllers |
-| `GET /v1/arms/<arm-id>/state` | One arm's state |
-| `GET /v1/controllers/left_controller/state` | State for the example's left group |
+| `GET /v1/robots` | Robots, their arms and readiness |
+| `GET /v1/robots/<robot-id>` | One robot |
+| `GET /v1/robots/<robot-id>/state` | State for that robot's arms |
 
 Set an API group's optional `storage_id` when renaming a controller route that
 already has recordings or run history. Use the group's previous storage ID
@@ -106,10 +106,10 @@ the recording archive, and Postgres run history. IDs must be distinct within
 the server regardless of case and follow the same naming rules as controller groups. An unset
 ID uses the current group name.
 
-Root inventory covers the whole server. Group inventory covers only that
-controller. When using a gateway, restrict the origin to that gateway and
-set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to disable root inventory and
-require the gateway's expected arm set on canonical controller routes.
+Robot routes cover only that controller. When using a gateway, restrict the
+origin to that gateway and set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to
+require the gateway's expected arm set on operator routes under
+`/v1/controllers/{controller_id}`.
 
 Configure `cameras` and `usb_cameras` inside each API group. The simulator
 camera socket requires an unscoped deployment. The default
@@ -145,10 +145,10 @@ Unix controllers verify assets by digest and share them across arms in
 `$XDG_CACHE_HOME/rua/controller-models` (default `~/.cache/rua/controller-models`).
 Support and disable the arms before restarting both processes after changes.
 
-Inspect `GET /controllers` or `GET /controllers/{group}`. Losing a controller
+Inspect `GET /v1/robots/{robot_id}/controller`. Losing a controller
 fences its arms and stops affected jobs. Other online groups remain available.
 For a **local** controller, [support all affected arms](so101-manual-control.md#recovering-from-a-fault)
-before sending `{"supported": true}` to `POST /controllers/{group}/reconnect`.
+before sending `{"supported": true}` to `POST /v1/robots/{robot_id}/controller/reconnect`.
 
 ### Enrolling a remote SO-101
 
@@ -161,7 +161,7 @@ per group. As the server user, issue a code for that file. It expires after
 target/release/hebbian-rua-server pairing-code --file /path/to/private/left-controller.pairing
 ```
 
-A hosted gateway can instead call `POST /controllers/{group}/pairing-code`
+A hosted gateway can instead call `POST /v1/controllers/{controller_id}/pairing-code`
 on the private origin. Set `pairing_issuer_credential_env` to the variable
 holding a separate random UUID v4 bearer credential. Restrict the credential
 and endpoint to the gateway.
@@ -345,7 +345,7 @@ cargo run --locked -p hebbian-rua-server -- serve \
   --config examples/observation_only/server.json --local-only-no-remote-cameras
 ```
 
-Check `arms[].measured_joints` in `GET /state`. An enable request should
+Check `arms[].measured_joints` in `GET /v1/robots/{robot_id}/state`. An enable request should
 return an observation-only error.
 
 For a custom backend, specify the URDF, joint order, motion and effort limits
@@ -444,7 +444,7 @@ rua debug traces pull --output ./traces
 ```
 
 Pass listed IDs to `pull` to select files. Downloads use `<trace-id>.jsonl.gz`.
-The same ID works with `GET /traces/{id}` and survives restarts at the same
+The same ID works with `GET /v1/robots/{robot_id}/traces/{id}` and survives restarts at the same
 path.
 
 Local controllers normally write `controller-*-trace.jsonl` under

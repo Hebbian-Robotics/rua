@@ -101,9 +101,9 @@ A signed-in workspace administrator can change access with
 account ID issued by the identity provider. Instances supporting email
 invitations also accept `rua workspaces invite <workspace> <email>`.
 
-API clients can use `GET /v1/workspaces`, `GET /v1/arm-assignments`,
-`POST /v1/workspaces` with a JSON `name`, and
-`POST /v1/workspaces/{workspace_id}/arms` with a JSON `arm_id`.
+API clients can use `GET /v1/workspaces`, `GET /v1/robots`,
+`GET /v1/workspaces/{workspace_id}/arms`, `POST /v1/workspaces` with a JSON
+`name`, and `POST /v1/workspaces/{workspace_id}/arms` with a JSON `arm_id`.
 
 The database lives at `~/.local/share/rua/workspaces.sqlite3` by default.
 Rua honors `XDG_DATA_HOME` and accepts `RUA_WORKSPACE_DATABASE` for a specific

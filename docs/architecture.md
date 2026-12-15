@@ -20,6 +20,14 @@ can use a PostgreSQL catalog and an identity provider. Running locally requires
 no cloud account. A deployment can manage host placement, hardware inventory
 and sign-up separately from the API clients use to operate robots.
 
+One API serves every robot. Robot operations live under
+`/v1/robots/{robot_id}`. Operator routes such as configuration and pairing live
+under `/v1/controllers/{controller_id}` and need the operator's credential.
+This repository owns every route, authentication, robot lookup and the update
+message for removed routes. A hosted service plugs in through extension
+points: a workspace catalog, an identity provider and a recording archive. It
+adds only its own fleet, billing and infrastructure.
+
 ## Job system, compiler and runtime
 
 The server owns [job execution](control-model.md#jobs). Agents, scripts and
