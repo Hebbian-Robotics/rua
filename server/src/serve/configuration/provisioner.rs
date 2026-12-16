@@ -24,7 +24,7 @@ use crate::run::{ApiDeployment, ControllerDeployment, ControllerGroup};
 // WHY: Turns a provisioning record into a deployment the fleet can start. It
 // holds the server's own settings, which no record may change.
 pub(super) struct Provisioner {
-    secrets_directory: PathBuf,
+    files_directory: PathBuf,
     profile_directory: PathBuf,
     trace_root: PathBuf,
     work_directory: PathBuf,
@@ -65,7 +65,7 @@ pub(super) struct Template {
 }
 
 pub(super) struct Directories {
-    pub(super) secrets: PathBuf,
+    pub(super) files: PathBuf,
     pub(super) profiles: PathBuf,
     pub(super) traces: PathBuf,
     pub(super) work: PathBuf,
@@ -80,7 +80,7 @@ impl Provisioner {
         simulator: SimulatorTimeouts,
     ) -> Self {
         Self {
-            secrets_directory: directories.secrets,
+            files_directory: directories.files,
             profile_directory: directories.profiles,
             trace_root: directories.traces,
             work_directory: directories.work,
@@ -125,7 +125,13 @@ impl Provisioner {
         let plant = ArmPlant::of(&provisioning.deployment, &self.simulator);
         // CONSTRAINT: Trace directories are keyed by controller name, not storage ID.
         let trace_directory = isolated_directory(&self.trace_root, name)?;
-        let directory = isolated_directory(&self.work_directory.join("controllers"), name)?;
+        // CONSTRAINT: A simulator reads each arm's config beside its plant socket,
+        // as NAME.json in the work directory; simulator arm names are unique.
+        let directory = if matches!(plant, ArmPlant::Simulator(_)) {
+            self.work_directory.clone()
+        } else {
+            isolated_directory(&self.work_directory.join("controllers"), name)?
+        };
         let registered = RegisteredArms {
             profile_directory: self.profile_directory.clone(),
             trace_directory: trace_directory.clone(),
@@ -211,6 +217,7 @@ impl Provisioner {
                 plant,
                 &ArmProfiles {
                     profile_directory: &self.profile_directory,
+                    files_directory: &self.files_directory,
                     discovered,
                 },
                 directory,
@@ -305,7 +312,7 @@ impl Provisioner {
                 claim.credential_env = Some(credential_env.to_string());
                 if let Some(file) = pairing_code_file {
                     let (location, identity) =
-                        pairing_file_location(&self.secrets_directory.join(file.as_str()))
+                        pairing_file_location(&self.files_directory.join(file.as_str()))
                             .with_context(|| format!("Controller {name} pairing code file"))?;
                     claim.pairing_file = Some(location);
                     claim.pairing_identity = identity;
@@ -425,7 +432,7 @@ impl Provisioner {
                     })
                     .transpose()?;
                 let read_secret = |file: &hebbian_contracts::SecretFile| {
-                    let path = self.secrets_directory.join(file.as_str());
+                    let path = self.files_directory.join(file.as_str());
                     std::fs::read(&path).with_context(|| format!("Read {}", path.display()))
                 };
                 return Ok(ControllerDeployment::Remote(Box::new(

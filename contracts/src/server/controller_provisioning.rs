@@ -54,7 +54,8 @@ pub enum ProvisionedArm {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_pose: Option<crate::BasePose>,
     },
-    /// A simulated or stand-in arm, built from a robot profile.
+    /// An arm built from a robot profile, such as a simulated arm or one
+    /// driven by a custom backend.
     Profile {
         /// A robot profile name, such as `so101`.
         profile: String,
@@ -127,11 +128,6 @@ impl ControllerProvisioning {
                 Some(_) if !drives_hardware => {
                     return Err(format!(
                         "Arm {name}: only hardware and remote controllers drive registered arms"
-                    ));
-                }
-                None if drives_hardware => {
-                    return Err(format!(
-                        "Arm {name}: a hardware or remote controller names each arm by serial"
                     ));
                 }
                 Some(serial) if !adapters.insert(serial.as_str().to_ascii_lowercase()) => {

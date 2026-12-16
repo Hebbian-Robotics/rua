@@ -82,14 +82,10 @@ async fn only_robot_with_default_capabilities(address: SocketAddr) -> String {
 async fn the_openapi_document_matches_the_routers() {
     let token = uuid::Uuid::new_v4().to_string();
     let scratch = tempfile::tempdir().unwrap();
-    let config = scratch.path().join("server.json");
-    std::fs::write(
-        &config,
-        serde_json::json!({
-            "arms": {"arm": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
-            "controllers": {"main": {"arms": ["arm"], "deployment": {"mode": "stand_in"}}},
-        })
-        .to_string(),
+    super::controller_records::write(
+        &scratch.path().join("configurations"),
+        &serde_json::json!({"main": {"deployment": {"mode": "stand_in"},
+            "arms": {"arm": super::controller_records::simulated_arm(None)}}}),
     )
     .unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
@@ -97,8 +93,6 @@ async fn the_openapi_document_matches_the_routers() {
         .arg("serve")
         .arg("--configuration-directory")
         .arg(scratch.path().join("configurations"))
-        .arg("--config")
-        .arg(config)
         .arg("--profile-directory")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"))
         .arg("--work-directory")

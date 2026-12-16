@@ -71,8 +71,38 @@ async fn robot_paths(root: &str) -> Result<std::collections::BTreeMap<String, St
 }
 
 fn stand_in(offset: f64) -> Value {
-    json!({"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+    json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
+}
+
+// WHY: Registers the camera bench publishes and pair watches, as an operator
+// would before starting the server. A port bench's saved configuration already
+// names makes it a USB camera.
+fn register_shared_camera(authority: &Path) -> Result<()> {
+    let port = std::fs::read(authority.join("bench.json"))
+        .ok()
+        .and_then(|saved| serde_json::from_slice::<Value>(&saved).ok())
+        .and_then(|saved| {
+            saved["configuration"]["cameras"]["overview"]["port"]
+                .as_str()
+                .map(str::to_owned)
+        });
+    let publisher = match port {
+        Some(port) => json!({"kind": "usb", "controller": "bench", "port": port}),
+        None => json!({"kind": "external", "controller": "bench"}),
+    };
+    let id = "f5c48248-c300-5b3b-bcdf-dffe6565de99";
+    let folder = authority.join("cameras").join(id);
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(
+        folder.join("1.json"),
+        serde_json::to_vec(&json!({
+            "id": id,
+            "revision": 1,
+            "camera": {"name": "overview", "publisher": publisher, "robots": ["bench", "pair"]}
+        }))?,
+    )?;
+    Ok(())
 }
 
 impl Server {
@@ -106,24 +136,21 @@ impl Server {
         reserved_media_address: Option<std::net::SocketAddr>,
     ) -> Result<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let path = directory.join("server.json");
         let media = TcpListener::bind("127.0.0.1:0").await?;
         let other_media = TcpListener::bind("127.0.0.1:0").await?;
         let media_address = reserved_media_address.unwrap_or(media.local_addr()?);
-        let mut configuration = json!({
-            "arms":{"left":stand_in(0.2), "right":stand_in(-0.2), "spare":stand_in(0.0)},
-            "controllers":{
-                "pair": {"arms":["left","right"], "deployment":{"mode":"stand_in"},
-                    "media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
-                "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"},
-                    "media_address":other_media.local_addr()?},
-            }
+        let mut controllers = json!({
+            "pair": {"arms":{"left":stand_in(0.2), "right":stand_in(-0.2)},
+                "deployment":{"mode":"stand_in"},
+                "media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
+            "bench": {"arms":{"spare":stand_in(0.0)}, "deployment":{"mode":"stand_in"},
+                "media_address":other_media.local_addr()?},
         });
+        let settings = directory.join("server.json");
+        std::fs::write(&settings, b"{}")?;
         let mut command = if shared_camera {
-            configuration["shared_cameras"] = json!({
-                "overview": {"publisher_group": "bench", "viewer_groups": ["pair"]}
-            });
-            let mut command = server_command_with_media(&root, directory, &path);
+            register_shared_camera(authority)?;
+            let mut command = server_command_with_media(&root, directory, authority);
             command
                 .arg("--no-recording")
                 .env("LIVEKIT_URL", "http://127.0.0.1:1")
@@ -131,22 +158,25 @@ impl Server {
                 .env("LIVEKIT_API_SECRET", "fixture-secret");
             command
         } else {
-            server_command(&root, directory, &path)
+            server_command(&root, directory, authority)
         };
         if let Some((address, credential)) = remote {
             let fixtures = root.join("server/tests/fixtures");
-            configuration["controllers"]["pair"]["deployment"] = json!({
+            std::fs::write(
+                &settings,
+                serde_json::to_vec(&json!({"files_directory": fixtures}))?,
+            )?;
+            controllers["pair"]["deployment"] = json!({
                 "mode":"remote", "address":address, "credential_env":"RUA_CONTROLLER_CREDENTIAL",
-                "tls_certificate":fixtures.join("controller-loopback-test-cert.pem"),
-                "tls_key":fixtures.join("controller-loopback-test-key.pem")
+                "tls_certificate":"controller-loopback-test-cert.pem",
+                "tls_key":"controller-loopback-test-key.pem"
             });
             command.env("RUA_CONTROLLER_CREDENTIAL", credential);
         }
-        std::fs::write(path, serde_json::to_vec(&configuration)?)?;
+        crate::controller_records::write(authority, &controllers)?;
+        command.arg("--config").arg(&settings);
         let token = Uuid::new_v4().to_string();
         let mut child = command
-            .arg("--configuration-directory")
-            .arg(authority)
             .env("RUA_MANAGEMENT_TOKEN", &token)
             .env(
                 "RUA_REQUIRE_CONTROLLER_MEMBERSHIP",

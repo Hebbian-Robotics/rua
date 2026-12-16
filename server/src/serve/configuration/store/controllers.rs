@@ -104,6 +104,13 @@ impl Store {
                 // with the file it counts; an older one is re-listed next poll.
                 // WHY: A crash between the two writes is harmless because a
                 // server lists every controller when it starts.
+                // ROBOT-SAFETY: A missing store is an outage, never an empty
+                // fleet, or every controller would retire.
+                anyhow::ensure!(
+                    directory.try_exists()?,
+                    "The configuration store at {} is unavailable",
+                    directory.display()
+                );
                 let generation = read_generation(directory)?;
                 let root = directory.join(CONTROLLER_DIRECTORY);
                 let mut controllers = Vec::new();

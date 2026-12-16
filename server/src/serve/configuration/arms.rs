@@ -23,6 +23,8 @@ pub(super) struct ArmConfiguration {
 
 pub(super) struct ArmProfiles<'a> {
     pub(super) profile_directory: &'a Path,
+    // WHY: A profile named by a .toml path is a file beside the server's own.
+    pub(super) files_directory: &'a Path,
     pub(super) discovered: Option<&'a RobotProfile>,
 }
 
@@ -37,8 +39,27 @@ impl ArmProfiles<'_> {
                 .map(std::borrow::Cow::Borrowed)
                 .context("An explicit server config needs a named robot profile for each arm");
         }
+        let reference = Path::new(&arm.profile);
+        let profile_name = if reference
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            ensure!(
+                reference.is_relative()
+                    && reference
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_))),
+                "A profile file must be inside the server's files directory"
+            );
+            self.files_directory
+                .join(reference)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            arm.profile.clone()
+        };
         SelectionArguments::default()
-            .load_profile(&arm.profile, self.profile_directory, false, None)
+            .load_profile(&profile_name, self.profile_directory, false, None)
             .map(std::borrow::Cow::Owned)
     }
 }
@@ -134,6 +155,7 @@ impl RegisteredArms {
         };
         let profiles = ArmProfiles {
             profile_directory: &self.profile_directory,
+            files_directory: &self.profile_directory,
             discovered: None,
         };
         configured_arm(

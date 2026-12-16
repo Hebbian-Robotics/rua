@@ -31,10 +31,10 @@ use crate::run::{Admission, ControllerSource, run_supervised};
 #[serde(deny_unknown_fields)]
 struct ServerConfiguration {
     media_room_namespace: Option<uuid::Uuid>,
-    // WHY: Controller records name TLS files and pairing codes relative to
-    // this directory, so a record never holds a secret or an absolute path.
-    // Relative to server.json; defaults to its directory.
-    secrets_directory: Option<PathBuf>,
+    // WHY: Controller records name TLS files, pairing codes and profile files
+    // relative to this directory, so a record never holds a secret or an
+    // absolute path. Relative to server.json; defaults to its directory.
+    files_directory: Option<PathBuf>,
 }
 
 const DISCOVERED_CONTROLLER: &str = "main";
@@ -50,11 +50,11 @@ fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration
     let directory = path
         .parent()
         .context("Server config has no parent directory")?;
-    let secrets_directory = configuration
-        .secrets_directory
+    let files_directory = configuration
+        .files_directory
         .as_ref()
-        .map_or_else(|| directory.to_owned(), |secrets| directory.join(secrets));
-    Ok((configuration, secrets_directory))
+        .map_or_else(|| directory.to_owned(), |files| directory.join(files));
+    Ok((configuration, files_directory))
 }
 
 // WHY: Name the change for configuration keys this version no longer reads, rather
@@ -160,7 +160,7 @@ fn provisioner(
     arguments: &ServeArguments,
     web: &WebSettings,
     settings: &ServerConfiguration,
-    secrets_directory: PathBuf,
+    files_directory: PathBuf,
     work_directory: &Path,
 ) -> anyhow::Result<Provisioner> {
     let profile_directory = arguments
@@ -172,7 +172,7 @@ fn provisioner(
     });
     Ok(Provisioner::new(
         provisioner::Directories {
-            secrets: secrets_directory,
+            files: files_directory,
             profiles: profile_directory,
             traces: trace_root,
             work: work_directory.to_owned(),
@@ -200,7 +200,7 @@ pub(crate) fn check_setup(
     mut arguments: ServeArguments,
     mut web: WebSettings,
 ) -> anyhow::Result<()> {
-    let (settings, secrets_directory) = read_settings(&arguments)?;
+    let (settings, files_directory) = read_settings(&arguments)?;
     let directory = arguments
         .configuration_directory
         .as_deref()
@@ -209,13 +209,7 @@ pub(crate) fn check_setup(
     let scratch = tempfile::tempdir()?;
     web.recordings_directory = scratch.path().join("recordings");
     arguments.trace_directory = Some(scratch.path().join("traces"));
-    let provisioner = provisioner(
-        &arguments,
-        &web,
-        &settings,
-        secrets_directory,
-        scratch.path(),
-    )?;
+    let provisioner = provisioner(&arguments, &web, &settings, files_directory, scratch.path())?;
     let mut configurations = BTreeMap::new();
     for record in store.list_controllers()?.controllers {
         if record.retired_unix_millis.is_some() {
@@ -248,7 +242,7 @@ pub(super) fn serve(
     web: &WebSettings,
     extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
-    let (settings, secrets_directory) = read_settings(&arguments)?;
+    let (settings, files_directory) = read_settings(&arguments)?;
     let token = std::env::var_os("RUA_MANAGEMENT_TOKEN");
     let uses_database = std::env::var_os("RUA_CONFIGURATION_DATABASE_URL").is_some()
         || std::env::var_os("RUA_CONFIGURATION_NAMESPACE").is_some();
@@ -269,7 +263,7 @@ pub(super) fn serve(
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
     let directory = work_directory.path();
     clear_simulator_arms(directory)?;
-    let provisioner = provisioner(&arguments, web, &settings, secrets_directory, directory)?;
+    let provisioner = provisioner(&arguments, web, &settings, files_directory, directory)?;
     match (store, token) {
         (Some(store), Some(token)) => management::start(
             store,

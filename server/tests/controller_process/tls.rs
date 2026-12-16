@@ -23,30 +23,35 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let fixtures = root.join("server/tests/fixtures");
     let certificate = fixtures.join("controller-loopback-test-cert.pem");
-    // WHY: This public test key is only used for a localhost certificate.
-    let key = fixtures.join("controller-loopback-test-key.pem");
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
-    let configuration = directory.join("server.json");
+    let configuration = directory.join("configuration");
     let listening_address = {
         let reservation = TcpListener::bind(("127.0.0.1", 0)).await?;
         reservation.local_addr()?
     };
     let credential = Uuid::new_v4().to_string();
+    let settings = directory.join("server.json");
     std::fs::write(
+        &settings,
+        serde_json::to_vec(&serde_json::json!({"files_directory": fixtures}))?,
+    )?;
+    crate::controller_records::write(
         &configuration,
-        serde_json::to_vec(&serde_json::json!({
-            "arms": {"arm": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
-            "controllers": {"main": {"arms": ["arm"], "deployment": {
+        &serde_json::json!({"main": {
+            "arms": {"arm": crate::controller_records::simulated_arm(None)},
+            "deployment": {
                 "mode": "remote",
                 "address": listening_address,
                 "credential_env": "RUA_CONTROLLER_CREDENTIAL",
-                "tls_certificate": certificate,
-                "tls_key": key
-            }}}
-        }))?,
+                "tls_certificate": "controller-loopback-test-cert.pem",
+                "tls_key": "controller-loopback-test-key.pem"
+            }
+        }}),
     )?;
     let mut server = server_command(&root, directory, &configuration)
+        .arg("--config")
+        .arg(&settings)
         .env("RUA_CONTROLLER_CREDENTIAL", &credential)
         .spawn()?;
     let mut server_output = BufReader::new(server.stderr.take().unwrap()).lines();

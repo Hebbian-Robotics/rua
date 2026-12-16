@@ -11,6 +11,7 @@ mod management;
 #[path = "../controller_process/tls.rs"]
 mod tls;
 
+use super::controller_records;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -73,7 +74,6 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
         .build()?;
     for managed in [false, true] {
         let directory = tempfile::tempdir()?;
-        let configuration = json!({"arms": {}, "controllers": {}});
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
         command
             .current_dir(directory.path())
@@ -81,23 +81,19 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
             .env("HOME", directory.path())
             .args([
                 "serve",
-                "--config",
-                "server.json",
+                "--configuration-directory",
+                "configurations",
                 "--http-address",
                 "127.0.0.1:0",
+                "--local-only-no-remote-cameras",
             ])
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         if managed {
             command
                 .env("RUA_MANAGEMENT_TOKEN", uuid::Uuid::new_v4().to_string())
-                .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true")
-                .args(["--configuration-directory", "configurations"]);
+                .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
         }
-        std::fs::write(
-            directory.path().join("server.json"),
-            serde_json::to_vec(&configuration)?,
-        )?;
         let mut server = command.spawn()?;
         let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
         let root = tls::wait_for_http_address(&mut output).await?;
@@ -109,10 +105,15 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
         assert_eq!(health.json::<Value>().await?, json!({"status":"ok"}));
         let robots = client.get(format!("{root}/v1/robots")).send().await?;
         assert_eq!(robots.error_for_status()?.json::<Value>().await?, json!([]));
-        for removed in ["v1/controllers", "v1/arms", "v1/controllers/main/state"] {
+        for removed in ["v1/controllers", "v1/arms"] {
             let response = client.get(format!("{root}/{removed}")).send().await?;
             assert_eq!(response.status(), StatusCode::GONE, "{removed}");
         }
+        let unknown = client
+            .get(format!("{root}/v1/controllers/main/state"))
+            .send()
+            .await?;
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
         server.kill().await?;
     }
     Ok(())
@@ -126,13 +127,11 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
 
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let directory = tempfile::tempdir()?;
-    let config = directory.path().join("server.json");
-    std::fs::write(
+    let config = directory.path().join("configuration");
+    controller_records::write(
         &config,
-        serde_json::to_vec(&json!({
-            "arms": {"left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
-            "controllers": {"main": {"arms": ["left"], "deployment": {"mode": "stand_in"}}}
-        }))?,
+        &json!({"main": {"deployment": {"mode": "stand_in"},
+            "arms": {"left": controller_records::simulated_arm(None)}}}),
     )?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -228,19 +227,16 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
 
     let directory = tempfile::tempdir()?;
     let issuer = workspace_test_identity().await?;
-    let config = directory.path().join("server.json");
+    let config = directory.path().join("configuration");
     let identity_config = directory.path().join("oidc.json");
-    std::fs::write(
+    let arm = |offset: f64| {
+        json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+            "base_pose": {"position_meters": [0.0, offset, 0.0], "yaw_radians": 0.0}})
+    };
+    controller_records::write(
         &config,
-        serde_json::to_vec(&json!({
-            "arms": {
-                "left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
-                    "base_pose": {"position_meters": [0.0, 0.2, 0.0], "yaw_radians": 0.0}},
-                "right": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
-                    "base_pose": {"position_meters": [0.0, -0.2, 0.0], "yaw_radians": 0.0}}
-            },
-            "controllers": {"main": {"arms": ["left", "right"], "deployment": {"mode": "stand_in"}}}
-        }))?,
+        &json!({"main": {"deployment": {"mode": "stand_in"},
+            "arms": {"left": arm(0.2), "right": arm(-0.2)}}}),
     )?;
     std::fs::write(
         &identity_config,
@@ -559,32 +555,27 @@ async fn workspace_test_identity() -> anyhow::Result<String> {
 fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let directory = tempfile::tempdir()?;
-    let source = directory.path().join("server.json");
+    let source = directory.path().join("configuration");
     let arm = |offset: f64| {
         serde_json::json!({
-            "profile":"so101-sim-only-no-real-arm", "profile_arm":"arm",
+            "source":"profile", "profile":"so101-sim-only-no-real-arm", "profile_arm":"arm",
             "base_pose":{"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}
         })
     };
-    let setup = serde_json::json!({
-        "arms":{"left":arm(0.2),"right":arm(-0.2)},
-        "controllers":{"pair":{
-            "arms":["left","right"],
-            "deployment":{
-                "mode":"remote","address":"127.0.0.1:8793",
-                "credential_env":"RUA_CHECK_SETUP_UNSET_CREDENTIAL",
-                "pairing_code_file":"pairing", "tls_certificate":"unused.pem", "tls_key":"unused.key"
-            },
+    controller_records::write(
+        &source,
+        &serde_json::json!({"pair":{
+            "arms":{"left":arm(0.2),"right":arm(-0.2)},
+            "deployment":{"mode":"stand_in"},
             "media_address":"127.0.0.1:8871","usb_cameras":{"wrist":"/dev/not-attached"}
-        }}
-    });
-    std::fs::write(&source, serde_json::to_vec(&setup)?)?;
+        }}),
+    )?;
     let check = Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
         .current_dir(directory.path())
         .env_remove("RUA_CHECK_SETUP_UNSET_CREDENTIAL")
         .args(["check-setup", "--profile-directory"])
         .arg(root.join("robots"))
-        .arg("--config")
+        .arg("--configuration-directory")
         .arg(&source)
         .args([
             "--work-directory",
@@ -1072,59 +1063,54 @@ fn launch_grouped_server(
     root: &Path,
     directory: &Path,
 ) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
-    let server_config = directory.join("server.json");
+    let configuration = directory.join("configuration");
     std::fs::write(
         directory.join("right.toml"),
         "extends = \"so101-sim-only-no-real-arm\"\n[control]\nfrequency_hertz = 25\n",
     )?;
     std::fs::write(
-        &server_config,
-        serde_json::to_vec(&serde_json::json!({
-            "arms": {
-                "left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"},
-                "right": {"profile": "right.toml", "profile_arm": "arm"}
-            },
-            "controllers": {
-                "stand_in": {"arms": ["left"], "deployment": {"mode": "stand_in"},
-                    "media_address": format!("127.0.0.1:{}", free_loopback_port()?)},
-                "simulation": {"arms": ["right"], "deployment": {"mode": "simulator"},
-                    "media_address": format!("127.0.0.1:{}", free_loopback_port()?)}
-            }
-        }))?,
+        directory.join("server.json"),
+        serde_json::to_vec(&serde_json::json!({}))?,
     )?;
-    launch_server(root, directory, &server_config)
-}
-
-fn launch_server(
-    root: &Path,
-    directory: &Path,
-    server_config: &Path,
-) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
-    Ok(server_command(root, directory, server_config).spawn()?)
+    controller_records::write(
+        &configuration,
+        &serde_json::json!({
+            "stand_in": {"deployment": {"mode": "stand_in"},
+                "arms": {"left": controller_records::simulated_arm(None)},
+                "media_address": format!("127.0.0.1:{}", free_loopback_port()?)},
+            "simulation": {"deployment": {"mode": "simulator"},
+                "arms": {"right": {"source": "profile", "profile": "right.toml", "profile_arm": "arm"}},
+                "media_address": format!("127.0.0.1:{}", free_loopback_port()?)}
+        }),
+    )?;
+    Ok(server_command(root, directory, &configuration)
+        .arg("--config")
+        .arg(directory.join("server.json"))
+        .spawn()?)
 }
 
 pub(super) fn server_command(
     root: &Path,
     directory: &Path,
-    server_config: &Path,
+    configuration_directory: &Path,
 ) -> tokio::process::Command {
-    let mut server = server_command_with_media(root, directory, server_config);
+    let mut server = server_command_with_media(root, directory, configuration_directory);
     server.arg("--local-only-no-remote-cameras");
     server
 }
 
-fn server_command_with_media(
+pub(super) fn server_command_with_media(
     root: &Path,
     directory: &Path,
-    server_config: &Path,
+    configuration_directory: &Path,
 ) -> tokio::process::Command {
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
     server
         .current_dir(root)
         .args(["serve", "--profile-directory"])
         .arg(root.join("robots"))
-        .arg("--config")
-        .arg(server_config)
+        .arg("--configuration-directory")
+        .arg(configuration_directory)
         .arg("--work-directory")
         .arg(directory.join("work"))
         .arg("--trace-directory")
@@ -1249,8 +1235,11 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let temporary = tempfile::tempdir()?;
-    let example = root.join("examples/observation_only/server.json");
-    let mut server = launch_server(root, temporary.path(), &example)?;
+    let example = root.join("examples/observation_only");
+    let mut server = server_command(root, temporary.path(), &example.join("configuration"))
+        .arg("--config")
+        .arg(example.join("server.json"))
+        .spawn()?;
     let mut output = BufReader::new(server.stderr.take().ok_or("no stderr")?).lines();
     let exercise = async {
         let address = loop {
@@ -1397,22 +1386,19 @@ async fn start_robot_lab(
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let configuration = directory.path().join("server.json");
+    let configuration = directory.path().join("configuration");
     let simulated = |offset: f64| {
-        json!({"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+        json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
     };
-    std::fs::write(
+    controller_records::write(
         &configuration,
-        serde_json::to_vec(&json!({
-            "arms":{"left":simulated(0.2),"right":simulated(-0.2),"single":simulated(0.0)},
-            "controllers":{
-                "pair":{"arms":["left","right"],"deployment":{"mode":"stand_in"},
-                    "media_address":format!("127.0.0.1:{}", free_loopback_port()?)},
-                "solo":{"arms":["single"],"deployment":{"mode":"stand_in"},
-                    "media_address":format!("127.0.0.1:{}", free_loopback_port()?)}
-            }
-        }))?,
+        &json!({
+            "pair":{"arms":{"left":simulated(0.2),"right":simulated(-0.2)},"deployment":{"mode":"stand_in"},
+                "media_address":format!("127.0.0.1:{}", free_loopback_port()?)},
+            "solo":{"arms":{"single":simulated(0.0)},"deployment":{"mode":"stand_in"},
+                "media_address":format!("127.0.0.1:{}", free_loopback_port()?)}
+        }),
     )?;
     let mut server = server_command(&checkout, directory.path(), &configuration)
         .env(
