@@ -123,7 +123,7 @@ impl ActiveMotion {
                         .to_owned(),
                 ));
             }
-            // The joints are home. A completed jaw move can stop at contact or a calibrated limit.
+            // WHY: The joints are home. A completed jaw move can stop at contact or a calibrated limit.
             if !gripper_reached(record, saved_angle, gripper_limits) {
                 let detail = record
                     .detail()
