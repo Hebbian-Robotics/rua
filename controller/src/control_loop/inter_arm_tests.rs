@@ -11,6 +11,7 @@ use super::{
 use crate::arm::{GroupMembership, Now, ShortOfTarget};
 use crate::control_loop::runner::Begun;
 use crate::control_loop::{InterArmGuard, Runner, run_runner_cycles};
+use crate::plant::Pacing;
 use crate::self_collision::{GroupCollisionArm, SelfCollisionGuard};
 use hebbian_contracts::{ArmMode, Command, CornerPlan, JointSpeed, Segment};
 
@@ -611,6 +612,11 @@ fn inter_arm_coordinated_peer_brakes_after_the_clash_cycle() {
     let mut left_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &left_calls);
     let mut right_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &right_calls);
     let mut obstacle_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &obstacle_calls);
+    // WHY: Advance the coordinated move by one nominal step per read so a host scheduling
+    // delay cannot trip both arms before the simulated collision.
+    for plant in [&mut left_plant, &mut right_plant, &mut obstacle_plant] {
+        plant.pacing = Pacing::RepliesAtClockSpeed;
+    }
     left_plant.follow_writes = Some(FollowWrites::default());
     right_plant.follow_writes = Some(FollowWrites::default());
     let mut left = powered_runner(&mut left_plant, &config, &left_link);
