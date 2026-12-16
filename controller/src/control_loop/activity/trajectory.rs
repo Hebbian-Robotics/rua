@@ -50,7 +50,7 @@ pub(in crate::control_loop) struct ActiveMotion {
     pub(super) supervisor: MotionSupervisor,
     pub(super) checkpoints_sent: usize,
     initial_gripper_angle: Option<hebbian_contracts::JawAngle>,
-    rehome_release_note: Option<String>,
+    rehome_gripper_notes: Vec<String>,
     pub(super) waypoint_gripper_command: Option<hebbian_contracts::CommandId>,
 }
 
@@ -115,14 +115,23 @@ impl ActiveMotion {
             return Ok(WaypointGripperStatus::Waiting);
         };
         if let Some(saved_angle) = self.supervisor.final_gripper_angle() {
+            if outcome != CommandOutcome::Completed {
+                return Ok(WaypointGripperStatus::HomeFailed(
+                    record
+                        .detail()
+                        .unwrap_or("The jaw command failed at home")
+                        .to_owned(),
+                ));
+            }
+            // WHY: The joints are home. A completed jaw move can stop at contact or a calibrated limit.
             if !gripper_reached(record, saved_angle, gripper_limits) {
                 let detail = record
                     .detail()
                     .unwrap_or("The jaw did not complete its move");
-                return Ok(WaypointGripperStatus::HomeFailed(format!(
+                self.rehome_gripper_notes.push(format!(
                     "Saved gripper opening was not reached (target {:.3} rad): {detail}",
                     saved_angle.radians()
-                )));
+                ));
             }
         } else if outcome != CommandOutcome::Completed {
             return Err(Trip::Trajectory(format!(
@@ -196,7 +205,7 @@ impl Loop<'_> {
             speed_fraction: 1.0,
             checkpoints_sent: 0,
             initial_gripper_angle,
-            rehome_release_note: None,
+            rehome_gripper_notes: Vec::new(),
             waypoint_gripper_command: None,
         }));
         Ok(())
@@ -362,7 +371,7 @@ impl Loop<'_> {
                 )));
             }
             if !gripper_reached(record, angle, self.config.gripper.as_ref()) {
-                active.rehome_release_note = Some(format!(
+                active.rehome_gripper_notes.push(format!(
                     "Gripper release stopped short of full opening: {}",
                     record
                         .detail()
@@ -421,11 +430,11 @@ impl Loop<'_> {
                 let final_error =
                     max_joint_deviation(&feedback.positions, &self.reference.positions);
                 let mut detail = format!("Final joint error {final_error:.4} rad");
-                if let Activity::Motion(active) = &self.activity
-                    && let Some(note) = &active.rehome_release_note
-                {
-                    detail.push_str(". ");
-                    detail.push_str(note);
+                if let Activity::Motion(active) = &self.activity {
+                    for note in &active.rehome_gripper_notes {
+                        detail.push_str(". ");
+                        detail.push_str(note);
+                    }
                 }
                 (CommandOutcome::Completed, detail, final_pose)
             }

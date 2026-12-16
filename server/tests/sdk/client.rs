@@ -1736,21 +1736,20 @@ async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> T
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> TestResult {
+async fn rehome_completes_with_a_note_when_the_saved_gripper_opening_is_blocked() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
     *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::ClosingAt(0.3));
 
-    let stopped = within(run_motion_step(
-        &client,
-        JobStep::single(ARM, ArmCommand::Rehome),
-    ))
-    .await??;
-    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
-    let record = &stopped.steps[0][0].record;
-    assert_eq!(record.outcome(), Some(CommandOutcome::Failed));
+    let record = completed_step_record(
+        within(run_motion_step(
+            &client,
+            JobStep::single(ARM, ArmCommand::Rehome),
+        ))
+        .await??,
+    )?;
     assert!(
         record
             .detail()
@@ -1768,20 +1767,19 @@ async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> T
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rehome_reports_failure_when_the_saved_gripper_opening_is_clamped() -> TestResult {
+async fn rehome_completes_with_a_note_when_the_saved_gripper_opening_is_clamped() -> TestResult {
     let server = TestServer::start_with_media(&[ARM], -0.1, None, None).await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
 
-    let stopped = within(run_motion_step(
-        &client,
-        JobStep::single(ARM, ArmCommand::Rehome),
-    ))
-    .await??;
-    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
-    let record = &stopped.steps[0][0].record;
-    assert_eq!(record.outcome(), Some(CommandOutcome::Failed));
+    let record = completed_step_record(
+        within(run_motion_step(
+            &client,
+            JobStep::single(ARM, ArmCommand::Rehome),
+        ))
+        .await??,
+    )?;
     assert!(
         record
             .detail()
