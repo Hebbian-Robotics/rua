@@ -94,21 +94,22 @@ impl Store {
         let _lock = lock_group(directory, group)?;
         if file(directory, group).try_exists()? {
             let mut saved = self.read(group)?;
-            let obsolete_binding = saved.configuration.arms.iter().any(|(name, binding)| {
-                match initial.arms.get(name) {
-                    Some(arm) => binding.serial.is_some() && binding.serial != arm.serial,
-                    None => binding.serial.is_none(),
-                }
-            });
-            if obsolete_binding {
+            let saved_arm_count = saved.configuration.arms.len();
+            saved
+                .configuration
+                .arms
+                .retain(|name, binding| match initial.arms.get(name) {
+                    Some(arm) => binding.serial.is_none() || binding.serial == arm.serial,
+                    None => {
+                        binding.serial.is_some()
+                            && !initial
+                                .arms
+                                .values()
+                                .any(|arm| arm.serial == binding.serial)
+                    }
+                });
+            if saved.configuration.arms.len() != saved_arm_count {
                 saved.revision = saved.revision.checked_add(1).context("Revision overflow")?;
-                saved
-                    .configuration
-                    .arms
-                    .retain(|name, binding| match initial.arms.get(name) {
-                        Some(arm) => binding.serial.is_none() || binding.serial == arm.serial,
-                        None => binding.serial.is_some(),
-                    });
                 for (name, binding) in initial.arms {
                     saved.configuration.arms.entry(name).or_insert(binding);
                 }
