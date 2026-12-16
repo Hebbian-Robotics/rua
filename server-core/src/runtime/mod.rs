@@ -171,7 +171,7 @@ impl JobRuntime {
         let _ = self.sessions.set(sessions);
     }
 
-    fn ensure_connected(&self, context: &SubmissionContext) -> Result<(), &'static str> {
+    fn ensure_connected(&self, context: &SubmissionContext) -> Result<(), String> {
         match (self.sessions.get(), &context.authority) {
             (Some(sessions), WorkAuthority::Client(connection_id)) => {
                 sessions.require_connection(connection_id.as_ref())

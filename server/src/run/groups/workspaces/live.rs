@@ -141,7 +141,7 @@ impl SessionKind {
     }
 }
 
-fn session_caller(actor: &Actor, workspace_id: String) -> SessionCaller {
+fn session_caller(state: &Workspaces, actor: &Actor, workspace_id: String) -> SessionCaller {
     let account = match actor {
         Actor::Local => None,
         Actor::ApiToken {
@@ -157,6 +157,7 @@ fn session_caller(actor: &Actor, workspace_id: String) -> SessionCaller {
     SessionCaller {
         workspace_id,
         account,
+        catalog: state.catalog.clone(),
     }
 }
 
@@ -194,7 +195,7 @@ async fn robot_request(
     let publishing = kind == RobotRequestKind::CameraPublishing;
     let camera = kind == RobotRequestKind::CameraPreview;
     let limits = kind.session().map(|session| session.limits(&state));
-    let caller = session_caller(&actor, workspace.clone());
+    let caller = session_caller(&state, &actor, workspace.clone());
     // INVARIANT: Shared sessions hold bounded capacity and are revoked with their
     // credential. A local operator's sessions need neither.
     let access = match (limits, provider) {

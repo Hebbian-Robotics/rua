@@ -123,6 +123,8 @@ struct SessionState {
     // INVARIANT: Set when the robot is shut down. No session starts afterwards.
     retired: bool,
     latest: Option<SessionRecord>,
+    // INVARIANT: Why the latest session was ended for its workspace. A new session clears it.
+    access_refusal: Option<String>,
     streams: BTreeMap<ConnectionId, LiveStreams>,
 }
 
@@ -207,14 +209,17 @@ impl RobotSessions {
         self.open_session_id().is_none()
     }
 
-    pub fn require_connection(&self, id: Option<&ConnectionId>) -> Result<(), &'static str> {
+    pub fn require_connection(&self, id: Option<&ConnectionId>) -> Result<(), String> {
         let state = self.state.borrow();
+        if let Some(refusal) = &state.access_refusal {
+            return Err(refusal.clone());
+        }
         match (&state.latest, id) {
             (Some(record), _) if matches!(record.phase, SessionPhase::Ending { .. }) => {
-                Err(SESSION_ENDING)
+                Err(SESSION_ENDING.into())
             }
             (Some(record), Some(id)) if record.is_connected(id) => Ok(()),
-            _ => Err(CONNECTION_REQUIRED),
+            _ => Err(CONNECTION_REQUIRED.into()),
         }
     }
 
@@ -275,6 +280,7 @@ impl RobotSessions {
                     return false;
                 }
                 state.latest = Some(record);
+                state.access_refusal = None;
                 state.streams = BTreeMap::from([(connection_id.clone(), LiveStreams::default())]);
                 true
             });
@@ -341,6 +347,19 @@ impl RobotSessions {
             };
             record.begin_end(reason);
             state.streams.clear();
+            true
+        });
+    }
+
+    // INVARIANT: A different expected session is left alone.
+    pub fn end_without_access(&self, expected: &SessionId, refusal: String) {
+        self.state.send_if_modified(|state| {
+            let Some(record) = state.active().filter(|record| record.id == *expected) else {
+                return false;
+            };
+            record.begin_end(SessionEndReason::Requested);
+            state.streams.clear();
+            state.access_refusal = Some(refusal);
             true
         });
     }
@@ -467,7 +486,7 @@ mod tests {
         assert_eq!(end_reason(&sessions), None);
         assert_eq!(
             sessions.require_connection(Some(&first.connection_id)),
-            Err(CONNECTION_REQUIRED)
+            Err(CONNECTION_REQUIRED.to_owned())
         );
         assert_eq!(
             sessions.require_connection(Some(&second.connection_id)),
@@ -486,9 +505,15 @@ mod tests {
     #[tokio::test]
     async fn work_needs_a_connection_even_during_a_session() {
         let sessions = RobotSessions::default();
-        assert_eq!(sessions.require_connection(None), Err(CONNECTION_REQUIRED));
+        assert_eq!(
+            sessions.require_connection(None),
+            Err(CONNECTION_REQUIRED.to_owned())
+        );
         connect(&sessions, "viewer").await;
-        assert_eq!(sessions.require_connection(None), Err(CONNECTION_REQUIRED));
+        assert_eq!(
+            sessions.require_connection(None),
+            Err(CONNECTION_REQUIRED.to_owned())
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -510,6 +535,29 @@ mod tests {
             Some(SessionEndReason::LastClientLeft)
         );
         assert!(sessions.hold(&id).is_none());
+    }
+
+    #[tokio::test]
+    async fn losing_access_ends_the_session_and_says_why_until_the_next_one() {
+        let sessions = RobotSessions::default();
+        let first = connect(&sessions, "viewer").await;
+        sessions.end_without_access(&first.session.id, "Closed for today".into());
+        assert_eq!(
+            sessions.require_connection(Some(&first.connection_id)),
+            Err("Closed for today".to_owned())
+        );
+        sessions.finish_end(&first.session.id);
+        assert_eq!(
+            sessions.require_connection(None),
+            Err("Closed for today".to_owned())
+        );
+
+        let second = connect(&sessions, "viewer").await;
+        sessions.end_without_access(&first.session.id, "Closed for today".into());
+        assert_eq!(
+            sessions.require_connection(Some(&second.connection_id)),
+            Ok(())
+        );
     }
 
     #[tokio::test]

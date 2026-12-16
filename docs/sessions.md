@@ -72,7 +72,8 @@ A session ends when:
 - the last client disconnects
 - someone ends it for everyone
 - the robot's controller is offline for more than 15 seconds or is assigned elsewhere
-- the server shuts down.
+- the server shuts down
+- a hosted service stops allowing the workspace to use the robot. Commands then say why.
 
 A running job finishes first. Meanwhile the session is `ending` and refuses new
 work. Ending a session never turns off an arm. Disable the arms before you

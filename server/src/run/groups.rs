@@ -349,6 +349,7 @@ impl Group {
         );
         job_runtime.spawn_until_retired(service.clone().close_ended_sessions());
         job_runtime.spawn_until_retired(service.clone().store_sessions());
+        job_runtime.spawn_until_retired(service.clone().watch_workspace_access());
         service
     }
 

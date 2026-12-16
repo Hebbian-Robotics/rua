@@ -1,6 +1,6 @@
 mod robots;
 
-use crate::workspace_catalog::WorkspaceCatalog;
+use crate::workspace_catalog::{RobotAccess, WorkspaceCatalog};
 use anyhow::Result;
 use axum::Json;
 use axum::http::StatusCode;
@@ -20,7 +20,7 @@ use super::{
 };
 
 #[derive(Clone)]
-pub(super) struct Catalog(Backend);
+pub(in crate::run::groups) struct Catalog(Backend);
 
 #[derive(Clone)]
 enum Backend {
@@ -62,6 +62,16 @@ impl Catalog {
 
     pub(super) fn external(catalog: Arc<dyn WorkspaceCatalog>) -> Self {
         Self(Backend::External(catalog))
+    }
+
+    pub(in crate::run::groups) async fn robot_access(
+        &self,
+        workspace: &str,
+    ) -> Result<RobotAccess> {
+        match &self.0 {
+            Backend::External(catalog) => catalog.robot_access(workspace).await,
+            Backend::BuiltIn(_) => Ok(RobotAccess::Allowed),
+        }
     }
 
     pub(super) fn can_create(&self, actor: &Actor) -> bool {
