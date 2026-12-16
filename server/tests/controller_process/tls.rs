@@ -31,24 +31,7 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
         reservation.local_addr()?
     };
     let credential = Uuid::new_v4().to_string();
-    let settings = directory.join("server.json");
-    std::fs::write(
-        &settings,
-        serde_json::to_vec(&serde_json::json!({"files_directory": fixtures}))?,
-    )?;
-    crate::controller_records::write(
-        &configuration,
-        &serde_json::json!({"main": {
-            "arms": {"arm": crate::controller_records::simulated_arm(None)},
-            "deployment": {
-                "mode": "remote",
-                "address": listening_address,
-                "credential_env": "RUA_CONTROLLER_CREDENTIAL",
-                "tls_certificate": "controller-loopback-test-cert.pem",
-                "tls_key": "controller-loopback-test-key.pem"
-            }
-        }}),
-    )?;
+    let settings = write_remote_record(directory, &fixtures, &configuration, listening_address)?;
     let mut server = server_command(&root, directory, &configuration)
         .arg("--config")
         .arg(&settings)
@@ -325,4 +308,31 @@ fn server_hello_group(hello: &[u8]) -> Option<NamedGroup> {
         extensions = extensions.get(4 + length..)?;
     }
     None
+}
+
+fn write_remote_record(
+    directory: &Path,
+    fixtures: &Path,
+    configuration: &Path,
+    listening_address: SocketAddr,
+) -> anyhow::Result<std::path::PathBuf> {
+    let settings = directory.join("server.json");
+    std::fs::write(
+        &settings,
+        serde_json::to_vec(&serde_json::json!({"files_directory": fixtures}))?,
+    )?;
+    crate::controller_records::write(
+        configuration,
+        &serde_json::json!({"main": {
+            "arms": {"arm": crate::controller_records::simulated_arm(None)},
+            "deployment": {
+                "mode": "remote",
+                "address": listening_address,
+                "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+                "tls_certificate": "controller-loopback-test-cert.pem",
+                "tls_key": "controller-loopback-test-key.pem"
+            }
+        }}),
+    )?;
+    Ok(settings)
 }

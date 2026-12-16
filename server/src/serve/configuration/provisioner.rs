@@ -125,13 +125,8 @@ impl Provisioner {
         let plant = ArmPlant::of(&provisioning.deployment, &self.simulator);
         // CONSTRAINT: Trace directories are keyed by controller name, not storage ID.
         let trace_directory = isolated_directory(&self.trace_root, name)?;
-        // CONSTRAINT: A simulator reads each arm's config beside its plant socket,
-        // as NAME.json in the work directory; simulator arm names are unique.
-        let directory = if matches!(plant, ArmPlant::Simulator(_)) {
-            self.work_directory.clone()
-        } else {
-            isolated_directory(&self.work_directory.join("controllers"), name)?
-        };
+        // INVARIANT: A rejected simulator cannot overwrite another controller's files.
+        let directory = isolated_directory(&self.work_directory.join("controllers"), name)?;
         let registered = RegisteredArms {
             profile_directory: self.profile_directory.clone(),
             trace_directory: trace_directory.clone(),
@@ -187,14 +182,14 @@ impl Provisioner {
             deployment,
         };
         claim.simulator_camera = group.runs_simulator() && self.simulator_camera_free(name);
-        let deployment = self.media(
+        let mut deployment = self.media(
             group,
             provisioning,
             storage_id,
             media_address,
             claim.simulator_camera,
         )?;
-        self.hold(name, claim)?;
+        self.hold(name, claim, &mut deployment.group.arms)?;
         Ok(Template {
             deployment,
             registered: registered.plant.drives_hardware().then_some(registered),
@@ -324,7 +319,7 @@ impl Provisioner {
 
     // INVARIANT: Checked and recorded under one lock, so two controllers that
     // start together cannot both take the same resource.
-    fn hold(&self, name: &str, claim: Claim) -> anyhow::Result<()> {
+    fn hold(&self, name: &str, claim: Claim, arms: &mut [ConfiguredArm]) -> anyhow::Result<()> {
         let mut claims = self.claims();
         ensure!(
             self.web.room.is_none() || claims.keys().all(|other| other == name),
@@ -361,6 +356,15 @@ impl Provisioner {
             };
             if let Some(resource) = conflict {
                 anyhow::bail!("Controller {name} uses the same {resource} as controller {other}");
+            }
+        }
+        if !claim.simulator_arms.is_empty() {
+            for arm in arms {
+                let destination = self
+                    .work_directory
+                    .join(format!("{}.json", arm.name.as_str()));
+                std::fs::rename(&arm.config_path, &destination)?;
+                arm.config_path = destination;
             }
         }
         claims.insert(name.to_owned(), claim);

@@ -597,18 +597,26 @@ impl Group {
     }
 
     // WHY: Retiring now would interrupt a maintenance hold or a recording.
-    fn busy(&self) -> bool {
-        self.maintenance.remaining().is_some()
-            || self
-                .current
-                .blocking_read()
+    fn begin_retirement(&self) -> bool {
+        let current = self.current.blocking_write();
+        if self.maintenance.remaining().is_some()
+            || current
                 .as_ref()
                 .is_some_and(|active| !active.mounted.recording.ready_for_maintenance())
+        {
+            return false;
+        }
+        self.close_admission(current.as_ref());
+        true
     }
 
     pub(super) fn begin_shutdown(&self) {
+        self.close_admission(self.current.blocking_read().as_ref());
+    }
+
+    fn close_admission(&self, active: Option<&Installed>) {
         self.shutdown_requested.store(true, Ordering::Release);
-        if let Some(active) = self.current.blocking_read().as_ref() {
+        if let Some(active) = active {
             active
                 .api
                 .controllers
@@ -985,10 +993,9 @@ impl Controllers {
         let Some(group) = self.fleet.group(controller_id) else {
             return Retirement::Retired;
         };
-        if group.busy() {
+        if !group.begin_retirement() {
             return Retirement::Deferred;
         }
-        group.begin_shutdown();
         group.shutdown();
         self.fleet.remove(controller_id);
         Retirement::Retired

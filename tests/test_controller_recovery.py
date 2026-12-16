@@ -125,6 +125,8 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
                     str(server_binary),
                     "serve",
                     "--local-only-no-remote-cameras",
+                    "--config",
+                    str(tmp_path / "server.json"),
                     "--configuration-directory",
                     str(
                         write_server_config(

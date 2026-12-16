@@ -50,6 +50,8 @@ def test_server_requires_livekit_credentials(
         [
             server_binary,
             "serve",
+            "--config",
+            str(tmp_path / "server.json"),
             "--configuration-directory",
             str(
                 write_server_config(

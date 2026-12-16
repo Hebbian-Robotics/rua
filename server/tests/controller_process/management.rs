@@ -2015,46 +2015,7 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
     let pair_instance = server.get("instance").await?;
     let pair_job = start_slow_move(&server, &pair_robot, &pair_instance, "left").await?;
 
-    // INVARIANT: A controller committed to the store starts with no restart.
-    let extra_media = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let extra_record = format!("{}/v1/fleet/controllers/extra", server.root);
-    let created = server
-        .http
-        .put(&extra_record)
-        .bearer_auth(&server.token)
-        .header("If-None-Match", "*")
-        .json(&json!({
-            "deployment": {"mode": "stand_in"},
-            "arms": {"extra": stand_in(0.4)},
-            "media_address": extra_media,
-        }))
-        .send()
-        .await?;
-    assert_eq!(created.status(), StatusCode::CREATED);
-    assert_eq!(created.headers()["etag"], "\"1\"");
-    let extra_robot = timeout(STARTUP, async {
-        loop {
-            if let Some(robot) = robot_with_arm(&server, "extra").await? {
-                return Ok::<_, anyhow::Error>(robot);
-            }
-            sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await??;
-    let fleet: hebbian_contracts::ControllerFleetStatus = server
-        .http
-        .get(format!("{}/v1/fleet/controllers", server.root))
-        .bearer_auth(&server.token)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert!(fleet.controllers.iter().any(|status| {
-        status.record.controller.as_str() == "extra"
-            && status.run == hebbian_contracts::ControllerRunState::Running
-    }));
-
+    let (extra_record, extra_robot) = add_extra_controller(&server).await?;
     // INVARIANT: Retiring a controller with a running job stops the job while its routes
     // still answer, and only then removes them.
     let extra_instance: Value = server
@@ -2129,4 +2090,48 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
         (StatusCode::OK, json!("running"))
     );
     Ok(())
+}
+
+async fn add_extra_controller(server: &Server) -> Result<(String, String)> {
+    // INVARIANT: A controller committed to the store starts with no restart.
+    let extra_media = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let extra_record = format!("{}/v1/fleet/controllers/extra", server.root);
+    let created = server
+        .http
+        .put(&extra_record)
+        .bearer_auth(&server.token)
+        .header("If-None-Match", "*")
+        .json(&json!({
+            "deployment": {"mode": "stand_in"},
+            "arms": {"extra": stand_in(0.4)},
+            "media_address": extra_media,
+        }))
+        .send()
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(created.headers()["etag"], "\"1\"");
+    let extra_robot = timeout(STARTUP, async {
+        loop {
+            if let Some(robot) = robot_with_arm(server, "extra").await? {
+                return Ok::<_, anyhow::Error>(robot);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let fleet: hebbian_contracts::ControllerFleetStatus = server
+        .http
+        .get(format!("{}/v1/fleet/controllers", server.root))
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(fleet.controllers.iter().any(|status| {
+        status.record.controller.as_str() == "extra"
+            && status.run == hebbian_contracts::ControllerRunState::Running
+    }));
+
+    Ok((extra_record, extra_robot))
 }

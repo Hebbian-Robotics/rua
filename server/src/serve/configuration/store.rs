@@ -92,7 +92,31 @@ impl Store {
             return self.read(group);
         };
         let _lock = lock_group(directory, group)?;
-        if !file(directory, group).try_exists()? {
+        if file(directory, group).try_exists()? {
+            let mut saved = self.read(group)?;
+            let obsolete_binding = saved.configuration.arms.iter().any(|(name, binding)| {
+                match initial.arms.get(name) {
+                    Some(arm) => binding.serial.is_some() && binding.serial != arm.serial,
+                    None => binding.serial.is_none(),
+                }
+            });
+            if obsolete_binding {
+                saved.revision = saved.revision.checked_add(1).context("Revision overflow")?;
+                saved.configuration.arms = initial.arms;
+                for camera in saved.configuration.cameras.values_mut() {
+                    if let Some(hebbian_contracts::CameraPlacement::Wrist { arm }) =
+                        &camera.placement
+                        && !saved.configuration.arms.contains_key(arm)
+                    {
+                        camera.placement = None;
+                    }
+                }
+                saved.configuration.validate().map_err(anyhow::Error::msg)?;
+                write_revision(directory, group, &saved)?;
+            }
+            return Ok(saved);
+        }
+        {
             write_revision(
                 directory,
                 group,

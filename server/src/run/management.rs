@@ -542,12 +542,13 @@ impl OperatorApi {
     }
 
     fn reserve(&self) -> Result<tokio::sync::RwLockWriteGuard<'_, Option<Installed>>> {
+        let current = self.group.current.try_write().map_err(|_| {
+            Problem::blocked("A request is still in progress. Retry when the group is idle.")
+        })?;
         if self.group.shutdown_requested.load(Ordering::Acquire) {
             return Err(Problem::unavailable());
         }
-        self.group.current.try_write().map_err(|_| {
-            Problem::blocked("A request is still in progress. Retry when the group is idle.")
-        })
+        Ok(current)
     }
 
     fn apply(

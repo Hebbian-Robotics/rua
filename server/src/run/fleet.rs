@@ -39,7 +39,11 @@ impl FleetStatus {
                     let run = if record.retired_unix_millis.is_some()
                         && !matches!(
                             states.get(record.controller.as_str()),
-                            Some(ControllerRunState::Draining)
+                            Some(
+                                ControllerRunState::Draining
+                                    | ControllerRunState::Running
+                                    | ControllerRunState::Starting
+                            )
                         ) {
                         ControllerRunState::Retired
                     } else {
@@ -164,6 +168,7 @@ impl Reconciler {
                     error = format!("{error:#}"),
                     "Could not start controller"
                 );
+                self.generation = None;
                 self.source.release(controller);
                 self.status.set(
                     controller,

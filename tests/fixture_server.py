@@ -32,6 +32,7 @@ STOP_SECONDS = 10.0
 def write_server_config(
     path: Path, profile: Path, mode: str, arms: tuple[str, ...] = (ARM,)
 ) -> Path:
+    path.write_text(json.dumps({"files_directory": str(profile.resolve().parent)}))
     directory = path.parent / "configuration"
     controllers = directory / "controllers"
     controllers.mkdir(parents=True, exist_ok=True)
@@ -43,7 +44,7 @@ def write_server_config(
             "arms": {
                 arm: {
                     "source": "profile",
-                    "profile": str(profile.resolve()),
+                    "profile": profile.name,
                     "profile_arm": arm,
                 }
                 for arm in arms
@@ -189,6 +190,8 @@ def server_process(
         work = work_directory if work_directory is not None else Path(scratch) / "work"
         server = ServerProcess(
             [
+                "--config",
+                str(Path(scratch) / "server.json"),
                 "--configuration-directory",
                 str(
                     write_server_config(
