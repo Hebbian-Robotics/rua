@@ -68,7 +68,7 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
         server = ServerProcess(
             [
                 "--local-only-no-remote-cameras",
-                "--config",
+                "--configuration-directory",
                 str(
                     write_server_config(
                         tmp_path / "server.json", profile, "simulator", ("bench_b",)

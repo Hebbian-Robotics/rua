@@ -125,7 +125,7 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
                     str(server_binary),
                     "serve",
                     "--local-only-no-remote-cameras",
-                    "--config",
+                    "--configuration-directory",
                     str(
                         write_server_config(
                             tmp_path / "server.json", MUJOCO_PROFILE, "stand_in"

@@ -50,7 +50,7 @@ def test_server_requires_livekit_credentials(
         [
             server_binary,
             "serve",
-            "--config",
+            "--configuration-directory",
             str(
                 write_server_config(
                     tmp_path / "server.json", MUJOCO_PROFILE, "stand_in"

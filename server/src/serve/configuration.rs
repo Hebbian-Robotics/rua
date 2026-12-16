@@ -91,8 +91,8 @@ struct LocalControllers {
 enum LocalRecords {
     Store(Store),
     Discovered {
-        profile: RobotProfile,
-        provisioning: ControllerProvisioning,
+        profile: Box<RobotProfile>,
+        provisioning: Box<ControllerProvisioning>,
     },
 }
 
@@ -106,7 +106,7 @@ impl ControllerSource for LocalControllers {
                     controller: Identifier::try_from(DISCOVERED_CONTROLLER.to_owned())
                         .map_err(anyhow::Error::msg)?,
                     revision: 1,
-                    provisioning: provisioning.clone(),
+                    provisioning: provisioning.as_ref().clone(),
                     retired_unix_millis: None,
                 }],
             }),
@@ -276,22 +276,21 @@ pub(super) fn serve(
             extensions,
         ),
         (store, _) => {
-            let records = match store {
-                Some(store) => LocalRecords::Store(store),
-                None => {
-                    // WHY: Automatic discovery can install calibrations, so it
-                    // runs only once the media prerequisites are known good.
-                    let profile = arguments.selection.load_profile(
-                        "auto",
-                        provisioner.profile_directory(),
-                        false,
-                        None,
-                    )?;
-                    let provisioning = discovered_provisioning(&profile, &mut arguments);
-                    LocalRecords::Discovered {
-                        profile,
-                        provisioning,
-                    }
+            let records = if let Some(store) = store {
+                LocalRecords::Store(store)
+            } else {
+                // WHY: Automatic discovery can install calibrations, so it
+                // runs only once the media prerequisites are known good.
+                let profile = arguments.selection.load_profile(
+                    "auto",
+                    provisioner.profile_directory(),
+                    false,
+                    None,
+                )?;
+                let provisioning = discovered_provisioning(&profile, &mut arguments);
+                LocalRecords::Discovered {
+                    profile: Box::new(profile),
+                    provisioning: Box::new(provisioning),
                 }
             };
             run_supervised(

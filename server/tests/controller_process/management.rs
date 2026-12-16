@@ -2015,7 +2015,7 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
     let pair_instance = server.get("instance").await?;
     let pair_job = start_slow_move(&server, &pair_robot, &pair_instance, "left").await?;
 
-    // A controller committed to the store starts with no restart.
+    // INVARIANT: A controller committed to the store starts with no restart.
     let extra_media = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
     let extra_record = format!("{}/v1/fleet/controllers/extra", server.root);
     let created = server
@@ -2055,7 +2055,7 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
             && status.run == hebbian_contracts::ControllerRunState::Running
     }));
 
-    // Retiring a controller with a running job stops the job while its routes
+    // INVARIANT: Retiring a controller with a running job stops the job while its routes
     // still answer, and only then removes them.
     let extra_instance: Value = server
         .http
@@ -2118,7 +2118,7 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
     assert_eq!(operator.status(), StatusCode::NOT_FOUND);
     assert_eq!(robot_with_arm(&server, "extra").await?, None);
 
-    // The other controller kept its robot, its runtime and its job throughout.
+    // INVARIANT: The other controller kept its robot, its runtime and its job throughout.
     assert_eq!(
         robot_with_arm(&server, "left").await?,
         Some(pair_robot.clone())
