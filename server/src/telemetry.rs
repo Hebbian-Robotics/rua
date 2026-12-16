@@ -87,11 +87,13 @@ pub(crate) fn initialize(serving: bool) -> anyhow::Result<Telemetry> {
 }
 
 pub(crate) async fn trace_request(mut request: Request, next: Next) -> Response {
+    let timing_report = request.uri().path() == "/v1/client-timings";
     let parent = TraceContextPropagator::new().extract(&HeaderExtractor(request.headers()));
     let span = tracing::info_span!(
         target: "rua::http",
         "rua.http.request",
         otel.kind = "server",
+        rua.client.elapsed_ms = tracing::field::Empty,
         http.request.method = %request.method(),
         http.route = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str),
         http.response.status_code = tracing::field::Empty,
@@ -123,10 +125,29 @@ pub(crate) async fn trace_request(mut request: Request, next: Next) -> Response 
         && let Ok(trace_id) = trace.span_context().trace_id().to_string().parse()
     {
         response.headers_mut().insert("x-rua-trace-id", trace_id);
+        if !timing_report
+            && response.status().is_success()
+            && let Some(parent) = carrier.get("traceparent")
+        {
+            response
+                .headers_mut()
+                .insert("x-rua-timing-parent", parent.clone());
+        }
     }
     span.record("http.response.status_code", response.status().as_u16());
     if response.status().is_server_error() {
         span.record("otel.status_code", "ERROR");
     }
     response
+}
+
+// INVARIANT: The timing is reported by the client and never used for control or authorization.
+pub(crate) async fn client_timing(
+    axum::Json(timing): axum::Json<hebbian_contracts::ClientTiming>,
+) -> axum::http::StatusCode {
+    if timing.elapsed_ms > 600_000 {
+        return axum::http::StatusCode::BAD_REQUEST;
+    }
+    tracing::Span::current().record("rua.client.elapsed_ms", timing.elapsed_ms);
+    axum::http::StatusCode::NO_CONTENT
 }

@@ -385,6 +385,17 @@ impl Shared {
         })
     }
 
+    pub(crate) fn connected_instance(&self) -> Option<String> {
+        self.read(|inner| {
+            if !inner.is_connected() {
+                return None;
+            }
+            let (instance, sequence) = inner.event_cursor.as_deref()?.rsplit_once(':')?;
+            sequence.parse::<u64>().ok()?;
+            (!instance.is_empty()).then(|| instance.to_owned())
+        })
+    }
+
     pub(crate) fn observation_cursor(&self) -> (u64, u64) {
         self.read(Inner::observation_cursor)
     }
@@ -529,7 +540,7 @@ impl Shared {
             if let Some(cursor) = &cursor {
                 request = request.header("Last-Event-ID", cursor);
             }
-            let response = tokio::time::timeout(HANDSHAKE_TIMEOUT, request.send())
+            let response = tokio::time::timeout(HANDSHAKE_TIMEOUT, crate::telemetry::send(request))
                 .await
                 .map_err(|error| StreamFailure::new(StreamFailureReason::Timeout, &error))?
                 .map_err(|error| StreamFailure::from_http_error(&error))?;

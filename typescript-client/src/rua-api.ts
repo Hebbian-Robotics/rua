@@ -83,12 +83,17 @@ export function selectRobot(
 
 export interface RuaApiOptions {
   bearerToken?: BearerToken;
+  telemetry?: boolean;
 }
 
 /** The account and robot directory of one RUA API. */
 export function createRuaApi(apiUrl: string, options: RuaApiOptions = {}) {
   const api = createAccountEffectApi(apiUrl);
-  const { run } = createServerTransport(apiUrl, options.bearerToken);
+  const { run } = createServerTransport(
+    apiUrl,
+    options.bearerToken,
+    options.telemetry,
+  );
   const robotUrl = (robotId: string) =>
     `${apiUrl.replace(/\/+$/, "")}/v1/robots/${encodeURIComponent(robotId)}`;
 
@@ -143,6 +148,7 @@ export function createRuaApi(apiUrl: string, options: RuaApiOptions = {}) {
       clientOptions: Omit<RuaClientOptions, "bearerToken"> = {},
     ): RuaClient =>
       createRuaClient(robotUrl(robotId), {
+        telemetry: options.telemetry,
         ...clientOptions,
         ...(options.bearerToken === undefined
           ? {}

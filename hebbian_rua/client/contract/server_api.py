@@ -382,6 +382,14 @@ class Checkpoint(BaseModel):
     measured_joints: list[StrictFloat]
 
 
+class ClientTiming(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    elapsed_ms: Annotated[int, Field(ge=0, le=600000)]
+
+
 class CommandOutcome(StrEnum):
     completed = "completed"
     stopped = "stopped"

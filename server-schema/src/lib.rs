@@ -269,6 +269,16 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Account,
+            "report_client_timing",
+            HttpMethod::Post,
+            "/v1/client-timings",
+            "Report elapsed time for a sampled request using the returned trace parent.",
+            Some(schema_of::<hebbian_contracts::ClientTiming>),
+            Reply::NoContent,
+            false,
+        ),
+        route(
+            Scope::Account,
             "list_workspaces",
             HttpMethod::Get,
             "/v1/workspaces",

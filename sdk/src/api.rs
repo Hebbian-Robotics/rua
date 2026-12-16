@@ -5,12 +5,8 @@
 use std::future::Future;
 
 use hebbian_contracts::{Robot, RobotSelectionFailure, RobotWanted, select_robot};
-use opentelemetry::propagation::TextMapPropagator;
-use opentelemetry_http::HeaderInjector;
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use reqwest::{Method, Response, Url};
 use serde::Serialize;
-use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use crate::authentication::ServerAuthentication;
 use crate::error::{Error, Result};
@@ -240,12 +236,12 @@ impl RuaApi {
             Some(body) => request.json(body),
             None => request,
         };
-        Ok(
-            crate::server::http::checked(self.http.execute(request.build()?).await?)
-                .await?
-                .json()
-                .await?,
+        Ok(crate::server::http::checked(
+            crate::telemetry::execute(&self.http, request.build()?).await?,
         )
+        .await?
+        .json()
+        .await?)
     }
 
     /// Replace a registered camera, if it is still at `expected_revision`.
@@ -271,7 +267,7 @@ impl RuaApi {
             .json(body)
             .build()?;
         Ok(
-            crate::server::http::checked(self.http.execute(request).await?)
+            crate::server::http::checked(crate::telemetry::execute(&self.http, request).await?)
                 .await?
                 .json()
                 .await?,
@@ -305,12 +301,8 @@ impl RuaApi {
             Some(body) => request.json(body),
             None => request,
         };
-        let mut request = request.build()?;
-        TraceContextPropagator::new().inject_context(
-            &tracing::Span::current().context(),
-            &mut HeaderInjector(request.headers_mut()),
-        );
-        crate::server::http::checked(self.http.execute(request).await?).await
+        let request = request.build()?;
+        crate::server::http::checked(crate::telemetry::execute(&self.http, request).await?).await
     }
 }
 

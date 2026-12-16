@@ -21,6 +21,7 @@ mod robot_tools;
 pub use interactive::InteractiveJob;
 mod server;
 mod session;
+pub mod telemetry;
 mod transport;
 mod units;
 
