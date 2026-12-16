@@ -152,6 +152,20 @@ class BasePose(BaseModel):
     yaw_radians: StrictFloat = 0.0
 
 
+class CalibrationSnapshot(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    content: Any
+    sha256: Annotated[
+        str,
+        Field(
+            description="SHA-256 of the calibration file's bytes, in lowercase hexadecimal."
+        ),
+    ]
+
+
 class CameraListing(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -223,6 +237,72 @@ class CameraPublishRequest(BaseModel):
             pattern="^[a-z0-9_]{1,40}$",
         ),
     ]
+
+
+class CameraPublisher1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller: str
+    kind: Literal["usb"] = "usb"
+    port: Annotated[
+        str,
+        Field(
+            description="Approved port alias on the host, as reported by its inventory.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ]
+
+
+class CameraPublisher2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller: str
+    kind: Literal["external"] = "external"
+
+
+class CameraRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: Annotated[
+        str,
+        Field(
+            description="Track and recording-path name.", pattern="^[a-z0-9_]{1,40}$"
+        ),
+    ]
+    publisher: Annotated[
+        CameraPublisher1 | CameraPublisher2 | None,
+        Field(
+            description="None while no publisher is assigned; the feed is then unavailable."
+        ),
+    ] = None
+    robots: Annotated[
+        list[str],
+        Field(
+            description="Controllers whose robots watch the camera. Access to a robot's feeds\nfollows the robot's workspace grant."
+        ),
+    ] = []
+
+
+class CameraRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera: CameraRecord
+    id: Annotated[
+        str,
+        Field(
+            description="A camera's stable ID. It survives moving the camera to another publisher.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    revision: Annotated[int, Field(ge=0)]
 
 
 class CameraStatus1(BaseModel):
@@ -704,6 +784,45 @@ class GripperResult2(BaseModel):
     kind: Literal["stopped_short"] = "stopped_short"
     measured_angle_radians: StrictFloat
     target_angle_radians: StrictFloat
+
+
+class HostIdentity1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["board"] = "board"
+    serial: Annotated[
+        str,
+        Field(
+            description="A Raspberry Pi's board serial, read from the board itself.",
+            pattern="^[0-9a-f]{16}$",
+        ),
+    ]
+
+
+class HostIdentity2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["unidentified"] = "unidentified"
+
+
+class HostIdentity3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["simulated"] = "simulated"
+
+
+class HostIdentity4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["stand_in"] = "stand_in"
 
 
 class IkFailure(StrEnum):
@@ -1508,6 +1627,52 @@ class ServerSetGripperCommand(BaseModel):
     opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0, title="GripperOpening")]
 
 
+class Robot1(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="A robot's ID. A new composition always gets a new ID.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+
+
+class RobotCorrection1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["same_setup"] = "same_setup"
+    robots: Annotated[list[Robot1], Field(max_length=2, min_length=2)]
+
+
+class RobotCorrection2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["different_setup"] = "different_setup"
+    robots: Annotated[list[Robot1], Field(max_length=2, min_length=2)]
+
+
+class RobotCorrectionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    author: Annotated[str, Field(description="Who is making the correction.")]
+    correction: Annotated[
+        RobotCorrection1 | RobotCorrection2,
+        Field(
+            description="A person's statement about whether two robots are the same setup. It\noverrides what shared parts suggest; records themselves never change."
+        ),
+    ]
+    reason: str
+
+
 class RobotDescription(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1692,6 +1857,51 @@ class SharedCameraAccess(BaseModel):
     ]
     server_url: str
     token: str
+
+
+class SharedPart1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["host"] = "host"
+    serial: Annotated[
+        str,
+        Field(
+            description="A Raspberry Pi's board serial, read from the board itself.",
+            pattern="^[0-9a-f]{16}$",
+        ),
+    ]
+
+
+class SharedPart2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    adapter_serial: Annotated[
+        str,
+        Field(
+            description="The serial of an arm's USB controller board. A replaced board is a new arm.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ]
+    kind: Literal["arm"] = "arm"
+
+
+class SharedPart3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera: Annotated[
+        str,
+        Field(
+            description="A camera's stable ID. It survives moving the camera to another publisher.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    kind: Literal["camera"] = "camera"
 
 
 class SpanStatusCode(StrEnum):
@@ -1888,6 +2098,22 @@ class ArmBinding(BaseModel):
     ]
 
 
+class ArmPart(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    adapter_serial: Annotated[
+        str | None,
+        Field(
+            description="None for arms without hardware.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+    base_pose: BasePose | None = None
+    calibration: CalibrationSnapshot | None = None
+
+
 class CameraBinding(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1904,6 +2130,22 @@ class CameraBinding(BaseModel):
             pattern="^[A-Za-z0-9_-]{1,64}$",
         ),
     ] = None
+
+
+class CameraPart(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera: Annotated[
+        str | None,
+        Field(
+            description="The registered camera, when the feed is a shared camera.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    placement: CameraPlacement1 | CameraPlacement2 | None = None
+    port: str | None = None
 
 
 class CommandRefused(BaseModel):
@@ -1995,6 +2237,24 @@ class CompilationTarget(BaseModel):
     max_joint_speed: StrictFloat
     supports_grouped_clearance: bool
     trajectory_limits: TrajectoryLimits
+
+
+class Composition(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: dict[str, ArmPart]
+    cameras: Annotated[
+        dict[
+            Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,40}$")], CameraPart
+        ],
+        Field(validate_default=True),
+    ] = {}
+    host: Annotated[
+        HostIdentity1 | HostIdentity2 | HostIdentity3 | HostIdentity4,
+        Field(description="The computer a robot's controller runs on."),
+    ]
 
 
 class State(Sample):
@@ -2348,6 +2608,23 @@ class ProjectedPoseOutcome(BaseModel):
     ]
 
 
+class RecordedRobotCorrection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    author: str
+    correction: Annotated[
+        RobotCorrection1 | RobotCorrection2,
+        Field(
+            description="A person's statement about whether two robots are the same setup. It\noverrides what shared parts suggest; records themselves never change."
+        ),
+    ]
+    id: str
+    reason: str
+    recorded_unix_millis: int
+
+
 class RecordingStatus5(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2470,6 +2747,32 @@ class RobotCommand(
         | ServerSetGripperCommand,
         Field(description="A command for one arm."),
     ]
+
+
+class RobotRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    composition: Annotated[
+        Composition | None,
+        Field(
+            description="None for a robot that existed before compositions were recorded."
+        ),
+    ] = None
+    composition_sha256: Annotated[
+        str | None, Field(description="SHA-256 of the composition's canonical JSON.")
+    ] = None
+    controller: Annotated[str, Field(description="The controller that ran it.")]
+    id: Annotated[
+        str,
+        Field(
+            description="A robot's ID. A new composition always gets a new ID.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    minted_unix_millis: int
+    retired_unix_millis: int | None = None
 
 
 class RoomAccess(BaseModel):
@@ -2929,6 +3232,37 @@ class PreviewProjected(BaseModel):
     )
     projection: PoseProjection
     status: Literal["projected"] = "projected"
+
+
+class RelatedRobot(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller_robot: Annotated[
+        str | None,
+        Field(
+            description="The robot its controller is now. Query that robot's history with this\nrobot's ID to read its runs.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    corrected: Annotated[
+        bool,
+        Field(
+            description="A correction, not a shared part, makes this robot the same setup."
+        ),
+    ]
+    record: RobotRecord
+    shared: list[SharedPart1 | SharedPart2 | SharedPart3]
+
+
+class RelatedRobots(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    related: list[RelatedRobot]
+    robot: RobotRecord
 
 
 class Robot(BaseModel):

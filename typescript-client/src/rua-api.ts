@@ -117,6 +117,22 @@ export function createRuaApi(apiUrl: string, options: RuaApiOptions = {}) {
     listWorkspaceArms: (workspaceId: string) =>
       run(api.listWorkspaceArms(workspaceId)),
     getServerVersion: () => run(api.getServerVersion()),
+    // WHY: Operator routes need the server's management token, or an operator
+    // sign-in that hosted RUA exchanges for it.
+    listRegisteredCameras: () => run(api.listRegisteredCameras()),
+    getRegisteredCamera: (cameraId: string) =>
+      run(api.getRegisteredCamera(cameraId)),
+    getRegisteredCameraRevision: (cameraId: string, revision: number) =>
+      run(api.getRegisteredCameraRevision(cameraId, String(revision))),
+    createRegisteredCamera: (
+      record: Parameters<typeof api.createRegisteredCamera>[0],
+    ) => run(api.createRegisteredCamera(record)),
+    listRelatedRobots: (robotId: string, options: { raw?: boolean } = {}) =>
+      run(api.listRelatedRobots(robotId, options.raw ? "true" : undefined)),
+    listRobotCorrections: () => run(api.listRobotCorrections()),
+    recordRobotCorrection: (
+      request: Parameters<typeof api.recordRobotCorrection>[0],
+    ) => run(api.recordRobotCorrection(request)),
     findRobot,
     /** Open a client for one robot, sharing this API's credentials. */
     openRobot: (

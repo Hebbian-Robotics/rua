@@ -659,6 +659,86 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Operator,
+            "list_registered_cameras",
+            HttpMethod::Get,
+            "/v1/cameras",
+            "The current revision of every registered camera.",
+            None,
+            Reply::Json(schema_of::<Vec<hebbian_contracts::CameraRevision>>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "create_registered_camera",
+            HttpMethod::Post,
+            "/v1/cameras",
+            "Register a camera. The server assigns its ID.",
+            Some(schema_of::<hebbian_contracts::CameraRecord>),
+            Reply::Created(schema_of::<hebbian_contracts::CameraRevision>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "get_registered_camera",
+            HttpMethod::Get,
+            "/v1/cameras/{camera_id}",
+            "A registered camera's current revision, with its revision as the `ETag`.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::CameraRevision>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "replace_registered_camera",
+            HttpMethod::Put,
+            "/v1/cameras/{camera_id}",
+            "Replace a registered camera. Send its current ETag in If-Match.",
+            Some(schema_of::<hebbian_contracts::CameraRecord>),
+            Reply::Json(schema_of::<hebbian_contracts::CameraRevision>),
+            false,
+        ),
+        route(
+            Scope::Operator,
+            "get_registered_camera_revision",
+            HttpMethod::Get,
+            "/v1/cameras/{camera_id}/revisions/{revision}",
+            "One saved revision of a registered camera.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::CameraRevision>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "list_related_robots",
+            HttpMethod::Get,
+            "/v1/robot-records/{robot_id}/related",
+            "Robots that share a board, an arm's USB controller or a registered camera with this robot, after corrections.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::RelatedRobots>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "list_robot_corrections",
+            HttpMethod::Get,
+            "/v1/robot-corrections",
+            "Every correction, in the order recorded.",
+            None,
+            Reply::Json(schema_of::<Vec<hebbian_contracts::RecordedRobotCorrection>>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "record_robot_correction",
+            HttpMethod::Post,
+            "/v1/robot-corrections",
+            "Append a statement that two robots are, or are not, the same setup.",
+            Some(schema_of::<hebbian_contracts::RobotCorrectionRequest>),
+            Reply::Created(schema_of::<hebbian_contracts::RecordedRobotCorrection>),
+            true,
+        ),
+        route(
+            Scope::Operator,
             "get_group_configuration",
             HttpMethod::Get,
             "/v1/controllers/{controller_id}/configuration",
@@ -860,6 +940,37 @@ fn routes() -> Vec<Route> {
     ]
 }
 
+// WHY: A camera edit names the revision it replaces, so readers learn the
+// revision from `ETag` and writers send it back in `If-Match`.
+fn camera_revision_headers(operation: &mut Value, responses: &mut Value) {
+    let operation_id = operation["operationId"].as_str().unwrap_or_default();
+    if !matches!(
+        operation_id,
+        "get_registered_camera" | "create_registered_camera" | "replace_registered_camera"
+    ) {
+        return;
+    }
+    let etag = json!({"ETag": {
+        "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+        "schema": {"type": "string"},
+    }});
+    for status in ["200", "201"] {
+        if let Some(success) = responses.get_mut(status) {
+            success["headers"] = etag.clone();
+        }
+    }
+    if operation_id == "replace_registered_camera" {
+        let if_match = json!({
+            "name": "If-Match", "in": "header", "required": true, "schema": {"type": "string"},
+            "description": "The quoted revision being replaced. A changed camera answers 412; a missing header answers 428."
+        });
+        match operation["parameters"].as_array_mut() {
+            Some(parameters) => parameters.push(if_match),
+            None => operation["parameters"] = json!([if_match]),
+        }
+    }
+}
+
 fn management_contract(operation: &mut Value, responses: &mut Value, method: &str) {
     operation["security"] = if matches!(
         operation["operationId"].as_str(),
@@ -1056,6 +1167,12 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
             "x-rua-scope": route.scope.label(),
         });
         let mut parameters = path_parameters(&path);
+        if route.operation == "list_related_robots" {
+            parameters.push(json!({
+                "name": "raw", "in": "query", "required": false, "schema": {"type": "string"},
+                "description": "Send `true` to ignore corrections and relate robots by shared parts only."
+            }));
+        }
         if route.operation == "stop_recording" {
             parameters.push(json!({
                 "name": "name", "in": "query", "required": false, "schema": {"type": "string"},
@@ -1082,10 +1199,14 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
         });
         if path.starts_with("/v1/controllers/{controller_id}/configuration") {
             management_contract(&mut operation, &mut responses, route.method.openapi_key());
-        }
-        if path.starts_with("/v1/trace-archives/") {
+        } else if route.scope == Scope::Operator
+            // WHY: A pairing code is issued with the group's own controller
+            // credential, not the management token.
+            && route.operation != "issue_controller_pairing_code"
+        {
             operation["security"] = json!([{"management": []}]);
         }
+        camera_revision_headers(&mut operation, &mut responses);
         operation["responses"] = responses;
         paths.entry(path).or_insert_with(|| json!({}))[route.method.openapi_key()] = operation;
     }

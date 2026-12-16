@@ -28,6 +28,9 @@ are never edited. When shared parts give the wrong answer, an operator appends a
 correction with `POST /v1/robot-corrections`, a `same_setup` or
 `different_setup` statement about two robots with an author and a reason. The
 latest correction about a pair applies; add `?raw=true` to ignore corrections.
+`rua operator robots related ROBOT_ID`, `rua operator robots corrections` and
+`rua operator robots correct FIRST SECOND --same|--different --reason TEXT` run
+these with `RUA_MANAGEMENT_TOKEN`, or with an operator sign-in on hosted RUA.
 
 Clients use the [workspace API](write-your-own-loop.md#choose-a-robot-in-a-workspace)
 for discovery. Membership determines what a caller can see. The server checks

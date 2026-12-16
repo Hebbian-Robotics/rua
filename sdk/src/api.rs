@@ -189,13 +189,58 @@ impl RuaApi {
         Ok(Some(response.json().await?))
     }
 
+    /// Replace a registered camera, if it is still at `expected_revision`.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with status 412 when the camera changed since it
+    /// was read, or another refusal; [`crate::Error::Connection`].
+    pub async fn replace_registered_camera(
+        &self,
+        camera_id: &str,
+        expected_revision: u64,
+        body: &hebbian_contracts::CameraRecord,
+    ) -> Result<hebbian_contracts::CameraRevision> {
+        let url = endpoint(self.url.as_str(), &["v1", "cameras", camera_id])?;
+        let request = self
+            .authentication
+            .request(&self.http, Method::PUT, url)
+            .await?
+            .header(
+                reqwest::header::IF_MATCH,
+                format!("\"{expected_revision}\""),
+            )
+            .json(body)
+            .build()?;
+        Ok(
+            crate::server::http::checked(self.http.execute(request).await?)
+                .await?
+                .json()
+                .await?,
+        )
+    }
+
     pub(crate) async fn request(
         &self,
         method: Method,
         segments: &[&str],
         body: Option<&(impl Serialize + ?Sized)>,
     ) -> Result<Response> {
-        let url = endpoint(self.url.as_str(), segments)?;
+        self.request_with_query(method, segments, body, &[]).await
+    }
+
+    pub(crate) async fn request_with_query(
+        &self,
+        method: Method,
+        segments: &[&str],
+        body: Option<&(impl Serialize + ?Sized)>,
+        query: &[(&str, Option<&str>)],
+    ) -> Result<Response> {
+        let mut url = endpoint(self.url.as_str(), segments)?;
+        for &(key, value) in query {
+            if let Some(value) = value {
+                url.query_pairs_mut().append_pair(key, value);
+            }
+        }
         let request = self.authentication.request(&self.http, method, url).await?;
         let request = match body {
             Some(body) => request.json(body),
