@@ -598,7 +598,9 @@ impl Group {
 
     // WHY: Retiring now would interrupt a maintenance hold or a recording.
     fn begin_retirement(&self) -> bool {
-        let current = self.current.blocking_write();
+        let Ok(current) = self.current.try_write() else {
+            return false;
+        };
         if self.maintenance.remaining().is_some()
             || current
                 .as_ref()

@@ -102,7 +102,16 @@ impl Store {
             });
             if obsolete_binding {
                 saved.revision = saved.revision.checked_add(1).context("Revision overflow")?;
-                saved.configuration.arms = initial.arms;
+                saved
+                    .configuration
+                    .arms
+                    .retain(|name, binding| match initial.arms.get(name) {
+                        Some(arm) => binding.serial.is_none() || binding.serial == arm.serial,
+                        None => binding.serial.is_some(),
+                    });
+                for (name, binding) in initial.arms {
+                    saved.configuration.arms.entry(name).or_insert(binding);
+                }
                 for camera in saved.configuration.cameras.values_mut() {
                     if let Some(hebbian_contracts::CameraPlacement::Wrist { arm }) =
                         &camera.placement

@@ -79,6 +79,10 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
             .current_dir(directory.path())
             .env_clear()
             .env("HOME", directory.path())
+            .env(
+                "HEBBIAN_PROFILE_DIRECTORY",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../robots"),
+            )
             .args([
                 "serve",
                 "--configuration-directory",
