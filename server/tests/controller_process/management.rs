@@ -2049,23 +2049,33 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
         .json()
         .await?;
     assert!(retired.retired_unix_millis.is_some());
-    let mut phases = Vec::new();
     timeout(STARTUP, async {
         loop {
-            let (status, phase) = job_phase(&server, &extra_robot, &extra_job).await?;
+            let (status, _) = job_phase(&server, &extra_robot, &extra_job).await?;
             if status == StatusCode::NOT_FOUND {
                 return Ok::<_, anyhow::Error>(());
             }
-            phases.push(phase);
             sleep(Duration::from_millis(5)).await;
         }
     })
     .await??;
+    // WHY: The terminal phase and route removal can fall between two HTTP polls.
+    // Check the last durable outcome as soon as the route disappears.
+    let history = rusqlite::Connection::open_with_flags(
+        temporary
+            .path()
+            .join("recordings/api-groups/recordings/extra/history.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let final_phase: String = history.query_row(
+        "SELECT payload ->> '$.phase.state' FROM job_events
+         WHERE run_id = ?1 AND kind = 'run_state' ORDER BY sequence DESC LIMIT 1",
+        [&extra_job],
+        |row| row.get(0),
+    )?;
     assert!(
-        phases
-            .iter()
-            .any(|phase| phase == "stopped" || phase == "canceled"),
-        "The job ended before its controller left: {phases:?}"
+        matches!(final_phase.as_str(), "stopped" | "canceled"),
+        "Unexpected phase after retirement: {final_phase}"
     );
     let operator = server
         .http
