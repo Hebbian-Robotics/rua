@@ -298,6 +298,36 @@ impl Group {
         current.same_service(target, self.capabilities.remote_cameras())
     }
 
+    // INVARIANT: Media and recorder processes were started with the arm
+    // membership they must send. A change to it restarts them, so they never
+    // present a stale list.
+    pub(super) fn keeps_media(
+        &self,
+        current: &Installed,
+        target_media: &MediaPlan,
+        target: &hebbian_contracts::GroupConfiguration,
+    ) -> bool {
+        let membership = |configuration: Option<&hebbian_contracts::GroupConfiguration>| {
+            self.provisioned
+                .arm_ids
+                .iter()
+                .chain(
+                    configuration
+                        .into_iter()
+                        .flat_map(|configuration| configuration.arms.keys()),
+                )
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        membership(
+            current
+                .revision
+                .as_ref()
+                .map(|revision| &revision.configuration),
+        ) == membership(Some(target))
+            && self.same_media_service(&current.api.media, target_media)
+    }
+
     fn provisioned_controller(&self) -> ControllerDescriptor {
         let mut controller = self.provisioned.clone();
         controller.arm_ids = self
@@ -484,7 +514,7 @@ impl Group {
         let mut retained = None;
         if let Some(mut old) = current.take() {
             let keep_media = !target.configuration.parked
-                && self.same_media_service(&old.api.media, &deployment.media);
+                && self.keeps_media(&old, &deployment.media, &target.configuration);
             // INVARIANT: A missed transition can restore identical bindings at a
             // later revision. Only an uninterrupted camera edit can keep a session.
             if old.can_retain_controller(previous, &target.configuration) {
@@ -552,7 +582,7 @@ impl Group {
             return Ok(CameraRefresh::Deferred);
         }
         let candidate = store.build(id, &revision.configuration, revision.revision)?;
-        if !self.same_media_service(&installed.api.media, &candidate.media)
+        if !self.keeps_media(installed, &candidate.media, &revision.configuration)
             && !installed.mounted.recording.ready_for_maintenance()
         {
             return Ok(CameraRefresh::Deferred);

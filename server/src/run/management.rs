@@ -584,7 +584,9 @@ impl OperatorApi {
             }
             desired
         };
-        let provisioned = self.arms();
+        // WHY: Only arms this server provisions may omit a serial; any other
+        // arm, even one already installed, must name its adapter.
+        let provisioned = self.provisioned.clone();
         let revision = ConfigurationPlan::new(&desired, &provisioned, target.clone())
             .and_then(|plan| plan.target_revision())
             .map_err(|error| Problem(StatusCode::UNPROCESSABLE_ENTITY, error))?;
@@ -602,9 +604,7 @@ impl OperatorApi {
         let _attachment = if let Some(active) =
             active.filter(|active| active.can_retain_controller(&desired, target))
         {
-            if !self
-                .group
-                .same_media_service(&active.api.media, &candidate.media)
+            if !self.group.keeps_media(active, &candidate.media, target)
                 && !active.mounted.recording.ready_for_maintenance()
             {
                 return Err(Problem::blocked(
