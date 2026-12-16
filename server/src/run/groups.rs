@@ -964,11 +964,13 @@ impl Controllers {
         // INVARIANT: /v1/controllers serves only the fleet and this server's own
         // processes. Robot users reach a controller through /v1/robots after
         // workspace authorization.
-        let routes = scope.nest(
-            Router::new(),
-            operator_routes,
-            self.require_controller_membership,
-        );
+        let routes = scope
+            .nest(
+                Router::new(),
+                operator_routes,
+                self.require_controller_membership,
+            )
+            .fallback(removed_route);
         pending.publish(group.current.blocking_write());
         group.record_robot(composition);
         group.follow_reported_board();

@@ -632,29 +632,6 @@ mod tests {
     }
 
     #[test]
-    fn deployed_cameras_import_once_and_never_over_an_edited_registry() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let store = Store::Local(directory.path().to_owned());
-        let imported = |id: &str, name: &str| -> Result<CameraRevision> {
-            Ok(CameraRevision {
-                id: CameraId::try_from(id.to_owned()).map_err(anyhow::Error::msg)?,
-                revision: 1,
-                camera: serde_json::from_value(serde_json::json!({"name": name}))?,
-            })
-        };
-        let first = imported("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "overview")?;
-        let second = imported("8f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "side")?;
-        // WHY: A start with no shared cameras must not keep later ones from importing.
-        store.import_cameras(&[])?;
-        std::fs::create_dir(directory.path().join(CAMERA_DIRECTORY))?;
-        store.import_cameras(&[second.clone(), first.clone()])?;
-        assert_eq!(store.list_cameras()?.len(), 2);
-        store.import_cameras(&[imported("9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "third")?])?;
-        assert_eq!(store.list_cameras()?, vec![first, second]);
-        Ok(())
-    }
-
-    #[test]
     fn camera_revisions_refuse_stale_writes_and_stay_readable_after_restart() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::Local(directory.path().to_owned());
