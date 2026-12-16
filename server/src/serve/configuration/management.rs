@@ -103,14 +103,22 @@ pub(super) fn defaults<'a>(
 ) -> Result<GroupConfiguration> {
     let mut configuration = configuration_for_arms(arms);
     for camera in cameras {
-        configuration
-            .cameras
-            .insert(camera.clone().try_into()?, CameraBinding { port: None });
+        configuration.cameras.insert(
+            camera.clone().try_into()?,
+            CameraBinding {
+                port: None,
+                placement: None,
+            },
+        );
     }
     for camera in shared {
-        configuration
-            .cameras
-            .insert(camera.clone(), CameraBinding { port: None });
+        configuration.cameras.insert(
+            camera.clone(),
+            CameraBinding {
+                port: None,
+                placement: None,
+            },
+        );
     }
     configuration.validate().map_err(anyhow::Error::msg)?;
     Ok(configuration)

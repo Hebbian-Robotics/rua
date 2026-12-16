@@ -994,7 +994,10 @@ async fn a_camera_change_can_be_verified_without_live_frames() -> Result<()> {
     let instance = server.get("instance").await?;
     desired.cameras.insert(
         "wrist".try_into()?,
-        hebbian_contracts::CameraBinding { port: None },
+        hebbian_contracts::CameraBinding {
+            port: None,
+            placement: None,
+        },
     );
     let plan = server.group.plan(desired).await?;
     let committed = server.group.apply(&plan, CONFIRMED, None).await?;

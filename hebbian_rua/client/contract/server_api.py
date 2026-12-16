@@ -152,20 +152,6 @@ class BasePose(BaseModel):
     yaw_radians: StrictFloat = 0.0
 
 
-class CameraBinding(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    port: Annotated[
-        str | None,
-        Field(
-            description="Approved port alias on a managed host. Omit for externally published feeds.",
-            pattern="^[A-Za-z0-9_-]{1,64}$",
-        ),
-    ] = None
-
-
 class CameraListing(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -173,6 +159,23 @@ class CameraListing(BaseModel):
     )
     available: bool
     name: str
+
+
+class CameraPlacement1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm: str
+    kind: Literal["wrist"] = "wrist"
+
+
+class CameraPlacement2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["fixed"] = "fixed"
 
 
 class CameraPublication1(BaseModel):
@@ -1883,6 +1886,24 @@ class ArmBinding(BaseModel):
             pattern="^[A-Za-z0-9_-]{1,64}$",
         ),
     ]
+
+
+class CameraBinding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    placement: Annotated[
+        CameraPlacement1 | CameraPlacement2 | None,
+        Field(description="Where the camera sits, as recorded by a person."),
+    ] = None
+    port: Annotated[
+        str | None,
+        Field(
+            description="Approved port alias on a managed host. Omit for externally published feeds.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
 
 
 class CommandRefused(BaseModel):

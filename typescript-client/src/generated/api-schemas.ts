@@ -794,7 +794,27 @@ export type AssignWorkspaceArmResponseSchemaType = z.infer<
   typeof assignWorkspaceArmResponseSchema
 >;
 
+export const cameraPlacementSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      arm: z.string(),
+      kind: z.enum(["wrist"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["fixed"]),
+    }),
+  ])
+  .describe(
+    "Where a camera sits. A person records it, because it cannot be detected.",
+  );
+
+export type CameraPlacementSchemaType = z.infer<typeof cameraPlacementSchema>;
+
 export const cameraBindingSchema = z.strictObject({
+  placement: z
+    .union([cameraPlacementSchema, z.null().nullable()])
+    .optional()
+    .describe("Where the camera sits, as recorded by a person."),
   port: z
     .string()
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
