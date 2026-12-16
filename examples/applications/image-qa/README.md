@@ -28,6 +28,7 @@ From the repository root, replace `wrist` with the camera's registered name.
 uv run --project examples/python examples/applications/image-qa/image_qa.py --camera wrist
 ```
 
-Press Enter on an empty line to rehome, disable, and quit. Open `runs/` next to
-the script to review the camera frame and reply. For questions about a person,
+Press Enter on an empty line to quit. The script calls `arm.disable()`, which
+returns the arm home before turning off the motors. Open `runs/` next to the
+script to review the camera frame and reply. For questions about a person,
 include their name in the question or show it on the display.

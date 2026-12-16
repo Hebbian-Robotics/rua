@@ -28,6 +28,7 @@ From the repository root, replace `wrist` with the camera's registered name.
 uv run --project examples/python examples/applications/inspect-blocks/inspect_blocks.py --camera wrist
 ```
 
-Use `--workspace` to describe the area to inspect. The arm rehomes and disables
-between questions. Press Enter on an empty line to quit. Open `runs/` next to
-the script to review the frames and moves for each answer.
+Use `--workspace` to describe the area to inspect. Between questions,
+`arm.disable()` returns the arm home and turns off the motors. Press Enter on
+an empty line to quit. Open `runs/` next to the script to review the frames
+and moves for each answer.
