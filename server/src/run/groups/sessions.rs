@@ -388,3 +388,6 @@ async fn search_sessions(
             unavailable()
         })
 }
+
+#[cfg(test)]
+mod access_tests;
