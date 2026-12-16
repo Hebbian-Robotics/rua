@@ -567,5 +567,10 @@ export function createServerLifecycle(
       };
     },
   };
-  return { live, requestSignal, waitForStateEvent };
+  function connectedInstance() {
+    if (!isConnected() || !eventCursor) return undefined;
+    return /^([^:]+):[0-9]+$/.exec(eventCursor)?.[1];
+  }
+
+  return { live, requestSignal, waitForStateEvent, connectedInstance };
 }

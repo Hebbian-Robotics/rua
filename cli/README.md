@@ -298,7 +298,8 @@ cargo test --locked -p hebbian-rua-server --test sdk cli::
 
 ### Distributed tracing
 
-To send background traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` to an
+The CLI automatically shares [request timings](../docs/reference.md#client-request-timing)
+with the connected server when it requests them. To additionally send local spans, set `OTEL_EXPORTER_OTLP_ENDPOINT` to an
 OTLP/HTTP collector you operate or trust. For a complete traces URL, use
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. The CLI has no default collector and
 exports without changing command output. Set `OTEL_SDK_DISABLED=true` or

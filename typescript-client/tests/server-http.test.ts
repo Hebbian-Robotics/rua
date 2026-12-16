@@ -1,5 +1,11 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { trace } from "@opentelemetry/api";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { afterEach, expect, test, vi } from "vitest";
 
 import {
@@ -352,4 +358,72 @@ test("camera diagnostics preserve the server prefix", async () => {
     "https://server.example/rua-server/cameras",
     "https://server.example/rua-server/media/status",
   ]);
+});
+
+test("workspace timing follows the server span and respects the client opt-out", async () => {
+  const requests: Array<{
+    path: string | undefined;
+    parent: string | undefined;
+    body: string;
+  }> = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const parent = request.headers["traceparent"];
+    if (Array.isArray(parent)) throw new Error("duplicate parent");
+    requests.push({ path: request.url, parent, body });
+    if (request.url === "/lab/v1/client-timings") {
+      expect(request.headers.authorization).toBe("Bearer test-token");
+      response.writeHead(204).end();
+      return;
+    }
+    if (parent)
+      response.setHeader(
+        "x-rua-timing-parent",
+        `00-${parent.split("-")[1]}-1234567890abcdef-01`,
+      );
+    response
+      .setHeader("content-type", "application/json")
+      .end('{"workspaces":[]}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/lab`;
+    const bearerToken = vi.fn(async () => "test-token");
+    await createRuaApi(url, { bearerToken }).listWorkspaces();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(bearerToken).toHaveBeenCalledTimes(1);
+    expect(requests[0]?.parent).toMatch(/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/);
+    expect(requests[1]?.path).toBe("/lab/v1/client-timings");
+    expect(requests[1]?.parent).toBe(
+      `00-${requests[0]?.parent?.split("-")[1]}-1234567890abcdef-01`,
+    );
+    expect(JSON.parse(requests[1]?.body ?? "")).toEqual({
+      elapsed_ms: expect.any(Number),
+    });
+    await createRuaApi(url, { telemetry: false }).listWorkspaces();
+    expect(requests[2]?.parent).toBeUndefined();
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+test("the application exporter receives SDK requests outside an active span", async () => {
+  const exporter = new InMemorySpanExporter();
+  const provider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
+  });
+  trace.setGlobalTracerProvider(provider);
+  try {
+    stubFetch(() => Response.json({ workspaces: [] }));
+    await createRuaApi("https://server.example").listWorkspaces();
+    await provider.forceFlush();
+    expect(exporter.getFinishedSpans().map((span) => span.name)).toContain(
+      "rua.http.request",
+    );
+  } finally {
+    trace.disable();
+    await provider.shutdown();
+  }
 });

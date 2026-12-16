@@ -1030,6 +1030,16 @@ export const cameraStatusSchema = z
 
 export type CameraStatusSchemaType = z.infer<typeof cameraStatusSchema>;
 
+export const clientTimingSchema = z
+  .strictObject({
+    elapsed_ms: z.uint32().min(0).max(600000),
+  })
+  .describe(
+    "Client-reported time until response headers arrived, in milliseconds.",
+  );
+
+export type ClientTimingSchemaType = z.infer<typeof clientTimingSchema>;
+
 export const rejectionReasonSchema = z
   .enum([
     "arm_busy",

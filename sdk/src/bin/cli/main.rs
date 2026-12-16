@@ -39,6 +39,7 @@ use output::{Failure, json_value, print_compactable};
 async fn main() -> ExitCode {
     let telemetry = telemetry::initialize();
     let result = run().await;
+    hebbian_rua::telemetry::flush().await;
     telemetry::flush(telemetry);
     result
 }

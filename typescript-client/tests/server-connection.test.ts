@@ -583,8 +583,6 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
         run_sequence: 0,
         items: [stateMessage([{}])],
       });
-    } else if (request.url === "/instance") {
-      json({ id: instance });
     } else if (request.url === "/commands") {
       request.resume();
       json({
