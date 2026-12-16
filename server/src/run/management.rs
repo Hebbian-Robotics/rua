@@ -574,13 +574,16 @@ impl OperatorApi {
         let revision = ConfigurationPlan::new(&desired, &provisioned, target.clone())
             .and_then(|plan| plan.target_revision())
             .map_err(|error| Problem(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+        // INVARIANT: Build while holding the group, so the candidate carries the
+        // camera registry as it stands when it is installed. A camera edit
+        // applied in between could otherwise be reverted.
+        let current = self.reserve()?;
         let candidate = self.store.build(&self.id, target, revision).map_err(|_| {
             Problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Configuration is incompatible with the provisioned arms, cameras or host".into(),
             )
         })?;
-        let current = self.reserve()?;
         let active = current.as_ref();
         let _attachment = if let Some(active) =
             active.filter(|active| active.can_retain_controller(&desired, target))

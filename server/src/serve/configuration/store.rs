@@ -287,7 +287,9 @@ impl Store {
     ) -> Result<CameraRevision> {
         match self {
             Self::Local(directory) => {
-                let _lock = lock_group(directory, &format!("camera-{id}"))?;
+                // INVARIANT: One lock covers the whole registry, so the unique-name
+                // check and the write cannot interleave with another camera's write.
+                let _lock = lock_group(directory, CAMERA_DIRECTORY)?;
                 let current = latest_camera_revision(directory, id)?.unwrap_or(0);
                 if current != expected {
                     return Err(anyhow::Error::new(ConfigurationDenial::Stale));
@@ -297,6 +299,13 @@ impl Store {
                     if stored.camera == *camera {
                         return Ok(stored);
                     }
+                }
+                if self
+                    .list_cameras()?
+                    .iter()
+                    .any(|other| other.id != *id && other.camera.name == camera.name)
+                {
+                    return Err(anyhow::Error::new(ConfigurationDenial::Occupied));
                 }
                 let next = CameraRevision {
                     id: id.clone(),
@@ -339,12 +348,27 @@ impl Store {
     // did not already grant.
     pub(super) fn import_cameras(&self, cameras: &[CameraRevision]) -> Result<()> {
         match self {
-            Self::Local(_) => {
-                if self.list_cameras()?.is_empty() {
-                    for imported in cameras {
-                        self.commit_camera(&imported.id, 0, &imported.camera, None)?;
-                    }
+            Self::Local(directory) => {
+                let _lock = lock_group(directory, CAMERA_DIRECTORY)?;
+                let registry = directory.join(CAMERA_DIRECTORY);
+                if registry.exists() {
+                    return Ok(());
                 }
+                // INVARIANT: Stage every camera, then publish the registry with one
+                // rename, so an interrupted import leaves no partial registry.
+                let staging = tempfile::Builder::new()
+                    .prefix(".cameras-importing-")
+                    .tempdir_in(directory)?;
+                for imported in cameras {
+                    let folder = staging.path().join(imported.id.as_str());
+                    std::fs::create_dir_all(&folder)?;
+                    let file = File::create_new(folder.join("1.json"))?;
+                    serde_json::to_writer_pretty(&file, imported)?;
+                    file.sync_all()?;
+                    File::open(&folder)?.sync_all()?;
+                }
+                std::fs::rename(staging.keep(), &registry)?;
+                File::open(directory)?.sync_all()?;
                 Ok(())
             }
             Self::Postgres(database) => {
@@ -573,6 +597,46 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_name_belongs_to_one_camera() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let camera: CameraRecord = serde_json::from_value(serde_json::json!({"name": "overview"}))?;
+        let first = CameraId::try_from("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
+            .map_err(anyhow::Error::msg)?;
+        let second = CameraId::try_from("8f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
+            .map_err(anyhow::Error::msg)?;
+        store.commit_camera(&first, 0, &camera, None)?;
+        let refused = store.commit_camera(&second, 0, &camera, None);
+        assert!(matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<ConfigurationDenial>()),
+            Err(Some(ConfigurationDenial::Occupied))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn deployed_cameras_import_once_and_never_over_an_edited_registry() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let imported = |id: &str, name: &str| -> Result<CameraRevision> {
+            Ok(CameraRevision {
+                id: CameraId::try_from(id.to_owned()).map_err(anyhow::Error::msg)?,
+                revision: 1,
+                camera: serde_json::from_value(serde_json::json!({"name": name}))?,
+            })
+        };
+        let first = imported("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "overview")?;
+        let second = imported("8f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "side")?;
+        store.import_cameras(&[first.clone(), second.clone()])?;
+        assert_eq!(store.list_cameras()?.len(), 2);
+        store.import_cameras(&[imported("9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "third")?])?;
+        assert_eq!(store.list_cameras()?, vec![first, second]);
+        Ok(())
+    }
+
+    #[test]
     fn camera_revisions_refuse_stale_writes_and_stay_readable_after_restart() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::Local(directory.path().to_owned());
@@ -581,8 +645,7 @@ mod tests {
         let mut camera: CameraRecord = serde_json::from_value(serde_json::json!({
             "name": "overview",
             "publisher": {"kind": "usb", "controller": "left", "port": "usb-1"},
-            "workspaces": ["lab"],
-            "robots": {"left": "overview"}
+            "robots": ["left"]
         }))?;
         let created = store.commit_camera(&id, 0, &camera, None)?;
         assert!(store.commit_camera(&id, 0, &camera, None).is_err());
