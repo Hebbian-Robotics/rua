@@ -413,34 +413,11 @@ impl GroupManager {
     ) -> Result<Vec<ConfiguredArm>> {
         let source = &provisioned.deployment.group;
         let mut arms = Vec::new();
-        // WHY: An arm the server provisioned keeps its provisioned settings. Any
-        // other arm is a registered one, built from the registry by its serial,
-        // so swapping physical arms is a configuration edit.
-        for (name, binding) in &configuration.arms {
-            if source.arms.iter().any(|arm| arm.name.as_str() == name) {
-                continue;
-            }
-            let serial = binding.serial.as_ref().with_context(|| {
-                format!("Arm {name} is not provisioned here. Name its adapter serial.")
-            })?;
-            let registered = provisioned
-                .registered
-                .as_ref()
-                .context("Registered arms need a hardware or remote controller")?;
-            arms.push(registered.build(name, serial, binding.base_pose, directory)?);
-            if let ControllerDeployment::Remote(remote) = deployment {
-                remote.usb_serials.insert(name.clone(), serial.to_string());
-            }
-        }
         for arm in &source.arms {
             let name = arm.name.as_str();
             let Some(binding) = configuration.arms.get(name) else {
                 continue;
             };
-            ensure!(
-                binding.serial.is_none() || binding.serial == arm.adapter_serial,
-                "Arm {name} is provisioned with a different adapter. Give the new arm a new name."
-            );
             let mut input = arm.config.clone().into_input();
             if let Some(pose) = binding.base_pose {
                 input.base_pose = Some(pose);
@@ -466,7 +443,42 @@ impl GroupManager {
                     .map_err(anyhow::Error::msg)?,
                 ControllerDeployment::Local(_) => arm.adapter_serial.clone(),
             };
+            // INVARIANT: A provisioned arm keeps the adapter it was provisioned
+            // with, whether the server or a remote assignment names it.
+            ensure!(
+                binding.serial.is_none() || binding.serial == configured.adapter_serial,
+                "Arm {name} is provisioned with a different adapter. Give the new arm a new name."
+            );
             arms.push(configured);
+        }
+        // WHY: Any other arm is a registered one, built from the registry by
+        // its serial, so swapping physical arms is a configuration edit.
+        for (name, binding) in &configuration.arms {
+            if source.arms.iter().any(|arm| arm.name.as_str() == name) {
+                continue;
+            }
+            let serial = binding.serial.as_ref().with_context(|| {
+                format!("Arm {name} is not provisioned here. Name its adapter serial.")
+            })?;
+            let registered = provisioned
+                .registered
+                .as_ref()
+                .context("Registered arms need a hardware or remote controller")?;
+            arms.push(registered.build(name, serial, binding.base_pose, directory)?);
+            if let ControllerDeployment::Remote(remote) = deployment {
+                remote.usb_serials.insert(name.clone(), serial.to_string());
+            }
+        }
+        // INVARIANT: One adapter drives one arm, including adapters a
+        // provisioned arm holds without naming them in the configuration.
+        let mut adapters = std::collections::BTreeSet::new();
+        for arm in &arms {
+            if let Some(serial) = &arm.adapter_serial {
+                ensure!(
+                    adapters.insert(serial.as_str().to_ascii_lowercase()),
+                    "Adapter {serial} is assigned to more than one arm"
+                );
+            }
         }
         Ok(arms)
     }
