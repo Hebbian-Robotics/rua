@@ -39,6 +39,13 @@ pub(super) struct Group {
     recording_archive: Option<crate::RecordingArchiveFactory>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CameraRefresh {
+    Applied,
+    NotRunning,
+    Deferred,
+}
+
 pub(super) struct Installed {
     pub(super) revision: Option<ConfigurationRevision>,
     pub(super) api: RunningApi,
@@ -413,21 +420,35 @@ impl Group {
     }
 
     // WHY: Camera relationships live outside the group's own revision. Rebuilding
-    // the current revision picks them up through the same install path as a
-    // camera-only edit, which keeps the controller attached.
-    pub(super) fn refresh_cameras(self: &Arc<Self>) -> Result<()> {
+    // the current revision picks them up through the camera-only install path.
+    // ROBOT-SAFETY: Apply only when that path keeps the controller attached, no
+    // maintenance is reserved and no recording would lose its media. Otherwise
+    // the controller picks the change up at its next install.
+    pub(super) fn refresh_cameras(self: &Arc<Self>) -> Result<CameraRefresh> {
         let Some((store, id)) = &self.source else {
-            return Ok(());
+            return Ok(CameraRefresh::NotRunning);
         };
         let current = self.current.blocking_write();
-        let Some(revision) = current
-            .as_ref()
-            .and_then(|installed| installed.revision.clone())
-        else {
-            return Ok(());
+        let Some(installed) = current.as_ref() else {
+            return Ok(CameraRefresh::NotRunning);
         };
+        let Some(revision) = installed.revision.clone() else {
+            return Ok(CameraRefresh::NotRunning);
+        };
+        if !installed.can_retain_controller(&revision, &revision.configuration) {
+            return Ok(CameraRefresh::Deferred);
+        }
+        if self.maintenance.remaining().is_some() {
+            return Ok(CameraRefresh::Deferred);
+        }
         let candidate = store.build(id, &revision.configuration, revision.revision)?;
-        self.install(current, candidate, &revision, revision.clone())
+        if !self.same_media_service(&installed.api.media, &candidate.media)
+            && !installed.mounted.recording.ready_for_maintenance()
+        {
+            return Ok(CameraRefresh::Deferred);
+        }
+        self.install(current, candidate, &revision, revision.clone())?;
+        Ok(CameraRefresh::Applied)
     }
 
     pub(super) fn id(&self) -> &str {

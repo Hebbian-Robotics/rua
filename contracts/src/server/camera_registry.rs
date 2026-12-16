@@ -1,7 +1,7 @@
 //! Cameras as installation resources: a stable identity with live publisher,
 //! workspace and robot relationships.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -88,13 +88,10 @@ pub struct CameraRecord {
     /// None while no publisher is assigned; the feed is then unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<CameraPublisher>,
-    /// Workspaces that may receive the feed. A robot can use the camera only
-    /// when its workspace is listed here.
+    /// Controllers whose robots watch the camera. Access to a robot's feeds
+    /// follows the robot's workspace grant.
     #[serde(default)]
-    pub workspaces: BTreeSet<String>,
-    /// Robots that use the camera, each with the name the camera has on that robot.
-    #[serde(default)]
-    pub robots: BTreeMap<String, CameraName>,
+    pub robots: BTreeSet<String>,
 }
 
 /// One saved state of a camera. Earlier revisions stay readable so a run can
@@ -111,16 +108,6 @@ pub struct CameraRevision {
 pub struct CameraSelection {
     pub camera: CameraId,
     pub revision: u64,
-    /// The camera's name on the robot that ran.
-    pub label: CameraName,
-}
-
-impl CameraRevision {
-    /// Whether a robot in `workspace` may receive this camera's feed.
-    #[must_use]
-    pub fn visible_to(&self, robot: &str, workspace: &str) -> bool {
-        self.camera.robots.contains_key(robot) && self.camera.workspaces.contains(workspace)
-    }
 }
 
 #[cfg(test)]
@@ -134,21 +121,17 @@ mod tests {
             "camera": {
                 "name": "overview",
                 "publisher": {"kind": "usb", "controller": "left", "port": "usb-1"},
-                "workspaces": ["lab"],
-                "robots": {"left": "overview", "right": "scene"}
+                "robots": ["left", "right"]
             }
         }))
         .unwrap()
     }
 
     #[test]
-    fn a_linked_robot_sees_the_camera_only_while_its_workspace_has_access() {
-        let mut shared = camera();
-        assert!(shared.visible_to("right", "lab"));
-        assert!(!shared.visible_to("right", "other"));
-        assert!(!shared.visible_to("unlinked", "lab"));
-        shared.camera.workspaces.clear();
-        assert!(!shared.visible_to("right", "lab"));
+    fn unknown_fields_are_refused_rather_than_silently_ignored() {
+        let mut record = serde_json::to_value(camera().camera).unwrap();
+        record["workspaces"] = serde_json::json!(["lab"]);
+        assert!(serde_json::from_value::<CameraRecord>(record).is_err());
     }
 
     #[test]

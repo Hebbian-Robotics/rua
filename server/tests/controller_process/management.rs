@@ -562,7 +562,7 @@ async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_cont
     assert_eq!(publish().await?, reqwest::StatusCode::FORBIDDEN);
 
     let mut unlinked = imported["camera"].clone();
-    unlinked["robots"] = json!({});
+    unlinked["robots"] = json!([]);
     let mut moved = imported["camera"].clone();
     moved["publisher"] = json!({"kind": "external", "controller": "pair"});
     for (revision, camera, names, pair_publishes) in [
@@ -1581,8 +1581,7 @@ async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<
     let camera = json!({
         "name": "overview",
         "publisher": {"kind": "usb", "controller": "bench", "port": "usb-1"},
-        "workspaces": ["lab"],
-        "robots": {"pair": "overview", "bench": "scene"}
+        "robots": ["pair", "bench"]
     });
     let created: Value = operator(server.http.post(&cameras))
         .json(&camera)
@@ -1616,7 +1615,7 @@ async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<
     assert_eq!(stale.status(), reqwest::StatusCode::PRECONDITION_FAILED);
 
     let unknown = operator(server.http.post(&cameras))
-        .json(&json!({"name": "ghost", "robots": {"missing": "ghost"}}))
+        .json(&json!({"name": "ghost", "robots": ["missing"]}))
         .send()
         .await?;
     assert_eq!(unknown.status(), reqwest::StatusCode::CONFLICT);
@@ -1628,7 +1627,7 @@ async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<
     ] {
         let created = operator(server.http.put(&chosen))
             .header("If-None-Match", "*")
-            .json(&json!({"name": "side", "robots": {"pair": "side"}}))
+            .json(&json!({"name": "side", "robots": ["pair"]}))
             .send()
             .await?;
         assert_eq!(created.status(), expected_status);
@@ -1649,5 +1648,52 @@ async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<
         .await?;
     assert_eq!(listed.len(), 2);
     assert!(listed.contains(&saved));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_camera_edit_waits_for_a_controller_in_maintenance() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let server = Server::configured_with_camera_catalog(
+        directory.path(),
+        &directory.path().join("configurations"),
+        None,
+        false,
+        true,
+        None,
+    )
+    .await?;
+    let ready = server.ready(&["left", "right"]).await?;
+    let _held = server.group.reserve(ready.desired.revision).await?;
+    let cameras = format!("{}/v1/cameras", server.root);
+    let listed: Vec<Value> = server
+        .http
+        .get(&cameras)
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let imported = listed.first().context("Missing the imported camera")?;
+    let mut unlinked = imported["camera"].clone();
+    unlinked["robots"] = json!([]);
+    let saved = server
+        .http
+        .put(format!(
+            "{cameras}/{}",
+            imported["id"].as_str().context("Missing ID")?
+        ))
+        .bearer_auth(&server.token)
+        .header("If-Match", "\"1\"")
+        .json(&unlinked)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(saved.headers()["x-rua-deferred-controllers"], "pair");
+    assert_eq!(
+        server.get("media/shared-cameras").await?,
+        json!(["overview"])
+    );
     Ok(())
 }

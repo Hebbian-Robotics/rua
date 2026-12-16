@@ -10,7 +10,7 @@ use hebbian_contracts::{CameraId, CameraRecord, CameraRevision};
 
 use super::{Problem, Result, authorize, management_token, single};
 use crate::run::Management;
-use crate::run::groups::Group;
+use crate::run::groups::{CameraRefresh, Group};
 
 struct CameraApi {
     store: Arc<dyn Management>,
@@ -71,6 +71,20 @@ fn tagged(revision: &CameraRevision) -> Response {
     response
 }
 
+// WHY: A saved camera reaches some controllers later. Name them so the
+// operator knows which ones still run the previous camera setup.
+fn written((revision, deferred): (CameraRevision, Vec<String>)) -> Response {
+    let mut response = tagged(&revision);
+    if !deferred.is_empty()
+        && let Ok(value) = HeaderValue::try_from(deferred.join(","))
+    {
+        response
+            .headers_mut()
+            .insert("x-rua-deferred-controllers", value);
+    }
+    response
+}
+
 impl CameraApi {
     fn commit_and_apply(
         &self,
@@ -78,7 +92,7 @@ impl CameraApi {
         expected: u64,
         camera: &CameraRecord,
         proof: Option<&str>,
-    ) -> anyhow::Result<CameraRevision> {
+    ) -> anyhow::Result<(CameraRevision, Vec<String>)> {
         // INVARIANT: Camera names are unique: they name the track and the media room.
         let taken = self
             .store
@@ -91,14 +105,21 @@ impl CameraApi {
             ));
         }
         let saved = self.store.commit_camera(id, expected, camera, proof)?;
-        // WHY: The camera is saved even when a controller cannot take the change yet;
-        // that controller picks it up on its next install.
-        for group in &self.groups {
-            if let Err(error) = group.refresh_cameras() {
-                tracing::warn!(group = group.id(), %error, "Could not apply a camera change");
-            }
-        }
-        Ok(saved)
+        // WHY: The camera is saved even when a controller cannot take the change
+        // now; the response names those controllers.
+        let deferred = self
+            .groups
+            .iter()
+            .filter(|group| match group.refresh_cameras() {
+                Ok(outcome) => outcome == CameraRefresh::Deferred,
+                Err(error) => {
+                    tracing::warn!(group = group.id(), %error, "Could not apply a camera change");
+                    true
+                }
+            })
+            .map(|group| group.id().to_owned())
+            .collect();
+        Ok((saved, deferred))
     }
 
     fn check(&self, camera: &CameraRecord) -> Result<()> {
@@ -106,7 +127,7 @@ impl CameraApi {
             .publisher
             .iter()
             .map(hebbian_contracts::CameraPublisher::controller)
-            .chain(camera.robots.keys().map(String::as_str))
+            .chain(camera.robots.iter().map(String::as_str))
             .find(|controller| !self.controllers.contains(*controller));
         match unknown {
             Some(controller) => Err(Problem::blocked(format!(
@@ -134,13 +155,14 @@ async fn create(
     cameras.check(&camera)?;
     let id = camera_id(uuid::Uuid::new_v4().to_string())?;
     let proof = single(&headers, "x-rua-operator-proof")?.map(str::to_owned);
-    let store = Arc::clone(&cameras.store);
-    let created =
-        tokio::task::spawn_blocking(move || store.commit_camera(&id, 0, &camera, proof.as_deref()))
-            .await
-            .map_err(|_| Problem::unavailable())?
-            .map_err(|error| stored(&error))?;
-    Ok((StatusCode::CREATED, tagged(&created)).into_response())
+    let api = Arc::clone(&cameras);
+    let created = tokio::task::spawn_blocking(move || {
+        api.commit_and_apply(&id, 0, &camera, proof.as_deref())
+    })
+    .await
+    .map_err(|_| Problem::unavailable())?
+    .map_err(|error| stored(&error))?;
+    Ok((StatusCode::CREATED, written(created)).into_response())
 }
 
 async fn read(State(cameras): State<Arc<CameraApi>>, Path(raw): Path<String>) -> Result<Response> {
@@ -189,5 +211,5 @@ async fn replace(
     .await
     .map_err(|_| Problem::unavailable())?
     .map_err(|error| stored(&error))?;
-    Ok(tagged(&saved))
+    Ok(written(saved))
 }

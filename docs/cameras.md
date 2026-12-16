@@ -131,7 +131,7 @@ disconnects its viewers. To create a camera at an ID you choose, send `PUT` with
 curl -X PUT "$RUA_API_URL/v1/cameras/$CAMERA_ID" \
   -H "Authorization: Bearer $RUA_MANAGEMENT_TOKEN" -H 'If-Match: "3"' \
   -d '{"name":"overview","publisher":{"kind":"usb","controller":"arm-b","port":"usb-1"},
-       "workspaces":[],"robots":{"arm-a":"overview","arm-b":"overview"}}'
+       "robots":["arm-a","arm-b"]}'
 ```
 
 The first time a managed server starts with no cameras registered, it imports

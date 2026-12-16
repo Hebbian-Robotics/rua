@@ -173,7 +173,7 @@ impl GroupManager {
                     .publisher
                     .as_ref()
                     .is_some_and(|publisher| publisher.controller() == group);
-                let watches = !configuration.parked && camera.robots.contains_key(group);
+                let watches = !configuration.parked && camera.robots.contains(group);
                 (can_publish || watches).then(|| {
                     let (room, recording_notice) = media
                         .entry(camera.name.clone())
@@ -208,8 +208,7 @@ fn import_shared_cameras(store: &Store, groups: &BTreeMap<String, ProvisionedGro
             let camera = cameras.entry(name.clone()).or_insert_with(|| CameraRecord {
                 name: name.clone(),
                 publisher: None,
-                workspaces: std::collections::BTreeSet::new(),
-                robots: BTreeMap::new(),
+                robots: std::collections::BTreeSet::new(),
             });
             if shared.can_publish {
                 let port = provisioned
@@ -229,7 +228,7 @@ fn import_shared_cameras(store: &Store, groups: &BTreeMap<String, ProvisionedGro
                 });
             }
             if !shared.can_publish || provisioned.initial.configuration.cameras.contains_key(name) {
-                camera.robots.insert(group.clone(), name.clone());
+                camera.robots.insert(group.clone());
             }
         }
     }
