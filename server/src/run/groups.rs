@@ -847,7 +847,7 @@ pub(super) fn mount(
     }
     let camera_journal = match &access {
         workspaces::Access::SharedIdentity(_) => {
-            recover_shared_camera_journal(runtime, capabilities)?
+            recover_shared_camera_journal(runtime, capabilities, workspace_stores.viewer_grants())?
         }
         workspaces::Access::LocalOperator { .. } => None,
     };
@@ -885,6 +885,7 @@ async fn removed_route() -> Response {
 fn recover_shared_camera_journal(
     runtime: &Handle,
     capabilities: &web::MediaCapabilities,
+    stored: Option<Arc<dyn hebbian_rua_server::workspace_catalog::ViewerGrantJournal>>,
 ) -> Result<Option<Arc<web::SharedCameraJournal>>> {
     let web::MediaCapabilities::LiveKit { credentials, .. } = capabilities else {
         return Ok(None);
@@ -892,7 +893,18 @@ fn recover_shared_camera_journal(
     if !credentials.supports_viewer_revocation() {
         return Ok(None);
     }
-    let path = workspaces::database_path()
-        .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
-    web::SharedCameraJournal::recover(runtime, &path, credentials.clone()).map(Some)
+    let grants = if let Some(grants) = stored {
+        grants
+    } else {
+        let path = workspaces::database_path()
+            .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
+        Arc::new(web::LocalViewerGrants::open(&path)?)
+    };
+    runtime
+        .block_on(web::SharedCameraJournal::recover(
+            runtime,
+            grants,
+            credentials.clone(),
+        ))
+        .map(Some)
 }

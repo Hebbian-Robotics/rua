@@ -25,7 +25,9 @@ authorization again when handling requests. Offline robots remain discoverable,
 so an agent can distinguish unavailable hardware from missing access.
 
 A local server can keep its workspace catalog in SQLite. A shared installation
-can use a PostgreSQL catalog and an identity provider. Running locally requires
+can use a PostgreSQL catalog and an identity provider. The catalog also keeps
+account API tokens and the shared-camera viewer grants a restarted server must
+revoke, so replacing a server loses neither. Running locally requires
 no cloud account. A deployment can manage host placement, hardware inventory
 and sign-up separately from the API clients use to operate robots.
 

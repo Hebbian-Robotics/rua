@@ -188,7 +188,10 @@ The server uses the built-in SQLite catalog. Keep `RUA_WORKSPACE_DATABASE`
 on persistent storage for workspace assignments and account API tokens.
 Server integrators can supply a Rust catalog implementation through
 `hebbian_rua_server::workspace_catalog::WorkspaceCatalog` and the
-`run_server_cli` entry point.
+`run_server_cli` entry point. A catalog implementation also supplies the
+account token store and the viewer grant journal. On its first start with an
+external catalog, the server moves its unexpired local API tokens into that
+store and deletes them locally.
 
 Shared mode serves workspace inventory, membership, arm feedback, and
 controller commands and events. Controller-wide access requires permission to

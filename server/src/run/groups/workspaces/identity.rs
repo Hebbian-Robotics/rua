@@ -22,9 +22,7 @@ use crate::workspace_catalog::{
     WorkspaceIdentityVerifier, WorkspaceLoginProfile,
 };
 
-use super::{
-    Actor, Workspaces, participant_error, run_database_operation, tokens, workspace_unavailable,
-};
+use super::{Actor, Workspaces, participant_error, tokens, workspace_unavailable};
 
 #[derive(Deserialize)]
 struct Configuration {
@@ -533,14 +531,12 @@ impl Provider {
         let Some((workspaces, digest)) = workspaces.zip(self.token_issuer.digest(token)) else {
             return Ok(None);
         };
-        run_database_operation(workspaces.database.clone(), move |database| {
-            tokens::identify(database, digest)
-        })
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "Could not identify account API token");
-            workspace_unavailable()
-        })
+        tokens::identify(workspaces.tokens.as_ref(), digest)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "Could not identify account API token");
+                workspace_unavailable()
+            })
     }
 }
 

@@ -62,7 +62,12 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
     let database_path = database.path().join("workspaces.sqlite3");
     seed_previous_camera_grant(&database_path)?;
     let runtime = tokio::runtime::Handle::current();
-    let recovered = SharedCameraJournal::recover(&runtime, &database_path, credentials.clone())?;
+    let recovered = SharedCameraJournal::recover(
+        &runtime,
+        Arc::new(crate::web::LocalViewerGrants::open(&database_path)?),
+        credentials.clone(),
+    )
+    .await?;
     let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
         .await?
         .context("LiveKit did not receive the recovered viewer removal")?;

@@ -1,4 +1,5 @@
 use hebbian_contracts::RobotId;
+use hebbian_rua_server::workspace_catalog::{AccountTokenStore, ViewerGrantJournal};
 mod catalog;
 mod identity;
 mod live;
@@ -81,12 +82,13 @@ pub(super) fn configured_catalog(
         }
         return Ok(WorkspaceStores::built_in());
     };
+    let external = factory(runtime, identity.map(WorkspaceIdentityProvider::kind))?;
+    let tokens = external.account_tokens();
+    runtime.block_on(tokens::move_local_tokens(database(), tokens.as_ref()))?;
     Ok(WorkspaceStores {
-        catalog: Catalog::external(factory(
-            runtime,
-            identity.map(WorkspaceIdentityProvider::kind),
-        )?),
-        credentials: database(),
+        tokens: external.account_tokens(),
+        viewer_grants: Some(external.viewer_grants()),
+        catalog: Catalog::external(external),
     })
 }
 
@@ -94,10 +96,16 @@ const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_
 
 pub(super) struct WorkspaceStores {
     catalog: Catalog,
-    credentials: WorkspaceDatabase,
+    tokens: Arc<dyn AccountTokenStore>,
+    // INVARIANT: None keeps viewer grants in a file beside the local database.
+    viewer_grants: Option<Arc<dyn ViewerGrantJournal>>,
 }
 
 impl WorkspaceStores {
+    pub(super) fn viewer_grants(&self) -> Option<Arc<dyn ViewerGrantJournal>> {
+        self.viewer_grants.clone()
+    }
+
     pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<RobotId>> {
         self.catalog
             .existing_robot_id(controller)?
@@ -106,11 +114,11 @@ impl WorkspaceStores {
     }
 
     fn built_in() -> Self {
-        let credentials = database();
-        let catalog = Catalog::built_in(credentials.clone());
+        let database = database();
         Self {
-            catalog,
-            credentials,
+            catalog: Catalog::built_in(database.clone()),
+            tokens: Arc::new(tokens::BuiltInAccountTokens(database)),
+            viewer_grants: None,
         }
     }
 }
@@ -118,7 +126,7 @@ impl WorkspaceStores {
 #[derive(Clone)]
 struct Workspaces {
     directory: Directory,
-    database: WorkspaceDatabase,
+    tokens: Arc<dyn AccountTokenStore>,
     catalog: Catalog,
     event_sessions: Arc<session_limits::SessionLimits>,
     download_sessions: Arc<session_limits::SessionLimits>,
@@ -196,7 +204,7 @@ fn database() -> WorkspaceDatabase {
 fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
     Workspaces {
         directory,
-        database: stores.credentials,
+        tokens: stores.tokens,
         catalog: stores.catalog,
         event_sessions: Arc::new(session_limits::SessionLimits::new(32, 4)),
         download_sessions: Arc::new(session_limits::SessionLimits::new(64, 12)),
