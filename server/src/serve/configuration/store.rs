@@ -394,6 +394,7 @@ impl Store {
     }
 }
 
+mod controllers;
 mod robots;
 
 const CAMERA_DIRECTORY: &str = "cameras";
