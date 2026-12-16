@@ -16,7 +16,10 @@ import {
   type ViewerEvent,
 } from "../../shared/manual-session.js";
 
-const VIEWER_CLIENT_NAME = `Viewer on ${hostname()}`.slice(0, 100);
+const VIEWER_CLIENT_NAME = `Viewer on ${hostname().split(".")[0]}`.slice(
+  0,
+  100,
+);
 
 interface ManualSession {
   connection: ReturnType<typeof createRuaClient>;

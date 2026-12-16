@@ -132,8 +132,8 @@ export function SessionControls({
   );
 }
 
-/** Whether the server can record. Assume so until it says otherwise, so a failed
- * check never silently turns recording off. */
+// WHY: Assume the server records until it says otherwise, so a failed check never
+// silently turns recording off.
 export function useServerRecords(client: RuaClient): boolean {
   return (
     useQuery({

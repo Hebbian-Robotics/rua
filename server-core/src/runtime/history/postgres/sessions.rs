@@ -121,7 +121,7 @@ impl PostgresHistory {
         Ok(())
     }
 
-    /// Returns one more than the limit when further sessions match.
+    // INVARIANT: Returns one more than the limit when further sessions match.
     pub(in crate::runtime::history) async fn search_sessions(
         &self,
         filters: &SessionQuery,

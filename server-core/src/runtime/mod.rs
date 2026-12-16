@@ -54,18 +54,16 @@ pub use session::{
 pub use state::{arm_state, server_state};
 pub use submissions::{CommandOutcomeUnknown, RequestError};
 
-/// Transport details of one submission. They are not part of the request, so a
-/// retry from another connection still matches the original.
+// WHY: These are not part of the request, so a retry from another connection still
+// matches the original.
 #[derive(Clone, Debug, Default)]
 pub struct SubmissionContext {
     pub trace: Option<hebbian_contracts::TraceContext>,
     pub authority: WorkAuthority,
 }
 
-/// What lets new work start.
 #[derive(Clone, Debug)]
 pub enum WorkAuthority {
-    /// A client, which must be connected.
     Client(Option<hebbian_contracts::ConnectionId>),
     // ROBOT-SAFETY: Disabling an arm never needs a session, so neither does the
     // return home that comes first.
@@ -150,8 +148,6 @@ impl JobRuntime {
         })
     }
 
-    /// Run a task that belongs to this installation, and drop it when the
-    /// installation is replaced.
     // INVARIANT: No task outlives the installation, so its history is released.
     pub fn spawn_until_retired(&self, task: impl Future<Output = ()> + Send + 'static) {
         self.tasks
@@ -167,7 +163,6 @@ impl JobRuntime {
         let _ = self.current_assignment.set(check);
     }
 
-    /// Admit new work only from clients connected to these sessions.
     pub fn require_session(&self, sessions: RobotSessions) {
         let _ = self.sessions.set(sessions);
     }
@@ -181,7 +176,6 @@ impl JobRuntime {
         }
     }
 
-    /// Wait until every command and job accepted before this call has finished.
     pub async fn wait_for_accepted_work(&self) {
         while !self.is_shutting_down() && !self.ready_for_maintenance().await {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -241,7 +235,6 @@ impl JobRuntime {
         Ok(())
     }
 
-    /// Whether the current assignment can accept a new session.
     pub async fn confirm_assignment_for_session(&self) -> Result<(), &'static str> {
         if self.is_shutting_down() {
             return Err(SHUTTING_DOWN);

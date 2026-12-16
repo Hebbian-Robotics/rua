@@ -13,7 +13,6 @@ use super::{JobRuntime, SubmissionContext, WorkAuthority};
 
 const COMPLETION_POLL: Duration = Duration::from_secs(60);
 
-/// Whether an arm holds itself up, so that cutting its torque could drop it.
 fn is_powered(link: &LinkHandle) -> bool {
     matches!(
         link.current_mode(),
@@ -22,7 +21,6 @@ fn is_powered(link: &LinkHandle) -> bool {
 }
 
 impl JobRuntime {
-    /// Stop an arm and return it home before its torque is cut.
     // ROBOT-SAFETY: An arm that could not reach home stays powered. Only an
     // explicit immediate disable cuts torque away from the rest pose.
     pub(super) async fn return_home_before_disable(

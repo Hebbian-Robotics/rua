@@ -17,7 +17,6 @@ function recordingProblem(
   return "";
 }
 
-/** What the server is recording, and any problem with the latest recording. */
 export function RecordingStatus({
   client,
   roomMetadata,

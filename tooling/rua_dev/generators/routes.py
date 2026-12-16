@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, JsonValue
 
 from rua_dev.models import SdkTarget
 
-# Each has a hand-written method that callers use instead.
+# WHY: Each has a hand-written method that callers use instead.
 WRAPPED_OPERATIONS = frozenset(
     {
         "connect_to_robot_http",

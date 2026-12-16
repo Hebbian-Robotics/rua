@@ -33,8 +33,7 @@ pub(super) fn ended_at(phase: &SessionPhase) -> Option<(UnixNanos, SessionEndRea
     }
 }
 
-/// End a session whose server stopped without closing it. It counts only up to
-/// the last time the server confirmed it.
+// INVARIANT: The session counts only up to the last time the server confirmed it.
 pub(super) fn interrupt(session: &mut RobotSession, confirmed: UnixNanos) {
     for client in &mut session.clients {
         client
@@ -48,7 +47,6 @@ pub(super) fn interrupt(session: &mut RobotSession, confirmed: UnixNanos) {
 }
 
 impl JobHistory {
-    /// Store the session as it is now, confirming that it was open until now.
     pub async fn save_session(&self, record: SessionRecord) -> Result<()> {
         let confirmed = UnixNanos::now();
         if let HistoryStorage::Postgres(history) = &self.storage {
@@ -82,7 +80,6 @@ impl JobHistory {
         Ok(())
     }
 
-    /// Close sessions left open by an earlier server process.
     // INVARIANT: Call before this process starts a session.
     pub async fn close_interrupted_sessions(&self) -> Result<()> {
         if let HistoryStorage::Postgres(history) = &self.storage {

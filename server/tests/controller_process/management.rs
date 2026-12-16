@@ -213,7 +213,6 @@ impl Server {
         })
     }
 
-    /// Connect a client and keep its live stream open until it disconnects.
     async fn connect(&self) -> Result<SessionConnection> {
         self.connect_to(&self.robot()).await
     }
@@ -248,7 +247,6 @@ impl Server {
         Ok(connected)
     }
 
-    /// End the session for everyone and wait until it has closed.
     async fn end_session(&self) -> Result<RobotSession> {
         let robot = self.robot();
         let session: RobotSession = self
@@ -287,7 +285,6 @@ impl Server {
         .await?
     }
 
-    /// Send new work as the connected client.
     fn post_work(&self, url: String) -> reqwest::RequestBuilder {
         let request = self.http.post(url);
         match &*self
@@ -2243,7 +2240,6 @@ async fn job_phase(server: &Server, robot: &str, job: &str) -> Result<(StatusCod
     Ok((status, body["phase"]["state"].clone()))
 }
 
-/// End a robot's session and stop its arm, so that its running job finishes.
 async fn end_session_and_stop(
     server: &Server,
     robot: &str,

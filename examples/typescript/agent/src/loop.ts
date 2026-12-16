@@ -60,7 +60,6 @@ export interface LoopConfig {
   reasoningEffort: ReasoningEffort;
   inferenceMode?: InferenceMode;
 
-  /** Record the robot session if this run starts one. */
   record: boolean;
 }
 

@@ -119,7 +119,6 @@ export class ScriptedServer {
     );
   }
 
-  /** The recording choice of each session started here. */
   recordedSessions: boolean[] = [];
   connectionRefusal: string | null = null;
 

@@ -397,7 +397,6 @@ impl RecordingManager {
         }
     }
 
-    /// Start the recording of a new session and return its name.
     pub async fn start_recording(&self) -> Result<String, String> {
         let mut status = self.begin_recording().await?;
         let result = status
@@ -643,7 +642,6 @@ impl RecordingManager {
         });
     }
 
-    /// Stop this recording if it is still active and wait for its local file.
     pub async fn finish_recording(&self, name: &str) -> Result<(), String> {
         match self.stop_matching_recording(Some(name)) {
             Some(status) => wait_for_finalization(status).await,

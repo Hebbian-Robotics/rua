@@ -135,7 +135,6 @@ type WorkspaceAppProps = {
   cameras: CameraRoomState;
   navigationLinks?: readonly ViewerNavigationLink[];
   statusIndicator?: ReactNode;
-  /** Record a robot session that this viewer starts. */
   record: boolean;
 };
 

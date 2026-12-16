@@ -24,21 +24,18 @@ use super::Group;
 
 const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const CONTROLLER_OFFLINE_GRACE: Duration = Duration::from_secs(15);
-/// How long one live response lasts before the client must open the next.
 // WHY: A computer that loses power or its network never closes its stream, and a
 // proxy can hide that. Opening the next stream proves the client is still there.
 const LIVE_STREAM_LIMIT: Duration = Duration::from_secs(60);
-/// How often an open session is confirmed in storage. A crash loses at most this much of it.
+// INVARIANT: A crash loses at most this much of an open session.
 const CONFIRMATION_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The workspace and account behind a request. Local operators have no account.
 #[derive(Clone)]
 pub(super) struct SessionCaller {
     pub(super) workspace_id: String,
     pub(super) account: Option<ClientAccount>,
 }
 
-/// Ties a robot's sessions to the work, recording and history of one installation.
 #[derive(Clone)]
 pub(super) struct SessionService {
     sessions: RobotSessions,
@@ -115,7 +112,6 @@ impl SessionService {
         }
     }
 
-    /// Store the latest session unless its end is already stored.
     async fn store(&self) -> anyhow::Result<()> {
         let mut stored_end = self.stored_end.lock().await;
         let (Some(history), Some(record)) =
@@ -137,7 +133,6 @@ impl SessionService {
         Ok(())
     }
 
-    /// Keep storage up to date with the session, and confirm that it is still open.
     pub(super) async fn store_sessions(self) {
         let mut changes = self.sessions.changes();
         while !self.job_runtime.is_shutting_down() {
@@ -166,7 +161,6 @@ impl SessionService {
             .with_state(self)
     }
 
-    /// Close each session after its accepted work and recording finish.
     pub(super) async fn close_ended_sessions(self) {
         while let Some(session) = self.sessions.wait_for_ending().await {
             self.job_runtime.wait_for_accepted_work().await;
@@ -187,13 +181,11 @@ impl SessionService {
         }
     }
 
-    /// Disconnect everyone from a controller that now belongs elsewhere.
     pub(super) fn end_reassigned(&self) {
         self.sessions
             .end_for_everyone(None, SessionEndReason::ControllerReassigned);
     }
 
-    /// Close the session of an installation whose work and recording have stopped.
     pub(super) async fn close_retired_session(&self) {
         self.end_reassigned();
         if let Some(session) = self.sessions.latest_record() {
@@ -204,7 +196,6 @@ impl SessionService {
         }
     }
 
-    /// End the active session once its controller has stayed offline.
     pub(super) async fn watch_controller(self, online: impl Fn() -> bool + Send + 'static) {
         let mut offline_since = None;
         while !self.job_runtime.is_shutting_down() {

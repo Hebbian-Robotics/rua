@@ -12,10 +12,8 @@ use tokio::sync::watch;
 pub const CONNECTION_REQUIRED: &str = "Connect to the robot first: rua connect";
 const SESSION_ENDING: &str = "The session is ending. Connect again once it has ended";
 
-/// How long a client stays connected after its live stream drops.
 pub const CONNECTION_GRACE: Duration = Duration::from_secs(30);
 
-/// What a session operates, fixed when it starts.
 #[derive(Clone, Debug, Default)]
 pub struct SessionOrigin {
     pub robot_id: Option<RobotId>,
@@ -23,21 +21,18 @@ pub struct SessionOrigin {
     pub devices: Vec<SessionDevice>,
 }
 
-/// The signed-in account behind a client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientAccount {
     pub issuer: String,
     pub subject: String,
 }
 
-/// Who is connecting. Local operators have no account.
 #[derive(Clone, Debug)]
 pub struct ClientIdentity {
     pub client: ClientName,
     pub account: Option<ClientAccount>,
 }
 
-/// One client's connection, kept after it disconnects.
 #[derive(Clone, Debug)]
 pub struct ClientConnection {
     pub id: ConnectionId,
@@ -46,7 +41,6 @@ pub struct ClientConnection {
     pub disconnected_at: Option<UnixNanos>,
 }
 
-/// Everything stored about one session.
 #[derive(Clone, Debug)]
 pub struct SessionRecord {
     pub id: SessionId,
@@ -151,7 +145,7 @@ fn new_uuid<Identifier: TryFrom<String, Error = String>>() -> Result<Identifier,
     Identifier::try_from(uuid::Uuid::new_v4().to_string())
 }
 
-/// One robot's session and connected clients. It outlives controller installations.
+// INVARIANT: It outlives controller installations.
 #[derive(Clone)]
 pub struct RobotSessions {
     state: watch::Sender<SessionState>,
@@ -178,7 +172,6 @@ impl RobotSessions {
         self.state.borrow().latest.clone()
     }
 
-    /// The session that work happening now belongs to.
     #[must_use]
     pub fn open_session_id(&self) -> Option<SessionId> {
         self.state
@@ -189,13 +182,11 @@ impl RobotSessions {
             .map(|record| record.id.clone())
     }
 
-    /// Whether no session is active or ending.
     #[must_use]
     pub fn is_closed(&self) -> bool {
         self.open_session_id().is_none()
     }
 
-    /// Admit new work only from a connected client.
     pub fn require_connection(&self, id: Option<&ConnectionId>) -> Result<(), &'static str> {
         let state = self.state.borrow();
         match (&state.latest, id) {
@@ -207,8 +198,8 @@ impl RobotSessions {
         }
     }
 
-    /// Connect a client. `start_recording` runs only when this starts a session,
-    /// and its failure leaves no session behind.
+    // INVARIANT: `start_recording` runs only when this starts a session, and its
+    // failure leaves no session behind.
     pub async fn connect<Recording>(
         &self,
         identity: ClientIdentity,
@@ -277,7 +268,6 @@ impl RobotSessions {
         })
     }
 
-    /// Keep a client connected while the returned guard lives.
     #[must_use]
     pub fn hold(&self, id: &ConnectionId) -> Option<LiveConnection> {
         let mut held = false;
@@ -316,7 +306,7 @@ impl RobotSessions {
         self.state.send_if_modified(|state| state.disconnect(id));
     }
 
-    /// Stop admitting work and disconnect everyone. A different expected session is left alone.
+    // INVARIANT: A different expected session is left alone.
     pub fn end_for_everyone(&self, expected: Option<&SessionId>, reason: SessionEndReason) {
         self.state.send_if_modified(|state| {
             let Some(record) = state
@@ -331,13 +321,11 @@ impl RobotSessions {
         });
     }
 
-    /// End the session and start no other.
     pub fn retire(&self) {
         self.end_for_everyone(None, SessionEndReason::ServerShutdown);
         self.state.send_modify(|state| state.retired = true);
     }
 
-    /// Wait for a session that has stopped admitting work and needs closing.
     pub async fn wait_for_ending(&self) -> Option<SessionRecord> {
         self.state
             .subscribe()
@@ -347,13 +335,11 @@ impl RobotSessions {
             .and_then(|state| state.latest.clone())
     }
 
-    /// Wait until something about the latest session changes.
     #[must_use]
     pub fn changes(&self) -> SessionChanges {
         SessionChanges(self.state.subscribe())
     }
 
-    /// Close an ending session once its work and recording have finished.
     pub fn finish_end(&self, id: &SessionId) {
         self.state.send_if_modified(|state| {
             let Some(record) = state.latest.as_mut().filter(|record| record.id == *id) else {
@@ -374,13 +360,11 @@ impl RobotSessions {
 pub struct SessionChanges(watch::Receiver<SessionState>);
 
 impl SessionChanges {
-    /// Returns false once the robot is gone.
     pub async fn changed(&mut self) -> bool {
         self.0.changed().await.is_ok()
     }
 }
 
-/// An open live stream. Dropping it starts the client's grace period.
 pub struct LiveConnection {
     sessions: RobotSessions,
     id: ConnectionId,
@@ -388,7 +372,6 @@ pub struct LiveConnection {
 }
 
 impl LiveConnection {
-    /// The session now, then after each change. Ends once this client is removed.
     pub async fn next_session(&mut self) -> Option<RobotSession> {
         self.updates.changed().await.ok()?;
         self.updates

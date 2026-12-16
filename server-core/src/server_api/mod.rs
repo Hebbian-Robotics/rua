@@ -14,7 +14,6 @@ pub use telemetry::{DiscardTelemetry, RunReplayWindow, RunTelemetry, RunUpdates}
 #[derive(Clone)]
 pub struct RequestTraceContext(pub hebbian_contracts::TraceContext);
 
-/// Names the client connection that sends a command or job.
 pub const CONNECTION_HEADER: &str = "x-rua-connection";
 
 fn submission_context(

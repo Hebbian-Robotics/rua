@@ -67,7 +67,6 @@ function sessionLabel(session: RobotSessionSchemaType): string {
     .join(" · ");
 }
 
-/** Read a local date and time from a form. */
 function formTime(value: FormDataEntryValue | null): string | undefined {
   const milliseconds = Date.parse(String(value ?? ""));
   return Number.isNaN(milliseconds)
