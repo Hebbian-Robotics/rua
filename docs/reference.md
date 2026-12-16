@@ -227,7 +227,8 @@ acceptance, an identical retry reports the recorded interruption with HTTP
 409. Inspect the trace for that ID to confirm that dispatch never began
 before submitting again with a fresh ID.
 
-Every job starts in `preparing`. The server commits a `dispatch_intent` checkpoint
+[Interactive jobs](control-model.md#batch-and-interactive-jobs) enter `running`
+without a compilation. Batch jobs start in `preparing`. The server commits a `dispatch_intent` checkpoint
 before handing the step to the controller, and a `running` checkpoint when
 it records the controller receipts. After restart, `dispatch_not_started`
 identifies a step that remained in preparation. A step that crossed the

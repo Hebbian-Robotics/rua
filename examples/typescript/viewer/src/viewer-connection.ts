@@ -1,6 +1,8 @@
 import {
   type ArmCommandOptions,
   commandAnswerSchema,
+  createInteractiveJob,
+  type InteractiveJobOptions,
   type JobRun,
   type LiveRun,
   newOperationId,
@@ -217,6 +219,16 @@ export const serverConnection = {
   onJobRun(listener: (sequence: JobRun | null) => void) {
     listener(latestSequence);
     return sequences.subscribe(listener);
+  },
+  startInteractiveJob(options: InteractiveJobOptions) {
+    const owner = sessionId;
+    return createInteractiveJob(async (input) => {
+      if (!owner || sessionId !== owner)
+        throw new Error("Viewer session ended");
+      const id = await request({ kind: "interactive", input });
+      if (typeof id !== "string") throw new Error("Missing job ID");
+      return id;
+    }, options);
   },
   async preview(arm: string, pose: PreviewPose) {
     const answer = await request({ kind: "preview", arm, pose });

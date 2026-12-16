@@ -79,11 +79,20 @@ fn stream(id: Option<CommandId>) -> Command {
 }
 
 fn stream_to(positions: Vec<f64>, id: Option<CommandId>) -> Command {
-    Command::StreamJoints {
+    let target = hebbian_contracts::LiveTarget::Joints {
         gripper_angle: None,
         positions,
-        joint_speed: None,
-        stream_command_id: id,
+    };
+    match id {
+        Some(command_id) => Command::UpdateLiveMotion {
+            command_id,
+            sequence: 1,
+            target,
+        },
+        None => Command::StartLiveMotion {
+            target,
+            joint_speed: None,
+        },
     }
 }
 

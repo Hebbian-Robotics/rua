@@ -231,6 +231,7 @@ async fn server_version() -> impl IntoResponse {
 
 fn router(server_state: Arc<ServerHttpState>) -> Router {
     let admission_routes = Router::new()
+        .route("/job-runs/{id}/input", post(job_input))
         .route("/commands", post(submit_command))
         .route("/pose_previews", post(preview_poses))
         .route("/jobs/compile", post(job_http::compile_job))
@@ -365,6 +366,20 @@ async fn wait_operation(
             .wait_operation(&id, &instance.id, OPERATION_WAIT)
             .await?,
     ))
+}
+
+async fn job_input(
+    State(server): State<Arc<ServerHttpState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<hebbian_contracts::JobInput>,
+) -> Result<Json<String>, HttpFailure> {
+    server
+        .runtime
+        .job_input(id, input, super::submission_context(None, &headers))
+        .await
+        .map(Json)
+        .map_err(Into::into)
 }
 
 async fn submit_command(

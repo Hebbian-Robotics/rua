@@ -468,16 +468,31 @@ fn arms_in_one_simulator_follow_commands_with_time_driven_by_its_replies() {
     let mut client = LinkClient::connect(&left_handle);
     client.command(Command::Enable);
     client.read_until(in_mode(ArmMode::Holding));
-    client.command(Command::StreamJoints {
-        positions: vec![0.4, -0.2],
-        gripper_angle: None,
+    let motion = client.command(Command::StartLiveMotion {
+        target: hebbian_contracts::LiveTarget::Joints {
+            positions: vec![0.8, 0.0],
+            gripper_angle: None,
+        },
         joint_speed: None,
-        stream_command_id: None,
     });
+    client.read_until(|event| matches!(event, Event::State(sample) if sample.mode == ArmMode::Moving && sample.positions[0] > 0.02));
+    let redirected = client.command(Command::UpdateLiveMotion {
+        command_id: motion.command_id.clone(),
+        sequence: 2,
+        target: hebbian_contracts::LiveTarget::Joints {
+            positions: vec![0.4, -0.2],
+            gripper_angle: None,
+        },
+    });
+    assert_eq!(motion.command_id, redirected.command_id);
     client.read_until(|event| {
         matches!(event, Event::State(Sample { positions, .. })
             if (positions[0] - 0.4).abs() < 0.02 && (positions[1] + 0.2).abs() < 0.02)
     });
+    client.command(Command::FinishLiveMotion {
+        command_id: motion.command_id,
+    });
+    client.read_until(in_mode(ArmMode::Holding));
     shutdown.store(true, Ordering::Relaxed);
     let reports = loop_thread.join().unwrap();
     assert!(reports.iter().all(|(_, report)| report.trip.is_none()));

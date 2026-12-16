@@ -7,6 +7,7 @@ mod events;
 mod execution_registry;
 mod executor;
 mod history;
+mod interactive;
 mod interlocks;
 mod job_images;
 mod jobs;

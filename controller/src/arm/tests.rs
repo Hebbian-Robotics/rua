@@ -10,6 +10,7 @@ use hebbian_contracts::{
 
 fn limits() -> Limits {
     Limits {
+        live_timeout: std::time::Duration::from_millis(500),
         joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits::new(
             &[-2.0, -2.0],
             &[2.0, 2.0],
@@ -301,46 +302,51 @@ fn a_failed_move_only_reports_partial_when_feedback_showed_displacement() {
 fn a_stream_takes_goals_by_id_until_it_ends_and_then_says_so() {
     let (mut core, _) = enabled_core();
     let outside_limits = core.submit(
-        Command::StreamJoints {
-            gripper_angle: None,
-            positions: vec![0.1, 3.0],
+        Command::StartLiveMotion {
+            target: hebbian_contracts::LiveTarget::Joints {
+                gripper_angle: None,
+                positions: vec![0.1, 3.0],
+            },
             joint_speed: None,
-            stream_command_id: None,
         },
         at(2.0),
     );
     assert_eq!(reason(outside_limits), RejectionReason::InvalidTarget);
     let start = core
         .submit(
-            Command::StreamJoints {
-                gripper_angle: None,
-                positions: vec![0.1, 2.0],
+            Command::StartLiveMotion {
+                target: hebbian_contracts::LiveTarget::Joints {
+                    gripper_angle: None,
+                    positions: vec![0.1, 2.0],
+                },
                 joint_speed: Some(hebbian_contracts::JointSpeed::new(0.5).unwrap()),
-                stream_command_id: None,
             },
             at(2.0),
         )
         .unwrap();
     let wrong_length = core.submit(
-        Command::StreamJoints {
-            gripper_angle: None,
-            positions: vec![1.0],
+        Command::StartLiveMotion {
+            target: hebbian_contracts::LiveTarget::Joints {
+                gripper_angle: None,
+                positions: vec![1.0],
+            },
             joint_speed: None,
-            stream_command_id: None,
         },
         at(2.0),
     );
     assert_eq!(reason(wrong_length), RejectionReason::InvalidTarget);
     assert_eq!(stream_record_joints(&start), [0.1, 2.0]);
     assert_eq!(record_speed(&start), 0.5);
-    for joint_speed in [Some(hebbian_contracts::JointSpeed::new(9.0).unwrap()), None] {
+    for sequence in [1, 3] {
         let update = core
             .submit(
-                Command::StreamJoints {
-                    gripper_angle: None,
-                    positions: vec![0.2, 0.0],
-                    joint_speed,
-                    stream_command_id: Some(start.command_id.clone()),
+                Command::UpdateLiveMotion {
+                    command_id: start.command_id.clone(),
+                    sequence,
+                    target: hebbian_contracts::LiveTarget::Joints {
+                        gripper_angle: None,
+                        positions: vec![0.2, 0.0],
+                    },
                 },
                 at(2.1),
             )
@@ -364,11 +370,13 @@ fn a_stream_takes_goals_by_id_until_it_ends_and_then_says_so() {
         at(3.0),
     );
     let late = core.submit(
-        Command::StreamJoints {
-            gripper_angle: None,
-            positions: vec![0.3, 0.0],
-            joint_speed: None,
-            stream_command_id: Some(start.command_id),
+        Command::UpdateLiveMotion {
+            command_id: start.command_id,
+            sequence: 1,
+            target: hebbian_contracts::LiveTarget::Joints {
+                gripper_angle: None,
+                positions: vec![0.3, 0.0],
+            },
         },
         at(3.1),
     );
@@ -534,11 +542,12 @@ fn shutdown_refuses_new_commands_and_stops_what_is_running() {
 fn a_combined_stream_is_rejected_before_either_target_changes() {
     let (mut core, _) = enabled_core();
     let refused = core.submit(
-        Command::StreamJoints {
-            positions: vec![0.1],
-            gripper_angle: Some(hebbian_contracts::JawAngle::try_from(0.5).unwrap()),
+        Command::StartLiveMotion {
+            target: hebbian_contracts::LiveTarget::Joints {
+                positions: vec![0.1],
+                gripper_angle: Some(hebbian_contracts::JawAngle::try_from(0.5).unwrap()),
+            },
             joint_speed: None,
-            stream_command_id: None,
         },
         at(2.5),
     );
@@ -547,11 +556,12 @@ fn a_combined_stream_is_rejected_before_either_target_changes() {
     assert!(core.take_gripper_target().is_none());
     let accepted = core
         .submit(
-            Command::StreamJoints {
-                positions: vec![0.1, 0.0],
-                gripper_angle: Some(hebbian_contracts::JawAngle::try_from(0.5).unwrap()),
+            Command::StartLiveMotion {
+                target: hebbian_contracts::LiveTarget::Joints {
+                    positions: vec![0.1, 0.0],
+                    gripper_angle: Some(hebbian_contracts::JawAngle::try_from(0.5).unwrap()),
+                },
                 joint_speed: None,
-                stream_command_id: None,
             },
             at(3.0),
         )
@@ -815,16 +825,21 @@ proptest::proptest! {
         use proptest::{prop_assert, prop_assert_eq};
         let (mut core, _) = enabled_core();
         let gripper = core.submit(Command::SetGripper { angle: hebbian_contracts::JawAngle::try_from(gripper_target).unwrap(), joint_speed: Some(hebbian_contracts::JointSpeed::new(speed).unwrap()) }, at(2.0)).unwrap();
-        let stream = core.submit(Command::StreamJoints {
-            positions: vec![0.25, 0.0], joint_speed: Some(hebbian_contracts::JointSpeed::new(speed).unwrap()), stream_command_id: None, gripper_angle: None,
+        let stream = core.submit(Command::StartLiveMotion {
+            target: hebbian_contracts::LiveTarget::Joints { positions: vec![0.25, 0.0], gripper_angle: None },
+            joint_speed: Some(hebbian_contracts::JointSpeed::new(speed).unwrap()),
         }, at(2.0)).unwrap();
         let previous_goal = core.stream_goal(&stream.command_id).unwrap().0.clone();
         let previous_record = core.record(&gripper.command_id).unwrap().clone();
-        let invalid = Command::StreamJoints {
-            positions: vec![joint_target], joint_speed: Some(hebbian_contracts::JointSpeed::new(speed).unwrap()),
-            stream_command_id: Some(stream.command_id.clone()), gripper_angle: Some(hebbian_contracts::JawAngle::try_from(0.8).unwrap()),
+        let invalid = Command::UpdateLiveMotion {
+            command_id: stream.command_id.clone(),
+            sequence: 1,
+            target: hebbian_contracts::LiveTarget::Joints {
+                positions: vec![joint_target],
+                gripper_angle: Some(hebbian_contracts::JawAngle::try_from(0.8).unwrap()),
+            },
         };
-        prop_assert!(core.submit(invalid, at(3.0)).is_err());
+        prop_assert!(core.submit(invalid, at(2.1)).is_err());
         prop_assert_eq!(core.stream_goal(&stream.command_id).unwrap().0, &previous_goal);
         prop_assert_eq!(core.record(&gripper.command_id), Some(&previous_record));
         prop_assert_eq!(core.take_gripper_target().unwrap().1.angle.radians().to_bits(), gripper_target.to_bits());
@@ -857,11 +872,13 @@ fn history_evicts_old_completed_records_and_keeps_the_running_stream() {
     let (mut core, _) = enabled_core();
     let stream = core
         .submit(
-            Command::StreamJoints {
-                positions: vec![0.1, 0.0],
+            Command::StartLiveMotion {
+                target: hebbian_contracts::LiveTarget::Joints {
+                    positions: vec![0.1, 0.0],
+
+                    gripper_angle: None,
+                },
                 joint_speed: None,
-                stream_command_id: None,
-                gripper_angle: None,
             },
             at(2.0),
         )
@@ -887,11 +904,14 @@ fn history_evicts_old_completed_records_and_keeps_the_running_stream() {
     assert!(retained.iter().all(|id| core.record(id).is_some()));
     let updated = core
         .submit(
-            Command::StreamJoints {
-                positions: vec![0.2, 0.0],
-                joint_speed: None,
-                stream_command_id: Some(stream.command_id.clone()),
-                gripper_angle: None,
+            Command::UpdateLiveMotion {
+                command_id: stream.command_id.clone(),
+                sequence: 1,
+                target: hebbian_contracts::LiveTarget::Joints {
+                    positions: vec![0.2, 0.0],
+
+                    gripper_angle: None,
+                },
             },
             at(2.2),
         )
@@ -923,4 +943,78 @@ fn record_speed(record: &hebbian_contracts::CommandRecord) -> f64 {
         | RecordedCommand::PoseStream { .. }
         | RecordedCommand::Control { .. } => panic!("Expected a command with a speed: {record:?}"),
     }
+}
+
+#[test]
+fn stale_live_targets_neither_move_the_arm_nor_refresh_the_deadline() {
+    let (mut core, _) = enabled_core();
+    let target = |position| hebbian_contracts::LiveTarget::Joints {
+        positions: vec![position, 0.0],
+        gripper_angle: None,
+    };
+    let started = core
+        .submit(
+            Command::StartLiveMotion {
+                target: target(0.1),
+                joint_speed: None,
+            },
+            at(2.0),
+        )
+        .unwrap();
+    let update = |sequence, position| Command::UpdateLiveMotion {
+        command_id: started.command_id.clone(),
+        sequence,
+        target: target(position),
+    };
+    core.submit(update(3, 0.3), at(2.1)).unwrap();
+    for sequence in [2, 3] {
+        assert_eq!(
+            reason(core.submit(update(sequence, 0.2), at(2.5))),
+            RejectionReason::InvalidTarget
+        );
+    }
+    assert_eq!(
+        reason(core.submit(update(4, 0.4), at(2.7))),
+        RejectionReason::StreamEnded
+    );
+    assert_eq!(
+        stream_record_joints(core.record(&started.command_id).unwrap()),
+        [0.3, 0.0]
+    );
+}
+
+#[test]
+fn release_is_final_even_before_the_next_motor_tick() {
+    let (mut core, _) = enabled_core();
+    let target = hebbian_contracts::LiveTarget::Joints {
+        positions: vec![0.1, 0.0],
+        gripper_angle: None,
+    };
+    let started = core
+        .submit(
+            Command::StartLiveMotion {
+                target: target.clone(),
+                joint_speed: None,
+            },
+            at(2.0),
+        )
+        .unwrap();
+    core.submit(
+        Command::FinishLiveMotion {
+            command_id: started.command_id.clone(),
+        },
+        at(2.1),
+    )
+    .unwrap();
+    assert_eq!(
+        reason(core.submit(
+            Command::UpdateLiveMotion {
+                command_id: started.command_id,
+                sequence: 1,
+                target
+            },
+            at(2.1)
+        )),
+        RejectionReason::StreamEnded
+    );
 }

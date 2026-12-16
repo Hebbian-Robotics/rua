@@ -292,6 +292,15 @@ impl RuaClient {
         purpose: String,
         options: JobSubmissionOptions,
     ) -> Result<JobRunHandle> {
+        Box::pin(self.start_program(JobProgram::Source { job }, purpose, options)).await
+    }
+
+    pub(crate) async fn start_program(
+        &self,
+        program: JobProgram,
+        purpose: String,
+        options: JobSubmissionOptions,
+    ) -> Result<JobRunHandle> {
         let submission = SubmitJobRunRequest {
             server_instance_id: self.submission_instance().await?,
             await_first_admission: false,
@@ -301,7 +310,7 @@ impl RuaClient {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            program: JobProgram::Source { job },
+            program,
             expected_revisions: options.expected_revisions,
             capture_cameras: options.capture_cameras,
             required_cameras: options.required_cameras,

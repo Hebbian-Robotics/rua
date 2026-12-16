@@ -21,7 +21,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Endpoint;
 
 // INVARIANT: Change this when the local handshake, controller frames or their semantics diverge.
-pub const MOTOR_PROTOCOL: u32 = 3;
+pub const MOTOR_PROTOCOL: u32 = 4;
 pub const MOTOR_FRAME_LIMIT: usize = 4 * 1024 * 1024;
 
 // INVARIANT: The local link binds the assignment to the enrollment without

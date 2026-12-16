@@ -118,7 +118,10 @@ async fn a_canceled_compiled_job_replays_after_restart_without_a_controller() ->
     let id = runtime.submit_job(request.clone()).await?;
     let active = runtime.job_run(&id).await?.context("missing active run")?;
     assert_eq!(active.phase, JobRunPhase::Running { step: 0 });
-    assert_eq!(active.compilation_id, artifact.compilation.compilation_id);
+    assert_eq!(
+        active.compilation_id,
+        Some(artifact.compilation.compilation_id.clone())
+    );
     assert!(!runtime.ready_for_maintenance().await);
     assert!(runtime.cancel_job_run(&id).await?);
     let canceled = runtime

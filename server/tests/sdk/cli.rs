@@ -1043,3 +1043,25 @@ async fn traces_pull_same_named_files_by_id_and_without_a_selection() -> TestRes
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interactive_job_finishes_at_end_of_input_and_releases_the_arm() -> TestResult {
+    let server = TestServer::start().await?;
+    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    let run = cli(
+        &server.url,
+        &["job", "run", "--interactive", "--arm", ARM, "--raw"],
+    )
+    .await;
+    assert_eq!(run.code(), Some(0), "{:?}", run.output);
+    let record = run.stdout_json();
+    assert_eq!(record["phase"]["state"], "completed");
+    let client = server.connect().await?;
+    let revision = client.state().await?.arms[0].revision;
+    client
+        .start_interactive_job(ARM, revision, None)
+        .await?
+        .finish()
+        .await?;
+    Ok(())
+}

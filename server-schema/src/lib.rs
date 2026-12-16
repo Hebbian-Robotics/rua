@@ -529,6 +529,16 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Robot,
+            "send_job_input_http",
+            HttpMethod::Post,
+            "/job-runs/{id}/input",
+            "Update, hold or finish an interactive job. Returns its run ID.",
+            Some(schema_of::<hebbian_contracts::JobInput>),
+            Reply::Json(schema_of::<String>),
+            true,
+        ),
+        route(
+            Scope::Robot,
             "submit_command_http",
             HttpMethod::Post,
             "/commands",
@@ -1286,7 +1296,7 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
         }
         if matches!(
             route.operation,
-            "submit_command_http" | "submit_job_run_http"
+            "submit_command_http" | "submit_job_run_http" | "send_job_input_http"
         ) {
             parameters.push(json!({
                 "name": "x-rua-connection", "in": "header", "required": false, "schema": {"type": "string", "format": "uuid"},

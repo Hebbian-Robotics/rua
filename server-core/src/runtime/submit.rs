@@ -79,7 +79,8 @@ impl JobRuntime {
         let id = OperationId::try_from(request.request_id.as_str())?;
         request.request_id = id.canonical_string();
         match &mut request.program {
-            JobProgram::Source { .. }
+            JobProgram::Interactive { .. }
+            | JobProgram::Source { .. }
             | JobProgram::Compiled {
                 continuation: None, ..
             } => {}
@@ -297,6 +298,18 @@ async fn execute_recorded_submission(
         })
         .and(generations);
     let result = match admitted {
+        Ok(generations) if matches!(request.program, JobProgram::Interactive { .. }) => {
+            runtime
+                .start_interactive(
+                    id,
+                    request,
+                    cancellation.subscribe(),
+                    history.clone(),
+                    generations,
+                    context,
+                )
+                .await
+        }
         Ok(generations) => {
             execute_submission(
                 runtime,
@@ -453,6 +466,7 @@ struct PreparedJob {
 
 fn prepare_submission(runtime: &JobRuntime, program: JobProgram) -> Result<PreparedJob, JobError> {
     let (source, prior_job) = match program {
+        JobProgram::Interactive { .. } => return Err(JobError::IncompatibleCompilation),
         JobProgram::Source { job } => (job, None),
         JobProgram::Continue {
             prior_job_run_id,

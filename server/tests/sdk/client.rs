@@ -2312,3 +2312,61 @@ async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult 
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interactive_job_reserves_one_arm_then_returns_it_to_jobs() -> TestResult {
+    use hebbian_rua::contracts::LivePose;
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    let state = within(client.state()).await??;
+    let arm = &state.arms[0];
+    let tool = arm.tool.as_ref().ok_or("expected tool feedback")?;
+    let refused_open =
+        within(client.start_interactive_job(ARM, arm.revision.wrapping_add(1), None)).await?;
+    assert!(matches!(refused_open, Err(error) if error.to_string().contains("revision changed")));
+    let mut motion = within(client.start_interactive_job(ARM, arm.revision, None)).await??;
+    assert!(
+        client
+            .start_interactive_job(ARM, arm.revision, None)
+            .await
+            .is_err()
+    );
+    let pose = LivePose {
+        position: tool.position,
+        orientation: None,
+    };
+    within(motion.update(pose.clone())).await??;
+    let id = motion.run.id().to_owned();
+    within(motion.hold()).await??;
+    assert!(within(motion.run.status()).await??.phase.is_active());
+    within(motion.update(pose)).await??;
+    within(motion.finish()).await??;
+    assert!(matches!(
+        within(client.inspect_run(&id)).await??.phase,
+        JobRunPhase::Completed
+    ));
+    let run = within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??;
+    completed_step_record(run)?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_an_idle_interactive_job_allows_takeover_and_fences_late_input() -> TestResult {
+    let server = TestServer::start().await?;
+    let first = server.connect().await?;
+    let next = server.connect().await?;
+    within(first.enable(ARM)).await??;
+    let revision = within(first.state()).await??.arms[0].revision;
+    let mut previous = within(first.start_interactive_job(ARM, revision, None)).await??;
+    let id = previous.run.id();
+    within(next.cancel_job_run(id)).await??;
+    assert!(matches!(
+        within(previous.run.wait()).await??.phase,
+        JobRunPhase::Canceled { .. }
+    ));
+    let replacement = within(next.start_interactive_job(ARM, revision, None)).await??;
+    assert!(within(previous.hold()).await?.is_err());
+    within(replacement.finish()).await??;
+    Ok(())
+}

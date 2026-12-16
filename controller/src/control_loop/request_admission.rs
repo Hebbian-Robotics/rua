@@ -34,9 +34,9 @@ pub(super) fn apply_arm_request(request: SingleArmRequest, arm: &mut ArmCore) {
                 }
                 Command::Enable | Command::ApproveRecovery | Command::ClearFault => false,
                 Command::Move { .. }
-                | Command::StreamJoints { .. }
-                | Command::FinishStream { .. }
-                | Command::StreamPose { .. }
+                | Command::StartLiveMotion { .. }
+                | Command::FinishLiveMotion { .. }
+                | Command::UpdateLiveMotion { .. }
                 | Command::ReachPose { .. }
                 | Command::SetGripper { .. } => true,
             };
@@ -740,6 +740,7 @@ mod tests {
     fn core() -> ArmCore {
         ArmCore::new(
             Limits {
+                live_timeout: std::time::Duration::from_millis(500),
                 joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits::new(
                     &[-2.0, -2.0],
                     &[2.0, 2.0],
@@ -1089,6 +1090,7 @@ mod tests {
     ) -> ArmCore {
         let mut arm = ArmCore::new(
             Limits {
+                live_timeout: std::time::Duration::from_millis(500),
                 joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits::new(
                     &[-1.5; 5], &[1.5; 5], 0.035,
                 )
@@ -1289,11 +1291,12 @@ mod tests {
         let (handle, inbox) = arm_channel();
         let delayed = handle
             .submit_unawaited(
-                Command::StreamJoints {
-                    positions: vec![0.1, 0.0],
-                    gripper_angle: None,
+                Command::StartLiveMotion {
+                    target: hebbian_contracts::LiveTarget::Joints {
+                        positions: vec![0.1, 0.0],
+                        gripper_angle: None,
+                    },
                     joint_speed: None,
-                    stream_command_id: None,
                 },
                 1,
                 None,

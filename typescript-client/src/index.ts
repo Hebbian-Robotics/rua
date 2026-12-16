@@ -2,6 +2,12 @@ export { type AgentTask, runAgentTask } from "./agent-task.js";
 export * from "./generated/api-schemas.js";
 export { armPowerCommands } from "./generated/arm-commands.js";
 export { createHistoryTool } from "./history-tool.js";
+export {
+  createInteractiveJob,
+  type InteractiveJob,
+  type InteractiveJobOptions,
+  type InteractiveRequest,
+} from "./interactive-job.js";
 export { jobOutcome } from "./job-outcome.js";
 export type {
   ModelContent,

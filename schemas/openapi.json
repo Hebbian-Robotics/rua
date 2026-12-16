@@ -4235,6 +4235,66 @@
         ],
         "type": "string"
       },
+      "JobInput": {
+        "description": "Transient input to an interactive job. Each new target supersedes earlier ones.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "target",
+                "type": "string"
+              },
+              "sequence": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "$ref": "#/components/schemas/LivePose"
+              }
+            },
+            "required": [
+              "kind",
+              "sequence",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "hold",
+                "type": "string"
+              },
+              "sequence": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "sequence"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "finish",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "JobOperator": {
         "properties": {
           "holder": {
@@ -4252,6 +4312,31 @@
       },
       "JobProgram": {
         "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "arm": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "interactive",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "arm"
+            ],
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "properties": {
@@ -4346,7 +4431,11 @@
             "type": "array"
           },
           "compilation_id": {
-            "type": "string"
+            "description": "Interactive runs receive targets during execution and have no compiled plan.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "continuation": {
             "anyOf": [
@@ -4773,6 +4862,35 @@
             "type": "object"
           }
         ]
+      },
+      "LivePose": {
+        "additionalProperties": false,
+        "description": "A replaceable tool target in the same coordinates as a job pose.",
+        "properties": {
+          "orientation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PoseOrientation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
       },
       "LiveRun": {
         "description": "The model loop's live telemetry, as the viewer draws it.",
@@ -6275,6 +6393,30 @@
       "RecordedJobRequest": {
         "description": "Submission fields retained in job history.",
         "oneOf": [
+          {
+            "properties": {
+              "arm": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "interactive",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "arm"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "job": {
@@ -11480,6 +11622,82 @@
           }
         },
         "summary": "Read the server's retained camera images for one execution.",
+        "x-rua-scope": "robot",
+        "x-sdk": true
+      }
+    },
+    "/v1/robots/{robot_id}/job-runs/{id}/input": {
+      "post": {
+        "operationId": "send_job_input_http",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The connection ID from `POST /session/connect`. Enabling, motion and jobs require it.",
+            "in": "header",
+            "name": "x-rua-connection",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Update, hold or finish an interactive job. Returns its run ID.",
         "x-rua-scope": "robot",
         "x-sdk": true
       }

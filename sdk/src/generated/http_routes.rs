@@ -5,7 +5,7 @@ use hebbian_contracts::{
     CompilationOutcome, CompiledJob, ConnectRequest, ControllerFleetStatus,
     ControllerProvisioningRevision, CreateAccountTokenRequest, CreatedAccountToken,
     DisconnectRequest, EndSessionRequest, ExecutionTrace, HistoryMatches, HistoryQuery, Job,
-    JobCameraHistory, JobRun, ObservationAnswer, ObservationRequest, OperationCompletion,
+    JobCameraHistory, JobInput, JobRun, ObservationAnswer, ObservationRequest, OperationCompletion,
     OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
     PosePreviewBatchResponse, RecordedRobotCorrection, RecordingStatus, RelatedRobots,
     RevokeAccountTokenResponse, Robot, RobotAlias, RobotCorrectionRequest, RobotDescription,
@@ -176,6 +176,18 @@ impl RuaClient {
     pub async fn get_job_camera_history(&self, id: &str) -> Result<Option<JobCameraHistory>> {
         Ok(self
             .request(Method::GET, &["job-runs", id, "images"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// Update, hold or finish an interactive job. Returns its run ID.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn send_job_input_http(&self, id: &str, body: &JobInput) -> Result<String> {
+        Ok(self
+            .request(Method::POST, &["job-runs", id, "input"], Some(body))
             .await?
             .json()
             .await?)

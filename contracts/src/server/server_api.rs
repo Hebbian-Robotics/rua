@@ -154,6 +154,23 @@ pub struct ServerEventCursor {
     pub sequence: u64,
 }
 
+/// A replaceable tool target in the same coordinates as a job pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LivePose {
+    pub position: [f64; 3],
+    pub orientation: Option<PoseOrientation>,
+}
+
+/// Transient input to an interactive job. Each new target supersedes earlier ones.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobInput {
+    Target { sequence: u32, target: LivePose },
+    Hold { sequence: u32 },
+    Finish,
+}
+
 /// Submit one arm command with a client-generated operation identifier.
 /// The server uses the identifier to recognize retries of the same submission.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

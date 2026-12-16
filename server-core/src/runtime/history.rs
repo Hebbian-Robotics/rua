@@ -1053,7 +1053,7 @@ mod tests {
         let error = history
             .append_run(JobRun {
                 id: id.clone(),
-                compilation_id: "compiled".into(),
+                compilation_id: Some("compiled".into()),
                 arms: vec!["arm".into()],
                 phase: JobRunPhase::Running { step: 1 },
                 continuation: None,
@@ -1083,7 +1083,7 @@ mod tests {
         )?;
         let run = |id: &str, phase: JobRunPhase| JobRun {
             id: id.to_owned(),
-            compilation_id: "compiled".into(),
+            compilation_id: Some("compiled".into()),
             arms: vec!["arm".into()],
             phase,
             continuation: None,
@@ -1228,7 +1228,7 @@ mod tests {
         history
             .append_run(JobRun {
                 id: id.clone(),
-                compilation_id: "compiled".into(),
+                compilation_id: Some("compiled".into()),
                 arms: vec!["arm".into()],
                 phase: JobRunPhase::DispatchIntent { step: 1 },
                 continuation: None,

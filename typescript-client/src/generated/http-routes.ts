@@ -136,6 +136,19 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.jobCameraHistorySchema.nullable().parse(payload),
       );
     },
+    /** Update, hold or finish an interactive job. Returns its run ID. */
+    sendJobInputHttp(id: string, body: z.input<typeof schemas.jobInputSchema>) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(id)}/input`,
+          ),
+        "POST",
+        (payload) => z.string().parse(payload),
+        body,
+      );
+    },
     /** Inspect a saved job submission, compilation, outcome, and recording references. */
     inspectExecutionTrace(id: string) {
       return serverParsedJsonEffect(

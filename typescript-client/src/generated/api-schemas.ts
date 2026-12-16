@@ -2116,7 +2116,12 @@ export type JobRunPhaseSchemaType = z.infer<typeof jobRunPhaseSchema>;
 export const jobRunSchema = z
   .object({
     arms: z.array(z.string()),
-    compilation_id: z.string(),
+    compilation_id: z
+      .string()
+      .nullable()
+      .describe(
+        "Interactive runs receive targets during execution and have no compiled plan.",
+      ),
     continuation: z.union([jobContinuationSchema, z.null().nullable()]),
     id: z.string(),
     phase: jobRunPhaseSchema,
@@ -2148,6 +2153,14 @@ export type JobOperatorSchemaType = z.infer<typeof jobOperatorSchema>;
 
 export const recordedJobRequestSchema = z
   .discriminatedUnion("kind", [
+    z.object({
+      arm: z.string(),
+      kind: z.enum(["interactive"]),
+      /**
+       * JointSpeed
+       */
+      max_joint_speed: z.number().gt(0).nullish(),
+    }),
     z.object({
       job: jobSchema,
       kind: z.enum(["source"]),
@@ -2391,7 +2404,47 @@ export const jobCameraHistorySchema = z
 
 export type JobCameraHistorySchemaType = z.infer<typeof jobCameraHistorySchema>;
 
+export const livePoseSchema = z
+  .strictObject({
+    orientation: z
+      .union([poseOrientationSchema, z.null().nullable()])
+      .optional(),
+    position: z.array(z.number()).min(3).max(3),
+  })
+  .describe("A replaceable tool target in the same coordinates as a job pose.");
+
+export type LivePoseSchemaType = z.infer<typeof livePoseSchema>;
+
+export const jobInputSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["target"]),
+      sequence: z.uint32().min(0),
+      target: livePoseSchema,
+    }),
+    z.strictObject({
+      kind: z.enum(["hold"]),
+      sequence: z.uint32().min(0),
+    }),
+    z.strictObject({
+      kind: z.enum(["finish"]),
+    }),
+  ])
+  .describe(
+    "Transient input to an interactive job. Each new target supersedes earlier ones.",
+  );
+
+export type JobInputSchemaType = z.infer<typeof jobInputSchema>;
+
 export const jobProgramSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    arm: z.string(),
+    kind: z.enum(["interactive"]),
+    /**
+     * JointSpeed
+     */
+    max_joint_speed: z.number().gt(0).nullish(),
+  }),
   z.strictObject({
     job: jobSchema,
     kind: z.enum(["source"]),

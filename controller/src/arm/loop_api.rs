@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::state::{ArmCore, ArmTask, CommandState};
 use super::types::{ArmFault, GripperTarget, Now, Observation, Poses, PowerState, ShutdownState};
@@ -304,16 +304,13 @@ impl ArmCore {
     }
 
     #[must_use]
-    pub(crate) fn stream_timed_out(
-        &self,
-        command_id: &str,
-        now: Instant,
-        timeout: Duration,
-    ) -> bool {
+    pub(crate) fn stream_timed_out(&self, command_id: &str, now: Instant) -> bool {
         self.stream
             .as_ref()
             .filter(|stream| stream.command_id.as_str() == command_id)
-            .is_some_and(|stream| now.duration_since(stream.last_goal_at) > timeout)
+            .is_some_and(|stream| {
+                now.duration_since(stream.last_goal_at) > self.limits.live_timeout
+            })
     }
 
     pub(crate) fn stream_finish_requested(&self, command_id: &str) -> bool {

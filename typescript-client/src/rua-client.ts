@@ -15,6 +15,7 @@ import {
   type JobCameraHistorySchemaType,
   type JobOperatorSchemaType,
   type JobTraceContextSchemaType,
+  jobInputSchema,
   jobSchema,
   type ObservationAnswerSchemaType,
   type ObservationRequestSchemaType,
@@ -29,6 +30,12 @@ import {
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
+import {
+  createInteractiveJob,
+  type InteractiveJob,
+  type InteractiveJobOptions,
+  type InteractiveRequest,
+} from "./interactive-job.js";
 import {
   createRobotConnection,
   type RobotConnection,
@@ -152,6 +159,10 @@ export interface JobRunHandle {
 export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
+  startInteractiveJob(
+    options: InteractiveJobOptions,
+  ): InteractiveJob & Omit<JobRunHandle, "id">;
+  dispatchInteractive(request: InteractiveRequest): Promise<string>;
   getServerCapabilities(): Promise<ServerCapabilitiesSchemaType>;
   recordingEnabled(): Promise<boolean>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
@@ -559,7 +570,49 @@ export function createRuaClient(
       Effect.flatMap(api.previewPoses),
     );
 
+  async function dispatchInteractive(
+    request: InteractiveRequest,
+  ): Promise<string> {
+    if (request.kind === "start") {
+      const run = await runServerEffect(
+        submitJob({
+          program: {
+            kind: "interactive",
+            arm: request.arm,
+            max_joint_speed: request.max_joint_speed,
+          },
+          expected_revisions: { [request.arm]: request.expected_revision },
+          purpose: "Interactive control",
+        }),
+        requestSignal(),
+      );
+      return run.id;
+    }
+    const { id, input } = request;
+    await runServerEffect(
+      api.sendJobInputHttp(id, jobInputSchema.parse(input)),
+      requestSignal(),
+    );
+    if (input.kind === "finish") {
+      const result = await waitForJobRun(id, api.waitJobRunCompletion(id));
+      if (result.phase.state !== "completed")
+        throw new Error(`Interactive job ended: ${result.phase.state}`);
+    }
+    return id;
+  }
+
   const connection: RuaClient = {
+    dispatchInteractive,
+    startInteractiveJob(options) {
+      const job = createInteractiveJob(dispatchInteractive, options);
+      return {
+        ...job,
+        status: async () => connection.inspectRun(await job.id),
+        wait: async (options) =>
+          connection.waitForJobRun(await job.id, options),
+        cancel: async () => connection.cancelJobRun(await job.id),
+      };
+    },
     ...jobRequests,
     baseUrl,
     ...live,

@@ -1087,11 +1087,12 @@ fn a_stream_reports_stopped_only_after_its_braking_write_succeeds() {
         .state
         .core
         .submit(
-            Command::StreamJoints {
-                gripper_angle: None,
-                positions: vec![0.3, 0.0],
+            Command::StartLiveMotion {
+                target: hebbian_contracts::LiveTarget::Joints {
+                    gripper_angle: None,
+                    positions: vec![0.3, 0.0],
+                },
                 joint_speed: None,
-                stream_command_id: None,
             },
             Now::current(),
         )
@@ -1534,11 +1535,12 @@ fn stopping_a_policy_stream_brakes_smoothly_under_servo_delay() {
         .state
         .core
         .submit(
-            Command::StreamJoints {
-                gripper_angle: None,
-                positions: vec![0.0, 0.0],
+            Command::StartLiveMotion {
+                target: hebbian_contracts::LiveTarget::Joints {
+                    gripper_angle: None,
+                    positions: vec![0.0, 0.0],
+                },
                 joint_speed: None,
-                stream_command_id: None,
             },
             Now::current(),
         )
@@ -1889,11 +1891,13 @@ fn shutdown_after_policy_stall_trip_during_motion_releases_without_returning_to_
         .state
         .arm()
         .submit(
-            Command::StreamJoints {
-                positions: vec![0.5, 0.0],
+            Command::StartLiveMotion {
+                target: hebbian_contracts::LiveTarget::Joints {
+                    positions: vec![0.5, 0.0],
+
+                    gripper_angle: None,
+                },
                 joint_speed: None,
-                stream_command_id: None,
-                gripper_angle: None,
             },
             now,
         )

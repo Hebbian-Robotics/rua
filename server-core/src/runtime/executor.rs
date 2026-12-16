@@ -971,10 +971,10 @@ pub(super) fn run_compiled_job(
     {
         return Err(ExecutionRefusal::FreshRevisionsRequired);
     }
-    validate_job_arms(&links, &arms, &mut execution.expected_revisions)?;
+    validate_execution_arms(&links, &arms, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
-        compilation_id: execution.artifact.compilation.compilation_id.clone(),
+        compilation_id: Some(execution.artifact.compilation.compilation_id.clone()),
         arms: arms.clone(),
         requested_steps: execution.artifact.compilation.source.steps.clone(),
         phase: JobRunPhase::Preparing { step: 0 },
@@ -986,15 +986,7 @@ pub(super) fn run_compiled_job(
         .iter()
         .map(|arm| generations[arm].clone())
         .collect::<Vec<_>>();
-    let reservation = motion_authority
-        .reserve_run(&arm_generations, || {
-            Ok::<_, ExecutionRefusal>(
-                arms.iter()
-                    .map(|arm| links[arm].fence_prior_submissions())
-                    .collect(),
-            )
-        })
-        .map_err(|failure| ExecutionRefusal::Admission(failure.detail))??;
+    let reservation = reserve_execution(&motion_authority, &links, &arms, &arm_generations)?;
     let admission = Arc::new(ExecutionAdmission {
         motion_authority,
         camera_checks,
@@ -1018,7 +1010,24 @@ pub(super) fn run_compiled_job(
     ))
 }
 
-fn validate_job_arms(
+pub(super) fn reserve_execution(
+    motion_authority: &MotionAuthority,
+    links: &BTreeMap<String, LinkHandle>,
+    arms: &[String],
+    arm_generations: &[GenerationTicket],
+) -> Result<Arc<[GenerationTicket]>, ExecutionRefusal> {
+    motion_authority
+        .reserve_run(arm_generations, || {
+            Ok::<_, ExecutionRefusal>(
+                arms.iter()
+                    .map(|arm| links[arm].fence_prior_submissions())
+                    .collect(),
+            )
+        })
+        .map_err(|failure| ExecutionRefusal::Admission(failure.detail))?
+}
+
+pub(super) fn validate_execution_arms(
     links: &BTreeMap<String, LinkHandle>,
     arms: &[String],
     expected_revisions: &mut BTreeMap<String, u64>,
@@ -1274,7 +1283,7 @@ mod tests {
         run.phase = JobRunPhase::Preparing { step: 0 };
         let submission =
             crate::runtime::history::test_submission(hebbian_contracts::JobProgram::Compiled {
-                compilation_id: run.compilation_id.clone(),
+                compilation_id: run.compilation_id.clone().unwrap(),
                 continuation: None,
             });
         let operation_id = super::super::submissions::OperationId::parse(&id).unwrap();
@@ -1572,7 +1581,7 @@ mod tests {
             let failure = attempt.await.unwrap().unwrap_err();
             let prior = JobRun {
                 id: "prior".into(),
-                compilation_id: "compiled".into(),
+                compilation_id: Some("compiled".into()),
                 continuation: None,
                 arms: vec!["arm".into()],
                 requested_steps: vec![gripper_step(0.5), gripper_step(0.8)],
@@ -1626,7 +1635,7 @@ mod tests {
         let new_job_run = |id: &str, arm: &str| {
             ActiveExecution::new(JobRun {
                 continuation: None,
-                compilation_id: "compilation".into(),
+                compilation_id: Some("compilation".into()),
                 id: id.into(),
                 arms: vec![arm.into()],
                 requested_steps: vec![],
@@ -1676,7 +1685,7 @@ mod tests {
     fn pending_sequence_step() -> (JobRun, CommandRecord) {
         let job_run = JobRun {
             continuation: None,
-            compilation_id: "compilation".into(),
+            compilation_id: Some("compilation".into()),
             id: "s".into(),
             arms: vec!["arm".into()],
             requested_steps: vec![],

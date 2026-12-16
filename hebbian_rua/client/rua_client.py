@@ -44,6 +44,7 @@ from hebbian_rua.client.contract.server_api import (
     JobRun,
     JobStep,
     JobTraceContext,
+    LivePose,
     ObservationAnswer,
     ObservationRequest,
     OperationStatus,
@@ -142,6 +143,37 @@ async def _command_result(result: Awaitable[object]) -> CommandResult:
     return CommandResult(CommandRecord.model_validate(record))
 
 
+@dataclass(frozen=True)
+class JobRunHandle:
+    """An accepted execution identified by a durable job ID."""
+
+    client: "RuaClient"
+    id: str
+
+    async def status(self) -> JobRun:
+        return await self.client.inspect_run(self.id)
+
+    async def wait(self) -> JobRun:
+        return await self.client.wait_for_job_run(self.id)
+
+    async def cancel(self) -> None:
+        await self.client.cancel_job_run(self.id)
+
+
+@dataclass(frozen=True)
+class InteractiveJob(JobRunHandle):
+    """Replace the tool target without waiting for the arm to arrive."""
+
+    _motion: _native.NativeInteractiveJob
+
+    async def hold(self) -> None:
+        """Brake and retain this job's arm."""
+        await self._motion.hold()
+
+    async def update(self, target: LivePose) -> None:
+        await self._motion.update(target.model_dump(mode="json"))
+
+
 class Arm(ArmPowerCommands):
     """Observations, jobs, power and stop controls for one server arm."""
 
@@ -151,6 +183,37 @@ class Arm(ArmPowerCommands):
         self._client = client
         self.name = name
         self._required_cameras = required_cameras
+
+    @asynccontextmanager
+    async def interactive_job(
+        self, *, max_joint_speed: float | None = None
+    ) -> AsyncGenerator[InteractiveJob]:
+        """Hold control during live input and release it on context exit."""
+        arm = await self.state()
+        startup = asyncio.ensure_future(
+            self._client._native.start_interactive_job(
+                self.name, arm.revision, max_joint_speed, self._required_cameras
+            )
+        )
+        try:
+            motion = await asyncio.shield(startup)
+        except asyncio.CancelledError as original:
+            try:
+                accepted = await startup
+                await accepted.finish()
+            except Exception as cleanup_error:
+                original.add_note(f"Interactive job startup cleanup: {cleanup_error}")
+            raise
+        try:
+            yield InteractiveJob(self._client, motion.id, motion)
+        except BaseException as original:
+            try:
+                await motion.finish()
+            except Exception as cleanup_error:
+                original.add_note(f"Interactive job cleanup: {cleanup_error}")
+            raise
+        else:
+            await motion.finish()
 
     async def state(self) -> ArmState:
         server = await self._client.state()
@@ -216,23 +279,6 @@ class Arm(ArmPowerCommands):
             else None,
             required_cameras=self._required_cameras,
         )
-
-
-@dataclass(frozen=True)
-class JobRunHandle:
-    """An accepted execution identified by a durable job ID."""
-
-    client: "RuaClient"
-    id: str
-
-    async def status(self) -> JobRun:
-        return await self.client.inspect_run(self.id)
-
-    async def wait(self) -> JobRun:
-        return await self.client.wait_for_job_run(self.id)
-
-    async def cancel(self) -> None:
-        await self.client.cancel_job_run(self.id)
 
 
 class RuaClient:
