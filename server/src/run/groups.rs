@@ -28,6 +28,7 @@ use crate::media::{MediaPlan, MediaSupervisor};
 
 pub(super) struct Group {
     provisioned: ControllerDescriptor,
+    membership: crate::web::Membership,
     robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
     recording: std::sync::Mutex<RobotRecording>,
     reported_board: Option<tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>>,
@@ -299,10 +300,13 @@ impl Group {
 
     fn provisioned_controller(&self) -> ControllerDescriptor {
         let mut controller = self.provisioned.clone();
-        if let Some((management, id)) = &self.source {
-            controller.arm_ids = management.provisioned_arms(id);
-            controller.arm_ids.sort_unstable();
-        }
+        controller.arm_ids = self
+            .membership
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
         controller.robot_id = self.current_robot().map(|robot| robot.id.to_string());
         controller
     }
@@ -765,22 +769,15 @@ fn controller_scope(
     management: Option<&Arc<dyn Management>>,
 ) -> web::ControllerScope {
     let controller = &deployment.group;
-    let arms = management.map_or_else(
-        || {
-            controller
-                .arms
-                .iter()
-                .map(|arm| arm.name.as_str().to_owned())
-                .collect()
-        },
-        |store| {
-            store
-                .provisioned_arms(&controller.name)
-                .into_iter()
-                .collect()
-        },
-    );
-    web::ControllerScope::new(&controller.name, Arc::new(arms))
+    let mut arms: std::collections::BTreeSet<String> = controller
+        .arms
+        .iter()
+        .map(|arm| arm.name.as_str().to_owned())
+        .collect();
+    if let Some(store) = management {
+        arms.extend(store.provisioned_arms(&controller.name));
+    }
+    web::ControllerScope::new(&controller.name, arms)
 }
 
 pub(super) struct MountOptions {
@@ -815,6 +812,7 @@ pub(super) fn mount(
         let mut telemetry = web::TelemetrySource::new(address, Some(scope.clone()));
         let recorder_credential = telemetry.restrict_to_recorder();
         let group = Arc::new(Group {
+            membership: Arc::clone(scope.membership()),
             provisioned: ControllerDescriptor {
                 id: id.clone(),
                 arm_ids: deployment
@@ -852,7 +850,7 @@ pub(super) fn mount(
         let mut operator_routes = group.internal_routes(recorder_credential);
         if let Some(store) = management {
             operator_routes =
-                operator_routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
+                operator_routes.merge(management::routes(&group, &id, store, scope.membership())?);
         }
         // INVARIANT: /v1/controllers serves only the fleet and this server's own
         // processes. Robot users reach a controller through /v1/robots after

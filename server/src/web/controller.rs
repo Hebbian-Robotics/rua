@@ -10,24 +10,28 @@ use axum::response::Response;
 
 use crate::web_types::{Refusal, refusal};
 
+/// The arms a controller's current configuration names. A committed edit
+/// replaces it, so the gateway and the server agree on one revision.
+pub type Membership = Arc<std::sync::RwLock<BTreeSet<String>>>;
+
 #[derive(Clone)]
 pub struct ControllerScope {
     path: String,
-    provisioned: Arc<BTreeSet<String>>,
+    membership: Membership,
 }
 
 impl ControllerScope {
     #[must_use]
-    pub fn new(id: &str, provisioned: Arc<BTreeSet<String>>) -> Self {
+    pub fn new(id: &str, arms: BTreeSet<String>) -> Self {
         Self {
             path: format!("/v1/controllers/{id}"),
-            provisioned,
+            membership: Arc::new(std::sync::RwLock::new(arms)),
         }
     }
 
     #[must_use]
-    pub fn provisioned(&self) -> &Arc<BTreeSet<String>> {
-        &self.provisioned
+    pub fn membership(&self) -> &Membership {
+        &self.membership
     }
 
     // INVARIANT: A required membership rejects requests that do not state the
@@ -41,9 +45,9 @@ impl ControllerScope {
 
     fn check_membership(&self, routes: Router, required: bool) -> Router {
         let membership = if required {
-            ControllerMembership::Required(Arc::clone(&self.provisioned))
+            ControllerMembership::Required(Arc::clone(&self.membership))
         } else {
-            ControllerMembership::Optional(Arc::clone(&self.provisioned))
+            ControllerMembership::Optional(Arc::clone(&self.membership))
         };
         routes.layer(middleware::from_fn_with_state(
             membership,
@@ -54,8 +58,8 @@ impl ControllerScope {
 
 #[derive(Clone)]
 enum ControllerMembership {
-    Optional(Arc<BTreeSet<String>>),
-    Required(Arc<BTreeSet<String>>),
+    Optional(Membership),
+    Required(Membership),
 }
 
 async fn check_expected_controller_arms(
@@ -63,12 +67,15 @@ async fn check_expected_controller_arms(
     request: Request,
     next: Next,
 ) -> Result<Response, Refusal> {
-    // INVARIANT: Historical data spans the full provisioned set even when only
-    // a subset is running. Bind the gateway grant to that complete inventory.
+    // INVARIANT: Historical data spans the full membership even when only a
+    // subset is running. Bind the gateway grant to that complete set.
     let expected_memberships = request.headers().get_all("x-rua-expected-controller-arms");
     let mut expected_memberships = expected_memberships.iter();
     let controller_arms = match &membership {
-        ControllerMembership::Optional(arms) | ControllerMembership::Required(arms) => arms,
+        ControllerMembership::Optional(arms) | ControllerMembership::Required(arms) => arms
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
     };
     let matches_membership = match expected_memberships.next() {
         None => matches!(membership, ControllerMembership::Optional(_)),
@@ -76,7 +83,7 @@ async fn check_expected_controller_arms(
             expected_memberships.next().is_none()
                 && serde_json::from_slice::<Vec<String>>(expected.as_bytes()).is_ok_and(|arms| {
                     arms.len() == controller_arms.len()
-                        && arms.into_iter().collect::<BTreeSet<_>>() == **controller_arms
+                        && arms.into_iter().collect::<BTreeSet<_>>() == controller_arms
                 })
         }
     };
@@ -133,7 +140,12 @@ impl TelemetrySource {
         }
         let mut arguments = vec!["--server-url".to_owned(), url];
         if let Some(scope) = &self.scope {
-            for arm in scope.provisioned.iter() {
+            for arm in scope
+                .membership
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+            {
                 arguments.push(format!("--expected-controller-arm={arm}"));
             }
         }

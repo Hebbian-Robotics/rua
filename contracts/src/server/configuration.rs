@@ -450,9 +450,13 @@ impl ConfigurationPlan {
         if current.configuration.host != target.host {
             return Err("A change of host requires a separate ownership handoff".into());
         }
-        for arm in target.arms.keys() {
-            if !provisioned_arms.contains(arm) {
-                return Err(format!("Arm {arm} is outside this controller's inventory"));
+        // WHY: A registered arm is identified by its adapter serial, so any arm
+        // that names one can be installed; others must be provisioned here.
+        for (arm, binding) in &target.arms {
+            if binding.serial.is_none() && !provisioned_arms.contains(arm) {
+                return Err(format!(
+                    "Arm {arm} is outside this controller's inventory. Name its adapter serial."
+                ));
             }
         }
         let previous = &current.configuration;
