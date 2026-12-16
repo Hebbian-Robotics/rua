@@ -34,6 +34,7 @@ export function createInteractiveJob(
   let latest: LivePoseSchemaType | undefined;
   let sequence = 0;
   let sending: Promise<void> | undefined;
+  let closed = false;
   let release: Promise<void> | undefined;
   const id = send({
     kind: "start",
@@ -43,21 +44,27 @@ export function createInteractiveJob(
   });
   let holding: Promise<void> | undefined;
   function finish(): Promise<void> {
+    closed = true;
     latest = undefined;
-    release ??= id.then(async (id) => {
-      await send({ kind: "input", id, input: { kind: "finish" } });
-    });
+    release ??= id
+      .then(async (id) => {
+        await send({ kind: "input", id, input: { kind: "finish" } });
+      })
+      .catch((error: unknown) => {
+        release = undefined;
+        throw error;
+      });
     return release;
   }
   function fail(error: unknown) {
-    if (release) return;
+    if (closed) return;
     void finish().catch(() => {});
     options.onError(error);
   }
   async function drain() {
     try {
       const run = await id;
-      while (latest && !release && !holding) {
+      while (latest && !closed && !holding) {
         const target = latest;
         latest = undefined;
         await send({
@@ -76,16 +83,16 @@ export function createInteractiveJob(
   return {
     id,
     update(target) {
-      if (release) return;
+      if (closed) return;
       latest = target;
       if (!sending && !holding) sending = drain();
     },
     hold() {
       latest = undefined;
-      if (release) return release;
+      if (closed) return finish();
       holding ??= Promise.all([id, sending])
         .then(async ([id]) => {
-          if (release) return;
+          if (closed) return;
           await send({
             kind: "input",
             id,

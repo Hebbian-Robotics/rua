@@ -460,9 +460,14 @@ impl Execution {
         expires: Instant,
     ) -> Result<(), CommandError> {
         let link = self.link.clone();
-        let projection = tokio::task::spawn_blocking(move || project(&link, &pose));
-        let Ok(projected) = timeout_at(expires, projection).await else {
-            return self.hold().await;
+        let mut projection = tokio::task::spawn_blocking(move || project(&link, &pose));
+        let Ok(projected) = timeout_at(expires, &mut projection).await else {
+            projection.abort();
+            self.hold().await?;
+            // WHY: A running blocking task cannot be aborted. Drain it before
+            // starting another projection against the same arm.
+            let _ = projection.await;
+            return Ok(());
         };
         let target = projected.map_err(|_| ended())??;
         self.check_owner(runtime)?;

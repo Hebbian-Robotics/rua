@@ -68,3 +68,47 @@ test("hold follows the pending target and precedes the next gesture", async () =
   expect(received).toEqual(["target", "hold", "target"]);
   await job.finish();
 });
+
+test("a failed finish can be retried without reopening motion", async () => {
+  const received: string[] = [];
+  const job = createInteractiveJob(
+    async (request) => {
+      if (request.kind === "input") {
+        received.push(request.input.kind);
+        if (received.length === 1) throw new Error("offline");
+      }
+      return "run";
+    },
+    {
+      arm: "arm",
+      expectedRevision: 1,
+      onError(error) {
+        throw error;
+      },
+    },
+  );
+  await expect(job.finish()).rejects.toThrow("offline");
+  job.update({ position: [1, 0, 0], orientation: null });
+  await job.finish();
+  expect(received).toEqual(["finish", "finish"]);
+});
+
+test("hold discards a pose still waiting for admission", async () => {
+  const received: string[] = [];
+  const job = createInteractiveJob(
+    async (request) => {
+      if (request.kind === "input") received.push(request.input.kind);
+      return "run";
+    },
+    {
+      arm: "arm",
+      expectedRevision: 1,
+      onError(error) {
+        throw error;
+      },
+    },
+  );
+  job.update({ position: [1, 0, 0], orientation: null });
+  await job.hold();
+  expect(received).toEqual(["hold"]);
+});
