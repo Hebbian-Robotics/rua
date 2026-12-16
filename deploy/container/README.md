@@ -43,3 +43,40 @@ For repeated builds, keep the Cargo target directory between builds or set
 `CARGO_TARGET_DIR` to a persistent location. Keep the uv and Cargo dependency
 caches as well. The script reports compilation and image assembly times
 separately.
+
+## Image contents and updates
+
+The build script exports OCI layers with Zstandard compression and fixed
+timestamps. Use Docker with the containerd image store and a registry that
+supports Zstandard layers. Use the image revision label to identify the
+source commit. File timestamps and the image creation time are normalized.
+
+The runtime has no shell or package manager. Run the media companion and
+the recorder's FFmpeg directly.
+
+```sh
+docker run --rm --entrypoint hebbian-rua-media rua:local camera-devices
+docker run --rm --entrypoint ffmpeg rua:local -version
+```
+
+FFmpeg handles the recorder's raw I420 input, rotation, H.264 encoding and
+NUT pipes. The VAAPI probe needs a compatible device and driver. Software
+encoding uses libx264. Use a separate full FFmpeg installation for playback,
+conversion or inspection with ffprobe.
+
+For security updates, review the Ubuntu image digest, `UBUNTU_SNAPSHOT` and
+the FFmpeg source version in the [Dockerfile](Dockerfile) together. The
+snapshot selects additional runtime packages. The compiler and bootstrap
+certificates come from the regular Ubuntu archive. Rebuild with fresh build
+caches on both architectures and verify startup, camera capture and recording.
+The image includes the library versions in `/usr/share/rua-packages.txt` and
+FFmpeg license information in `/usr/share/doc/ffmpeg`.
+
+To export the FFmpeg source archives and Ubuntu patches, run this from
+the same checkout. Keep them with the build instructions when distributing
+the image.
+
+```sh
+docker build --target ffmpeg-source --build-arg SOURCE_DATE_EPOCH=0 \
+  --output type=local,dest=ffmpeg-source - < deploy/container/Dockerfile
+```
