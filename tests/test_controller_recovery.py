@@ -118,7 +118,7 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
         ) as first_server:
             server = first_server.http_server()
             wait_until_server_live(server)
-            config_path = work_directory / f"{ARM}.json"
+            config_path = work_directory / "controllers" / "main" / f"{ARM}.json"
             original_config = config_path.read_bytes()
             second = subprocess.run(
                 [

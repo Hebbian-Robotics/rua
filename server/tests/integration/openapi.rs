@@ -188,6 +188,7 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
         "server/src/run/groups/workspaces/robots.rs",
         "server/src/run/groups/workspaces/tokens.rs",
         "server/src/run/management/cameras.rs",
+        "server/src/run/management/controllers.rs",
         "server/src/run/management/robots.rs",
     ] {
         registered.extend(
