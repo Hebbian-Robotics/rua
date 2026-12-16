@@ -138,7 +138,7 @@ async fn observe_robots(
             readiness: RobotReadiness::Offline,
             reservation: RobotReservation::Unknown,
         };
-        observations.spawn(observe(Arc::clone(group), robot));
+        observations.spawn(observe(group, robot));
     }
     let mut robots = Vec::new();
     while let Some(observation) = observations.join_next().await {

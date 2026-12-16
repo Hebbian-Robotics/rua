@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use hebbian_contracts::{
-    AdapterSerial, ArmBinding, ArmPart, CalibrationSnapshot, CameraBinding, CameraId, CameraName,
-    CameraPart, CameraPublisher, CameraRecord, CameraRevision, Composition, ConfigurationRevision,
-    GroupConfiguration, HostIdentity,
+    AdapterSerial, ArmBinding, ArmPart, CalibrationSnapshot, CameraBinding, CameraName, CameraPart,
+    CameraPublisher, CameraRevision, Composition, ConfigurationRevision, ControllerFleet,
+    ControllerProvisioning, ControllerProvisioningRevision, GroupConfiguration, HostIdentity,
+    Identifier,
 };
+use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::recording::SharedRecordingNotice;
 use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRole, SharedCameraRoom};
@@ -17,81 +19,43 @@ use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRole, SharedCameraR
 use crate::commands::ServeArguments;
 use crate::controller_setup::ConfiguredArm;
 use crate::run::{
-    ApiDeployment, ControllerDeployment, ControllerGroup, Management, run_supervised,
+    Admission, ApiDeployment, ControllerDeployment, ControllerGroup, ControllerSource, Management,
+    run_supervised,
 };
 use crate::serve::write_arm_config;
 
-use super::{isolated_directory, store::Store, validate_controller_arms};
+use super::arms::validate_controller_arms;
+use super::provisioner::isolated_directory;
+use super::store::Store;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn start(
-    deployments: Vec<ApiDeployment>,
-    mut registered_arms: BTreeMap<String, super::RegisteredArms>,
+    store: Store,
+    provisioner: super::Provisioner,
+    token: &std::ffi::OsStr,
     arguments: &ServeArguments,
     capabilities: &MediaCapabilities,
     directory: &Path,
     media_room_namespace: Option<uuid::Uuid>,
     extensions: crate::ServerExtensions,
 ) -> Result<()> {
-    let Some(token) = std::env::var_os("RUA_MANAGEMENT_TOKEN") else {
-        ensure!(
-            arguments.configuration_directory.is_none()
-                && std::env::var_os("RUA_CONFIGURATION_DATABASE_URL").is_none()
-                && std::env::var_os("RUA_CONFIGURATION_NAMESPACE").is_none(),
-            "Set RUA_MANAGEMENT_TOKEN to serve managed configurations"
-        );
-        return run_supervised(
-            deployments,
-            &arguments.http_address,
-            capabilities,
-            None,
-            extensions,
-        );
-    };
     ensure!(
         token.len() >= 32 && token.as_encoded_bytes().iter().all(u8::is_ascii_graphic),
         "RUA_MANAGEMENT_TOKEN needs at least 32 bytes"
     );
-    let store = Store::open(arguments.configuration_directory.as_deref())?;
-    let mut groups = BTreeMap::new();
-    for deployment in deployments {
-        let group = &deployment.group;
-        let name = group.name.clone();
-        let media = &deployment.media;
-        let baseline = defaults(
-            &group.arms,
-            media.cameras.keys().chain(media.usb_cameras.keys()),
-            media.shared_cameras.keys(),
-        )?;
-        let initial = store.load_or_initialize(&name, baseline)?;
-        groups.insert(
-            name,
-            ProvisionedGroup {
-                registered: registered_arms.remove(&deployment.group.name),
-                deployment,
-                initial,
-            },
-        );
-    }
-    import_shared_cameras(&store, &groups)?;
     let manager = Arc::new(GroupManager {
-        groups,
+        groups: std::sync::RwLock::default(),
         store,
+        provisioner,
         media_room_namespace,
         camera_media: std::sync::Mutex::default(),
         staging: tempfile::Builder::new()
             .prefix("activations-")
             .tempdir_in(directory)?,
     });
-    let active = manager
-        .groups
-        .iter()
-        .map(|(name, group)| {
-            manager.build(name, &group.initial.configuration, group.initial.revision)
-        })
-        .collect::<Result<Vec<_>>>()?;
     // INVARIANT: The store and its runtime outlive all HTTP handlers.
     let result = run_supervised(
-        active,
+        manager.clone(),
         &arguments.http_address,
         capabilities,
         Some(manager.clone()),
@@ -104,21 +68,11 @@ pub(super) fn start(
 pub(super) fn defaults<'a>(
     arms: &[ConfiguredArm],
     cameras: impl Iterator<Item = &'a String>,
-    shared: impl Iterator<Item = &'a CameraName>,
 ) -> Result<GroupConfiguration> {
     let mut configuration = configuration_for_arms(arms);
     for camera in cameras {
         configuration.cameras.insert(
             camera.clone().try_into()?,
-            CameraBinding {
-                port: None,
-                placement: None,
-            },
-        );
-    }
-    for camera in shared {
-        configuration.cameras.insert(
-            camera.clone(),
             CameraBinding {
                 port: None,
                 placement: None,
@@ -151,13 +105,15 @@ fn configuration_for_arms(arms: &[ConfiguredArm]) -> GroupConfiguration {
 
 struct ProvisionedGroup {
     deployment: ApiDeployment,
-    registered: Option<super::RegisteredArms>,
+    registered: Option<super::arms::RegisteredArms>,
     initial: ConfigurationRevision,
 }
 
 struct GroupManager {
-    groups: BTreeMap<String, ProvisionedGroup>,
+    // WHY: Controllers are admitted and released while the server runs.
+    groups: std::sync::RwLock<BTreeMap<String, ProvisionedGroup>>,
     store: Store,
+    provisioner: super::Provisioner,
     media_room_namespace: Option<uuid::Uuid>,
     // INVARIANT: One room and one recording notice per camera for the life of the
     // server, so every controller that shares a camera joins the same room.
@@ -175,13 +131,13 @@ impl GroupManager {
         media: &crate::media::MediaPlan,
     ) -> Result<Composition> {
         let host = match deployment {
-            ControllerDeployment::Local(super::PlantSelection::ConfiguredHardware) => {
+            ControllerDeployment::Local(PlantSelection::ConfiguredHardware) => {
                 crate::host_identity::local_host()
             }
-            ControllerDeployment::Local(super::PlantSelection::Simulator { .. }) => {
+            ControllerDeployment::Local(PlantSelection::Simulator { .. }) => {
                 HostIdentity::Simulated
             }
-            ControllerDeployment::Local(super::PlantSelection::NoPhysicsStandIn { .. }) => {
+            ControllerDeployment::Local(PlantSelection::NoPhysicsStandIn { .. }) => {
                 HostIdentity::StandIn
             }
             // WHY: Only the remote controller can read its board. Until it reports
@@ -290,7 +246,10 @@ impl GroupManager {
                         .entry(camera.name.clone())
                         .or_insert_with(|| {
                             (
-                                super::camera_room(self.media_room_namespace, camera.name.as_str()),
+                                super::provisioner::camera_room(
+                                    self.media_room_namespace,
+                                    camera.name.as_str(),
+                                ),
                                 SharedRecordingNotice::default(),
                             )
                         })
@@ -344,66 +303,6 @@ fn calibration_snapshot(settings: &serde_json::Value) -> Option<CalibrationSnaps
     })
 }
 
-// WHY: Cameras used to be declared in server.json as shared_cameras. Register
-// each once, the first time this server starts with an empty registry, so
-// existing rooms, track names and grants carry over.
-fn import_shared_cameras(store: &Store, groups: &BTreeMap<String, ProvisionedGroup>) -> Result<()> {
-    let mut cameras: BTreeMap<CameraName, CameraRecord> = BTreeMap::new();
-    for (group, provisioned) in groups {
-        for (name, shared) in &provisioned.deployment.media.shared_cameras {
-            let camera = cameras.entry(name.clone()).or_insert_with(|| CameraRecord {
-                name: name.clone(),
-                publisher: None,
-                robots: std::collections::BTreeSet::new(),
-            });
-            if shared.role.publishes() {
-                let port = provisioned
-                    .initial
-                    .configuration
-                    .cameras
-                    .get(name)
-                    .and_then(|binding| binding.port.clone());
-                camera.publisher = Some(match port {
-                    Some(port) => CameraPublisher::Usb {
-                        controller: group.clone(),
-                        port,
-                    },
-                    None => CameraPublisher::External {
-                        controller: group.clone(),
-                    },
-                });
-            }
-            // INVARIANT: Import keeps exactly the viewing access each robot had. A
-            // publisher always watched its feed; a viewer watched it only while its
-            // saved configuration selected the camera.
-            if shared.role.publishes()
-                || provisioned.initial.configuration.cameras.contains_key(name)
-            {
-                camera.robots.insert(group.clone());
-            }
-        }
-    }
-    let imported = cameras
-        .into_iter()
-        .map(|(name, camera)| {
-            // INVARIANT: The same camera name always imports to the same ID.
-            let id = CameraId::try_from(
-                uuid::Uuid::new_v5(&IMPORTED_CAMERA_NAMESPACE, name.as_str().as_bytes())
-                    .to_string(),
-            )
-            .map_err(anyhow::Error::msg)?;
-            Ok(CameraRevision {
-                id,
-                revision: 1,
-                camera,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    store.import_cameras(&imported)
-}
-
-const IMPORTED_CAMERA_NAMESPACE: uuid::Uuid = uuid::uuid!("0d9a4a8e-63b0-4c5e-9d0e-2f0a3b1c7d55");
-
 impl GroupManager {
     fn arms(
         provisioned: &ProvisionedGroup,
@@ -430,7 +329,7 @@ impl GroupManager {
             }
             let uses_hardware = matches!(
                 &deployment,
-                ControllerDeployment::Local(super::PlantSelection::ConfiguredHardware)
+                ControllerDeployment::Local(PlantSelection::ConfiguredHardware)
             );
             let mut configured = write_arm_config(name, directory, input, uses_hardware)?;
             configured.adapter_serial = match &*deployment {
@@ -484,23 +383,109 @@ impl GroupManager {
     }
 }
 
+impl GroupManager {
+    fn groups(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, ProvisionedGroup>> {
+        self.groups
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn groups_mut(&self) -> std::sync::RwLockWriteGuard<'_, BTreeMap<String, ProvisionedGroup>> {
+        self.groups
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn provisioned(&self, group: &str) -> bool {
+        self.groups().contains_key(group)
+    }
+}
+
+impl ControllerSource for GroupManager {
+    fn fleet(&self) -> Result<ControllerFleet> {
+        self.store.list_controllers()
+    }
+
+    // WHY: A controller's group configuration outlives its provisioning, so a
+    // controller that is replaced or restarted keeps the arms operators chose.
+    fn admit(&self, controller: &str, provisioning: &ControllerProvisioning) -> Result<Admission> {
+        let template = self.provisioner.template(
+            controller,
+            provisioning,
+            &super::ArmSource::Provisioned(&provisioning.arms),
+        )?;
+        let media = &template.deployment.media;
+        let baseline = defaults(
+            &template.deployment.group.arms,
+            media.cameras.keys().chain(media.usb_cameras.keys()),
+        )?;
+        let initial = self.store.load_or_initialize(controller, baseline)?;
+        self.groups_mut().insert(
+            controller.to_owned(),
+            ProvisionedGroup {
+                deployment: template.deployment,
+                registered: template.registered,
+                initial: initial.clone(),
+            },
+        );
+        match self.build(controller, &initial.configuration, initial.revision) {
+            Ok(deployment) => Ok(Admission {
+                deployment,
+                revision: Some(initial),
+            }),
+            Err(error) => {
+                self.groups_mut().remove(controller);
+                Err(error)
+            }
+        }
+    }
+
+    fn release(&self, controller: &str) {
+        self.groups_mut().remove(controller);
+        self.provisioner.release(controller);
+    }
+}
+
 impl Management for GroupManager {
-    fn initial(&self, group: &str) -> Result<ConfigurationRevision> {
-        Ok(self
-            .groups
-            .get(group)
-            .context("Unprovisioned controller")?
-            .initial
-            .clone())
+    fn list_controllers(&self) -> Result<ControllerFleet> {
+        self.store.list_controllers()
+    }
+
+    fn read_controller(
+        &self,
+        controller: &Identifier,
+    ) -> Result<Option<ControllerProvisioningRevision>> {
+        self.store.read_controller(controller)
+    }
+
+    fn commit_controller(
+        &self,
+        controller: &Identifier,
+        expected: u64,
+        provisioning: &ControllerProvisioning,
+        operator_proof: Option<&str>,
+    ) -> Result<ControllerProvisioningRevision> {
+        self.store
+            .commit_controller(controller, expected, provisioning, operator_proof)
+    }
+
+    fn retire_controller(
+        &self,
+        controller: &Identifier,
+        expected: u64,
+        operator_proof: Option<&str>,
+    ) -> Result<ControllerProvisioningRevision> {
+        self.store
+            .retire_controller(controller, expected, operator_proof)
     }
 
     fn read(&self, group: &str) -> Result<ConfigurationRevision> {
-        ensure!(self.groups.contains_key(group), "Unprovisioned controller");
+        ensure!(self.provisioned(group), "Unprovisioned controller");
         self.store.read(group)
     }
 
     fn provisioned_arms(&self, group: &str) -> Vec<String> {
-        self.groups
+        self.groups()
             .get(group)
             .into_iter()
             .flat_map(|source| &source.deployment.group.arms)
@@ -515,7 +500,8 @@ impl Management for GroupManager {
         revision: u64,
     ) -> Result<ApiDeployment> {
         configuration.validate().map_err(anyhow::Error::msg)?;
-        let provisioned = self.groups.get(group).context("Unprovisioned controller")?;
+        let groups = self.groups();
+        let provisioned = groups.get(group).context("Unprovisioned controller")?;
         ensure!(
             configuration.host == provisioned.initial.configuration.host,
             "A host change requires an administrative handoff"
@@ -585,7 +571,7 @@ impl Management for GroupManager {
         configuration: &GroupConfiguration,
         operator_proof: Option<&str>,
     ) -> Result<ConfigurationRevision> {
-        ensure!(self.groups.contains_key(group), "Unprovisioned controller");
+        ensure!(self.provisioned(group), "Unprovisioned controller");
         self.store
             .commit(group, expected, configuration, operator_proof)
     }
@@ -596,7 +582,7 @@ impl Management for GroupManager {
         expected: u64,
         operator_proof: Option<&str>,
     ) -> Result<ConfigurationRevision> {
-        ensure!(self.groups.contains_key(group), "Unprovisioned controller");
+        ensure!(self.provisioned(group), "Unprovisioned controller");
         self.store.verify(group, expected, operator_proof)
     }
 
@@ -632,7 +618,7 @@ impl Management for GroupManager {
         let publishable = match &camera.publisher {
             None => true,
             Some(publisher) => self
-                .groups
+                .groups()
                 .get(publisher.controller())
                 .is_some_and(|group| {
                     let media = &group.deployment.media;
@@ -646,11 +632,7 @@ impl Management for GroupManager {
                 }),
         };
         ensure!(
-            publishable
-                && camera
-                    .robots
-                    .iter()
-                    .all(|robot| self.groups.contains_key(robot)),
+            publishable && camera.robots.iter().all(|robot| self.provisioned(robot)),
             super::store::ConfigurationDenial::InvalidBinding
         );
         self.store
@@ -663,7 +645,7 @@ impl Management for GroupManager {
         composition: &Composition,
         adopt: Option<&hebbian_contracts::RobotId>,
     ) -> Result<hebbian_contracts::RobotRecord> {
-        ensure!(self.groups.contains_key(group), "Unprovisioned controller");
+        ensure!(self.provisioned(group), "Unprovisioned controller");
         self.store.record_robot(group, composition, adopt)
     }
 

@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -10,25 +9,22 @@ use hebbian_contracts::{CameraId, CameraRecord, CameraRevision};
 
 use super::{Problem, Result, authorize, management_token, single};
 use crate::run::Management;
-use crate::run::groups::{CameraRefresh, Group};
+use crate::run::groups::{CameraRefresh, Fleet};
 
 struct CameraApi {
     store: Arc<dyn Management>,
-    groups: Vec<Arc<Group>>,
     // INVARIANT: Publishers and robot links may name only controllers this
-    // server provisions; robot = controller.
-    controllers: BTreeSet<String>,
+    // server runs; robot = controller.
+    fleet: Arc<Fleet>,
 }
 
 pub(in crate::run) fn routes(
     store: &Arc<dyn Management>,
-    groups: Vec<Arc<Group>>,
+    fleet: Arc<Fleet>,
 ) -> anyhow::Result<Router> {
-    let controllers = groups.iter().map(|group| group.id().to_owned()).collect();
     let cameras = Arc::new(CameraApi {
         store: Arc::clone(store),
-        groups,
-        controllers,
+        fleet,
     });
     Ok(Router::new()
         .route("/v1/cameras", get(list).post(create))
@@ -108,7 +104,8 @@ impl CameraApi {
         // WHY: The camera is saved even when a controller cannot take the change
         // now; the response names those controllers.
         let deferred = self
-            .groups
+            .fleet
+            .groups()
             .iter()
             .filter(|group| match group.refresh_cameras() {
                 Ok(outcome) => outcome == CameraRefresh::Deferred,
@@ -128,7 +125,7 @@ impl CameraApi {
             .iter()
             .map(hebbian_contracts::CameraPublisher::controller)
             .chain(camera.robots.iter().map(String::as_str))
-            .find(|controller| !self.controllers.contains(*controller));
+            .find(|controller| !self.fleet.contains(controller));
         match unknown {
             Some(controller) => Err(Problem::blocked(format!(
                 "{controller} is not a controller on this server"

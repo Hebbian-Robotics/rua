@@ -60,6 +60,11 @@ pub(super) fn next_revision(
         // INVARIANT: A retired controller never runs again; provision a new one.
         return Err(ConfigurationDenial::Occupied);
     }
+    if let ProvisioningChange::Replace(provisioning) = change
+        && provisioning.validate().is_err()
+    {
+        return Err(ConfigurationDenial::InvalidBinding);
+    }
     let revision = current_revision + 1;
     Ok(match (change, current) {
         (ProvisioningChange::Replace(provisioning), Some(stored))
@@ -94,13 +99,22 @@ impl Store {
     pub(in crate::serve::configuration) fn list_controllers(&self) -> Result<ControllerFleet> {
         match self {
             Self::Local(directory) => {
+                // INVARIANT: The generation is read before the files. A writer
+                // bumps it after the file, so a newer generation always comes
+                // with the file it counts; an older one is re-listed next poll.
+                // WHY: A crash between the two writes is harmless because a
+                // server lists every controller when it starts.
+                let generation = read_generation(directory)?;
                 let root = directory.join(CONTROLLER_DIRECTORY);
                 let mut controllers = Vec::new();
                 match std::fs::read_dir(&root) {
                     Ok(entries) => {
                         for entry in entries {
                             let path = entry?.path();
-                            if path.extension().is_some_and(|extension| extension == "json") {
+                            if path
+                                .extension()
+                                .is_some_and(|extension| extension == "json")
+                            {
                                 controllers.push(crate::tools::read_json::<
                                     ControllerProvisioningRevision,
                                 >(&path)?);
@@ -112,7 +126,7 @@ impl Store {
                 }
                 controllers.sort_by(|left, right| left.controller.cmp(&right.controller));
                 Ok(ControllerFleet {
-                    generation: read_generation(directory)?,
+                    generation,
                     controllers,
                 })
             }
@@ -127,11 +141,15 @@ impl Store {
         controller: &Identifier,
     ) -> Result<Option<ControllerProvisioningRevision>> {
         match self {
-            Self::Local(directory) => match std::fs::metadata(controller_file(directory, controller)) {
-                Ok(_) => crate::tools::read_json(&controller_file(directory, controller)).map(Some),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error.into()),
-            },
+            Self::Local(directory) => {
+                match std::fs::metadata(controller_file(directory, controller)) {
+                    Ok(_) => {
+                        crate::tools::read_json(&controller_file(directory, controller)).map(Some)
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error.into()),
+                }
+            }
             Self::Postgres(database) => database.optional_query(
                 "SELECT rua_configuration.read_controller($1, $2)",
                 vec![CameraArgument::Text(controller.to_string())],
@@ -147,9 +165,11 @@ impl Store {
         operator_proof: Option<&str>,
     ) -> Result<ControllerProvisioningRevision> {
         match self {
-            Self::Local(_) => {
-                self.write_controller(controller, expected, ProvisioningChange::Replace(provisioning))
-            }
+            Self::Local(_) => self.write_controller(
+                controller,
+                expected,
+                ProvisioningChange::Replace(provisioning),
+            ),
             Self::Postgres(database) => {
                 let proof = operator_proof.ok_or(ConfigurationDenial::Forbidden)?;
                 database.camera_query(
@@ -235,8 +255,11 @@ mod tests {
     use super::*;
 
     fn provisioning() -> ControllerProvisioning {
-        serde_json::from_value(serde_json::json!({"deployment": {"mode": "stand_in"}}))
-            .expect("valid provisioning")
+        serde_json::from_value(serde_json::json!({
+            "deployment": {"mode": "stand_in"},
+            "arms": {"left": {"source": "profile", "profile": "so101", "profile_arm": "arm"}}
+        }))
+        .expect("valid provisioning")
     }
 
     #[test]
@@ -256,7 +279,9 @@ mod tests {
         );
         assert_eq!(store.list_controllers()?.generation, 1);
         assert!(
-            store.commit_controller(&pair, 0, &provisioning(), None).is_err(),
+            store
+                .commit_controller(&pair, 0, &provisioning(), None)
+                .is_err(),
             "A stale write is refused"
         );
 
@@ -264,7 +289,9 @@ mod tests {
         assert!(retired.retired_unix_millis.is_some());
         assert_eq!(store.list_controllers()?.generation, 2);
         assert!(
-            store.commit_controller(&pair, 2, &provisioning(), None).is_err(),
+            store
+                .commit_controller(&pair, 2, &provisioning(), None)
+                .is_err(),
             "A retired controller never runs again"
         );
         assert_eq!(store.read_controller(&pair)?, Some(retired));

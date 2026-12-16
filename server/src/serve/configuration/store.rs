@@ -345,53 +345,6 @@ impl Store {
             }
         }
     }
-
-    // WHY: Seeds the registry from cameras a server was already deployed with.
-    // It writes only while the registry is empty, so it never overrides an edit,
-    // and needs no operator proof because it adds no authority the deployment
-    // did not already grant.
-    pub(super) fn import_cameras(&self, cameras: &[CameraRevision]) -> Result<()> {
-        match self {
-            Self::Local(directory) => {
-                if cameras.is_empty() {
-                    return Ok(());
-                }
-                let _lock = lock_group(directory, CAMERA_DIRECTORY)?;
-                let registry = directory.join(CAMERA_DIRECTORY);
-                // WHY: Only a registry that holds a camera was edited. An empty
-                // folder is removed so the import can take its place.
-                match std::fs::remove_dir(&registry) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) if registry.is_dir() => return Ok(()),
-                    Err(error) => return Err(error.into()),
-                }
-                // INVARIANT: Stage every camera, then publish the registry with one
-                // rename, so an interrupted import leaves no partial registry.
-                let staging = tempfile::Builder::new()
-                    .prefix(".cameras-importing-")
-                    .tempdir_in(directory)?;
-                for imported in cameras {
-                    let folder = staging.path().join(imported.id.as_str());
-                    std::fs::create_dir_all(&folder)?;
-                    let file = File::create_new(folder.join("1.json"))?;
-                    serde_json::to_writer_pretty(&file, imported)?;
-                    file.sync_all()?;
-                    File::open(&folder)?.sync_all()?;
-                }
-                std::fs::rename(staging.keep(), &registry)?;
-                File::open(directory)?.sync_all()?;
-                Ok(())
-            }
-            Self::Postgres(database) => {
-                let _: Vec<CameraRevision> = database.camera_query(
-                    "SELECT rua_configuration.import_cameras($1, $2)",
-                    vec![CameraArgument::Json(serde_json::to_value(cameras)?)],
-                )?;
-                Ok(())
-            }
-        }
-    }
 }
 
 mod controllers;

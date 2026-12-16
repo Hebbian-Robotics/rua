@@ -106,11 +106,8 @@ impl WorkspaceStores {
         self.viewer_grants.clone()
     }
 
-    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<RobotId>> {
-        self.catalog
-            .existing_robot_id(controller)?
-            .map(|id| RobotId::try_from(id).map_err(anyhow::Error::msg))
-            .transpose()
+    pub(super) fn adoption(&self) -> Adoption {
+        Adoption(self.catalog.clone())
     }
 
     fn built_in() -> Self {
@@ -120,6 +117,20 @@ impl WorkspaceStores {
             tokens: Arc::new(tokens::BuiltInAccountTokens(database)),
             viewer_grants: None,
         }
+    }
+}
+
+// WHY: Controllers start while the server runs, after the catalog has moved
+// into the workspace routes, so each start reads its old robot ID through this.
+#[derive(Clone)]
+pub(super) struct Adoption(Catalog);
+
+impl Adoption {
+    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<RobotId>> {
+        self.0
+            .existing_robot_id(controller)?
+            .map(|id| RobotId::try_from(id).map_err(anyhow::Error::msg))
+            .transpose()
     }
 }
 

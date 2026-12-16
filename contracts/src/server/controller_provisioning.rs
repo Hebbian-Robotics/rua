@@ -42,16 +42,56 @@ pub enum CameraPublishIssuer {
     RequireGateway,
 }
 
-/// One controller's provisioning. Its arms and cameras are chosen by its
-/// group configuration; this record says how the server runs it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// An arm a controller always has. Its group configuration can add registered
+/// arms by serial, but never removes these from the controller's membership.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "source", deny_unknown_fields)]
+pub enum ProvisionedArm {
+    /// A physical arm, built from the arm registry by its USB adapter serial.
+    /// Only hardware and remote controllers drive one.
+    Registered {
+        serial: crate::AdapterSerial,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_pose: Option<crate::BasePose>,
+    },
+    /// A simulated or stand-in arm, built from a robot profile.
+    Profile {
+        /// A robot profile name, such as `so101`.
+        profile: String,
+        /// The arm of that profile.
+        profile_arm: String,
+        /// Copies the joint limits of this registered arm's calibration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mirror_serial: Option<crate::AdapterSerial>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_pose: Option<crate::BasePose>,
+    },
+}
+
+impl ProvisionedArm {
+    #[must_use]
+    pub fn serial(&self) -> Option<&crate::AdapterSerial> {
+        match self {
+            Self::Registered { serial, .. } => Some(serial),
+            Self::Profile { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn base_pose(&self) -> Option<crate::BasePose> {
+        match self {
+            Self::Registered { base_pose, .. } | Self::Profile { base_pose, .. } => *base_pose,
+        }
+    }
+}
+
+/// One controller's provisioning: how a server runs it and the arms it always
+/// has. Its group configuration chooses everything an operator may change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ControllerProvisioning {
     pub deployment: ControllerDeploymentMode,
-    /// Names arms the server builds itself, such as simulated arms. Real arms
-    /// are named by adapter serial in the group configuration instead.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provisioned_arms: Vec<Identifier>,
+    pub arms: BTreeMap<Identifier, ProvisionedArm>,
     /// Keeps the robot's stored data when the controller is renamed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_id: Option<Identifier>,
@@ -67,8 +107,51 @@ pub struct ControllerProvisioning {
     pub usb_cameras: BTreeMap<String, String>,
 }
 
+impl ControllerProvisioning {
+    /// Checks what the types alone cannot.
+    ///
+    /// # Errors
+    ///
+    /// Names the first arm the deployment cannot drive.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.arms.is_empty() {
+            return Err("A controller needs at least one arm".into());
+        }
+        let drives_hardware = matches!(
+            self.deployment,
+            ControllerDeploymentMode::Hardware | ControllerDeploymentMode::Remote { .. }
+        );
+        let mut adapters = std::collections::BTreeSet::new();
+        for (name, arm) in &self.arms {
+            match arm.serial() {
+                Some(_) if !drives_hardware => {
+                    return Err(format!(
+                        "Arm {name}: only hardware and remote controllers drive registered arms"
+                    ));
+                }
+                None if drives_hardware => {
+                    return Err(format!(
+                        "Arm {name}: a hardware or remote controller names each arm by serial"
+                    ));
+                }
+                Some(serial) if !adapters.insert(serial.as_str().to_ascii_lowercase()) => {
+                    return Err(format!("Adapter {serial} is assigned to more than one arm"));
+                }
+                _ => {}
+            }
+            if arm.base_pose().is_some_and(|pose| {
+                !pose.position_meters.into_iter().all(f64::is_finite)
+                    || !pose.yaw_radians.is_finite()
+            }) {
+                return Err(format!("Arm {name} needs a finite base pose"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A stored provisioning record, versioned for compare-and-swap edits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ControllerProvisioningRevision {
     pub controller: Identifier,
     pub revision: u64,
@@ -80,10 +163,40 @@ pub struct ControllerProvisioningRevision {
 
 /// Every controller of a server. `generation` changes whenever any record
 /// does, so a server can poll cheaply for changes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ControllerFleet {
     pub generation: u64,
     pub controllers: Vec<ControllerProvisioningRevision>,
+}
+
+/// What the server is doing with a provisioned controller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "state", deny_unknown_fields)]
+pub enum ControllerRunState {
+    /// Serving its robot.
+    Running,
+    /// Provisioned but not started yet.
+    Starting,
+    /// Removed or changed; it retires once maintenance or a recording ends.
+    Draining,
+    /// Could not start. A new revision retries it.
+    Failed { error: String },
+    /// Retired for good.
+    Retired,
+}
+
+/// A provisioning record and what the server is doing with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProvisionedControllerStatus {
+    pub record: ControllerProvisioningRevision,
+    pub run: ControllerRunState,
+}
+
+/// Every controller of a server and what the server is doing with each.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ControllerFleetStatus {
+    pub generation: u64,
+    pub controllers: Vec<ProvisionedControllerStatus>,
 }
 
 macro_rules! validated_name {
@@ -164,6 +277,7 @@ mod tests {
                 "credential_env": "RUA_CONTROLLER_CREDENTIAL",
                 "tls_certificate": "host2/cert.pem", "tls_key": "host2/key.pem"
             },
+            "arms": {"left": {"source": "registered", "serial": "5B90101575"}},
             "media_address": "127.0.0.1:7881",
             "usb_cameras": {"overview": "usb-1-3"}
         }))
@@ -181,7 +295,7 @@ mod tests {
         assert!(serde_json::from_value::<EnvironmentName>(serde_json::json!("lower")).is_err());
         assert!(
             serde_json::from_value::<ControllerProvisioning>(serde_json::json!({
-                "deployment": {"mode": "hardware"}, "credential": "secret"
+                "deployment": {"mode": "hardware"}, "arms": {}, "credential": "secret"
             }))
             .is_err(),
             "Unknown fields such as inline secrets are refused"
