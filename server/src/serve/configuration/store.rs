@@ -52,10 +52,6 @@ pub(super) enum Store {
 }
 
 impl Store {
-    pub(super) fn is_local(&self) -> bool {
-        matches!(self, Self::Local(_))
-    }
-
     pub(super) fn open(directory: Option<&Path>) -> Result<Self> {
         match std::env::var("RUA_CONFIGURATION_DATABASE_URL") {
             Ok(url) => {
@@ -333,6 +329,30 @@ impl Store {
                         CameraArgument::Text(proof.to_owned()),
                     ],
                 )
+            }
+        }
+    }
+
+    // WHY: Seeds the registry from cameras a server was already deployed with.
+    // It writes only while the registry is empty, so it never overrides an edit,
+    // and needs no operator proof because it adds no authority the deployment
+    // did not already grant.
+    pub(super) fn import_cameras(&self, cameras: &[CameraRevision]) -> Result<()> {
+        match self {
+            Self::Local(_) => {
+                if self.list_cameras()?.is_empty() {
+                    for imported in cameras {
+                        self.commit_camera(&imported.id, 0, &imported.camera, None)?;
+                    }
+                }
+                Ok(())
+            }
+            Self::Postgres(database) => {
+                let _: Vec<CameraRevision> = database.camera_query(
+                    "SELECT rua_configuration.import_cameras($1, $2)",
+                    vec![CameraArgument::Json(serde_json::to_value(cameras)?)],
+                )?;
+                Ok(())
             }
         }
     }

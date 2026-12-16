@@ -133,9 +133,8 @@ curl -X PUT "$RUA_API_URL/v1/cameras/$CAMERA_ID" \
        "workspaces":[],"robots":{"arm-a":"overview","arm-b":"overview"}}'
 ```
 
-The first time a managed server with a local configuration directory starts
-with no cameras, it imports `shared_cameras` from the server JSON. A hosted
-registry is filled by its database migration instead. On an unmanaged server,
+The first time a managed server starts with no cameras registered, it imports
+`shared_cameras` from the server JSON. On an unmanaged server,
 declare which controller publishes each shared camera and which other
 controllers can watch it. Add this entry to the server JSON alongside
 `controllers`:

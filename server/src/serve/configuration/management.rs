@@ -202,11 +202,6 @@ impl GroupManager {
 // each once, the first time this server starts with an empty registry, so
 // existing rooms, track names and grants carry over.
 fn import_shared_cameras(store: &Store, groups: &BTreeMap<String, ProvisionedGroup>) -> Result<()> {
-    // CONSTRAINT: A hosted Postgres registry is populated by its own migration,
-    // which holds the operator authority this server lacks at startup.
-    if !store.is_local() || !store.list_cameras()?.is_empty() {
-        return Ok(());
-    }
     let mut cameras: BTreeMap<CameraName, CameraRecord> = BTreeMap::new();
     for (group, provisioned) in groups {
         for (name, shared) in &provisioned.deployment.media.shared_cameras {
@@ -238,15 +233,23 @@ fn import_shared_cameras(store: &Store, groups: &BTreeMap<String, ProvisionedGro
             }
         }
     }
-    for (name, camera) in cameras {
-        // INVARIANT: The same camera name always imports to the same ID.
-        let id = CameraId::try_from(
-            uuid::Uuid::new_v5(&IMPORTED_CAMERA_NAMESPACE, name.as_str().as_bytes()).to_string(),
-        )
-        .map_err(anyhow::Error::msg)?;
-        store.commit_camera(&id, 0, &camera, None)?;
-    }
-    Ok(())
+    let imported = cameras
+        .into_iter()
+        .map(|(name, camera)| {
+            // INVARIANT: The same camera name always imports to the same ID.
+            let id = CameraId::try_from(
+                uuid::Uuid::new_v5(&IMPORTED_CAMERA_NAMESPACE, name.as_str().as_bytes())
+                    .to_string(),
+            )
+            .map_err(anyhow::Error::msg)?;
+            Ok(CameraRevision {
+                id,
+                revision: 1,
+                camera,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    store.import_cameras(&imported)
 }
 
 const IMPORTED_CAMERA_NAMESPACE: uuid::Uuid = uuid::uuid!("0d9a4a8e-63b0-4c5e-9d0e-2f0a3b1c7d55");
