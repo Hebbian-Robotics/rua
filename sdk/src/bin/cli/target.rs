@@ -125,21 +125,30 @@ pub(super) async fn with_api<T, E: From<Error>>(
     if explicit_token.is_none()
         && let Some(origin) = hosted_session::signed_in_api_origin(api_url).await?
     {
-        let credentials = Arc::new(hosted_session::RobotSession::new(origin)?);
-        let provider = Arc::clone(&credentials);
-        let api = RuaApi::open_with_token_provider(api_url, move || {
-            let provider = Arc::clone(&provider);
-            async move { provider.bearer().await }
-        });
-        let result = match api {
-            Ok(api) => request(&api).await,
-            Err(error) => Err(error.into()),
-        };
-        credentials.finish_refresh().await;
-        return result;
+        return with_signed_in_api(origin, api_url, request).await;
     }
     let api = RuaApi::open(api_url, explicit_token.as_deref())?;
     request(&api).await
+}
+
+/// Run a request against the API with the saved sign-in for `origin`.
+pub(super) async fn with_signed_in_api<T, E: From<Error>>(
+    origin: reqwest::Url,
+    api_url: &str,
+    request: impl AsyncFnOnce(&RuaApi) -> Result<T, E>,
+) -> Result<T, E> {
+    let credentials = Arc::new(hosted_session::RobotSession::new(origin)?);
+    let provider = Arc::clone(&credentials);
+    let api = RuaApi::open_with_token_provider(api_url, move || {
+        let provider = Arc::clone(&provider);
+        async move { provider.bearer().await }
+    });
+    let result = match api {
+        Ok(api) => request(&api).await,
+        Err(error) => Err(error.into()),
+    };
+    credentials.finish_refresh().await;
+    result
 }
 
 /// Run a request against the target robot.

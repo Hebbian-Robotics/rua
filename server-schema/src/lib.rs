@@ -940,6 +940,37 @@ fn routes() -> Vec<Route> {
     ]
 }
 
+// WHY: A camera edit names the revision it replaces, so readers learn the
+// revision from `ETag` and writers send it back in `If-Match`.
+fn camera_revision_headers(operation: &mut Value, responses: &mut Value) {
+    let operation_id = operation["operationId"].as_str().unwrap_or_default();
+    if !matches!(
+        operation_id,
+        "get_registered_camera" | "create_registered_camera" | "replace_registered_camera"
+    ) {
+        return;
+    }
+    let etag = json!({"ETag": {
+        "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+        "schema": {"type": "string"},
+    }});
+    for status in ["200", "201"] {
+        if let Some(success) = responses.get_mut(status) {
+            success["headers"] = etag.clone();
+        }
+    }
+    if operation_id == "replace_registered_camera" {
+        let if_match = json!({
+            "name": "If-Match", "in": "header", "required": true, "schema": {"type": "string"},
+            "description": "The quoted revision being replaced. A changed camera answers 412; a missing header answers 428."
+        });
+        match operation["parameters"].as_array_mut() {
+            Some(parameters) => parameters.push(if_match),
+            None => operation["parameters"] = json!([if_match]),
+        }
+    }
+}
+
 fn management_contract(operation: &mut Value, responses: &mut Value, method: &str) {
     operation["security"] = if matches!(
         operation["operationId"].as_str(),
@@ -1168,10 +1199,14 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
         });
         if path.starts_with("/v1/controllers/{controller_id}/configuration") {
             management_contract(&mut operation, &mut responses, route.method.openapi_key());
-        }
-        if path.starts_with("/v1/trace-archives/") {
+        } else if route.scope == Scope::Operator
+            // WHY: A pairing code is issued with the group's own controller
+            // credential, not the management token.
+            && route.operation != "issue_controller_pairing_code"
+        {
             operation["security"] = json!([{"management": []}]);
         }
+        camera_revision_headers(&mut operation, &mut responses);
         operation["responses"] = responses;
         paths.entry(path).or_insert_with(|| json!({}))[route.method.openapi_key()] = operation;
     }

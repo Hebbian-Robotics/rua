@@ -8067,6 +8067,11 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
+        "security": [
+          {
+            "management": []
+          }
+        ],
         "summary": "The current revision of every registered camera.",
         "x-rua-scope": "operator",
         "x-sdk": true
@@ -8092,7 +8097,15 @@
                 }
               }
             },
-            "description": "Created"
+            "description": "Created",
+            "headers": {
+              "ETag": {
+                "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "content": {
@@ -8113,6 +8126,11 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
+        "security": [
+          {
+            "management": []
+          }
+        ],
         "summary": "Register a camera. The server assigns its ID.",
         "x-rua-scope": "operator",
         "x-sdk": true
@@ -8140,7 +8158,15 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "content": {
@@ -8161,6 +8187,11 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
+        "security": [
+          {
+            "management": []
+          }
+        ],
         "summary": "A registered camera's current revision, with its revision as the `ETag`.",
         "x-rua-scope": "operator",
         "x-sdk": true
@@ -8171,6 +8202,15 @@
           {
             "in": "path",
             "name": "camera_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The quoted revision being replaced. A changed camera answers 412; a missing header answers 428.",
+            "in": "header",
+            "name": "If-Match",
             "required": true,
             "schema": {
               "type": "string"
@@ -8196,7 +8236,15 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "default": {
             "content": {
@@ -8217,6 +8265,11 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
+        "security": [
+          {
+            "management": []
+          }
+        ],
         "summary": "Replace a registered camera. Send its current ETag in If-Match.",
         "x-rua-scope": "operator",
         "x-sdk": false
@@ -8273,6 +8326,11 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
+        "security": [
+          {
+            "management": []
+          }
+        ],
         "summary": "One saved revision of a registered camera.",
         "x-rua-scope": "operator",
         "x-sdk": true
@@ -8954,6 +9012,11 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
+        "security": [
+          {
+            "management": []
+          }
+        ],
         "summary": "Every correction, in the order recorded.",
         "x-rua-scope": "operator",
         "x-sdk": true
@@ -9000,6 +9063,11 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
+        "security": [
+          {
+            "management": []
+          }
+        ],
         "summary": "Append a statement that two robots are, or are not, the same setup.",
         "x-rua-scope": "operator",
         "x-sdk": true
@@ -9057,6 +9125,11 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
+        "security": [
+          {
+            "management": []
+          }
+        ],
         "summary": "Robots that share a board, an arm's USB controller or a registered camera with this robot, after corrections.",
         "x-rua-scope": "operator",
         "x-sdk": true

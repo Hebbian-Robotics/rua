@@ -107,19 +107,52 @@ pub(super) fn command() -> clap::Command {
     <Operator as clap::CommandFactory>::command()
 }
 
+/// How an operator command authorizes.
+#[derive(Debug, PartialEq, Eq)]
+enum OperatorCredential {
+    /// A self-hosted server's management token.
+    ManagementToken(String),
+    /// A sign-in that hosted RUA exchanges for its management token.
+    SignIn(reqwest::Url),
+}
+
+// INVARIANT: The management token is sent only to an API with no saved
+// sign-in, so a token exported for a self-hosted server never reaches hosted
+// RUA. An account token in RUA_API_TOKEN never authorizes operator work.
+fn choose_credential(
+    signed_in: Option<reqwest::Url>,
+    management_token: Option<String>,
+) -> Result<OperatorCredential, Failure> {
+    match (signed_in, management_token) {
+        (Some(_), Some(_)) => Err(Failure::Usage(
+            "This API uses your RUA sign-in. Unset RUA_MANAGEMENT_TOKEN, or choose the self-hosted server with --api-url".into(),
+        )),
+        (Some(origin), None) => Ok(OperatorCredential::SignIn(origin)),
+        (None, Some(token)) => Ok(OperatorCredential::ManagementToken(token)),
+        (None, None) => Err(Failure::Usage(
+            "Set RUA_MANAGEMENT_TOKEN for this server, or sign in with rua auth login on hosted RUA".into(),
+        )),
+    }
+}
+
 pub(super) async fn run(matches: &clap::ArgMatches, api_url: &str) -> ExitCode {
     let operator = Operator::from_arg_matches(matches).unwrap_or_else(|error| error.exit());
-    let result = match std::env::var("RUA_MANAGEMENT_TOKEN") {
-        // WHY: A self-hosted server authorizes operators by its management
-        // token; hosted RUA exchanges an operator's sign-in for it.
-        Ok(token) => match RuaApi::open(api_url, Some(&token)) {
-            Ok(api) => execute(&api, operator.area).await,
-            Err(error) => Err(error.into()),
-        },
-        Err(_) => {
-            crate::target::with_api(api_url, async |api| execute(api, operator.area).await).await
+    let result = async {
+        let signed_in = crate::hosted_session::signed_in_api_origin(api_url).await?;
+        let management_token = std::env::var("RUA_MANAGEMENT_TOKEN").ok();
+        match choose_credential(signed_in, management_token)? {
+            OperatorCredential::ManagementToken(token) => {
+                execute(&RuaApi::open(api_url, Some(&token))?, operator.area).await
+            }
+            OperatorCredential::SignIn(origin) => {
+                crate::target::with_signed_in_api(origin, api_url, async |api| {
+                    execute(api, operator.area).await
+                })
+                .await
+            }
         }
-    };
+    }
+    .await;
     match result {
         Ok(value) => {
             println!("{value}");
@@ -185,5 +218,28 @@ async fn execute(api: &RuaApi, area: Area) -> Result<Value, Failure> {
                 .await?,
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hosted() -> reqwest::Url {
+        reqwest::Url::parse("https://api.example.test").expect("valid origin")
+    }
+
+    #[test]
+    fn the_management_token_never_goes_to_a_signed_in_api() {
+        assert!(choose_credential(Some(hosted()), Some("secret".into())).is_err());
+        assert_eq!(
+            choose_credential(Some(hosted()), None).ok(),
+            Some(OperatorCredential::SignIn(hosted()))
+        );
+        assert_eq!(
+            choose_credential(None, Some("secret".into())).ok(),
+            Some(OperatorCredential::ManagementToken("secret".into()))
+        );
+        assert!(choose_credential(None, None).is_err());
     }
 }
