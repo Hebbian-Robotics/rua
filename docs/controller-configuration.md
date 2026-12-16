@@ -15,50 +15,33 @@ Build the server and client from the same revision.
 cargo build --locked -p hebbian-rua-server -p hebbian-rua
 ```
 
-Save this example as `server.json`. It uses two stand-ins with illustrative
-mounts and requires no physical arms. For hardware, use your registered
-profiles, calibrations and measured mounts.
+Save `{}` as `server.json`. The server accepts `files_directory` for relative
+file references and `media_room_namespace` for media isolation. The controller
+store holds the hardware and deployment settings.
+
+Save this example as `pair.json`. It uses two stand-ins with illustrative
+mounts. For a registered arm use `{"source":"registered","serial":"ADAPTER_SERIAL"}`
+and configure the appropriate deployment mode.
 
 ```json
 {
+  "deployment": {"mode": "stand_in"},
   "arms": {
     "left": {
+      "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
       "profile_arm": "arm",
       "base_pose": {"position_meters": [0, 0.2, 0], "yaw_radians": 0}
     },
     "right": {
+      "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
       "profile_arm": "arm",
       "base_pose": {"position_meters": [0, -0.2, 0], "yaw_radians": 0}
     }
-  },
-  "controllers": {
-    "pair": {"arms": ["left", "right"], "deployment": {"mode": "stand_in"}}
   }
 }
 ```
-
-```sh
-target/debug/hebbian-rua-server check-setup --config server.json
-target/debug/hebbian-rua-server schema --group-configuration
-```
-
-The first command uses startup's profile, assignment, model, mount and
-frequency checks. It prints each provisioned group's initial configuration
-and the checks still needed on a live system. It uses temporary scratch space
-without creating the server's working files, opening devices, binding a
-listener or issuing pairing credentials. The second command prints the
-[JSON Schema](../schemas/group-configuration.schema.json) for an editable
-group. It is distinct from the [server setup](controller.md#configuring-the-server)
-that defines the permitted hardware, network and credentials.
-
-For a local registered SO-101, set the deployment mode to `hardware` and use
-`"so101_serial"` on the arm entry in place of `profile` and `profile_arm`.
-Supply `so101_config_directory` if your arm registry lives outside its usual
-location. The controller resolves the adapter at startup for each selected
-arm. Check the physical arm and adapter pairing before applying a change.
-An adapter serial alone cannot establish which arm it is plugged into.
 
 ## Enable local configuration management
 
@@ -80,8 +63,20 @@ Keep the operator directory private and reuse the same stored token on
 restart. See [media prerequisites](cameras.md#rua-configuration) for the
 companion and camera setup. When managing several controllers in one server,
 configure [independent API groups](controller.md#serving-independent-controllers-from-one-process).
-The first start initializes each group. Later starts load its approved
-revision from the directory, even if the original setup lists more arms.
+From another terminal with the same management token, create the pair
+and inspect its runtime status.
+
+```sh
+rua operator controllers apply pair pair.json
+rua operator controllers list
+rua operator controllers show pair
+```
+
+To update the pair, edit the provisioning JSON and run
+`rua operator controllers apply pair pair.json --expected-revision 1`,
+substituting the revision you read. To drain and retire a controller, use
+`rua operator controllers retire pair --expected-revision 2` with its current
+revision. Retired controller IDs stay reserved.
 
 ## Plan and apply a change
 

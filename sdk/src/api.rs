@@ -189,6 +189,65 @@ impl RuaApi {
         Ok(Some(response.json().await?))
     }
 
+    /// Create a controller or replace the reviewed revision.
+    ///
+    /// # Errors
+    /// Returns a request error if the revision changed or provisioning failed.
+    pub async fn apply_controller(
+        &self,
+        controller_id: &str,
+        expected_revision: Option<u64>,
+        provisioning: &hebbian_contracts::ControllerProvisioning,
+    ) -> Result<hebbian_contracts::ControllerProvisioningRevision> {
+        self.change_controller(controller_id, expected_revision, Some(provisioning))
+            .await
+    }
+
+    /// Retire the reviewed controller revision.
+    ///
+    /// # Errors
+    /// Returns a request error if the revision changed or retirement failed.
+    pub async fn retire_controller(
+        &self,
+        controller_id: &str,
+        expected_revision: u64,
+    ) -> Result<hebbian_contracts::ControllerProvisioningRevision> {
+        self.change_controller(controller_id, Some(expected_revision), None)
+            .await
+    }
+
+    async fn change_controller(
+        &self,
+        controller_id: &str,
+        expected_revision: Option<u64>,
+        provisioning: Option<&hebbian_contracts::ControllerProvisioning>,
+    ) -> Result<hebbian_contracts::ControllerProvisioningRevision> {
+        let url = endpoint(
+            self.url.as_str(),
+            &["v1", "fleet", "controllers", controller_id],
+        )?;
+        let method = if provisioning.is_some() {
+            Method::PUT
+        } else {
+            Method::DELETE
+        };
+        let request = self.authentication.request(&self.http, method, url).await?;
+        let request = match expected_revision {
+            Some(revision) => request.header(reqwest::header::IF_MATCH, format!("\"{revision}\"")),
+            None => request.header(reqwest::header::IF_NONE_MATCH, "*"),
+        };
+        let request = match provisioning {
+            Some(body) => request.json(body),
+            None => request,
+        };
+        Ok(
+            crate::server::http::checked(self.http.execute(request.build()?).await?)
+                .await?
+                .json()
+                .await?,
+        )
+    }
+
     /// Replace a registered camera, if it is still at `expected_revision`.
     ///
     /// # Errors

@@ -406,6 +406,27 @@ export function createAccountEffectApi(serverUrl: string | URL) {
         (payload) => schemas.cameraRevisionSchema.parse(payload),
       );
     },
+    /** List controllers and their runtime status. */
+    listControllers() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/fleet/controllers`),
+        "GET",
+        (payload) => schemas.controllerFleetStatusSchema.parse(payload),
+      );
+    },
+    /** Read a controller provisioning revision. */
+    getController(controllerId: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/fleet/controllers/${encodeURIComponent(controllerId)}`,
+          ),
+        "GET",
+        (payload) =>
+          schemas.controllerProvisioningRevisionSchema.parse(payload),
+      );
+    },
     /** Every correction, in the order recorded. */
     listRobotCorrections() {
       return serverParsedJsonEffect(

@@ -2066,10 +2066,17 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
         .json()
         .await?;
     let extra_job = start_slow_move(&server, &extra_robot, &extra_instance, "extra").await?;
-    assert_eq!(
-        job_phase(&server, &extra_robot, &extra_job).await?,
-        (StatusCode::OK, json!("running"))
-    );
+    timeout(STARTUP, async {
+        loop {
+            let (status, phase) = job_phase(&server, &extra_robot, &extra_job).await?;
+            assert_eq!(status, StatusCode::OK);
+            if phase == "running" {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await??;
     let retired: hebbian_contracts::ControllerProvisioningRevision = server
         .http
         .delete(&extra_record)

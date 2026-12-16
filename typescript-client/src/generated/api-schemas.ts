@@ -901,6 +901,16 @@ export type CameraPublicationSchemaType = z.infer<
   typeof cameraPublicationSchema
 >;
 
+export const cameraPublishIssuerSchema = z
+  .enum(["allow_local", "require_gateway"])
+  .describe(
+    "Who may issue camera publish tokens for this controller's cameras.",
+  );
+
+export type CameraPublishIssuerSchemaType = z.infer<
+  typeof cameraPublishIssuerSchema
+>;
+
 export const cameraPublishRequestSchema = z
   .object({
     name: z
@@ -1497,6 +1507,174 @@ export const configurationStatusSchema = z
 
 export type ConfigurationStatusSchemaType = z.infer<
   typeof configurationStatusSchema
+>;
+
+export const controllerDeploymentModeSchema = z
+  .discriminatedUnion("mode", [
+    z.strictObject({
+      mode: z.enum(["hardware"]),
+    }),
+    z.strictObject({
+      mode: z.enum(["simulator"]),
+    }),
+    z.strictObject({
+      mode: z.enum(["stand_in"]),
+    }),
+    z.strictObject({
+      address: z.string(),
+      credential_env: z
+        .string()
+        .describe(
+          "Environment variable holding the controller's UUID credential.",
+        ),
+      mode: z.enum(["remote"]),
+      pairing_code_file: z.string().nullish(),
+      pairing_issuer_credential_env: z.string().nullish(),
+      tls_certificate: z
+        .string()
+        .describe(
+          "Certificate and key, relative to the server's secrets directory.",
+        ),
+      tls_key: z.string(),
+    }),
+  ])
+  .describe("Where a controller's motor loop runs.");
+
+export type ControllerDeploymentModeSchemaType = z.infer<
+  typeof controllerDeploymentModeSchema
+>;
+
+export const provisionedArmSchema = z
+  .discriminatedUnion("source", [
+    z.strictObject({
+      base_pose: z.union([basePoseSchema, z.null().nullable()]).optional(),
+      serial: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,64}$/)
+        .describe(
+          "The serial of an arm's USB controller board. A replaced board is a new arm.",
+        ),
+      source: z.enum(["registered"]),
+    }),
+    z.strictObject({
+      base_pose: z.union([basePoseSchema, z.null().nullable()]).optional(),
+      mirror_serial: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,64}$/)
+        .nullish()
+        .describe(
+          "Copies the joint limits of this registered arm's calibration.",
+        ),
+      profile: z.string().describe("A robot profile name, such as `so101`."),
+      profile_arm: z.string().describe("The arm of that profile."),
+      source: z.enum(["profile"]),
+    }),
+  ])
+  .describe(
+    "An arm a controller always has. Its group configuration can add registered\narms by serial, but never removes these from the controller's membership.",
+  );
+
+export type ProvisionedArmSchemaType = z.infer<typeof provisionedArmSchema>;
+
+export const controllerProvisioningSchema = z
+  .strictObject({
+    arms: z.record(z.string(), provisionedArmSchema),
+    camera_publish_issuer: cameraPublishIssuerSchema
+      .optional()
+      .default("require_gateway"),
+    cameras: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe("Network camera URLs by camera name."),
+    deployment: controllerDeploymentModeSchema,
+    media_address: z.string().nullish(),
+    storage_id: z
+      .string()
+      .nullish()
+      .describe(
+        "Keeps the robot's stored data when the controller is renamed.",
+      ),
+    usb_cameras: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe("USB camera devices by camera name."),
+  })
+  .describe(
+    "One controller's provisioning: how a server runs it and the arms it always\nhas. Its group configuration chooses everything an operator may change.",
+  );
+
+export type ControllerProvisioningSchemaType = z.infer<
+  typeof controllerProvisioningSchema
+>;
+
+export const controllerProvisioningRevisionSchema = z
+  .object({
+    controller: z.string(),
+    provisioning: controllerProvisioningSchema,
+    retired_unix_millis: z
+      .int()
+      .min(0)
+      .nullish()
+      .describe(
+        "Set once the controller is retired. A retired controller never runs again.",
+      ),
+    revision: z.int().min(0),
+  })
+  .describe(
+    "A stored provisioning record, versioned for compare-and-swap edits.",
+  );
+
+export type ControllerProvisioningRevisionSchemaType = z.infer<
+  typeof controllerProvisioningRevisionSchema
+>;
+
+export const controllerRunStateSchema = z
+  .discriminatedUnion("state", [
+    z.strictObject({
+      state: z.enum(["running"]),
+    }),
+    z.strictObject({
+      state: z.enum(["starting"]),
+    }),
+    z.strictObject({
+      state: z.enum(["draining"]),
+    }),
+    z.strictObject({
+      error: z.string(),
+      state: z.enum(["failed"]),
+    }),
+    z.strictObject({
+      state: z.enum(["retired"]),
+    }),
+  ])
+  .describe("What the server is doing with a provisioned controller.");
+
+export type ControllerRunStateSchemaType = z.infer<
+  typeof controllerRunStateSchema
+>;
+
+export const provisionedControllerStatusSchema = z
+  .object({
+    record: controllerProvisioningRevisionSchema,
+    run: controllerRunStateSchema,
+  })
+  .describe("A provisioning record and what the server is doing with it.");
+
+export type ProvisionedControllerStatusSchemaType = z.infer<
+  typeof provisionedControllerStatusSchema
+>;
+
+export const controllerFleetStatusSchema = z
+  .object({
+    controllers: z.array(provisionedControllerStatusSchema),
+    generation: z.int().min(0),
+  })
+  .describe(
+    "Every controller of a server and what the server is doing with each.",
+  );
+
+export type ControllerFleetStatusSchemaType = z.infer<
+  typeof controllerFleetStatusSchema
 >;
 
 export const controllerPairingCodeSchema = z

@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::{FromArgMatches, Parser, Subcommand};
 use hebbian_rua::RuaApi;
-use hebbian_rua::contracts::{CameraRecord, RobotCorrection, RobotCorrectionRequest, RobotId};
+use hebbian_rua::contracts::{RobotCorrection, RobotCorrectionRequest, RobotId};
 use serde_json::Value;
 
 use crate::output::{Failure, json_value};
@@ -22,12 +22,36 @@ pub(super) struct Operator {
 
 #[derive(Subcommand)]
 enum Area {
+    /// Inspect and change the controllers a server runs.
+    #[command(subcommand)]
+    Controllers(ControllerAction),
     /// Registered cameras: who publishes each one and which robots use it.
     #[command(subcommand)]
     Cameras(CameraAction),
     /// Recorded robots and corrections about which robots are the same setup.
     #[command(subcommand)]
     Robots(RobotAction),
+}
+
+#[derive(Subcommand)]
+enum ControllerAction {
+    /// Show desired revisions and observed runtime status.
+    List,
+    /// Read the current controller record.
+    Show { controller_id: String },
+    /// Create a controller or replace the specified revision from JSON.
+    Apply {
+        controller_id: String,
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        record: PathBuf,
+    },
+    /// Drain and retire the specified controller revision.
+    Retire {
+        controller_id: String,
+        #[arg(long)]
+        expected_revision: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -90,7 +114,7 @@ fn robot_id(raw: &str) -> Result<RobotId, String> {
     RobotId::try_from(raw.to_owned())
 }
 
-fn read_record(path: &PathBuf) -> Result<CameraRecord, Failure> {
+fn read_record<Record: serde::de::DeserializeOwned>(path: &PathBuf) -> Result<Record, Failure> {
     let bytes = if path.as_os_str() == "-" {
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes)
@@ -167,6 +191,25 @@ pub(super) async fn run(matches: &clap::ArgMatches, api_url: &str) -> ExitCode {
 
 async fn execute(api: &RuaApi, area: Area) -> Result<Value, Failure> {
     match area {
+        Area::Controllers(ControllerAction::List) => json_value(&api.list_controllers().await?),
+        Area::Controllers(ControllerAction::Show { controller_id }) => {
+            json_value(&api.get_controller(&controller_id).await?)
+        }
+        Area::Controllers(ControllerAction::Apply {
+            controller_id,
+            expected_revision,
+            record,
+        }) => json_value(
+            &api.apply_controller(&controller_id, expected_revision, &read_record(&record)?)
+                .await?,
+        ),
+        Area::Controllers(ControllerAction::Retire {
+            controller_id,
+            expected_revision,
+        }) => json_value(
+            &api.retire_controller(&controller_id, expected_revision)
+                .await?,
+        ),
         Area::Cameras(CameraAction::List) => json_value(&api.list_registered_cameras().await?),
         Area::Cameras(CameraAction::Show {
             camera_id,

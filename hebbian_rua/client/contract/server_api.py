@@ -225,6 +225,11 @@ class CameraPublication4(BaseModel):
     state: Literal["reconnecting"] = "reconnecting"
 
 
+class CameraPublishIssuer(StrEnum):
+    allow_local = "allow_local"
+    require_gateway = "require_gateway"
+
+
 class CameraPublishRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -517,6 +522,54 @@ class ClearFaultControl(BaseModel):
     kind: Literal["clear_fault"] = "clear_fault"
 
 
+class ControllerDeploymentMode1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    mode: Literal["hardware"] = "hardware"
+
+
+class ControllerDeploymentMode2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    mode: Literal["simulator"] = "simulator"
+
+
+class ControllerDeploymentMode3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    mode: Literal["stand_in"] = "stand_in"
+
+
+class ControllerDeploymentMode4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    address: str
+    credential_env: Annotated[
+        str,
+        Field(
+            description="Environment variable holding the controller's UUID credential."
+        ),
+    ]
+    mode: Literal["remote"] = "remote"
+    pairing_code_file: str | None = None
+    pairing_issuer_credential_env: str | None = None
+    tls_certificate: Annotated[
+        str,
+        Field(
+            description="Certificate and key, relative to the server's secrets directory."
+        ),
+    ]
+    tls_key: str
+
+
 class ControllerKind(StrEnum):
     ik = "ik"
     policy = "policy"
@@ -528,6 +581,47 @@ class ControllerPairingCode(BaseModel):
         frozen=True,
     )
     code: UUID
+
+
+class ControllerRunState1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["running"] = "running"
+
+
+class ControllerRunState2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["starting"] = "starting"
+
+
+class ControllerRunState3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["draining"] = "draining"
+
+
+class ControllerRunState4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    error: str
+    state: Literal["failed"] = "failed"
+
+
+class ControllerRunState5(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["retired"] = "retired"
 
 
 class ControllerStatus1(BaseModel):
@@ -1307,6 +1401,40 @@ class UnavailableProjection(BaseModel):
     )
     kind: Literal["unavailable"] = "unavailable"
     reason: str
+
+
+class ProvisionedArm1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    base_pose: BasePose | None = None
+    serial: Annotated[
+        str,
+        Field(
+            description="The serial of an arm's USB controller board. A replaced board is a new arm.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ]
+    source: Literal["registered"] = "registered"
+
+
+class ProvisionedArm2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    base_pose: BasePose | None = None
+    mirror_serial: Annotated[
+        str | None,
+        Field(
+            description="Copies the joint limits of this registered arm's calibration.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+    profile: Annotated[str, Field(description="A robot profile name, such as `so101`.")]
+    profile_arm: Annotated[str, Field(description="The arm of that profile.")]
+    source: Literal["profile"] = "profile"
 
 
 class ReconnectRequest(BaseModel):
@@ -2257,6 +2385,52 @@ class Composition(BaseModel):
     ]
 
 
+class ControllerProvisioning(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: dict[str, ProvisionedArm1 | ProvisionedArm2]
+    camera_publish_issuer: CameraPublishIssuer = CameraPublishIssuer.require_gateway
+    cameras: Annotated[
+        dict[str, str] | None, Field(description="Network camera URLs by camera name.")
+    ] = None
+    deployment: Annotated[
+        ControllerDeploymentMode1
+        | ControllerDeploymentMode2
+        | ControllerDeploymentMode3
+        | ControllerDeploymentMode4,
+        Field(description="Where a controller's motor loop runs."),
+    ]
+    media_address: str | None = None
+    storage_id: Annotated[
+        str | None,
+        Field(
+            description="Keeps the robot's stored data when the controller is renamed."
+        ),
+    ] = None
+    usb_cameras: Annotated[
+        dict[str, str] | None, Field(description="USB camera devices by camera name.")
+    ] = None
+
+
+class ControllerProvisioningRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller: str
+    provisioning: ControllerProvisioning
+    retired_unix_millis: Annotated[
+        int | None,
+        Field(
+            description="Set once the controller is retired. A retired controller never runs again.",
+            ge=0,
+        ),
+    ] = None
+    revision: Annotated[int, Field(ge=0)]
+
+
 class State(Sample):
     model_config = ConfigDict(
         extra="forbid",
@@ -2605,6 +2779,22 @@ class ProjectedPoseOutcome(BaseModel):
         Field(
             description="The solver or controller met the target without a path constraint."
         ),
+    ]
+
+
+class ProvisionedControllerStatus(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    record: ControllerProvisioningRevision
+    run: Annotated[
+        ControllerRunState1
+        | ControllerRunState2
+        | ControllerRunState3
+        | ControllerRunState4
+        | ControllerRunState5,
+        Field(description="What the server is doing with a provisioned controller."),
     ]
 
 
@@ -3027,6 +3217,15 @@ class ConfigurationStatus(BaseModel):
         ),
     ] = None
     provisioned_arms: list[str]
+
+
+class ControllerFleetStatus(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controllers: list[ProvisionedControllerStatus]
+    generation: Annotated[int, Field(ge=0)]
 
 
 class DesiredConfiguration(BaseModel):
