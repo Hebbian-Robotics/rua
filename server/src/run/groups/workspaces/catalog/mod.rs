@@ -33,6 +33,33 @@ impl Catalog {
         Self(Backend::BuiltIn(database))
     }
 
+    // WHY: A local catalog gave each controller a robot ID before robots were
+    // recorded. The first record adopts it, so aliases and bookmarks survive.
+    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<String>> {
+        let Backend::BuiltIn(database) = &self.0 else {
+            return Ok(None);
+        };
+        let Some(path) = database.path.as_deref().filter(|path| path.exists()) else {
+            return Ok(None);
+        };
+        let connection = super::open_database(path)?;
+        let has_table = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_robots')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !has_table {
+            return Ok(None);
+        }
+        Ok(connection
+            .query_row(
+                "SELECT id FROM workspace_robots WHERE controller_id = ?1",
+                [controller],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     pub(super) fn external(catalog: Arc<dyn WorkspaceCatalog>) -> Self {
         Self(Backend::External(catalog))
     }

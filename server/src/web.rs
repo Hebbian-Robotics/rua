@@ -626,7 +626,7 @@ pub struct Mounted {
     pub arms: ServedArms,
     camera_proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
     shared_camera_grants: Arc<SharedCameraGrants>,
-    publisher_revocation: Option<Credentials>,
+    publisher_revocation: Option<(Credentials, tokio::runtime::Handle)>,
 }
 
 impl Mounted {
@@ -652,10 +652,7 @@ impl Mounted {
     // revocation time rejects every token issued before the change. A new
     // publisher requests its token after the change.
     fn revoke_publishers(&self, lost: Vec<(String, CameraName)>) {
-        let Some(credentials) = self.publisher_revocation.clone() else {
-            return;
-        };
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        let Some((credentials, runtime)) = self.publisher_revocation.clone() else {
             return;
         };
         for (room, camera) in lost {
@@ -825,7 +822,8 @@ pub fn mount_with_telemetry(
         .with_archive_upload_guard(move |name| upload_manager.archive_upload_pending(name));
     let publisher = camera_publisher_access(settings.camera_publish_issuer);
     let shared_camera_grants = Arc::new(SharedCameraGrants::from(settings.shared_cameras));
-    let publisher_revocation = livekit_credentials(&capabilities);
+    let publisher_revocation =
+        livekit_credentials(&capabilities).map(|credentials| (credentials, runtime.clone()));
     let access = Arc::new(Access {
         publisher,
         cameras: capabilities,

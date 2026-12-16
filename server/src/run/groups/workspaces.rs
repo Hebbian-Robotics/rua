@@ -1,3 +1,4 @@
+use hebbian_contracts::RobotId;
 mod catalog;
 mod identity;
 mod live;
@@ -97,6 +98,13 @@ pub(super) struct WorkspaceStores {
 }
 
 impl WorkspaceStores {
+    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<RobotId>> {
+        self.catalog
+            .existing_robot_id(controller)?
+            .map(|id| RobotId::try_from(id).map_err(anyhow::Error::msg))
+            .transpose()
+    }
+
     fn built_in() -> Self {
         let credentials = database();
         let catalog = Catalog::built_in(credentials.clone());

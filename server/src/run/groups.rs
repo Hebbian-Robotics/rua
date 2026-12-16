@@ -375,18 +375,22 @@ impl Group {
     ) -> Result<()> {
         let composition = deployment.composition.clone();
         self.install_deployment(current, deployment, previous, target)?;
-        self.record_robot(composition.as_ref());
+        self.record_robot(composition.as_ref(), None);
         Ok(())
     }
 
     // WHY: The robot is recorded after it runs, so a failed install never mints
     // one. A failed record leaves the controller running; the next install
     // records the robot again.
-    fn record_robot(&self, composition: Option<&hebbian_contracts::Composition>) {
+    fn record_robot(
+        &self,
+        composition: Option<&hebbian_contracts::Composition>,
+        adopt: Option<&hebbian_contracts::RobotId>,
+    ) {
         let (Some((store, id)), Some(composition)) = (&self.source, composition) else {
             return;
         };
-        match store.record_robot(id, composition) {
+        match store.record_robot(id, composition, adopt) {
             Ok(robot) => {
                 *self
                     .robot
@@ -434,7 +438,7 @@ impl Group {
                 }
                 composition.host = host;
                 let _ = tokio::task::spawn_blocking(move || {
-                    group.record_robot(Some(&composition));
+                    group.record_robot(Some(&composition), None);
                 })
                 .await;
             }
@@ -831,7 +835,10 @@ pub(super) fn mount(
         // workspace authorization.
         listener = scope.nest(listener, operator_routes, require_controller_membership);
         pending.publish(group.current.blocking_write());
-        group.record_robot(composition.as_ref());
+        group.record_robot(
+            composition.as_ref(),
+            workspace_stores.existing_robot_id(&id)?.as_ref(),
+        );
         if let Some(reported_board) = reported_board {
             group.follow_reported_board(reported_board);
         }

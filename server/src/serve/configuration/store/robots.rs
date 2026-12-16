@@ -2,7 +2,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use hebbian_contracts::{Composition, RobotId, RobotRecord};
+use hebbian_contracts::{Composition, HostIdentity, RobotId, RobotRecord};
 use sha2::{Digest, Sha256};
 
 use super::{CameraArgument, Store, lock_group};
@@ -91,6 +91,16 @@ fn current_local(directory: &Path, controller: &str) -> Result<Option<RobotRecor
     read_local(directory, &id)
 }
 
+// INVARIANT: Learning which board a robot already ran on is not a change to the
+// robot. A reported board fills an unidentified host in place; any other
+// difference is a different robot.
+fn identifies_host(previous: &Composition, next: &Composition) -> bool {
+    previous.host == HostIdentity::Unidentified
+        && matches!(next.host, HostIdentity::Board { .. })
+        && previous.arms == next.arms
+        && previous.cameras == next.cameras
+}
+
 impl Store {
     // INVARIANT: Recording the same composition again keeps the robot. Any other
     // composition mints a new robot and retires the previous one.
@@ -98,21 +108,44 @@ impl Store {
         &self,
         controller: &str,
         composition: &Composition,
+        adopt: Option<&RobotId>,
     ) -> Result<RobotRecord> {
         let sha256 = composition_sha256(composition)?;
         match self {
             Self::Local(directory) => {
                 let _lock = lock_group(directory, ROBOT_DIRECTORY)?;
                 let previous = current_local(directory, controller)?;
-                // WHY: Before compositions were recorded, the robot already had the
-                // ID people use. The hosted store adopts it; a local store mints.
                 if let Some(current) = &previous
                     && current.composition_sha256.as_deref() == Some(sha256.as_str())
                 {
                     return Ok(current.clone());
                 }
-                let id = RobotId::try_from(uuid::Uuid::new_v4().to_string())
-                    .map_err(anyhow::Error::msg)?;
+                if let Some(current) = &previous
+                    && current
+                        .composition
+                        .as_ref()
+                        .is_some_and(|recorded| identifies_host(recorded, composition))
+                {
+                    let mut identified = current.clone();
+                    identified.composition = Some(composition.clone());
+                    identified.composition_sha256 = Some(sha256);
+                    replace(
+                        &record_file(directory, &identified.id),
+                        &serde_json::to_vec_pretty(&identified)?,
+                    )?;
+                    return Ok(identified);
+                }
+                // WHY: Before compositions were recorded, the robot already had the
+                // ID people use. The first record adopts it.
+                let adopted = adopt
+                    .filter(|_| previous.is_none())
+                    .filter(|id| !record_file(directory, id).exists())
+                    .cloned();
+                let id = match adopted {
+                    Some(id) => id,
+                    None => RobotId::try_from(uuid::Uuid::new_v4().to_string())
+                        .map_err(anyhow::Error::msg)?,
+                };
                 let minted = now_millis();
                 let record = RobotRecord {
                     id: id.clone(),
@@ -168,30 +201,71 @@ impl Store {
 }
 
 #[cfg(test)]
-#[test]
-fn the_same_composition_keeps_its_robot_and_any_change_retires_it() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let store = Store::Local(directory.path().to_owned());
-    let composition = |pose: f64| -> Result<Composition> {
+mod tests {
+    use super::*;
+
+    fn composition(host: &serde_json::Value, pose: f64) -> Result<Composition> {
         Ok(serde_json::from_value(serde_json::json!({
-            "host": {"kind": "stand_in"},
+            "host": host,
             "arms": {"left": {"base_pose": {"position_meters": [0.0, pose, 0.0]}}}
         }))?)
-    };
-    let first = store.record_robot("pair", &composition(0.2)?)?;
-    assert_eq!(store.record_robot("pair", &composition(0.2)?)?.id, first.id);
-    let second = store.record_robot("pair", &composition(0.3)?)?;
-    assert_ne!(second.id, first.id);
-    let reverted = store.record_robot("pair", &composition(0.2)?)?;
-    assert_ne!(reverted.id, first.id);
-    assert_eq!(reverted.composition_sha256, first.composition_sha256);
-    let retired = store
-        .read_robot(&first.id)?
-        .context("Missing the first robot")?;
-    assert!(retired.retired_unix_millis.is_some());
-    assert_eq!(
-        store.current_robot("pair")?.map(|robot| robot.id),
-        Some(reverted.id)
-    );
-    Ok(())
+    }
+
+    #[test]
+    fn the_same_composition_keeps_its_robot_and_any_change_retires_it() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let stand_in = || composition(&serde_json::json!({"kind": "stand_in"}), 0.2);
+        let first = store.record_robot("pair", &stand_in()?, None)?;
+        assert_eq!(store.record_robot("pair", &stand_in()?, None)?.id, first.id);
+        let second = store.record_robot(
+            "pair",
+            &composition(&serde_json::json!({"kind": "stand_in"}), 0.3)?,
+            None,
+        )?;
+        assert_ne!(second.id, first.id);
+        let reverted = store.record_robot("pair", &stand_in()?, None)?;
+        assert_ne!(
+            reverted.id, first.id,
+            "Undoing a change is still a new robot"
+        );
+        let retired = store
+            .read_robot(&first.id)?
+            .context("Missing the first robot")?;
+        assert!(retired.retired_unix_millis.is_some());
+        assert_eq!(
+            store.current_robot("pair")?.map(|robot| robot.id),
+            Some(reverted.id)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_record_adopts_an_existing_id_and_a_reported_board_keeps_it() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let existing = RobotId::try_from("6a1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
+            .map_err(anyhow::Error::msg)?;
+        let unidentified = composition(&serde_json::json!({"kind": "unidentified"}), 0.2)?;
+        let adopted = store.record_robot("pair", &unidentified, Some(&existing))?;
+        assert_eq!(adopted.id, existing);
+        let board = |serial: &str| {
+            composition(&serde_json::json!({"kind": "board", "serial": serial}), 0.2)
+        };
+        let identified = store.record_robot("pair", &board("100000003e2a9f1c")?, None)?;
+        assert_eq!(
+            identified.id, existing,
+            "Learning the board is not a new robot"
+        );
+        assert!(
+            store
+                .read_robot(&existing)?
+                .context("Missing robot")?
+                .retired_unix_millis
+                .is_none()
+        );
+        let moved = store.record_robot("pair", &board("100000003e2a9f1d")?, None)?;
+        assert_ne!(moved.id, existing, "A different board is a different robot");
+        Ok(())
+    }
 }

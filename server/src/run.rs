@@ -266,6 +266,7 @@ pub(crate) trait Management: Send + Sync {
         &self,
         group: &str,
         composition: &hebbian_contracts::Composition,
+        adopt: Option<&hebbian_contracts::RobotId>,
     ) -> anyhow::Result<hebbian_contracts::RobotRecord>;
     fn read_robot(
         &self,

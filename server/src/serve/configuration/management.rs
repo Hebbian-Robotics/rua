@@ -199,19 +199,11 @@ impl GroupManager {
         let arms = arms
             .iter()
             .map(|arm| {
-                let calibration = arm.config.backend.as_ref().map(|backend| {
-                    // WHY: The port path changes when a cable is replugged; it is
-                    // not part of how the arm is calibrated.
-                    let mut settings = backend.settings.clone();
-                    if let Some(settings) = settings.as_object_mut() {
-                        settings.remove("ports");
-                    }
-                    let sha256 = hex::encode(sha2::Sha256::digest(settings.to_string()));
-                    CalibrationSnapshot {
-                        sha256,
-                        content: settings,
-                    }
-                });
+                let calibration = arm
+                    .config
+                    .backend
+                    .as_ref()
+                    .and_then(|backend| calibration_snapshot(&backend.settings));
                 (
                     arm.name.as_str().to_owned(),
                     ArmPart {
@@ -304,6 +296,41 @@ impl GroupManager {
             })
             .collect()
     }
+}
+
+// INVARIANT: The snapshot holds only what calibrating an arm sets: each motor's
+// ID, direction, joint offset and encoder homing and range. Gains, limits, the
+// gripper's force and the port are runtime settings. Any change to what this
+// keeps, or how it is serialized, mints a new robot for every arm in the fleet.
+fn calibration_snapshot(settings: &serde_json::Value) -> Option<CalibrationSnapshot> {
+    let motor = |motor: &serde_json::Value| {
+        let calibration = motor.get("calibration")?;
+        Some(serde_json::json!({
+            "id": motor.get("id")?,
+            "sign": motor.get("sign")?,
+            "offset_radians": motor.get("offset_radians")?,
+            "homing_offset": calibration.get("homing_offset")?,
+            "range_min": calibration.get("range_min")?,
+            "range_max": calibration.get("range_max")?,
+        }))
+    };
+    let mut motors = settings
+        .get("joints")?
+        .as_array()?
+        .iter()
+        .map(motor)
+        .collect::<Option<Vec<_>>>()?;
+    if let Some(gripper) = settings
+        .get("gripper")
+        .and_then(|gripper| gripper.get("motor"))
+    {
+        motors.push(motor(gripper)?);
+    }
+    let content = serde_json::json!({ "motors": motors });
+    Some(CalibrationSnapshot {
+        sha256: hex::encode(sha2::Sha256::digest(content.to_string())),
+        content,
+    })
 }
 
 // WHY: Cameras used to be declared in server.json as shared_cameras. Register
@@ -582,9 +609,10 @@ impl Management for GroupManager {
         &self,
         group: &str,
         composition: &Composition,
+        adopt: Option<&hebbian_contracts::RobotId>,
     ) -> Result<hebbian_contracts::RobotRecord> {
         ensure!(self.groups.contains_key(group), "Unprovisioned controller");
-        self.store.record_robot(group, composition)
+        self.store.record_robot(group, composition, adopt)
     }
 
     fn read_robot(
@@ -593,4 +621,30 @@ impl Management for GroupManager {
     ) -> Result<Option<hebbian_contracts::RobotRecord>> {
         self.store.read_robot(id)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn recalibrating_changes_the_snapshot_but_runtime_limits_do_not() {
+    let settings = |homing_offset: i64, max_temperature: f64, port: &str| {
+        let motor = |id: u8| {
+            serde_json::json!({
+                "id": id, "sign": -1, "offset_radians": 0.5,
+                "calibration": {"homing_offset": homing_offset, "range_min": 10, "range_max": 4000},
+                "expected_gains": {"p": 16, "i": 0, "d": 32}
+            })
+        };
+        serde_json::json!({
+            "port": port,
+            "joints": [motor(1), motor(2)],
+            "gripper": {"motor": motor(6), "force_fraction": 0.4},
+            "max_temperature_celsius": max_temperature
+        })
+    };
+    let snapshot = |value| calibration_snapshot(&value).map(|snapshot| snapshot.sha256);
+    let applied = snapshot(settings(100, 60.0, "/dev/ttyACM0"));
+    assert!(applied.is_some());
+    assert_eq!(snapshot(settings(100, 70.0, "/dev/ttyACM1")), applied);
+    assert_ne!(snapshot(settings(140, 60.0, "/dev/ttyACM0")), applied);
+    assert_eq!(snapshot(serde_json::json!({"simulated": true})), None);
 }

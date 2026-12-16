@@ -1787,7 +1787,7 @@ async fn a_changed_setup_is_a_new_robot_and_the_old_one_answers_gone() -> Result
 }
 
 #[tokio::test]
-async fn a_remote_controller_names_the_board_its_robot_runs_on() -> Result<()> {
+async fn a_remote_controller_names_the_board_its_robot_already_ran_on() -> Result<()> {
     use hebbian_rua_controller::controller_transport::ControllerInstanceId;
     use hebbian_rua_controller_cloud::{
         CONFIGURATION_LIMIT, attach_controller, fetch_controller_manifest,
@@ -1810,18 +1810,23 @@ async fn a_remote_controller_names_the_board_its_robot_runs_on() -> Result<()> {
         Some("100000003E2A9F1C".to_owned()),
     )
     .await?;
-    let retired = timeout(STARTUP, async {
+    let robot_id = before.rsplit('/').next().context("Missing the robot ID")?;
+    let record = temporary
+        .path()
+        .join(format!("configurations/robots/{robot_id}.json"));
+    timeout(STARTUP, async {
         loop {
-            let response = server.http.get(&before).send().await?;
-            if response.status() == StatusCode::GONE {
-                return Ok::<_, anyhow::Error>(response.json::<Value>().await?);
+            let recorded: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
+            if recorded["composition"]["host"]
+                == json!({"kind": "board", "serial": "100000003e2a9f1c"})
+            {
+                return Ok::<_, anyhow::Error>(());
             }
             sleep(Duration::from_millis(30)).await;
         }
     })
     .await??;
-    assert_eq!(retired["composition"]["host"]["kind"], "unidentified");
     server.follow_robot().await?;
-    assert_ne!(server.robot(), before);
+    assert_eq!(server.robot(), before, "Learning the board keeps the robot");
     Ok(())
 }
