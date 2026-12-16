@@ -101,9 +101,13 @@ for older controllers.
 
 | Arm assignment | Configuration |
 | --- | --- |
-| [Registered SO-101](so101-manual-control.md#automatically-select-a-registered-so-101) | Make the registry available on the server. Set `so101_serial` on the arm to load its setup and calibration and select its controller USB adapter. |
-| [Explicit Feetech profile](hardware.md#use-an-existing-lerobot-calibration) | Map arm names to adapter serials in the deployment's `usb_serials`. An arm's optional `calibration_directory` overrides the LeRobot root. Put `robots/so_follower/<calibration-id>.json` under it. |
+| [Registered SO-101](so101-manual-control.md#automatically-select-a-registered-so-101) | Make the registry available on the server. Use `{"source":"registered","serial":"ARM_A"}` to select the adapter and load its setup and calibration. |
 | Local configuration files | Pass `--arm NAME=PATH` per arm and `--hardware` for real servos. Both sides must derive the same configuration ID from the files and assets. Use server-provided configuration for assigned USB serials. |
+
+Each time the server builds a registered arm configuration it reads the current
+`setup.toml` and `calibration.json` from the registry. Existing controllers keep
+their running configuration until it is rebuilt. The server leaves any
+[local LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration) untouched.
 
 Relative paths use the server JSON directory. The server validates calibration
 and sends the resulting limits. Keep meshes under the URDF directory and use
