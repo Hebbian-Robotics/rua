@@ -17,3 +17,11 @@ export function useServerState() {
 
   return { serverState, connected };
 }
+
+/** Whether this tab is connected to the robot, and so can enable and move it. */
+export function useConnectedToRobot(): boolean {
+  return useSyncExternalStore(
+    serverConnection.onRobotConnectionChange,
+    serverConnection.isConnectedToRobot,
+  );
+}

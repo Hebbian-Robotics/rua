@@ -1,5 +1,5 @@
 WITH candidates AS (
-    SELECT jobs.run_id, jobs.submitted_unix_nano, jobs.server_instance_id, jobs.robot_id,
+    SELECT jobs.run_id, jobs.submitted_unix_nano, jobs.server_instance_id, jobs.robot_id, jobs.session_id,
            submission.payload ->> '$.trace_context.task_id' AS task_id,
            submission.payload ->> '$.operator' AS operator,
            submission.payload ->> '$.demonstration_label' AS demonstration_label,
@@ -15,9 +15,12 @@ WITH candidates AS (
     WHERE (?2 IS NULL OR json_extract(submission.payload, '$.trace_context.task_id') = ?2)
       AND (?5 IS NULL OR submission.payload ->> '$.operator.holder' = ?5)
       AND (?8 IS NULL OR jobs.robot_id = ?8)
+      AND (?9 IS NULL OR jobs.session_id IN (SELECT value FROM json_each(?9)))
+      AND (?10 IS NULL OR CAST(jobs.submitted_unix_nano AS INTEGER) >= ?10)
+      AND (?11 IS NULL OR CAST(jobs.submitted_unix_nano AS INTEGER) < ?11)
 )
 SELECT run_id, task_id, operator, demonstration_label, phase, rejection, submitted_unix_nano,
-       server_instance_id, robot_id
+       server_instance_id, robot_id, session_id
 FROM candidates
 WHERE (?1 IS NULL OR EXISTS (
           SELECT 1 FROM job_event_text JOIN job_events matched ON matched.sequence = job_event_text.rowid

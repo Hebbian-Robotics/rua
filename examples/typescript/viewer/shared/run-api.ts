@@ -32,7 +32,7 @@ export const motionLimitsSchema = z.object({
 export type MotionLimits = z.output<typeof motionLimitsSchema>;
 
 export const runRequestSchema = z.object({
-  autoRecord: z.boolean().optional(),
+  record: z.boolean().default(true),
   motionLimits: motionLimitsSchema.optional(),
   arm: z.string().min(1),
   arms: z

@@ -167,7 +167,7 @@ export function SettingsPage({
           Recording
         </h2>
         <label className="setting-switch" htmlFor="record-with-control">
-          <span>Auto-record agent tasks</span>
+          <span>Record sessions</span>
           <Switch
             id="record-with-control"
             checked={preferences.recordWithControl}
@@ -178,8 +178,9 @@ export function SettingsPage({
           />
         </label>
         <p id="auto-record-description">
-          Each task stops the recording it starts when it ends, including after
-          cancellation. You can also record manually.
+          A session started from this viewer is recorded from the first
+          connection until everyone disconnects. A session that someone else
+          started keeps their choice.
         </p>
       </Card>
       <Card className="my-4 gap-2 p-5">

@@ -18,6 +18,7 @@ mod response_format;
 mod robot_location;
 mod robot_tools;
 mod server;
+mod session;
 mod transport;
 mod units;
 

@@ -165,7 +165,10 @@ async fn invalidating_an_assignment_preserves_replay_and_disable_but_refuses_new
         .context("the old assignment did not release the arm")?;
     assert!(!matches!(interrupted.phase, JobRunPhase::Completed));
     let disabled = runtime
-        .submit_command(control_request(&runtime, ControlCommand::Disable))
+        .submit_command(control_request(
+            &runtime,
+            ControlCommand::Disable { immediately: true },
+        ))
         .await?;
     assert!(
         matches!(disabled, CommandAnswer::Accepted { .. }),

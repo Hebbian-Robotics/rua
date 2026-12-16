@@ -52,7 +52,7 @@ def test_server_termination_waits_for_clean_controller_exit(
         wait_until_server_live(server)
 
         async def enable() -> None:
-            async with RuaClient(server) as client:
+            async with RuaClient(server) as client, client.session(record=False):
                 assert (await client.arm(ARM).enable()).completed
 
         asyncio.run(enable())
@@ -83,6 +83,11 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
                 "program": {"kind": "compiled", "compilation_id": str(uuid4())},
                 "purpose": "Check shutdown admission",
             }
+            connected = client.post(
+                "/session/connect", json={"client": "Shutdown check", "record": False}
+            )
+            assert connected.status_code == 200, connected.text
+            client.headers["x-rua-connection"] = connected.json()["connection_id"]
             original = client.post("/job-runs", json=request)
             assert original.status_code == 404, original.text
 
@@ -176,7 +181,7 @@ def test_server_reconnects_disabled_using_its_running_binary(
         robot = robot_url(server)
 
         async def exercise() -> None:
-            async with RuaClient(server) as client:
+            async with RuaClient(server) as client, client.session(record=False):
                 assert (await client.arm(ARM).enable()).completed
                 target = list((await client.arm(ARM).state()).measured_joints)
                 target[0] += 0.3
@@ -259,7 +264,7 @@ def test_server_reconnects_disabled_using_its_running_binary(
                 await asyncio.sleep(0.2)
                 assert (await client.arm(ARM).state()).mode == ArmMode.disabled
 
-            async with RuaClient(server) as operator:
+            async with RuaClient(server) as operator, operator.session(record=False):
                 assert (await operator.arm(ARM).enable()).completed
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=45))

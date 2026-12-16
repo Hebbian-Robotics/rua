@@ -32,7 +32,7 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
     server_binary: Path, tmp_path: Path
 ) -> None:
     async def capture_run(server: str, *, manual: bool) -> str:
-        async with RuaClient(server) as client:
+        async with RuaClient(server) as client, client.session(record=False):
             assert (await client.arm(ARM).enable()).completed
             trace = JobTraceContext(task_id="pick", turn_id="turn", tool_call_id="tool")
 
@@ -173,7 +173,7 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
     recordings = tmp_path / "recordings"
 
     async def exercise(url: str) -> None:
-        async with RuaClient(url) as client:
+        async with RuaClient(url) as client, client.session(record=False):
             assert (await client.arm(ARM).enable()).completed
             job = Job(
                 steps=[

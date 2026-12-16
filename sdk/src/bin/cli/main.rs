@@ -1,6 +1,7 @@
 mod camera_publish;
 mod commands;
 mod configuration;
+mod connection;
 mod doctor;
 mod hosted;
 mod hosted_session;
@@ -20,8 +21,9 @@ use std::process::ExitCode;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::{CommandFactory, FromArgMatches};
 use hebbian_rua::contracts::{
-    CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, ObservationAnswer, ObservationFrame,
-    ObservationRequest, PhoneInviteRequest, PosePreviewBatchResponse, PreviewPose, SnapshotName,
+    ClientName, CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, ObservationAnswer,
+    ObservationFrame, ObservationRequest, PhoneInviteRequest, PosePreviewBatchResponse,
+    PreviewPose, SessionQuery, SnapshotName, UnixNanos,
 };
 use hebbian_rua::{CommandOptions, Error, JobRunHandle, RuaClient};
 use serde::de::DeserializeOwned;
@@ -29,7 +31,7 @@ use serde_json::{Value, json};
 
 use commands::{
     CameraCommand, Cli, Command, CompilationCommand, DebugCommand, JobCommand, MotionFileArgs,
-    RecordCommand, TracesCommand, duplicate_expected_revision,
+    SessionCommand, TracesCommand, duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
 
@@ -199,13 +201,19 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
 async fn execute(cli: Cli) -> Result<Value, Failure> {
     let target = target::Target::resolve(cli.api_url.as_deref(), cli.robot.as_deref()).await?;
     target::with_robot(&target, async |server| {
-        execute_with_client(server, cli).await
+        execute_with_client(server, &target, cli).await
     })
     .await
 }
 
-async fn execute_with_client(server: &RuaClient, cli: Cli) -> Result<Value, Failure> {
+async fn execute_with_client(
+    server: &RuaClient,
+    target: &target::Target,
+    cli: Cli,
+) -> Result<Value, Failure> {
     let session = Session {
+        target,
+        connection: cli.connection,
         options: CommandOptions {
             operation_id: None,
             trace_context: None,
@@ -213,16 +221,27 @@ async fn execute_with_client(server: &RuaClient, cli: Cli) -> Result<Value, Fail
             ..CommandOptions::default()
         },
     };
+    // WHY: Stopping and reading must not wait for anything else.
+    if matches!(
+        cli.command,
+        Command::Enable { .. }
+            | Command::Job(JobCommand::Run { .. })
+            | Command::Debug(DebugCommand::Compilation(CompilationCommand::Run { .. }))
+    ) {
+        connection::attach(server, session.connection.as_ref()).await?;
+    }
     dispatch(server, &session, cli.command).await
 }
 
-struct Session {
+struct Session<'a> {
+    target: &'a target::Target,
+    connection: Option<ClientName>,
     options: CommandOptions,
 }
 
 async fn dispatch(
     server: &RuaClient,
-    session: &Session,
+    session: &Session<'_>,
     command: Command,
 ) -> Result<Value, Failure> {
     let options = || session.options.clone();
@@ -242,11 +261,27 @@ async fn dispatch(
         Command::Debug(DebugCommand::Compilation(command)) => {
             compilation(server, session, command).await
         }
+        Command::Connect(arguments) => {
+            connection::connect(
+                server,
+                session.target,
+                &arguments,
+                session.connection.as_ref(),
+            )
+            .await
+        }
+        Command::Disconnect { all } => {
+            connection::disconnect(server, all, session.connection.as_ref()).await
+        }
         Command::Enable { arm } => json_value(&server.enable_with(&arm, options()).await?),
         Command::ApproveRecovery { arm } => {
             json_value(&server.approve_recovery_with(&arm, options()).await?)
         }
-        Command::Disable { arm } => json_value(&server.disable_with(&arm, options()).await?),
+        Command::Disable { arm, immediately } => json_value(&if immediately {
+            server.disable_immediately_with(&arm, options()).await?
+        } else {
+            server.disable_with(&arm, options()).await?
+        }),
         Command::Stop { arm } => json_value(&server.stop(&arm).await?),
         Command::ClearFault { arm } => json_value(&server.clear_fault_with(&arm, options()).await?),
         Command::PreviewPose { input } => {
@@ -262,7 +297,19 @@ async fn dispatch(
             json_value(&PosePreviewBatchResponse { results })
         }
         Command::Job(command) => job(server, session, command).await,
-        Command::Debug(DebugCommand::Record(command)) => record(server, command).await,
+        Command::Session(SessionCommand::Status) => json_value(&server.get_session().await?),
+        Command::Session(SessionCommand::List { last }) => {
+            let from_unix_nano = last.map(|age| UnixNanos::now().minus(age));
+            json_value(
+                &server
+                    .search_sessions(&SessionQuery {
+                        from_unix_nano,
+                        until_unix_nano: None,
+                    })
+                    .await?,
+            )
+        }
+        Command::Debug(DebugCommand::Recording) => json_value(&server.recording_status().await?),
         Command::PhoneInvite { label } => {
             json_value(&server.phone_invite(&PhoneInviteRequest { label }).await?)
         }
@@ -344,7 +391,7 @@ fn parse_camera_names(names: Vec<String>) -> Result<Vec<SnapshotName>, Failure> 
 
 async fn compilation(
     server: &RuaClient,
-    session: &Session,
+    session: &Session<'_>,
     command: CompilationCommand,
 ) -> Result<Value, Failure> {
     match command {
@@ -413,7 +460,11 @@ struct PreviewCandidateInput {
     pose: PreviewPose,
 }
 
-async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Result<Value, Failure> {
+async fn job(
+    server: &RuaClient,
+    session: &Session<'_>,
+    command: JobCommand,
+) -> Result<Value, Failure> {
     match command {
         JobCommand::Run {
             input,
@@ -500,17 +551,6 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
         | JobRunPhase::Stopping { .. }
         | JobRunPhase::Canceling { .. }
         | JobRunPhase::Completed => Ok(()),
-    }
-}
-
-async fn record(server: &RuaClient, command: RecordCommand) -> Result<Value, Failure> {
-    match command {
-        RecordCommand::Start => json_value(&json!({"name": server.start_recording().await?})),
-        RecordCommand::Stop { name } => {
-            server.stop_recording(name.as_deref()).await?;
-            json_value(&json!({"name": name, "stop_requested": true}))
-        }
-        RecordCommand::Status => json_value(&server.recording_status().await?),
     }
 }
 

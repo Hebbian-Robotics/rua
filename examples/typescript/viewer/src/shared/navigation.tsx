@@ -66,7 +66,6 @@ function ViewerFooter() {
 
 type ViewerShellProps = {
   current: string;
-  onStop?: () => void;
   navigationLinks?: readonly ViewerNavigationLink[];
   statusIndicator?: ReactNode;
   armControls?: (stopControl: ReactNode, stopFeedback: ReactNode) => ReactNode;
@@ -75,7 +74,6 @@ type ViewerShellProps = {
 
 export function ViewerShell({
   current,
-  onStop,
   navigationLinks = workspaceNavigationLinks,
   statusIndicator,
   armControls,
@@ -86,7 +84,6 @@ export function ViewerShell({
       <div className="viewer-layout">
         <ViewerNavigation
           current={current}
-          onStop={onStop}
           navigationLinks={navigationLinks}
           statusIndicator={statusIndicator}
           armControls={armControls}
@@ -102,14 +99,10 @@ export function ViewerShell({
 
 function ViewerNavigation({
   current,
-  onStop,
   navigationLinks,
   statusIndicator,
   armControls,
-}: Pick<
-  ViewerShellProps,
-  "current" | "onStop" | "statusIndicator" | "armControls"
-> & {
+}: Pick<ViewerShellProps, "current" | "statusIndicator" | "armControls"> & {
   navigationLinks: readonly ViewerNavigationLink[];
 }) {
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
@@ -126,7 +119,10 @@ function ViewerNavigation({
       event.preventDefault();
       setSidebarExpanded(true);
       requestAnimationFrame(() => {
-        const enableButton = document.getElementById("enable-arm");
+        // WHY: An arm can be enabled only after connecting.
+        const enableButton =
+          document.getElementById("connect-robot") ??
+          document.getElementById("enable-arm");
         if (!enableButton) return;
         highlightedButton?.removeAttribute("data-highlighted");
         window.clearTimeout(highlightTimeout);
@@ -186,7 +182,6 @@ function ViewerNavigation({
     if (!connected || !serverState || stopPending) return;
     setStopPending(true);
     setStopFailed(false);
-    onStop?.();
     setStopMessage("Stopping arms…");
     const results = await Promise.allSettled(
       serverState.arms.map((arm) => armControl(arm.arm).stop()),

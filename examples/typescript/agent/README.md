@@ -44,9 +44,9 @@ The deadline is 24 hours and includes time spent waiting on robot tools.
 Run `pnpm --filter @hebbian/agent start --help` for arm, server, provider,
 model, camera, and recording options.
 
-Pass `--record` to request recording for this task. The server finalizes
-the recording when the task ends. If a manual recording is already running,
-it stays under manual control. See [recording](../../../docs/recording.md#start-a-recording).
+The agent connects to the robot for the length of the task. If it starts the
+[session](../../../docs/sessions.md), the session is recorded. Pass `--no-record` to
+opt out.
 
 For RUA Cloud, follow the [terminal agent connection steps](../../../docs/cloud-quickstart.md#run-a-terminal-agent)
 to set `RUA_API_URL` and `RUA_ROBOT` (or pass `--api-url` and `--robot`) and

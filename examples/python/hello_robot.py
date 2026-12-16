@@ -39,9 +39,12 @@ async def main(
         str | None,
         Parameter(name="--arm", help="Arm name. Defaults to the server's sole arm."),
     ] = None,
+    record: Annotated[
+        bool, Parameter(help="Record the robot session that this run starts.")
+    ] = True,
 ) -> int | None:
     load_environment()
-    async with RuaClient() as server:
+    async with RuaClient() as server, server.session(record=record):
         try:
             arm_name = await server.resolve_arm_name(requested_arm)
         except ValueError as error:

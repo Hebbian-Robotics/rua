@@ -14,6 +14,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use super::RuaClient;
 use crate::error::{Error, Result};
+use crate::session::CONNECTION_HEADER;
 use crate::transport::endpoint;
 
 /// One JPEG frame and when it was captured.
@@ -73,6 +74,11 @@ impl RuaClient {
             .authentication
             .request(&self.http, method, url)
             .await?;
+        // WHY: Reads and stops ignore the connection, so every request can carry it.
+        let request = match self.connection.id() {
+            Some(id) => request.header(CONNECTION_HEADER, id.as_str()),
+            None => request,
+        };
         let request = match body {
             Some(body) => request.json(body),
             None => request,

@@ -22,6 +22,7 @@ impl From<JobError> for HttpFailure {
             | JobError::PreviouslyRejected(_)
             | JobError::PreviouslySubmitted
             | JobError::IncompatibleCompilation
+            | JobError::SessionRequired(_)
             | JobError::ExecutionRefused(_) => StatusCode::CONFLICT,
             JobError::MissingPurpose | JobError::InvalidDemonstrationLabel => {
                 StatusCode::BAD_REQUEST
@@ -85,14 +86,15 @@ pub(super) async fn submit_job(
     State(server): State<Arc<ServerHttpState>>,
     authorization: Option<Extension<SessionAuthorization>>,
     trace: Option<Extension<super::RequestTraceContext>>,
+    headers: axum::http::HeaderMap,
     Json(request): Json<SubmitJobRunRequest>,
 ) -> Result<Json<String>, HttpFailure> {
     server
         .runtime
-        .submit_authorized_job_with_trace(
+        .submit_authorized_job_with_context(
             request,
             authorization.map(|Extension(guard)| guard),
-            trace.map(|Extension(trace)| trace.0),
+            super::submission_context(trace, &headers),
         )
         .await
         .map(Json)

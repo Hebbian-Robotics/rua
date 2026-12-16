@@ -35,9 +35,14 @@ pub enum ControlCommand {
     /// Approve recovery after inspecting and supporting the arm.
     #[schemars(title = "ApproveRecoveryControl")]
     ApproveRecovery,
-    /// Turn torque off where the arm is; an unsupported arm will fall.
+    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// reach its rest pose, it stays powered and the command is refused.
     #[schemars(title = "DisableControl")]
-    Disable,
+    Disable {
+        /// Turn torque off where the arm is. An unsupported arm will fall.
+        #[serde(default)]
+        immediately: bool,
+    },
     /// End the active motion with outcome stopped and hold where the arm is.
     #[schemars(title = "StopControl")]
     Stop,
@@ -56,9 +61,14 @@ pub enum RobotCommand {
     /// Approve recovery after inspecting and supporting the arm.
     #[schemars(title = "ApproveRecoveryCommand")]
     ApproveRecovery,
-    /// Turn torque off where the arm is; an unsupported arm will fall.
+    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// reach its rest pose, it stays powered and the command is refused.
     #[schemars(title = "DisableCommand")]
-    Disable,
+    Disable {
+        /// Turn torque off where the arm is. An unsupported arm will fall.
+        #[serde(default)]
+        immediately: bool,
+    },
     /// End the active motion with outcome stopped and hold where the arm is.
     #[schemars(title = "StopCommand")]
     Stop,

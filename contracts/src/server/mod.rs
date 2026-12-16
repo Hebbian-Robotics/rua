@@ -10,6 +10,7 @@ mod server_api;
 mod server_message;
 pub mod server_sent_events;
 mod server_status;
+mod session;
 mod telemetry;
 mod workspaces;
 
@@ -24,5 +25,6 @@ pub use room_access::*;
 pub use server_api::*;
 pub use server_message::*;
 pub use server_status::*;
+pub use session::*;
 pub use telemetry::*;
 pub use workspaces::*;

@@ -13,7 +13,6 @@ from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.server_api import (
     JobJointsGoal,
     JobMove,
-    JobRehome,
     JobRun,
     JobRunCompleted,
 )
@@ -123,9 +122,16 @@ async def main(
     *,
     camera: Annotated[str, Parameter(help="Name of the server's wrist camera.")],
     model: Annotated[str, Parameter(help="OpenAI model ID.")] = "gpt-6.3-astra",
+    record: Annotated[
+        bool, Parameter(help="Record the robot session that this run starts.")
+    ] = True,
 ) -> None:
     load_environment()
-    async with RuaClient() as server, AsyncOpenAI() as client:
+    async with (
+        RuaClient() as server,
+        AsyncOpenAI() as client,
+        server.session(record=record),
+    ):
         await server.camera_jpeg(camera)
         arm_name = await server.resolve_arm_name()
         arm = server.arm(arm_name, required_cameras=(camera,))
@@ -161,10 +167,7 @@ async def main(
                 if answer:
                     await gesture(arm, answer)
         finally:
-            await expect_job(
-                arm.run_job([JobRehome()], purpose="Return the arm to rest")
-            )
-            await expect(arm.disable())  # the rest pose is supported by the table
+            await expect(arm.disable())  # returns to the rest pose on the table first
 
 
 if __name__ == "__main__":

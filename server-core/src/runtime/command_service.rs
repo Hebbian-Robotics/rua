@@ -15,7 +15,7 @@ use super::submissions::{
     Admission, AdmissionFailure, AdmissionResponse, CommandOutcomeUnknown, ControlIdLedgerHealth,
     OperationId, PendingAdmission, SubmissionReservation, TerminalMotion, wait_for_outcome,
 };
-use super::{JobRuntime, RequestError};
+use super::{JobRuntime, RequestError, SubmissionContext};
 
 #[derive(Debug)]
 pub enum CommandError {
@@ -25,6 +25,7 @@ pub enum CommandError {
     StateUnavailable,
     ArmsUnavailable,
     AssignmentUnavailable(&'static str),
+    SessionRequired(&'static str),
     AdmissionUnavailable,
     Conflict,
     Expired,
@@ -54,7 +55,9 @@ impl std::fmt::Display for CommandError {
             Self::Refused(detail) => formatter.write_str(detail),
             Self::StateUnavailable => formatter.write_str("Server state is unavailable"),
             Self::ArmsUnavailable => formatter.write_str("Robot arms are not ready"),
-            Self::AssignmentUnavailable(detail) => formatter.write_str(detail),
+            Self::AssignmentUnavailable(detail) | Self::SessionRequired(detail) => {
+                formatter.write_str(detail)
+            }
             Self::AdmissionUnavailable => formatter.write_str("Server admission is unavailable"),
             Self::Conflict => {
                 formatter.write_str("Request ID already used for a different command")
@@ -77,20 +80,21 @@ impl JobRuntime {
         self: &Arc<Self>,
         input: CommandSubmissionRequest,
     ) -> Result<CommandAnswer, CommandError> {
-        self.submit_command_with_trace(input, None).await
+        self.submit_command_with_context(input, SubmissionContext::default())
+            .await
     }
 
-    pub(crate) async fn submit_command_with_trace(
+    pub(crate) async fn submit_command_with_context(
         self: &Arc<Self>,
         input: CommandSubmissionRequest,
-        transport_trace: Option<hebbian_contracts::TraceContext>,
+        context: SubmissionContext,
     ) -> Result<CommandAnswer, CommandError> {
         if self.is_shutting_down() {
             return Err(CommandError::AssignmentUnavailable(super::SHUTTING_DOWN));
         }
         self.require_server_instance(&input.server_instance_id)?;
         let id = OperationId::try_from(input.operation_id.as_str())?;
-        admit_command(Arc::clone(self), id, input, transport_trace).await
+        admit_command(Arc::clone(self), id, input, context).await
     }
 
     pub async fn operation_status(
@@ -139,6 +143,31 @@ impl JobRuntime {
         })
         .await;
         result.ok().transpose()
+    }
+
+    // ROBOT-SAFETY: Disable, stop and fault recovery never need a session.
+    async fn admits(
+        &self,
+        command: ControlCommand,
+        context: &SubmissionContext,
+    ) -> Result<(), AdmissionFailure> {
+        match command {
+            ControlCommand::Enable => {
+                // WHY: A client cannot connect while the robot is unavailable, so
+                // report that first.
+                self.ensure_assignment_ready()
+                    .await
+                    .map_err(AdmissionFailure::AssignmentUnavailable)?;
+                return self
+                    .ensure_connected(context)
+                    .map_err(AdmissionFailure::SessionRequired);
+            }
+            ControlCommand::ApproveRecovery => self.ensure_current_assignment().await,
+            ControlCommand::Disable { .. } | ControlCommand::Stop | ControlCommand::ClearFault => {
+                Ok(())
+            }
+        }
+        .map_err(AdmissionFailure::AssignmentUnavailable)
     }
 }
 
@@ -189,17 +218,13 @@ async fn admit_command(
     server: Arc<JobRuntime>,
     id: OperationId,
     mut input: CommandSubmissionRequest,
-    transport_trace: Option<hebbian_contracts::TraceContext>,
+    context: SubmissionContext,
 ) -> Result<CommandAnswer, CommandError> {
     let links = server.arms().ok_or(CommandError::ArmsUnavailable)?.clone();
     let request = input.clone();
     // INVARIANT: A retry can arrive in a different span without changing the reserved request.
-    input.trace_context = input.trace_context.or(transport_trace);
-    let generation = links
-        .get(&input.arm)
-        .into_iter()
-        .map(LinkHandle::submission_generation)
-        .collect();
+    input.trace_context = input.trace_context.or(context.trace.clone());
+    let generation = submission_generation(&links, &input.arm);
     // INVARIANT: Fence the original request before any wait. Only a new
     // submission needs authority, so retained replies survive a disconnect.
     let command = input.command;
@@ -210,38 +235,15 @@ async fn admit_command(
             let reservation = operations.reserve(id, request);
             follow_or_start_submission(reservation, |pending| {
                 tokio::spawn(async move {
-                    let readiness = match command {
-                        ControlCommand::Enable => server.ensure_assignment_ready().await,
-                        ControlCommand::ApproveRecovery => server.ensure_current_assignment().await,
-                        ControlCommand::Disable
-                        | ControlCommand::Stop
-                        | ControlCommand::ClearFault => Ok(()),
-                    };
-                    if let Err(reason) = readiness {
+                    if let Err(failure) = server.admits(command, &context).await {
                         let _ = server
                             .admission
-                            .decide(move |_| {
-                                pending
-                                    .reject_claim(AdmissionFailure::AssignmentUnavailable(reason));
-                            })
+                            .decide(move |_| pending.reject_claim(failure))
                             .await;
                         return;
                     }
                     // INVARIANT: Consume the ID before any controller work can be enqueued.
-                    let ledger = Arc::clone(&server.control_ids);
-                    let prepared = tokio::task::spawn_blocking(move || {
-                        match ledger.claim(id, |health| apply_control_ledger_health(&links, health))
-                        {
-                            Ok(true) => Ok(prepare_single_command(&links, generation, input)),
-                            Ok(false) => Err(AdmissionFailure::Expired),
-                            Err(error) => {
-                                tracing::error!(%error, "Cannot claim control request ID");
-                                Err(AdmissionFailure::LedgerUnavailable)
-                            }
-                        }
-                    })
-                    .await;
-                    let admitted = match prepared {
+                    let admitted = match claim_control_id(&server, id, links.clone()).await {
                         Ok(Err(failure)) => {
                             let _ = server
                                 .admission
@@ -249,9 +251,8 @@ async fn admit_command(
                                 .await;
                             return;
                         }
-                        Ok(Ok(Ok(commit))) => server.admission.decide(commit).await,
-                        Ok(Ok(Err(refusal))) => Ok(Err(refusal)),
-                        Err(_) => Err(AdmissionClosed),
+                        Ok(Ok(())) => start_command(&server, &links, generation, input).await,
+                        Err(closed) => Err(closed),
                     };
                     let outcome = command_submission_outcome(admitted).await;
                     let Ok(unfinished) = server
@@ -283,10 +284,64 @@ async fn admit_command(
             AdmissionFailure::AssignmentUnavailable(reason) => {
                 CommandError::AssignmentUnavailable(reason)
             }
+            AdmissionFailure::SessionRequired(reason) => CommandError::SessionRequired(reason),
             AdmissionFailure::Expired => CommandError::Expired,
             AdmissionFailure::LedgerUnavailable => CommandError::LedgerUnavailable,
             AdmissionFailure::OutcomeUnknown(error) => CommandError::CommandOutcome(error),
         })
+}
+
+fn submission_generation(
+    links: &BTreeMap<String, LinkHandle>,
+    arm: &str,
+) -> Vec<hebbian_rua_controller::motion_authority::GenerationTicket> {
+    links
+        .get(arm)
+        .into_iter()
+        .map(LinkHandle::submission_generation)
+        .collect()
+}
+
+async fn claim_control_id(
+    server: &JobRuntime,
+    id: OperationId,
+    links: BTreeMap<String, LinkHandle>,
+) -> Result<Result<(), AdmissionFailure>, AdmissionClosed> {
+    let ledger = Arc::clone(&server.control_ids);
+    tokio::task::spawn_blocking(move || {
+        match ledger.claim(id, |health| apply_control_ledger_health(&links, health)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(AdmissionFailure::Expired),
+            Err(error) => {
+                tracing::error!(%error, "Cannot claim control request ID");
+                Err(AdmissionFailure::LedgerUnavailable)
+            }
+        }
+    })
+    .await
+    .map_err(|_| AdmissionClosed)
+}
+
+async fn start_command(
+    server: &Arc<JobRuntime>,
+    links: &BTreeMap<String, LinkHandle>,
+    mut generation: Vec<hebbian_rua_controller::motion_authority::GenerationTicket>,
+    input: CommandSubmissionRequest,
+) -> Result<CommandAdmission, AdmissionClosed> {
+    if matches!(
+        input.command,
+        ControlCommand::Disable { immediately: false }
+    ) {
+        if let Err(refusal) = server.return_home_before_disable(&input).await {
+            return Ok(Err(refusal));
+        }
+        // WHY: Stopping the arm for its return home superseded the earlier ticket.
+        generation = submission_generation(links, &input.arm);
+    }
+    match prepare_single_command(links, generation, input) {
+        Ok(commit) => server.admission.decide(commit).await,
+        Err(refusal) => Ok(Err(refusal)),
+    }
 }
 
 fn apply_control_ledger_health(
@@ -367,7 +422,7 @@ fn prepare_single_command(
         ControlCommand::Stop => Command::Stop,
         ControlCommand::Enable => Command::Enable,
         ControlCommand::ApproveRecovery => Command::ApproveRecovery,
-        ControlCommand::Disable => Command::Disable,
+        ControlCommand::Disable { .. } => Command::Disable,
         ControlCommand::ClearFault => Command::ClearFault,
     };
     Ok(move |_: &mut AdmissionState| {
@@ -445,9 +500,15 @@ mod tests {
         let (server, link, endpoint) = server_with_controller();
         server.control_ids.set_read_only(true);
         let (id, mut request) = enable_request(&server);
-        request.command = ControlCommand::Disable;
+        request.command = ControlCommand::Disable { immediately: true };
         assert!(matches!(
-            admit_command(Arc::clone(&server), id, request.clone(), None).await,
+            admit_command(
+                Arc::clone(&server),
+                id,
+                request.clone(),
+                SubmissionContext::default()
+            )
+            .await,
             Err(CommandError::LedgerUnavailable)
         ));
         let (
@@ -485,7 +546,13 @@ mod tests {
             hebbian_contracts::RejectionReason::Interlocked
         );
         assert!(matches!(
-            admit_command(Arc::clone(&server), id, request, None).await,
+            admit_command(
+                Arc::clone(&server),
+                id,
+                request,
+                SubmissionContext::default()
+            )
+            .await,
             Err(CommandError::LedgerUnavailable)
         ));
         assert!(endpoint.next_request().is_none());
@@ -496,7 +563,7 @@ mod tests {
             Arc::clone(&server),
             fresh_id,
             fresh_request,
-            None,
+            SubmissionContext::default(),
         ));
         let (ControllerRequest::Submit { command, .. }, reply) =
             next_controller_request(&endpoint).await
@@ -519,12 +586,12 @@ mod tests {
     async fn an_evicted_disable_cannot_reach_the_controller_again() {
         let (server, link, endpoint) = server_with_controller();
         let (id, mut request) = enable_request(&server);
-        request.command = ControlCommand::Disable;
+        request.command = ControlCommand::Disable { immediately: true };
         let first = tokio::spawn(admit_command(
             Arc::clone(&server),
             id,
             request.clone(),
-            None,
+            SubmissionContext::default(),
         ));
         let (ControllerRequest::Submit { .. }, reply) = next_controller_request(&endpoint).await
         else {
@@ -557,7 +624,13 @@ mod tests {
             .unwrap();
 
         assert!(matches!(
-            admit_command(Arc::clone(&server), id, request, None).await,
+            admit_command(
+                Arc::clone(&server),
+                id,
+                request,
+                SubmissionContext::default()
+            )
+            .await,
             Err(CommandError::Expired)
         ));
         assert!(endpoint.next_request().is_none());
@@ -576,7 +649,10 @@ mod tests {
             Arc::clone(&server),
             id,
             request.clone(),
-            Some(trace.clone()),
+            SubmissionContext {
+                trace: Some(trace.clone()),
+                authority: super::super::WorkAuthority::Client(None),
+            },
         ));
         let (ControllerRequest::Submit { trace_context, .. }, reply) =
             next_controller_request(&endpoint).await
@@ -591,7 +667,12 @@ mod tests {
         for _ in 0..2 {
             let outcome = tokio::time::timeout(
                 Duration::from_secs(3),
-                admit_command(Arc::clone(&server), id, request.clone(), None),
+                admit_command(
+                    Arc::clone(&server),
+                    id,
+                    request.clone(),
+                    SubmissionContext::default(),
+                ),
             )
             .await
             .expect("retained command outcome");

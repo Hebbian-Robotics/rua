@@ -22,6 +22,11 @@ pub enum Failure {
         record: Value,
     },
     Io(String),
+    /// The background process that `rua connect` started reported this error.
+    Background {
+        exit_code: u8,
+        error: Value,
+    },
 }
 
 impl From<Error> for Failure {
@@ -72,6 +77,7 @@ pub fn print_compactable(value: Value, raw: bool) -> String {
 impl Failure {
     pub fn exit_code(&self) -> ExitCode {
         ExitCode::from(match self {
+            Self::Background { exit_code, .. } => *exit_code,
             Self::Usage(_) => 2,
             Self::Io(_) | Self::JobRunStopped { .. } | Self::Rejected { .. } => 1,
             Self::Sdk(error) | Self::JobWait { error, .. } => match error {
@@ -92,6 +98,7 @@ impl Failure {
             error.insert(key.to_owned(), value);
         };
         match self {
+            Self::Background { error, .. } => return error.clone(),
             Self::Rejected {
                 kind,
                 detail,

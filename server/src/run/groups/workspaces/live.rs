@@ -8,15 +8,17 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Router};
-use hebbian_rua_core::runtime::SessionAuthorization;
+use hebbian_rua_core::runtime::{ClientAccount, SessionAuthorization};
 use hebbian_rua_schema::HttpMethod;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tower::ServiceExt;
 
 use super::identity::{Provider, request_bearer};
 use super::robots::robot_unavailable;
+use super::session_limits::SessionLimits;
 use super::{Actor, Workspaces, catalog_failure, participant_error};
 use crate::run::groups::Group;
+use crate::run::groups::sessions::SessionCaller;
 
 const AUTHORIZATION_INTERVAL: Duration = Duration::from_secs(2);
 const AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(10);
@@ -55,6 +57,7 @@ fn runtime_path(path: &str, controller_id: &str) -> Option<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RobotRequestKind {
     EventStream,
+    LiveConnection,
     Download,
     JobSubmission,
     CameraPublishing,
@@ -65,6 +68,7 @@ enum RobotRequestKind {
 }
 
 enum SessionKind {
+    Connection,
     Download,
     Events,
     Job,
@@ -76,19 +80,23 @@ impl RobotRequestKind {
         let get = method == Method::GET;
         match path {
             "/events" | "/history/changes" if get => Self::EventStream,
+            _ if get && path.starts_with("/session/connections/") => Self::LiveConnection,
             _ if get && (path.starts_with("/recordings/") || path.starts_with("/traces/")) => {
                 Self::Download
             }
             "/job-runs" if method == Method::POST => Self::JobSubmission,
             "/media/phone-invites" | "/media/camera-publish-token" => Self::CameraPublishing,
             "/media/access-token" => Self::CameraPreview,
-            "/observations" | "/history/search" => Self::ReadOnlyQuery,
+            "/observations" | "/history/search" | "/session/search" => Self::ReadOnlyQuery,
             _ => Self::Ordinary,
         }
     }
 
     const fn streaming(self) -> bool {
-        matches!(self, Self::EventStream | Self::Download)
+        matches!(
+            self,
+            Self::EventStream | Self::LiveConnection | Self::Download
+        )
     }
 
     fn permit(self, method: &Method, actor: &Actor) -> Result<(), Response> {
@@ -113,10 +121,42 @@ impl RobotRequestKind {
         match self {
             Self::Download => Some(SessionKind::Download),
             Self::EventStream => Some(SessionKind::Events),
+            Self::LiveConnection => Some(SessionKind::Connection),
             Self::JobSubmission => Some(SessionKind::Job),
             Self::CameraPreview => Some(SessionKind::Camera),
             Self::CameraPublishing | Self::ReadOnlyQuery | Self::Ordinary => None,
         }
+    }
+}
+
+impl SessionKind {
+    const fn limits(self, state: &Workspaces) -> &Arc<SessionLimits> {
+        match self {
+            Self::Connection => &state.connection_sessions,
+            Self::Download => &state.download_sessions,
+            Self::Events => &state.event_sessions,
+            Self::Job => &state.job_sessions,
+            Self::Camera => &state.camera_sessions,
+        }
+    }
+}
+
+fn session_caller(actor: &Actor, workspace_id: String) -> SessionCaller {
+    let account = match actor {
+        Actor::Local => None,
+        Actor::ApiToken {
+            issuer, subject, ..
+        }
+        | Actor::Account {
+            issuer, subject, ..
+        } => Some(ClientAccount {
+            issuer: issuer.clone(),
+            subject: subject.clone(),
+        }),
+    };
+    SessionCaller {
+        workspace_id,
+        account,
     }
 }
 
@@ -153,13 +193,8 @@ async fn robot_request(
     let submission = kind == RobotRequestKind::JobSubmission;
     let publishing = kind == RobotRequestKind::CameraPublishing;
     let camera = kind == RobotRequestKind::CameraPreview;
-    let limits = match kind.session() {
-        Some(SessionKind::Download) => Some(&state.download_sessions),
-        Some(SessionKind::Events) => Some(&state.event_sessions),
-        Some(SessionKind::Job) => Some(&state.job_sessions),
-        Some(SessionKind::Camera) => Some(&state.camera_sessions),
-        None => None,
-    };
+    let limits = kind.session().map(|session| session.limits(&state));
+    let caller = session_caller(&actor, workspace.clone());
     // INVARIANT: Shared sessions hold bounded capacity and are revoked with their
     // credential. A local operator's sessions need neither.
     let access = match (limits, provider) {
@@ -182,6 +217,7 @@ async fn robot_request(
         _ => None,
     };
     super::super::reset_request_scope(&mut request, peer);
+    request.extensions_mut().insert(caller);
     if submission && let Some(access) = access.clone() {
         request
             .extensions_mut()

@@ -1,97 +1,7 @@
 use super::*;
+use axum::routing::post;
 use std::os::unix::process::ExitStatusExt as _;
 use tokio::sync::mpsc;
-
-#[tokio::test(start_paused = true)]
-async fn recording_outage_grace_restarts_after_controller_recovery() {
-    let (online, receiver) = watch::channel(false);
-    let disconnect = wait_for_controller_outage(receiver);
-    tokio::pin!(disconnect);
-    let brief_outage = CONTROLLER_RECORDING_GRACE.saturating_sub(Duration::from_secs(1));
-    assert!(
-        tokio::time::timeout(brief_outage, &mut disconnect)
-            .await
-            .is_err()
-    );
-
-    online.send_replace(true);
-    assert!(
-        tokio::time::timeout(CONTROLLER_RECORDING_GRACE, &mut disconnect)
-            .await
-            .is_err()
-    );
-
-    online.send_replace(false);
-    assert!(
-        tokio::time::timeout(brief_outage, &mut disconnect)
-            .await
-            .is_err()
-    );
-    tokio::time::timeout(Duration::from_secs(2), disconnect)
-        .await
-        .expect("a second, sustained outage must end the recording");
-}
-
-#[tokio::test(start_paused = true)]
-async fn partial_group_recovery_does_not_clear_a_recording_outage() {
-    let first_online = Arc::new(AtomicBool::new(false));
-    let second_online = Arc::new(AtomicBool::new(false));
-    let manager = RecordingManager::new(
-        None,
-        TelemetrySource::new(([127, 0, 0, 1], 1).into(), None),
-        {
-            let first_online = Arc::clone(&first_online);
-            let second_online = Arc::clone(&second_online);
-            move || first_online.load(Ordering::Acquire) && second_online.load(Ordering::Acquire)
-        },
-    );
-
-    first_online.store(true, Ordering::Release);
-    second_online.store(true, Ordering::Release);
-    crate::controller_supervisor::ControllerSupervisor::unmanaged().attach_recording(&manager);
-    assert!(*manager.controller_online.borrow());
-
-    first_online.store(false, Ordering::Release);
-    second_online.store(false, Ordering::Release);
-    manager.refresh_controller_availability();
-    let disconnect = wait_for_controller_outage(manager.controller_online.subscribe());
-    tokio::pin!(disconnect);
-    let brief_outage = CONTROLLER_RECORDING_GRACE.saturating_sub(Duration::from_secs(1));
-    assert!(
-        tokio::time::timeout(brief_outage, &mut disconnect)
-            .await
-            .is_err()
-    );
-
-    first_online.store(true, Ordering::Release);
-    manager.refresh_controller_availability();
-    assert!(!*manager.controller_online.borrow());
-    tokio::time::timeout(Duration::from_secs(2), disconnect)
-        .await
-        .expect("recording must stop while one group remains offline");
-}
-
-#[tokio::test(start_paused = true)]
-async fn recording_inactivity_resets_when_the_agent_makes_progress() {
-    let (progress, activity) = watch::channel(());
-    let inactivity = wait_for_agent_inactivity(Some(activity));
-    tokio::pin!(inactivity);
-    let almost_idle = AGENT_RECORDING_IDLE_TIMEOUT.saturating_sub(Duration::from_secs(1));
-    assert!(
-        tokio::time::timeout(almost_idle, &mut inactivity)
-            .await
-            .is_err()
-    );
-    progress.send_replace(());
-    assert!(
-        tokio::time::timeout(almost_idle, &mut inactivity)
-            .await
-            .is_err()
-    );
-    tokio::time::timeout(Duration::from_secs(2), inactivity)
-        .await
-        .expect("an abandoned task must expire");
-}
 
 #[test]
 fn only_a_confirmed_finalization_can_report_a_controller_warning() {
@@ -321,7 +231,6 @@ async fn editing_shared_cameras_only_revokes_rooms_in_the_active_recording() -> 
         name: "recording".into(),
         controller_interrupted: false,
         camera_rooms: Some(camera_rooms),
-        agent: None,
         stop: None,
         status: watch::Sender::new(RecordingStatus::Idle),
     });

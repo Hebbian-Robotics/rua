@@ -61,15 +61,40 @@ function authenticatedFetch(
   };
 }
 
+const CONNECTION_HEADER = "X-RUA-Connection";
+
+/** Name the robot connection that a request's commands and jobs belong to. */
+function connectedFetch(
+  send: typeof fetch | undefined,
+  connectionId: () => string | undefined,
+): typeof fetch {
+  return (input, init) => {
+    // WHY: Resolve global fetch at runtime so callers and tests can replace it.
+    const sendRequest = send ?? globalThis.fetch;
+    const id = connectionId();
+    if (id === undefined) return sendRequest(input, init);
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+    headers.set(CONNECTION_HEADER, id);
+    return sendRequest(input, { ...init, headers });
+  };
+}
+
 /** Provide the same HTTP transport to request effects and long-lived streams. */
 export function createServerTransport(
   serverUrl: string,
   bearerToken?: BearerToken,
+  connectionId?: () => string | undefined,
 ) {
-  const fetchWithAuthentication =
+  const fetchWithCredentials =
     bearerToken === undefined
       ? undefined
       : authenticatedFetch(serverUrl, bearerToken);
+  const serverFetch =
+    connectionId === undefined
+      ? fetchWithCredentials
+      : connectedFetch(fetchWithCredentials, connectionId);
 
   function provide<Result, Failure, Requirements>(
     effect: Effect.Effect<Result, Failure, Requirements>,
@@ -84,7 +109,7 @@ export function createServerTransport(
         Effect.provide(FetchHttpClient.layer),
         Effect.provideService(
           FetchHttpClient.Fetch,
-          fetchWithAuthentication ?? globalThis.fetch,
+          serverFetch ?? globalThis.fetch,
         ),
       ),
     );

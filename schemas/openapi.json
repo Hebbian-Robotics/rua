@@ -174,19 +174,6 @@
         ],
         "type": "object"
       },
-      "AgentHistoryEventReceipt": {
-        "additionalProperties": false,
-        "description": "A saved task event and any recording request that could not be honored.",
-        "properties": {
-          "recording_warning": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
       "AgentHistoryPage": {
         "properties": {
           "events": {
@@ -211,7 +198,6 @@
       "AgentHistoryPayload": {
         "oneOf": [
           {
-            "additionalProperties": false,
             "properties": {
               "description": {
                 "type": "string"
@@ -219,10 +205,6 @@
               "kind": {
                 "const": "task_started",
                 "type": "string"
-              },
-              "record": {
-                "default": false,
-                "type": "boolean"
               }
             },
             "required": [
@@ -232,7 +214,6 @@
             "type": "object"
           },
           {
-            "additionalProperties": false,
             "properties": {
               "input": true,
               "kind": {
@@ -282,7 +263,6 @@
             "type": "object"
           },
           {
-            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "tool_result",
@@ -305,7 +285,6 @@
             "type": "object"
           },
           {
-            "additionalProperties": false,
             "properties": {
               "detail": {
                 "type": [
@@ -2322,6 +2301,26 @@
         ],
         "type": "object"
       },
+      "ConnectRequest": {
+        "additionalProperties": false,
+        "description": "Connects one client to a robot, starting a session if none is active.",
+        "properties": {
+          "client": {
+            "description": "How a client appears to everyone else connected to the robot.",
+            "pattern": "^\\S(.{0,98}\\S)?$",
+            "type": "string"
+          },
+          "record": {
+            "default": true,
+            "description": "Record a session that this client starts. An active session keeps its choice.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "type": "object"
+      },
       "ControlAction": {
         "description": "State-changing commands with no position target.",
         "enum": [
@@ -2369,8 +2368,13 @@
           },
           {
             "additionalProperties": false,
-            "description": "Turn torque off where the arm is; an unsupported arm will fall.",
+            "description": "Stop, return to the rest pose, then turn torque off. If the arm cannot\nreach its rest pose, it stays powered and the command is refused.",
             "properties": {
+              "immediately": {
+                "default": false,
+                "description": "Turn torque off where the arm is. An unsupported arm will fall.",
+                "type": "boolean"
+              },
               "kind": {
                 "const": "disable",
                 "type": "string"
@@ -2895,6 +2899,21 @@
         ],
         "type": "object"
       },
+      "DisconnectRequest": {
+        "additionalProperties": false,
+        "description": "Removes one client. The session ends when the last client disconnects.",
+        "properties": {
+          "connection_id": {
+            "description": "Identifies one client's connection. Sent with each command and job.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection_id"
+        ],
+        "type": "object"
+      },
       "EffectiveMotionLimits": {
         "additionalProperties": false,
         "properties": {
@@ -2915,6 +2934,21 @@
           "max_joint_speed",
           "max_joint_acceleration",
           "max_joint_jerk"
+        ],
+        "type": "object"
+      },
+      "EndSessionRequest": {
+        "additionalProperties": false,
+        "description": "Ends a session for every client. It names the session so a delayed request\ncannot end a later one.",
+        "properties": {
+          "session_id": {
+            "description": "Identifies one session. Stored runs and agent events refer to it.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
         ],
         "type": "object"
       },
@@ -3672,6 +3706,14 @@
           "run_id": {
             "type": "string"
           },
+          "session_id": {
+            "description": "The session the run was submitted in. Runs from before sessions have none.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "submitted_unix_nano": {
             "$ref": "#/components/schemas/UnixNanos"
           },
@@ -3722,6 +3764,17 @@
             "default": false,
             "type": "boolean"
           },
+          "from_unix_nano": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only runs submitted, and tasks with events received, at or after this time."
+          },
           "model": {
             "type": [
               "string",
@@ -3746,6 +3799,18 @@
               "null"
             ]
           },
+          "session_ids": {
+            "description": "Only runs and tasks from any of these sessions. Omit it to search everything.",
+            "items": {
+              "description": "Identifies one session. Stored runs and agent events refer to it.",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "task_id": {
             "type": [
               "string",
@@ -3757,6 +3822,17 @@
               "string",
               "null"
             ]
+          },
+          "until_unix_nano": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only runs submitted, and tasks with events received, before this time."
           }
         },
         "type": "object"
@@ -6715,8 +6791,13 @@
           },
           {
             "additionalProperties": false,
-            "description": "Turn torque off where the arm is; an unsupported arm will fall.",
+            "description": "Stop, return to the rest pose, then turn torque off. If the arm cannot\nreach its rest pose, it stays powered and the command is refused.",
             "properties": {
+              "immediately": {
+                "default": false,
+                "description": "Turn torque off where the arm is. An unsupported arm will fall.",
+                "type": "boolean"
+              },
               "kind": {
                 "const": "disable",
                 "type": "string"
@@ -7101,6 +7182,64 @@
           "reserved"
         ],
         "type": "string"
+      },
+      "RobotSession": {
+        "description": "A period during which a robot accepts work from its connected clients.",
+        "properties": {
+          "clients": {
+            "description": "Everyone who has connected, in order.",
+            "items": {
+              "$ref": "#/components/schemas/SessionClient"
+            },
+            "type": "array"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/SessionDevice"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Identifies one session. Stored runs and agent events refer to it.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/SessionPhase"
+          },
+          "recording": {
+            "description": "The session's recording. None when it started without one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "robot_id": {
+            "description": "A robot's ID. A new composition always gets a new ID.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          },
+          "workspace_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "devices",
+          "started_unix_nano",
+          "clients",
+          "phase"
+        ],
+        "type": "object"
       },
       "RobotState": {
         "description": "The whole server, as `GET /state` and the event stream provide it.",
@@ -7668,6 +7807,248 @@
         "required": [
           "version"
         ],
+        "type": "object"
+      },
+      "SessionClient": {
+        "description": "One client's time in a session.",
+        "properties": {
+          "client": {
+            "description": "How a client appears to everyone else connected to the robot.",
+            "pattern": "^\\S(.{0,98}\\S)?$",
+            "type": "string"
+          },
+          "connected_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          },
+          "disconnected_unix_nano": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None while the client is connected."
+          }
+        },
+        "required": [
+          "client",
+          "connected_unix_nano"
+        ],
+        "type": "object"
+      },
+      "SessionConnection": {
+        "description": "A new connection and the session it belongs to.",
+        "properties": {
+          "connection_id": {
+            "description": "Send this with each command. Keep its live stream open to stay connected.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/RobotSession"
+          },
+          "started": {
+            "description": "False when the session was already active.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "connection_id",
+          "session",
+          "started"
+        ],
+        "type": "object"
+      },
+      "SessionDevice": {
+        "description": "An arm or camera in use for a whole session.",
+        "oneOf": [
+          {
+            "properties": {
+              "adapter_serial": {
+                "description": "None for arms without hardware.",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "arm",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "camera_id": {
+                "description": "None for a camera that is not registered.",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "camera",
+                "type": "string"
+              },
+              "name": {
+                "description": "A camera participant and recording-path name.",
+                "pattern": "^[a-z0-9_]{1,40}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionEndReason": {
+        "description": "Why a session ended.",
+        "oneOf": [
+          {
+            "enum": [
+              "controller_offline",
+              "server_shutdown"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "last_client_left",
+            "description": "The last client disconnected.",
+            "type": "string"
+          },
+          {
+            "const": "requested",
+            "description": "Someone ended the session for everyone.",
+            "type": "string"
+          },
+          {
+            "const": "controller_reassigned",
+            "description": "The robot's controller was assigned elsewhere.",
+            "type": "string"
+          },
+          {
+            "const": "server_interrupted",
+            "description": "The server stopped without closing the session.",
+            "type": "string"
+          }
+        ]
+      },
+      "SessionMatches": {
+        "description": "Stored sessions, newest first.",
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/RobotSession"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "Further matches exist. Narrow the time range to retrieve them.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sessions",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "SessionPhase": {
+        "description": "Where a session is in its lifecycle.",
+        "oneOf": [
+          {
+            "properties": {
+              "state": {
+                "const": "active",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Accepted work is finishing. New work is refused.",
+            "properties": {
+              "reason": {
+                "$ref": "#/components/schemas/SessionEndReason"
+              },
+              "state": {
+                "const": "ending",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ended_unix_nano": {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/SessionEndReason"
+              },
+              "state": {
+                "const": "ended",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason",
+              "ended_unix_nano"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionQuery": {
+        "additionalProperties": false,
+        "description": "Select stored sessions. Every filter is optional.",
+        "properties": {
+          "from_unix_nano": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only sessions that were open at or after this time."
+          },
+          "until_unix_nano": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only sessions that started before this time."
+          }
+        },
         "type": "object"
       },
       "SetRobotAliasRequest": {
@@ -10109,6 +10490,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The connection ID from `POST /session/connect`. Enabling, motion and jobs require it.",
+            "in": "header",
+            "name": "x-rua-connection",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -10388,7 +10779,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentHistoryEventReceipt"
+                  "type": "null"
                 }
               }
             },
@@ -10471,7 +10862,7 @@
             "description": "An error: {\"detail\": ...}"
           }
         },
-        "summary": "Search saved tasks and job runs by text, task, model, operator, or failure.",
+        "summary": "Search saved tasks and job runs by text, task, model, operator, session, time, or failure.",
         "x-rua-scope": "robot",
         "x-sdk": true
       }
@@ -10597,6 +10988,16 @@
             "name": "robot_id",
             "required": true,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The connection ID from `POST /session/connect`. Enabling, motion and jobs require it.",
+            "in": "header",
+            "name": "x-rua-connection",
+            "required": false,
+            "schema": {
+              "format": "uuid",
               "type": "string"
             }
           }
@@ -11840,102 +12241,6 @@
         "x-sdk": true
       }
     },
-    "/v1/robots/{robot_id}/recording/ensure": {
-      "post": {
-        "operationId": "ensure_recording",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "robot_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start or join a recording and return its name. Refuse while a recording is stopping.",
-        "x-rua-scope": "robot",
-        "x-sdk": true
-      }
-    },
-    "/v1/robots/{robot_id}/recording/start": {
-      "post": {
-        "operationId": "start_recording",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "robot_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Start recording and return the recording's name.",
-        "x-rua-scope": "robot",
-        "x-sdk": true
-      }
-    },
     "/v1/robots/{robot_id}/recording/status": {
       "get": {
         "operationId": "recording_status",
@@ -11980,63 +12285,6 @@
           }
         },
         "summary": "Whether the server is recording.",
-        "x-rua-scope": "robot",
-        "x-sdk": true
-      }
-    },
-    "/v1/robots/{robot_id}/recording/stop": {
-      "post": {
-        "operationId": "stop_recording",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "robot_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "Stop only this recording. A different active recording continues.",
-            "in": "query",
-            "name": "name",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "null"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Stop the active recording and wait for local finalization. A mismatched name has no effect.",
         "x-rua-scope": "robot",
         "x-sdk": true
       }
@@ -12387,6 +12635,364 @@
           }
         },
         "summary": "Record model-loop span updates.",
+        "x-rua-scope": "robot",
+        "x-sdk": true
+      }
+    },
+    "/v1/robots/{robot_id}/session": {
+      "get": {
+        "operationId": "get_session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RobotSession"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "The robot's active or most recent session since the server started.",
+        "x-rua-scope": "robot",
+        "x-sdk": true
+      }
+    },
+    "/v1/robots/{robot_id}/session/connect": {
+      "post": {
+        "operationId": "connect_to_robot_http",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionConnection"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Connect a client, starting a session and its recording if none is active. Open the connection's live stream within 30 seconds to stay connected.",
+        "x-rua-scope": "robot",
+        "x-sdk": true
+      }
+    },
+    "/v1/robots/{robot_id}/session/connections/{connection_id}/live": {
+      "get": {
+        "operationId": "stream_connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Stay connected while this stream is open. It sends the session on connection and after each change. It ends after a minute: open it again within 30 seconds to stay connected. Status 410 means the client was disconnected.",
+        "x-rua-scope": "robot",
+        "x-sdk": false
+      }
+    },
+    "/v1/robots/{robot_id}/session/disconnect": {
+      "post": {
+        "operationId": "disconnect_from_robot_http",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisconnectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RobotSession"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Disconnect one client. The session ends when the last client disconnects.",
+        "x-rua-scope": "robot",
+        "x-sdk": true
+      }
+    },
+    "/v1/robots/{robot_id}/session/end": {
+      "post": {
+        "operationId": "end_session",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RobotSession"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Disconnect every client and end the session once accepted work finishes.",
+        "x-rua-scope": "robot",
+        "x-sdk": true
+      }
+    },
+    "/v1/robots/{robot_id}/session/search": {
+      "post": {
+        "operationId": "search_sessions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMatches"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List saved sessions in a time range, newest first.",
         "x-rua-scope": "robot",
         "x-sdk": true
       }

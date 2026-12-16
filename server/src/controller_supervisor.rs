@@ -299,11 +299,8 @@ impl ControllerSupervisor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if let Some(recording) = recording {
-            recording.refresh_controller_availability();
-            if !available {
-                recording.mark_controller_interruption();
-            }
+        if !available && let Some(recording) = recording {
+            recording.mark_controller_interruption();
         }
     }
 
@@ -333,7 +330,6 @@ impl ControllerSupervisor {
             .recording
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recording.clone());
-        recording.refresh_controller_availability();
     }
 
     pub fn reconnect(&self) -> Result<(), &'static str> {

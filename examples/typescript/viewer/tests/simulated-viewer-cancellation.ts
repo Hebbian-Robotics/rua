@@ -51,6 +51,7 @@ try {
   assert.ok(arm.measured_joints);
   const [firstJoint, ...otherJoints] = arm.measured_joints;
   assert.ok(firstJoint !== undefined);
+  await serverConnection.connectToRobot(false);
   const cancellation = new AbortController();
   const motion = serverConnection.sendCommand(
     arm.arm,

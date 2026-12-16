@@ -1,4 +1,9 @@
-import type { JobRun, RobotToolCall, RobotToolResult } from "hebbian-rua";
+import type {
+  JobRun,
+  RobotSessionSchemaType,
+  RobotToolCall,
+  RobotToolResult,
+} from "hebbian-rua";
 import { vi } from "vitest";
 import {
   commandRecord,
@@ -14,6 +19,21 @@ import type { WireSpan } from "../src/tracing.js";
 
 const MAXIMUM_PUMPS = 5000;
 const SERVER_INSTANCE = "11111111-1111-4111-8111-111111111111";
+
+const CONNECTION_ID = "33333333-3333-4333-8333-333333333333";
+
+function scriptedSession(record: boolean): RobotSessionSchemaType {
+  return {
+    id: "22222222-2222-4222-8222-222222222222",
+    robot_id: null,
+    workspace_id: null,
+    devices: [],
+    started_unix_nano: "1",
+    recording: record ? "recording" : null,
+    clients: [],
+    phase: { state: "active" },
+  };
+}
 
 export interface SentCommand {
   arm: string;
@@ -99,7 +119,9 @@ export class ScriptedServer {
     );
   }
 
-  recordingWarning: string | null = null;
+  /** The recording choice of each session started here. */
+  recordedSessions: boolean[] = [];
+  connectionRefusal: string | null = null;
 
   private route(url: URL, init?: RequestInit): Response {
     const method = init?.method ?? "GET";
@@ -239,14 +261,28 @@ export class ScriptedServer {
     }
     if (path === "/history/events") {
       this.historyEvents.push(body);
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/session/connect") {
+      if (this.connectionRefusal !== null)
+        return Response.json(
+          { detail: this.connectionRefusal },
+          { status: 409 },
+        );
+      const record = body["record"] === true;
+      this.recordedSessions.push(record);
       return Response.json({
-        recording_warning:
-          (body["event"] as { kind?: string } | undefined)?.kind ===
-          "task_started"
-            ? this.recordingWarning
-            : null,
+        connection_id: CONNECTION_ID,
+        session: scriptedSession(record),
+        started: true,
       });
     }
+    if (path === `/session/connections/${CONNECTION_ID}/live`)
+      return new Response(new ReadableStream(), {
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    if (path === "/session/disconnect")
+      return Response.json(scriptedSession(false));
     if (path === "/run/spans") {
       this.spans.push(...(body["spans"] as WireSpan[]));
       return new Response(null, { status: 204 });

@@ -42,7 +42,10 @@ impl RuaClient {
             .await
     }
 
-    /// Turn torque off where the arm is; an unsupported arm will fall.
+    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// reach its rest pose, it stays powered and the command is refused.
+    ///
+    /// `immediately`: Turn torque off where the arm is. An unsupported arm will fall.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
@@ -50,12 +53,37 @@ impl RuaClient {
         self.disable_with(arm, CommandOptions::default()).await
     }
 
-    /// Turn torque off where the arm is; an unsupported arm will fall.
+    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// reach its rest pose, it stays powered and the command is refused.
+    ///
+    /// `immediately`: Turn torque off where the arm is. An unsupported arm will fall.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
     pub async fn disable_with(&self, arm: &str, options: CommandOptions) -> Result<CommandRecord> {
-        self.run_control(arm, ControlCommand::Disable, options)
+        self.run_control(arm, ControlCommand::Disable { immediately: false }, options)
+            .await
+    }
+
+    /// Turn torque off where the arm is. An unsupported arm will fall.
+    ///
+    /// # Errors
+    /// As [`RuaClient::run_control`].
+    pub async fn disable_immediately(&self, arm: &str) -> Result<CommandRecord> {
+        self.disable_immediately_with(arm, CommandOptions::default())
+            .await
+    }
+
+    /// Turn torque off where the arm is. An unsupported arm will fall.
+    ///
+    /// # Errors
+    /// As [`RuaClient::run_control`].
+    pub async fn disable_immediately_with(
+        &self,
+        arm: &str,
+        options: CommandOptions,
+    ) -> Result<CommandRecord> {
+        self.run_control(arm, ControlCommand::Disable { immediately: true }, options)
             .await
     }
 

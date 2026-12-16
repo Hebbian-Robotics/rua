@@ -7,6 +7,9 @@ import {
   agentHistoryPageSchema,
   type HistoryQuerySchemaType,
   historyMatchesSchema,
+  type RobotSessionSchemaType,
+  type SessionQuerySchemaType,
+  sessionMatchesSchema,
 } from "hebbian-rua";
 import { useEffect, useState } from "react";
 import { serverJson } from "../../api.js";
@@ -34,6 +37,42 @@ async function searchHistory(query: HistoryQuery, signal: AbortSignal) {
       signal,
     }),
   );
+}
+
+async function searchSessions(
+  query: Partial<SessionQuerySchemaType>,
+  signal: AbortSignal,
+) {
+  return sessionMatchesSchema.parse(
+    await serverJson("/api/session/search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(query),
+      signal,
+    }),
+  );
+}
+
+function sessionLabel(session: RobotSessionSchemaType): string {
+  const started = new Date(
+    Number(BigInt(session.started_unix_nano) / 1_000_000n),
+  ).toLocaleString();
+  const clients = new Set(session.clients.map(({ client }) => client));
+  return [
+    started,
+    session.phase.state === "ended" ? null : "in progress",
+    [...clients].join(", "),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Read a local date and time from a form. */
+function formTime(value: FormDataEntryValue | null): string | undefined {
+  const milliseconds = Date.parse(String(value ?? ""));
+  return Number.isNaN(milliseconds)
+    ? undefined
+    : (BigInt(milliseconds) * 1_000_000n).toString();
 }
 
 export function HistoryPanel() {
@@ -89,6 +128,12 @@ function HistoryBrowser({ open }: { open: boolean }) {
     enabled: open,
   });
 
+  const sessions = useQuery({
+    queryKey: ["history", "sessions"],
+    queryFn: ({ signal }) => searchSessions({}, signal),
+    enabled: open,
+  });
+
   const activity = matches.data
     ? [
         ...matches.data.tasks.map((task) => ({
@@ -138,6 +183,13 @@ function HistoryBrowser({ open }: { open: boolean }) {
                 ? operator
                 : undefined,
             failures_only: fields.has("failures"),
+            // WHY: Without a choice, show work from every session and from before
+            // sessions existed.
+            session_ids: fields.has("session")
+              ? fields.getAll("session").map(String)
+              : undefined,
+            from_unix_nano: formTime(fields.get("from")),
+            until_unix_nano: formTime(fields.get("until")),
           });
           setSelection(null);
         }}
@@ -159,6 +211,24 @@ function HistoryBrowser({ open }: { open: boolean }) {
             <option value="manual">Manual</option>
           </select>
         </div>
+        <div>
+          <label htmlFor="history-from">From</label>
+          <input id="history-from" name="from" type="datetime-local" />
+        </div>
+        <div>
+          <label htmlFor="history-until">Until</label>
+          <input id="history-until" name="until" type="datetime-local" />
+        </div>
+        <div>
+          <label htmlFor="history-session">Sessions (choose any number)</label>
+          <select id="history-session" name="session" multiple size={4}>
+            {sessions.data?.sessions.map((session) => (
+              <option key={session.id} value={session.id}>
+                {sessionLabel(session)}
+              </option>
+            ))}
+          </select>
+        </div>
         <div className="history-failures">
           <input id="history-failures" name="failures" type="checkbox" />
           <label htmlFor="history-failures">Failures only</label>
@@ -166,7 +236,7 @@ function HistoryBrowser({ open }: { open: boolean }) {
         <button type="submit">Search</button>
       </form>
       {matches.isPending && <p role="status">Loading history…</p>}
-      {errorsForHistory(matches.error)}
+      {errorsForHistory(matches.error ?? sessions.error)}
       {matches.data && (
         <div className="history-results">
           <div>

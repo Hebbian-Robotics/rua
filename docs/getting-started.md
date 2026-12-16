@@ -35,7 +35,7 @@ without LiveKit or FFmpeg, use the [local snapshots option](install-from-source.
    [check that the 3D model matches the arm](so101-manual-control.md#check-the-model-before-enabling).
    Resolve any mismatch before enabling torque.
 3. Verify clearance and keep the power cutoff within reach. Choose **Manual**,
-   then **Enable arm** to hold the current pose.
+   select **Connect**, then **Enable arm** to hold the current pose.
 4. Select **Set goal to current position** to preview a goal. Use **Move to goal**
    only after checking the preview and physical clearance.
 
@@ -46,7 +46,7 @@ See [viewer controls](so101-manual-control.md#controls) for details and
 
 ### Enable the arm in Agent mode
 
-If the arm is enabled in **Manual**, support it, follow the
+If the arm is enabled in **Manual**, clear its path home, follow the
 [disable procedure](so101-manual-control.md#controls) and wait for the arm to
 show **disabled**.
 
@@ -73,5 +73,5 @@ record. Select **Remove image** to clear the attachment.
   from the same checkout, or follow the [Python examples](../examples/python/README.md)
   with the server release pinned in their manifest.
 - [Write your own loop](write-your-own-loop.md) using the SDK.
-- [Record a session](recording.md).
+- [Share a session](sessions.md) and [record it](recording.md).
 - Browse the [examples](../examples/README.md) and [documentation index](README.md).

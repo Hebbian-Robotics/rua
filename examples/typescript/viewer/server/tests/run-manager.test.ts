@@ -134,7 +134,7 @@ test("completed output is available in the live session and the server captures 
     ]),
   );
   const runs = manager();
-  const started = runs.start({ ...request, autoRecord: true });
+  const started = runs.start({ ...request, record: true });
   const events: RunEvent[] = [];
   runs.subscribe(started.id, (event) => events.push(event));
   expect(started.phase.state).toBe("running");
@@ -149,7 +149,7 @@ test("completed output is available in the live session and the server captures 
   expect(server.historyEvents).toContainEqual(
     expect.objectContaining({
       task_id: started.id,
-      event: expect.objectContaining({ kind: "task_started", record: true }),
+      event: expect.objectContaining({ kind: "task_started" }),
     }),
   );
   expect(server.historyEvents).toContainEqual(
@@ -162,7 +162,6 @@ test("completed output is available in the live session and the server captures 
       },
     }),
   );
-  expect(server.requests).not.toContain("POST /recording/stop");
 });
 
 test("explicit model settings are preserved in the run record", async () => {
@@ -195,10 +194,9 @@ test("stop aborts the loop and records the task stopped", async () => {
   ]);
   conversations.push(model);
   const runs = manager();
-  const run = runs.start({ ...request, autoRecord: true });
+  const run = runs.start({ ...request, record: true });
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "stopped" } });
-  expect(server.requests).not.toContain("POST /recording/stop");
 });
 
 test("a loop that throws is a failed run and the manager keeps working", async () => {
@@ -211,7 +209,7 @@ test("a loop that throws is a failed run and the manager keeps working", async (
   const runs = manager();
   const failed = await untilEnded(
     runs,
-    runs.start({ ...request, autoRecord: true }).id,
+    runs.start({ ...request, record: true }).id,
   );
   expect(failed.phase).toMatchObject({
     outcome: { kind: "failed", detail: "model exploded" },
@@ -228,12 +226,11 @@ test("a loop that throws is a failed run and the manager keeps working", async (
   );
   const next = await untilEnded(runs, runs.start(request).id);
   expect(next.phase).toMatchObject({ outcome: { kind: "completed" } });
-  expect(server.requests).not.toContain("POST /recording/stop");
 });
 
 test("a missing API key fails the run without touching the server", () => {
   const runs = manager({ environment: {} });
-  expect(() => runs.start({ ...request, autoRecord: true })).toThrow("API key");
+  expect(() => runs.start({ ...request, record: true })).toThrow("API key");
   expect(server.requests).toEqual([]);
 });
 
@@ -298,10 +295,9 @@ test("shutdown aborts the active loop and records it interrupted", async () => {
     ]),
   );
   const runs = manager();
-  const run = runs.start({ ...request, autoRecord: true });
+  const run = runs.start({ ...request, record: true });
   const ended = await untilEnded(runs, run.id);
   expect(ended.phase).toMatchObject({ outcome: { kind: "interrupted" } });
-  expect(server.requests).not.toContain("POST /recording/stop");
 });
 
 test("shutdown while stopping records the run as interrupted", async () => {
@@ -340,20 +336,15 @@ test("the viewer retains only the most recent session", async () => {
   await untilEnded(runs, second.id);
 });
 
-test("the viewer reports an auto-record refusal while the task still runs", async () => {
-  server.recordingWarning = "A recording is stopping";
-  conversations.push(
-    new ScriptedConversation([
-      turn(["finish", { outcome: "succeeded", reason: "done" }]),
-    ]),
-  );
+test("a run that cannot connect to the robot fails with the server's reason", async () => {
+  server.connectionRefusal = "Recording is unavailable. Connect without it.";
   const runs = manager();
   const ended = await untilEnded(
     runs,
-    runs.start({ ...request, autoRecord: true }).id,
+    runs.start({ ...request, record: true }).id,
   );
-  expect(ended.phase).toMatchObject({ outcome: { kind: "completed" } });
-  expect(ended.output).toContain(
-    "Recording start failed: A recording is stopping",
-  );
+  expect(ended.phase).toMatchObject({
+    outcome: { kind: "failed", detail: server.connectionRefusal },
+  });
+  expect(server.historyEvents).toEqual([]);
 });

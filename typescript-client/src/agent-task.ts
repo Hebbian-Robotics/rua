@@ -28,7 +28,6 @@ export async function runAgentTask<Result>(
   options: {
     description: string;
     id?: string;
-    record?: boolean;
     signal?: AbortSignal;
     reportError: (message: string) => void;
   },
@@ -44,16 +43,12 @@ export async function runAgentTask<Result>(
   async function record(event: AgentHistoryPayloadSchemaType): Promise<void> {
     const eventId = newOperationId();
     try {
-      const receipt = await connection.recordAgentHistoryEvent({
+      await connection.recordAgentHistoryEvent({
         event_id: eventId,
         task_id: id,
         occurred_unix_nano: (BigInt(Date.now()) * 1_000_000n).toString(),
         event,
       });
-      if (receipt.recording_warning) {
-        const phase = event.kind === "task_finished" ? "finalization" : "start";
-        reportError(`Recording ${phase} failed: ${receipt.recording_warning}`);
-      }
     } catch (error) {
       reportError(`Could not save history event ${eventId}: ${String(error)}`);
     }
@@ -95,7 +90,6 @@ export async function runAgentTask<Result>(
     await record({
       kind: "task_started",
       description: options.description,
-      record: options.record ?? false,
     });
     signal?.throwIfAborted();
     const completion = await run(task);

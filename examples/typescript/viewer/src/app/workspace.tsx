@@ -36,12 +36,16 @@ import {
   type SceneProjection,
 } from "../features/robot-scene/robot-scene.js";
 import { RunPanels } from "../features/run/run-panels.js";
+import {
+  SessionControls,
+  useRobotSession,
+} from "../features/session/session-controls.js";
 import { SettingsPage } from "../features/settings/settings-page.js";
 import type { useViewerPreferences } from "../features/settings/use-viewer-preferences.js";
 import { LiveTelemetry } from "../features/telemetry/joint-charts.js";
 import { viewerFeedback } from "../live-feedback.js";
 import { armControl } from "../manual-jobs.js";
-import { isRunActive, type Run, type RunRequest } from "../run-logic.js";
+import { isRunActive, type RunRequest } from "../run-logic.js";
 import { formatMotionDetail } from "../shared/measurements.js";
 import {
   type ViewerNavigationLink,
@@ -131,8 +135,8 @@ type WorkspaceAppProps = {
   cameras: CameraRoomState;
   navigationLinks?: readonly ViewerNavigationLink[];
   statusIndicator?: ReactNode;
-  renderAdditionalControls?: (run: Run | null) => ReactNode;
-  autoRecord?: boolean;
+  /** Record a robot session that this viewer starts. */
+  record: boolean;
 };
 
 export function WorkspaceApp({
@@ -140,8 +144,7 @@ export function WorkspaceApp({
   cameras,
   navigationLinks,
   statusIndicator,
-  renderAdditionalControls,
-  autoRecord = false,
+  record,
 }: WorkspaceAppProps) {
   const controllerQuery = useControllerGroups();
   const controllerGroups = controllerQuery.isError
@@ -182,6 +185,7 @@ export function WorkspaceApp({
   const [selectedArm, setSelectedArm] = useState("");
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const { serverState, connected } = useServerState();
+  const robotSession = useRobotSession(record);
   const [liveRun, setLiveRun] = useState<LiveRun | null>(null);
   const [currentTime, setCurrentTime] = useState(() => Date.now() / 1000);
   const [target, setTarget] = useState<Position | null>(null);
@@ -194,12 +198,10 @@ export function WorkspaceApp({
   } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [runError, setRunError] = useState("");
-  const stopRehomeRef = useRef<(() => void) | null>(null);
   const [startingRun, setStartingRun] = useState(false);
   const [clearedActivityRunId, setClearedActivityRunId] = useState<
     string | null
   >(null);
-  const [rehomingArm, setRehomingArm] = useState(false);
   const [changingArmPower, setChangingArmPower] = useState(false);
   const [stoppingRun, setStoppingRun] = useState(false);
   const { preferences, updatePreferences, colorScheme } = viewerPreferences;
@@ -270,7 +272,7 @@ export function WorkspaceApp({
   }, [connected, setProjection]);
 
   function selectArm(name: string): void {
-    if (changingArmPower || rehomingArm) return;
+    if (changingArmPower) return;
     setTarget(null);
     setProjection(null);
     setSelectedArm(name);
@@ -316,7 +318,7 @@ export function WorkspaceApp({
           agentUrl,
           {
             ...request,
-            autoRecord,
+            record,
             ...(useMotionLimits
               ? { motionLimits: preferences.motionLimits }
               : {}),
@@ -348,9 +350,6 @@ export function WorkspaceApp({
   return (
     <ViewerShell
       current={page}
-      onStop={() => {
-        stopRehomeRef.current?.();
-      }}
       navigationLinks={navigationLinks}
       statusIndicator={
         <>
@@ -364,17 +363,23 @@ export function WorkspaceApp({
         </>
       }
       armControls={(stopControl, stopFeedback) => (
-        <ArmControl
-          stopControl={stopControl}
-          stopFeedback={stopFeedback}
-          serverState={connected ? serverState : null}
-          armName={armName}
-          onSelectArm={selectArm}
-          runActive={startingRun || runActive}
-          onPowerTransition={setChangingArmPower}
-          onRehomeTransition={setRehomingArm}
-          stopRehomeRef={stopRehomeRef}
-        />
+        <>
+          <SessionControls
+            robotSession={robotSession}
+            serverConnected={connected}
+            robotBusy={changingArmPower}
+          />
+          <ArmControl
+            stopControl={stopControl}
+            stopFeedback={stopFeedback}
+            connectedToRobot={robotSession.connectedToRobot}
+            serverState={connected ? serverState : null}
+            armName={armName}
+            onSelectArm={selectArm}
+            runActive={startingRun || runActive}
+            onPowerTransition={setChangingArmPower}
+          />
+        </>
       )}
     >
       <ControllerRecovery groups={controllerGroups} />
@@ -402,8 +407,8 @@ export function WorkspaceApp({
           >
             <p className="m-0">
               <strong>Example viewer.</strong> This only runs a simple agent
-              loop. Runs are recorded by default and use disk space; change in{" "}
-              <a href="#settings/recording">Settings</a>. See the{" "}
+              loop. Sessions are recorded by default and use disk space; change
+              in <a href="#settings/recording">Settings</a>. See the{" "}
               <a
                 className="underline"
                 href="https://github.com/Hebbian-Robotics/rua/tree/main/examples/typescript/agent"
@@ -588,7 +593,7 @@ export function WorkspaceApp({
                 runError={runError}
                 armName={armName}
                 onRequestEnable={selectArm}
-                armSelectionLocked={changingArmPower || rehomingArm}
+                armSelectionLocked={changingArmPower}
                 modelSelection={preferences.agentModelSelection}
                 onModelSelectionChange={(agentModelSelection) =>
                   updatePreferences({ ...preferences, agentModelSelection })
@@ -621,7 +626,15 @@ export function WorkspaceApp({
               />
             </div>
             <div hidden={controlMode !== "manual"}>
-              {connected ? (
+              {!connected ? (
+                <p className="manual-unavailable">
+                  Connect to the RUA server to use manual controls.
+                </p>
+              ) : !robotSession.connectedToRobot ? (
+                <p className="manual-unavailable">
+                  Connect to the robot in the sidebar to use manual controls.
+                </p>
+              ) : (
                 <ManualControl
                   key={armName}
                   motionLimits={preferences.motionLimits}
@@ -641,13 +654,8 @@ export function WorkspaceApp({
                   }
                   dragging={dragging}
                 />
-              ) : (
-                <p className="manual-unavailable">
-                  Connect to the RUA server to use manual controls.
-                </p>
               )}
             </div>
-            {renderAdditionalControls?.(run)}
           </Card>
         </div>
         <details

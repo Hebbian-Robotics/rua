@@ -118,6 +118,7 @@ def test_waiting_for_observation_times_out_and_can_be_cancelled(
             ) as server:
                 async with (
                     RuaClient(server.server) as client,
+                    client.session(record=False),
                 ):
                     assert (await client.arm(ARM).enable()).completed
                     missing_camera = ObservationRequest(

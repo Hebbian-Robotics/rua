@@ -3,11 +3,14 @@
 import asyncio
 import logging
 import os
+import socket
+import sys
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 
@@ -19,7 +22,6 @@ from hebbian_rua.client.contract.arm_commands import (
 )
 from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
-    AgentHistoryEventReceipt,
     AgentHistoryPage,
     ArmRecord,
     ArmState,
@@ -28,6 +30,7 @@ from hebbian_rua.client.contract.server_api import (
     CommandRefused,
     CompilationOutcome,
     CompiledJob,
+    ConnectRequest,
     ExecutionTrace,
     HistoryMatches,
     HistoryQuery,
@@ -53,11 +56,14 @@ from hebbian_rua.client.contract.server_api import (
     Robot,
     RobotAlias,
     RobotDescription,
+    RobotSession,
     RobotState,
     RunEventRecord,
     RunMessage,
     RunResync,
     RunSpanRecord,
+    SessionMatches,
+    SessionQuery,
     TraceFile,
     WorkspaceArms,
     WorkspaceMemberships,
@@ -96,6 +102,12 @@ type RunUpdate = RunEventRecord | RunSpanRecord | RunResync | RunMessage
 _run_update = TypeAdapter(RunUpdate)
 _arm_records = TypeAdapter(list[ArmRecord])
 _robot_inventory = TypeAdapter(list[Robot])
+_latest_session: TypeAdapter[RobotSession | None] = TypeAdapter(RobotSession | None)
+
+
+def _default_client_name() -> str:
+    program = Path(sys.argv[0]).name or "python"
+    return f"{program} on {socket.gethostname()}"[:100].strip()
 
 
 def _job_trace_payload(explicit: JobTraceContext | None) -> dict[str, object] | None:
@@ -371,27 +383,67 @@ class RuaClient:
             ) from error
         return CameraJpeg(jpeg, (started, time.time()), captured)
 
-    async def start_recording(self) -> str:
-        return await self._native.start_recording()
+    async def connect_to_robot(
+        self, client: str | None = None, *, record: bool = True
+    ) -> RobotSession:
+        """Connect to the robot, starting a session if none is active.
 
-    async def ensure_recording(self) -> str:
-        return await self._native.ensure_recording()
+        Enabling arms and running jobs need a connection. It stays up until
+        `disconnect_from_robot` or `close`. Sessions are recorded by default:
+        starting one fails when recording is unavailable, unless `record` is false.
+        An active session keeps the choice it started with. `client` is how you
+        appear to others; it defaults to this program and computer.
+        """
+        request = ConnectRequest(client=client or _default_client_name(), record=record)
+        return RobotSession.model_validate(
+            await self._native.connect_to_robot(request.model_dump(mode="json"))
+        )
+
+    async def disconnect_from_robot(self) -> RobotSession | None:
+        """Disconnect this client. The session ends when the last client disconnects.
+
+        A running job finishes first, and arms keep their power.
+        """
+        return _latest_session.validate_python(
+            await self._native.disconnect_from_robot()
+        )
+
+    async def disconnect_everyone(self) -> RobotSession | None:
+        """Disconnect every client and end the active session."""
+        return _latest_session.validate_python(await self._native.disconnect_everyone())
+
+    @asynccontextmanager
+    async def session(
+        self, client: str | None = None, *, record: bool = True
+    ) -> AsyncGenerator[RobotSession]:
+        """Connect for the duration of a block. See `connect_to_robot`."""
+        session = await self.connect_to_robot(client, record=record)
+        try:
+            yield session
+        finally:
+            # WHY: The server disconnects an unreachable client by itself, so a
+            # failure here must not hide how the block ended.
+            try:
+                await self.disconnect_from_robot()
+            except (ConnectionError, _native.HttpError) as error:
+                log.warning("Could not disconnect from the robot: %s", error)
+
+    async def get_session(self) -> RobotSession | None:
+        """Report the active session and its clients, else the most recent one."""
+        return _latest_session.validate_python(await self._native.get_session())
+
+    async def search_sessions(
+        self, query: SessionQuery | None = None
+    ) -> SessionMatches:
+        """List saved sessions in a time range, newest first."""
+        return SessionMatches.model_validate(
+            await self._native.search_sessions(
+                (query or SessionQuery()).model_dump(mode="json", exclude_none=True)
+            )
+        )
 
     async def recording_status(self) -> RecordingStatus:
         return RecordingStatus.model_validate(await self._native.recording_status())
-
-    async def stop_recording(self, name: str | None = None) -> None:
-        """Wait for local finalization. Omit the name to stop the active recording."""
-        await self._native.stop_recording(name)
-
-    @asynccontextmanager
-    async def recording(self) -> AsyncGenerator[str]:
-        """Start a new recording and await its finalization on exit, including on failure."""
-        name = await self.start_recording()
-        try:
-            yield name
-        finally:
-            await self.stop_recording(name)
 
     async def record_run_event(self, event: dict[str, object]) -> None:
         try:
@@ -528,13 +580,9 @@ class RuaClient:
             await self._native.inspect_execution_trace(run_id)
         )
 
-    async def record_agent_history_event(
-        self, event: AgentHistoryEvent
-    ) -> AgentHistoryEventReceipt:
-        """Persist a harness event and return its recording warning, if any."""
-        return AgentHistoryEventReceipt.model_validate(
-            await self._native.record_agent_history_event(event.model_dump(mode="json"))
-        )
+    async def record_agent_history_event(self, event: AgentHistoryEvent) -> None:
+        """Persist a harness event under its task and the active session."""
+        await self._native.record_agent_history_event(event.model_dump(mode="json"))
 
     async def read_task_history_events(
         self, task_id: str, after: str = "0"

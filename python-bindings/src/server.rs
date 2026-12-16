@@ -191,28 +191,41 @@ impl NativeRuaClient {
         self.operation(py, move |server| async move { server.camera_names().await })
     }
 
-    fn ensure_recording<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(
-            py,
-            move |server| async move { server.ensure_recording().await },
-        )
-    }
-
-    fn start_recording<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(
-            py,
-            move |server| async move { server.start_recording().await },
-        )
-    }
-
-    #[pyo3(signature = (name=None))]
-    fn stop_recording<'py>(
+    fn connect_to_robot<'py>(
         &self,
         py: Python<'py>,
-        name: Option<String>,
+        request: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let request = depythonize(request)?;
         self.operation(py, move |server| async move {
-            server.stop_recording(name.as_deref()).await
+            server.connect_to_robot(&request).await
+        })
+    }
+
+    fn disconnect_from_robot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server.disconnect_from_robot().await
+        })
+    }
+
+    fn disconnect_everyone<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server.disconnect_everyone().await
+        })
+    }
+
+    fn get_session<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move { server.get_session().await })
+    }
+
+    fn search_sessions<'py>(
+        &self,
+        py: Python<'py>,
+        query: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let query = depythonize(query)?;
+        self.operation(py, move |server| async move {
+            server.search_sessions(&query).await
         })
     }
 

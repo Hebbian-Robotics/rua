@@ -236,7 +236,7 @@ def running_server(
         if enabled:
 
             async def enable() -> None:
-                async with RuaClient(server) as client:
+                async with RuaClient(server) as client, client.session(record=False):
                     enabled_result = await client.arm(ARM).enable()
                     assert enabled_result.completed, enabled_result
 

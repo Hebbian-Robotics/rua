@@ -126,8 +126,8 @@ profiles inherit a 0.5-second timeout by default.
 ## Controls
 
 From the checkout root, use `cargo run --locked -p hebbian-rua --bin rua -- state`
-to read the same arms. Replace `state` with `enable <arm>` or `stop <arm>`
-for power or stop commands. See the [CLI guide](../cli/README.md) for the command
+to read the same arms. After [`connect`](sessions.md), use `enable <arm>` for power.
+`stop <arm>` works without connecting. See the [CLI guide](../cli/README.md) for the command
 installed by the release wheel.
 
 Choose **Manual** while the arm is disabled, then select and enable the arm.
@@ -139,20 +139,23 @@ The server checks [interlocks and command requirements](control-model.md).
 
 - **Enable arm** saves and holds the measured starting pose. **Stop arms**
   stops motion regardless of which client submitted the job.
-- **Disable arm** with **Rehome first** selected attempts to open the gripper at its current
+- **Connect** starts a [session](sessions.md) or joins the active one. Enabling
+  and moving the arm need it. Stopping and disabling do not.
+- **Disable arm** attempts to open the gripper at its current
   position, then returns the arm to its saved joint pose and gripper opening
   before releasing torque. Use this when the gripper has a safe release
   location, the path is clear, and the saved pose supports the arm. If the
-  gripper stops short, rehome can still complete the joint move. Clear the
+  gripper stops short, the return can still complete the joint move. Clear the
   path for anything the gripper may still hold. A failed or refused release
-  command stops rehome before joint travel. The command result reports any
+  command stops the return before joint travel. The command result reports any
   jaw shortfall. Once the joints are home, restoring the saved opening is
-  best effort. If the jaw stops short, **Disable arm** still releases torque.
-  A failed jaw command still stops the sequence.
+  best effort. If the jaw stops short, the server still releases torque.
+  A failed jaw command still stops the sequence. If the arm does not get home,
+  it stays powered.
   A saved joint angle just beyond its limit is clamped within the configured
   recovery tolerance. A larger deviation is refused.
-  To disable at the current pose, clear **Rehome first**, physically support
-  the arm, and confirm **Disable arm…**.
+  To disable at the current pose, physically support the arm and confirm
+  **Disable in place…**.
 
 - **Set goal to current position** copies the measured tool position and gripper
   opening into a preview. Drag the 3D arrows, or open **Motion options** to

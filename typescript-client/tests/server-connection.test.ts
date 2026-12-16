@@ -3,7 +3,12 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setImmediate } from "node:timers/promises";
 import { expect, test, vi } from "vitest";
-import { createRuaClient, type JobRun, RuaTimeoutError } from "../src/index.js";
+import {
+  createRuaClient,
+  type JobRun,
+  type RobotSessionSchemaType,
+  RuaTimeoutError,
+} from "../src/index.js";
 import { commandRecord, stateMessage } from "./server-fakes.js";
 
 function eventStreamHeaders(instance: string) {
@@ -635,29 +640,55 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
   }
 });
 
-test("recording operations share HTTP credentials without opening an event stream", async () => {
-  const paths: string[] = [];
-  const name = "manual & shared+1";
-  const stops: (string | null)[] = [];
-  const server = createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://localhost");
-    paths.push(url.pathname);
+test("commands carry the connection until the server removes the client", async () => {
+  const connectionId = "11111111-1111-4111-8111-111111111111";
+  const session = (record: boolean): RobotSessionSchemaType => ({
+    id: "22222222-2222-4222-8222-222222222222",
+    robot_id: null,
+    workspace_id: null,
+    devices: [],
+    started_unix_nano: "1",
+    recording: record ? "recording" : null,
+    clients: [],
+    phase: { state: "active" },
+  });
+  let connects = 0;
+  let liveStream: ServerResponse | undefined;
+  let removed = false;
+  const commandConnections: (string | string[] | undefined)[] = [];
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url ?? "/", "http://localhost").pathname;
     if (request.headers.authorization !== "Bearer token") {
       response.writeHead(401).end();
       return;
     }
+    let body = "";
+    for await (const chunk of request) body += String(chunk);
+    if (path === `/gateway/session/connections/${connectionId}/live`) {
+      if (removed) {
+        response.writeHead(410).end();
+        return;
+      }
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.write(": connected\n\n");
+      liveStream = response;
+      return;
+    }
     response.setHeader("Content-Type", "application/json");
-    switch (url.pathname) {
-      case "/gateway/recording/start":
-      case "/gateway/recording/ensure":
-        response.end(JSON.stringify(name));
+    switch (path) {
+      case "/gateway/session/connect":
+        connects += 1;
+        response.end(
+          JSON.stringify({
+            connection_id: connectionId,
+            session: session(JSON.parse(body).record),
+            started: true,
+          }),
+        );
         return;
       case "/gateway/recording/status":
-        response.end(JSON.stringify({ state: "recording", name }));
-        return;
-      case "/gateway/recording/stop":
-        stops.push(url.searchParams.get("name"));
-        response.end("null");
+        commandConnections.push(request.headers["x-rua-connection"]);
+        response.end(JSON.stringify({ state: "idle" }));
         return;
       default:
         response.writeHead(404).end();
@@ -669,18 +700,30 @@ test("recording operations share HTTP credentials without opening an event strea
     bearerToken: "token",
   });
   try {
-    const started = await client.startRecording();
-    expect(await client.ensureRecording()).toBe(started);
-    expect(await client.recordingStatus()).toEqual({
-      state: "recording",
-      name,
+    await client.recordingStatus();
+    const [first, second] = await Promise.all([
+      client.connectToRobot(),
+      client.connectToRobot(),
+    ]);
+    expect(second).toEqual(first);
+    expect(connects).toBe(1);
+    expect(first.recording).toBe("recording");
+    await client.recordingStatus();
+    await vi.waitFor(() => assert(liveStream));
+    removed = true;
+    const disconnected = new Promise<void>((resolve) => {
+      client.onRobotSession((latest) => {
+        if (latest === null) resolve();
+      });
     });
-    await client.stopRecording(started);
-    await client.stopRecording();
-    expect(stops).toEqual([name, null]);
+    expect(client.isConnectedToRobot()).toBe(true);
+    liveStream?.end();
+    await disconnected;
+    expect(client.isConnectedToRobot()).toBe(false);
+    await client.recordingStatus();
+    expect(commandConnections).toEqual([undefined, connectionId, undefined]);
     client.close();
     await expect(client.recordingStatus()).rejects.toThrow(/closed/);
-    expect(paths).toHaveLength(5);
   } finally {
     client.close();
     server.closeAllConnections();

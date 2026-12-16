@@ -15,12 +15,14 @@ from hebbian_rua import (
 from hebbian_rua.client.contract.server_api import (
     ArmMode,
     HistoryMatches,
+    HistoryQuery,
     Job,
     JobJointsGoal,
     JobMove,
     JobOperator,
     JobStep,
     OperatorRole,
+    RobotSession,
 )
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
@@ -138,55 +140,44 @@ def server(
             yield server
 
 
-def test_recording_context_starts_and_stops_recording(server: RunningServer) -> None:
+def test_a_session_is_recorded_until_it_ends(server: RunningServer) -> None:
     async def record() -> None:
         async with RuaClient(server.server) as client:
-            async with client.recording() as name:
-                assert server.get("/recordings").json()["active"] == name
-                assert await client.ensure_recording() == name
+            async with client.session("operator") as session:
+                assert session.recording is not None
+                assert server.get("/recordings").json()["active"] == session.recording
+                async with (
+                    RuaClient(server.server) as other,
+                    other.session("observer", record=False) as joined,
+                ):
+                    assert joined.id == session.id
+                    assert joined.recording == session.recording
+                current = await client.get_session()
+                assert current is not None
+                assert current.phase.state == "active"
 
+            ended = await closed_session(client)
+            assert [person.client for person in ended.clients] == [
+                "operator",
+                "observer",
+            ]
             status = (await client.recording_status()).root
             assert status.state == "finished"
-            assert status.name == name
-            assert server.get("/recordings").json()["active"] is None
+            assert status.name == session.recording
+            assert ended in (await client.search_sessions()).sessions
 
     asyncio.run(record())
 
 
-def test_manual_recording_outlives_the_client(server: RunningServer) -> None:
-    async def exercise() -> None:
-        async with RuaClient(server.server) as owner:
-            await owner.connect()
-            name = await owner.start_recording()
+async def closed_session(client: RuaClient) -> RobotSession:
+    async def is_closed() -> bool:
+        session = await client.get_session()
+        return session is not None and session.phase.state == "ended"
 
-        async with RuaClient(server.server) as observer:
-            try:
-                status = (await observer.recording_status()).root
-                assert status.state == "recording"
-                assert status.name == name
-            finally:
-                await observer.stop_recording()
-                assert (await observer.recording_status()).root.state == "finished"
-
-    asyncio.run(exercise())
-
-
-def test_context_cleanup_does_not_stop_a_replacement_recording(
-    server: RunningServer,
-) -> None:
-    async def exercise() -> None:
-        async with RuaClient(server.server) as owner, RuaClient(server.server) as other:
-            async with owner.recording() as original:
-                await other.stop_recording(original)
-                replacement = await other.start_recording()
-            try:
-                status = (await other.recording_status()).root
-                assert status.state == "recording"
-                assert status.name == replacement
-            finally:
-                await other.stop_recording(replacement)
-
-    asyncio.run(exercise())
+    await wait_until_async(is_closed, timeout=10)
+    session = await client.get_session()
+    assert session is not None
+    return session
 
 
 def test_recording_continues_during_a_job(server: RunningServer) -> None:
@@ -197,9 +188,10 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                     arm.sampled_unix_nano is not None for arm in state.arms
                 )
             )
-            if state.arms[0].mode is ArmMode.disabled:
-                assert (await client.arm(ARM).enable()).completed
-            async with client.recording() as name:
+            async with client.session() as session:
+                name = session.recording
+                if state.arms[0].mode is ArmMode.disabled:
+                    assert (await client.arm(ARM).enable()).completed
                 joints = (await client.arm(ARM).state()).measured_joints
                 execution = await client.start_job_execution(
                     Job(
@@ -258,13 +250,16 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
                 status = (await client.recording_status()).root
                 assert status.state == "recording"
                 assert status.name == name
+                in_session = await client.search_history(
+                    HistoryQuery(session_ids=[session.id])
+                )
+                assert [job.run_id for job in in_session.jobs] == [run.id]
+            await closed_session(client)
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=30))
 
 
-def test_disabling_the_arm_leaves_recording_running(
-    server: RunningServer,
-) -> None:
+def test_disabling_the_arm_leaves_the_session_open(server: RunningServer) -> None:
     async def disable() -> None:
         async with RuaClient(server.server) as client:
             state = await client.wait_for_state(
@@ -272,18 +267,14 @@ def test_disabling_the_arm_leaves_recording_running(
                     arm.sampled_unix_nano is not None for arm in state.arms
                 )
             )
-            if state.arms[0].mode is ArmMode.disabled:
-                assert (await client.arm(ARM).enable()).completed
-            recording_name = await client.start_recording()
-            assert (await client.arm(ARM).disable()).completed
-
-            async def arm_is_disabled() -> bool:
-                return (await client.arm(ARM).state()).mode is ArmMode.disabled
-
-            await wait_until_async(arm_is_disabled, timeout=10)
-            status = (await client.recording_status()).root
-            assert status.state == "recording"
-            assert status.name == recording_name
-            await client.stop_recording(recording_name)
+            async with client.session() as session:
+                if state.arms[0].mode is ArmMode.disabled:
+                    assert (await client.arm(ARM).enable()).completed
+                assert (await client.arm(ARM).disable()).completed
+                assert (await client.arm(ARM).state()).mode is ArmMode.disabled
+                status = (await client.recording_status()).root
+                assert status.state == "recording"
+                assert status.name == session.recording
+            await closed_session(client)
 
     asyncio.run(asyncio.wait_for(disable(), timeout=30))
