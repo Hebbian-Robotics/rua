@@ -17,6 +17,11 @@ organizer.
    rua auth login
    ```
 
+   Run `rua auth status` to verify your credentials without printing a secret.
+   It shows the API URL, account issuer and subject, plus the session expiry
+   or API token scope. An explicit `RUA_API_TOKEN` takes precedence over a saved login.
+   The command exits unsuccessfully if it cannot verify the account.
+
    On SSH or a headless machine, [finish sign-in from another browser](#sign-in-from-a-remote-machine).
 
    The CLI reads the production profile from `https://app.hebbianrobotics.com`

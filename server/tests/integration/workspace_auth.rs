@@ -162,6 +162,22 @@ async fn verify_account_token_api(
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(created.headers()["cache-control"], "no-store");
     let created: hebbian_contracts::CreatedAccountToken = created.json().await?;
+    for (credential, method) in [
+        ("teammate-cli", "session"),
+        (created.token.as_str(), "api_token"),
+    ] {
+        let response = client
+            .get(format!("{base}/v1/account"))
+            .bearer_auth(credential)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let account: serde_json::Value = response.json().await?;
+        assert_eq!(account["subject"], "teammate");
+        assert_eq!(account["method"], method);
+        assert!(!account.to_string().contains(credential));
+    }
     let listing = client
         .get(&endpoint)
         .bearer_auth("teammate-cli")

@@ -13,6 +13,28 @@ export type AccountTokenScopeSchemaType = z.infer<
   typeof accountTokenScopeSchema
 >;
 
+export const accountStatusSchema = z
+  .discriminatedUnion("method", [
+    z.object({
+      expires_at: z
+        .int()
+        .min(0)
+        .describe("Access token expiration as Unix epoch seconds."),
+      issuer: z.string(),
+      method: z.enum(["session"]),
+      subject: z.string(),
+    }),
+    z.object({
+      issuer: z.string(),
+      method: z.enum(["api_token"]),
+      scope: accountTokenScopeSchema,
+      subject: z.string(),
+    }),
+  ])
+  .describe("Identity verified by the server for the current request.");
+
+export type AccountStatusSchemaType = z.infer<typeof accountStatusSchema>;
+
 export const accountTokenMetadataSchema = z
   .object({
     expires_at: z.int().describe("Expiration as Unix epoch seconds."),

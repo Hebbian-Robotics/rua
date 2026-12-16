@@ -200,6 +200,7 @@ fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
 
 fn robot_routes(provider: Option<WorkspaceIdentityProvider>) -> Router<Workspaces> {
     Router::new()
+        .route("/v1/account", get(tokens::account_status))
         .route("/v1/workspaces", get(list))
         .route("/v1/workspaces/{workspace_id}/arms", get(workspace_arms))
         .merge(robots::routes())

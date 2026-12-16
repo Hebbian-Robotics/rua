@@ -239,6 +239,16 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Account,
+            "account_status",
+            HttpMethod::Get,
+            "/v1/account",
+            "Identify the authenticated account and credential type.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::AccountStatus>),
+            true,
+        ),
+        route(
+            Scope::Account,
             "list_account_tokens",
             HttpMethod::Get,
             "/v1/account/api-tokens",
