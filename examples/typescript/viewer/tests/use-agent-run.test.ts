@@ -16,6 +16,7 @@ const run: Run = {
   request: {
     arm: "follower",
     task: "stack the cups",
+    record: true,
     cameras: [],
     optionalCameras: [],
     settings: {

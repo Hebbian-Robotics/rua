@@ -16,7 +16,7 @@ vi.mock("../src/features/robot-scene/robot-scene.js", () => ({
 const VIEWER_IMPORT_TIMEOUT_MS = 30_000;
 
 test(
-  "manual control leaves recording idle until requested, and agent tasks honor the preference",
+  "the viewer connects before enabling an arm, and records unless the preference is off",
   async () => {
     vi.useFakeTimers();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -82,8 +82,8 @@ test(
     };
 
     const requests: string[] = [];
-    const autoRecordRequests: boolean[] = [];
-    let recording = false;
+    const recordChoices: { by: "connect" | "run"; record: unknown }[] = [];
+    const powerActions: string[] = [];
     function emit(event: ViewerEvent) {
       if (!stream?.onmessage)
         throw new Error("The viewer stream has not started");
@@ -110,7 +110,10 @@ test(
         case "/api/runs/current":
           return Response.json(null);
         case "/api/runs":
-          autoRecordRequests.push(JSON.parse(String(init?.body)).autoRecord);
+          recordChoices.push({
+            by: "run",
+            record: JSON.parse(String(init?.body)).record,
+          });
           return Response.json(
             { detail: "Test endpoint received the task" },
             { status: 409 },
@@ -118,23 +121,18 @@ test(
         case "/api/recording/enabled":
           return Response.json(true);
         case "/api/recording/status":
-          return Response.json(
-            recording
-              ? { state: "recording", name: "test-recording" }
-              : { state: "idle" },
-          );
-        case "/api/recording/start":
-          recording = true;
-          return Response.json("test-recording");
-        case "/api/recording/stop":
-          if (
-            new URL(input, location.href).searchParams.get("name") ===
-            "test-recording"
-          )
-            recording = false;
+          return Response.json({ state: "idle" });
+        case "/api/session":
           return Response.json(null);
         case "/api/manual/request": {
           const request = manualRequest.parse(JSON.parse(String(init?.body)));
+          if (request.kind === "connect") {
+            recordChoices.push({ by: "connect", record: request.record });
+            emit({ kind: "robot_connection", connectedToRobot: true });
+          }
+          if (request.kind === "disconnect")
+            emit({ kind: "robot_connection", connectedToRobot: false });
+          if (request.kind === "power") powerActions.push(request.action);
           if (request.kind === "power" && request.action === "enable") {
             const record: CommandRecord = {
               command_id: "enable-1",
@@ -184,17 +182,6 @@ test(
       await act(async () => action());
       await act(async () => vi.advanceTimersByTimeAsync(35));
     }
-    function chooseMode(mode: "manual" | "agent") {
-      const input = document.querySelector<HTMLInputElement>(
-        `input[name="control-mode"][value="${mode}"]`,
-      );
-      if (!input) throw new Error(`Missing control mode: ${mode}`);
-      input.click();
-      expect(input.checked).toBe(true);
-    }
-    const recordingStarts = () =>
-      requests.filter((path) => path === "/api/recording/start").length;
-
     try {
       document.body.innerHTML = '<div id="root"></div>';
       localStorage.setItem(
@@ -216,43 +203,39 @@ test(
         emit({ kind: "connected", connected: true });
         publishState();
       });
-      await interact(() => chooseMode("manual"));
-      expect(recordingStarts()).toBe(0);
+      const enable = document.getElementById("enable-arm");
+      if (!(enable instanceof HTMLButtonElement))
+        throw new Error("Missing the enable button");
+      expect(enable.disabled).toBe(true);
 
+      await interact(() => button("Connect").click());
       await interact(() => button("Enable arm").click());
       expect(document.body.textContent).toContain("holding");
-      expect(recordingStarts()).toBe(0);
-
-      await interact(() => button("Record now").click());
-      expect(recordingStarts()).toBe(1);
-      await interact(() => button("Stop recording").click());
-      expect(document.body.textContent).toContain("Record now");
-
-      await interact(() => {
-        arm.mode = "disabled";
-        publishState();
-      });
-      await interact(() => chooseMode("agent"));
-      await interact(() => button("Enable arm").click());
+      expect(powerActions).toEqual(["enable"]);
       await interact(() => button("Send").click());
-      expect(requests.filter((path) => path === "/api/runs")).toHaveLength(1);
-      expect(recordingStarts()).toBe(1);
-      expect(autoRecordRequests).toEqual([true]);
+      expect(recordChoices).toEqual([
+        { by: "connect", record: true },
+        { by: "run", record: true },
+      ]);
+
+      await interact(() => button("Disconnect").click());
       await interact(() => {
         location.hash = "#settings";
       });
       await interact(() => {
         const preference = document.getElementById("record-with-control");
-        if (!preference) throw new Error("Missing auto-record preference");
+        if (!preference) throw new Error("Missing the recording preference");
         preference.click();
       });
       await interact(() => {
         location.hash = "";
       });
+      await interact(() => button("Connect").click());
       await interact(() => button("Send").click());
-      expect(requests.filter((path) => path === "/api/runs")).toHaveLength(2);
-      expect(recordingStarts()).toBe(1);
-      expect(autoRecordRequests).toEqual([true, false]);
+      expect(recordChoices.slice(2)).toEqual([
+        { by: "connect", record: false },
+        { by: "run", record: false },
+      ]);
     } finally {
       vi.clearAllTimers();
       vi.unstubAllGlobals();

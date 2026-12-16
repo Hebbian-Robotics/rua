@@ -444,7 +444,7 @@ fn routes() -> Vec<Route> {
             "/history/events",
             "Record an agent history event idempotently.",
             Some(schema_of::<hebbian_contracts::AgentHistoryEvent>),
-            Reply::Json(schema_of::<hebbian_contracts::AgentHistoryEventReceipt>),
+            Reply::Json(schema_of::<()>),
             true,
         ),
         route(
@@ -452,7 +452,7 @@ fn routes() -> Vec<Route> {
             "search_history",
             HttpMethod::Post,
             "/history/search",
-            "Search saved tasks and job runs by text, task, model, operator, or failure.",
+            "Search saved tasks and job runs by text, task, model, operator, session, time, or failure.",
             Some(schema_of::<hebbian_contracts::HistoryQuery>),
             Reply::Json(schema_of::<hebbian_contracts::HistoryMatches>),
             true,
@@ -889,22 +889,62 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Robot,
-            "start_recording",
-            HttpMethod::Post,
-            "/recording/start",
-            "Start recording and return the recording's name.",
+            "get_session",
+            HttpMethod::Get,
+            "/session",
+            "The robot's active or most recent session since the server started.",
             None,
-            Reply::Json(schema_of::<String>),
+            Reply::Json(schema_of::<Option<hebbian_contracts::RobotSession>>),
             true,
         ),
         route(
             Scope::Robot,
-            "ensure_recording",
+            "connect_to_robot_http",
             HttpMethod::Post,
-            "/recording/ensure",
-            "Start or join a recording and return its name. Refuse while a recording is stopping.",
+            "/session/connect",
+            "Connect a client, starting a session and its recording if none is active. Open the connection's live stream within 30 seconds to stay connected.",
+            Some(schema_of::<hebbian_contracts::ConnectRequest>),
+            Reply::Json(schema_of::<hebbian_contracts::SessionConnection>),
+            true,
+        ),
+        route(
+            Scope::Robot,
+            "stream_connection",
+            HttpMethod::Get,
+            "/session/connections/{connection_id}/live",
+            "Stay connected while this stream is open. It sends the session on connection and after each change. It ends after a minute: open it again within 30 seconds to stay connected. Status 410 means the client was disconnected.",
             None,
-            Reply::Json(schema_of::<String>),
+            Reply::File(&["text/event-stream"]),
+            false,
+        ),
+        route(
+            Scope::Robot,
+            "disconnect_from_robot_http",
+            HttpMethod::Post,
+            "/session/disconnect",
+            "Disconnect one client. The session ends when the last client disconnects.",
+            Some(schema_of::<hebbian_contracts::DisconnectRequest>),
+            Reply::Json(schema_of::<Option<hebbian_contracts::RobotSession>>),
+            true,
+        ),
+        route(
+            Scope::Robot,
+            "end_session",
+            HttpMethod::Post,
+            "/session/end",
+            "Disconnect every client and end the session once accepted work finishes.",
+            Some(schema_of::<hebbian_contracts::EndSessionRequest>),
+            Reply::Json(schema_of::<Option<hebbian_contracts::RobotSession>>),
+            true,
+        ),
+        route(
+            Scope::Robot,
+            "search_sessions",
+            HttpMethod::Post,
+            "/session/search",
+            "List saved sessions in a time range, newest first.",
+            Some(schema_of::<hebbian_contracts::SessionQuery>),
+            Reply::Json(schema_of::<hebbian_contracts::SessionMatches>),
             true,
         ),
         route(
@@ -915,16 +955,6 @@ fn routes() -> Vec<Route> {
             "Whether the server is recording.",
             None,
             Reply::Json(schema_of::<RecordingStatus>),
-            true,
-        ),
-        route(
-            Scope::Robot,
-            "stop_recording",
-            HttpMethod::Post,
-            "/recording/stop",
-            "Stop the active recording and wait for local finalization. A mismatched name has no effect.",
-            None,
-            Reply::Json(schema_of::<()>),
             true,
         ),
         route(
@@ -1234,10 +1264,13 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
                 "description": "Send `true` to ignore corrections and relate robots by shared parts only."
             }));
         }
-        if route.operation == "stop_recording" {
+        if matches!(
+            route.operation,
+            "submit_command_http" | "submit_job_run_http"
+        ) {
             parameters.push(json!({
-                "name": "name", "in": "query", "required": false, "schema": {"type": "string"},
-                "description": "Stop only this recording. A different active recording continues."
+                "name": "x-rua-connection", "in": "header", "required": false, "schema": {"type": "string", "format": "uuid"},
+                "description": "The connection ID from `POST /session/connect`. Enabling, motion and jobs require it."
             }));
         }
         if !parameters.is_empty() {

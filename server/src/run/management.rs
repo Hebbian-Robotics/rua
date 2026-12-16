@@ -596,6 +596,7 @@ impl OperatorApi {
         // camera registry as it stands when it is installed. A camera edit
         // applied in between could otherwise be reverted.
         let current = self.reserve()?;
+        self.require_closed_session()?;
         let candidate = self.store.build(&self.id, target, revision).map_err(|_| {
             Problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -747,11 +748,21 @@ impl OperatorApi {
         Ok(())
     }
 
+    fn require_closed_session(&self) -> Result<()> {
+        if self.group.sessions.is_closed() {
+            return Ok(());
+        }
+        Err(Problem::blocked(
+            "End the robot's session before changing its configuration: rua disconnect --all",
+        ))
+    }
+
     fn reserve_idle(
         &self,
         active: Option<&Installed>,
         scope: MaintenanceScope,
     ) -> Result<Option<OwnedSemaphorePermit>> {
+        self.require_closed_session()?;
         let Some(installed) = active else {
             return Ok(None);
         };

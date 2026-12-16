@@ -107,7 +107,7 @@
   width: 100%;
   min-width: 0;
 }
-.viewer-arm-controls #enable-arm[data-highlighted] {
+.viewer-arm-controls :is(#connect-robot, #enable-arm)[data-highlighted] {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
   scroll-margin: 8px;

@@ -25,8 +25,9 @@ or on a [physical arm](getting-started.md). Choose a suitable target and verify
 clearance before running it. The example checks the preview, moves to the
 target and checks the outcome before opening the gripper.
 
-Use `server.arm("arm")` to read state, enable the arm, stop it or start a motion
-job. Check the enable result before moving. See
+[Connect to the robot](sessions.md) with `async with server.session():` before
+enabling an arm or moving. Use `server.arm("arm")` to read state, enable the arm,
+stop it or start a motion job. Check the enable result before moving. See
 [job ownership](control-model.md#job-ownership) for cancellation and interruption.
 
 ## Choose a robot in a workspace
@@ -158,7 +159,7 @@ async def main():
             ),
         ]
     )
-    async with RuaClient() as server:
+    async with RuaClient() as server, server.session():
         execution = await server.start_job_execution(
             source, purpose="Open the gripper and return to the reference pose."
         )

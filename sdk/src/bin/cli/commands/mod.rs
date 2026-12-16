@@ -8,8 +8,10 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
+use hebbian_rua::contracts::ClientName;
 
 /// A minimal `Job`, shown in `job run --help`; a unit test parses it so the
 /// help cannot drift from the contract.
@@ -32,6 +34,7 @@ history and diagnostics left out (checkpoints, trace metadata, render geometry, 
 steps, each arm's last command). `state` also keeps the robot `description` (frames). Pass `--raw` for full records with the server's native field units.
 Motion commands wait for the outcome and exit 1 unless it completed.
 
+Run `rua connect` before enabling an arm or running a job, and `rua disconnect` when finished.
 Motion commands submit jobs. The server reserves the arms until the run ends.
 
 Exit codes: 0 completed, 1 refused or not completed (stopped, faulted, limited...), 2 usage,
@@ -71,6 +74,10 @@ pub struct Cli {
     /// `ARM=REVISION` from state's `revision`; repeatable. Not applied to `stop`.
     #[arg(long, global = true, value_name = "ARM=REVISION", value_parser = parse_expected_revision)]
     pub expected_revision: Vec<(String, u64)>,
+    /// Use a separate connection with this name, instead of the one everyone on this
+    /// computer shares. Pass it to `rua connect` first.
+    #[arg(long, global = true, env = "RUA_CONNECTION", value_name = "NAME", value_parser = parse_client_name)]
+    pub connection: Option<ClientName>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -105,6 +112,26 @@ pub enum Command {
         #[arg(long, default_value = "observation")]
         output: PathBuf,
     },
+    /// Connect this computer to the robot, starting a session if none is active.
+    ///
+    /// Every shell and agent on this computer shares the connection, and a background
+    /// process keeps it up until `rua disconnect`. Sessions are recorded by default.
+    /// Enabling arms and running jobs need a connection. Reads, stop and disable never do.
+    ///
+    /// Example: rua connect
+    Connect(ConnectArgs),
+    /// Disconnect this computer. The session ends when the last client disconnects.
+    /// A running job finishes first, and arms keep their power.
+    ///
+    /// Example: rua disconnect
+    Disconnect {
+        /// Disconnect every client and end the session.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show who is connected, or look back at earlier sessions.
+    #[command(subcommand)]
+    Session(SessionCommand),
     /// Preflight, then enable the arm holding its current pose.
     ///
     /// Example: rua enable arm
@@ -114,10 +141,16 @@ pub enum Command {
     ///
     /// Example: rua approve-recovery arm
     ApproveRecovery { arm: String },
-    /// Turn torque off where the arm is; an unsupported arm falls.
+    /// Stop, return to the rest pose, then turn torque off. If the arm cannot get
+    /// there, it stays powered and the command fails.
     ///
     /// Example: rua disable arm
-    Disable { arm: String },
+    Disable {
+        arm: String,
+        /// WARNING: turn torque off where the arm is. An unsupported arm falls.
+        #[arg(long)]
+        immediately: bool,
+    },
     /// Stop the active motion and hold. Always accepted.
     ///
     /// Example: rua stop arm
@@ -161,6 +194,46 @@ pub enum Command {
     Debug(DebugCommand),
 }
 
+#[derive(Debug, Args)]
+pub struct ConnectArgs {
+    /// Start the session without a recording. An active session keeps its choice.
+    #[arg(long)]
+    pub no_record: bool,
+    /// Stay in this terminal and disconnect when interrupted.
+    #[arg(long)]
+    pub foreground: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionCommand {
+    /// Print the active or most recent session and its clients.
+    Status,
+    /// List sessions, newest first.
+    ///
+    /// Example: rua session list --last 7d
+    List {
+        /// Only sessions open within this time: a number of m, h or d.
+        #[arg(long, value_parser = parse_age)]
+        last: Option<Duration>,
+    },
+}
+
+fn parse_client_name(text: &str) -> Result<ClientName, String> {
+    ClientName::try_from(text.to_owned())
+}
+
+fn parse_age(text: &str) -> Result<Duration, String> {
+    let expected = || "expected a number of m, h or d, such as 24h".to_owned();
+    let (amount, seconds) = [("m", 60), ("h", 3_600), ("d", 86_400)]
+        .into_iter()
+        .find_map(|(unit, seconds)| Some((text.strip_suffix(unit)?, seconds)))
+        .ok_or_else(expected)?;
+    amount
+        .parse::<u32>()
+        .map(|amount| Duration::from_secs(u64::from(amount) * seconds))
+        .map_err(|_| expected())
+}
+
 #[derive(Debug, Subcommand)]
 pub enum DebugCommand {
     /// Inspect the retained status of an operation by ID.
@@ -168,9 +241,8 @@ pub enum DebugCommand {
     /// Compile, inspect, import or run a retained job.
     #[command(subcommand)]
     Compilation(CompilationCommand),
-    /// Record the server: spans, state and video.
-    #[command(subcommand)]
-    Record(RecordCommand),
+    /// Print the recorder's state, with the recording name when available.
+    Recording,
     /// The controller's per-cycle traces.
     #[command(subcommand)]
     Traces(TracesCommand),
@@ -283,20 +355,6 @@ pub enum CompilationCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum RecordCommand {
-    /// Start recording and print the name after the first server snapshot.
-    ///
-    /// Example: rua debug record start
-    Start,
-    /// Stop the active recording and wait for local finalization. Pass a name to stop only that recording.
-    Stop { name: Option<String> },
-    /// Print the recorder state as JSON, with a recording name when available.
-    ///
-    /// Example: rua debug record status
-    Status,
-}
-
-#[derive(Debug, Subcommand)]
 pub enum CameraCommand {
     /// List the cameras the media service knows, as a JSON array of {name, available}.
     ///
@@ -402,8 +460,12 @@ mod tests {
     #[test]
     fn documented_auxiliary_commands_accept_their_public_arguments() {
         for arguments in [
-            &["debug", "record", "start"][..],
-            &["debug", "record", "status"],
+            &["debug", "recording"][..],
+            &["connect", "--no-record", "--foreground"],
+            &["disconnect", "--all"],
+            &["session", "status"],
+            &["session", "list", "--last", "7d"],
+            &["disable", "arm", "--immediately"],
             &["phone-invite", "table_left"],
             &["camera", "list"],
             &["camera", "snapshot", "wrist", "--out", "wrist.jpg"],

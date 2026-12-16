@@ -1,18 +1,11 @@
 use crate::child_process_group::{ChildProcessGroup, ProcessExit};
 use crate::web::TelemetrySource;
-use crate::web_types::Refusal;
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::StatusCode,
-    routing::{get, post},
-};
+use axum::{Json, Router, extract::State, routing::get};
 use hebbian_contracts::{
     CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RECORDER_READY,
     RecordingStatus, RecordingWarning,
 };
 use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
-use hebbian_rua_core::server_api::AgentTaskActivity;
 use nix::sys::signal::Signal;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -31,8 +24,6 @@ use tokio::{
     time::Duration,
 };
 const RECORDER_START_TIMEOUT: Duration = Duration::from_secs(8);
-const CONTROLLER_RECORDING_GRACE: Duration = Duration::from_secs(15);
-const AGENT_RECORDING_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub struct RecordingConfiguration {
     pub credentials: server_access::Credentials,
@@ -120,7 +111,6 @@ pub struct RecordingManager {
     state: Arc<Mutex<RecordingState>>,
     pending_starts: watch::Sender<()>,
     controller_available: Arc<dyn Fn() -> bool + Send + Sync>,
-    controller_online: watch::Sender<bool>,
     shutting_down: Arc<AtomicBool>,
     archive_uploads: watch::Sender<BTreeSet<String>>,
 }
@@ -155,20 +145,8 @@ struct RecordingSession {
     name: String,
     controller_interrupted: bool,
     camera_rooms: Option<RecordingCameraRooms>,
-    agent: Option<AgentRecording>,
     stop: Option<oneshot::Sender<()>>,
     status: watch::Sender<RecordingStatus>,
-}
-
-struct AgentRecording {
-    task_id: String,
-    activity: watch::Sender<()>,
-}
-
-#[derive(Clone, Copy)]
-enum RecordingStart {
-    New,
-    StartOrJoin,
 }
 
 enum RecordingState {
@@ -267,34 +245,6 @@ fn finalized_recording(
     }
 }
 
-async fn wait_for_controller_outage(mut online: watch::Receiver<bool>) {
-    loop {
-        let available = *online.borrow_and_update();
-        if !available {
-            tokio::select! {
-                biased;
-                update = online.changed() => {
-                    if update.is_err() {
-                        return;
-                    }
-                }
-                () = tokio::time::sleep(CONTROLLER_RECORDING_GRACE) => return,
-            }
-        } else if online.changed().await.is_err() {
-            return;
-        }
-    }
-}
-
-async fn wait_for_agent_inactivity(activity: Option<watch::Receiver<()>>) {
-    let Some(mut activity) = activity else {
-        return std::future::pending().await;
-    };
-    while let Ok(Ok(())) =
-        tokio::time::timeout(AGENT_RECORDING_IDLE_TIMEOUT, activity.changed()).await
-    {}
-}
-
 impl RecordingManager {
     #[must_use]
     pub fn new(
@@ -303,7 +253,6 @@ impl RecordingManager {
         controller_available: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Self {
         let recording = configuration.map(Arc::new);
-        let controller_online = watch::Sender::new(controller_available());
         let (announcements, mut receiver) = watch::channel(RecordingAnnouncement::default());
         let (completed, announced) = watch::channel(0);
         let configuration = recording.clone();
@@ -344,7 +293,6 @@ impl RecordingManager {
             state: Arc::new(Mutex::new(RecordingState::Inactive(RecordingStatus::Idle))),
             pending_starts: watch::Sender::new(()),
             controller_available: Arc::new(controller_available),
-            controller_online,
             shutting_down: Arc::new(AtomicBool::new(false)),
             archive_uploads: watch::Sender::new(BTreeSet::new()),
         }
@@ -424,15 +372,6 @@ impl RecordingManager {
         }
     }
 
-    pub fn refresh_controller_availability(&self) {
-        // INVARIANT: Serialize reads and publication so older notifications cannot
-        // overwrite a newer aggregate status.
-        self.controller_online.send_if_modified(|online| {
-            let available = (self.controller_available)();
-            std::mem::replace(online, available) != available
-        });
-    }
-
     #[must_use]
     pub fn archive_upload_pending(&self, name: &str) -> bool {
         self.archive_uploads.borrow().contains(name)
@@ -459,50 +398,7 @@ impl RecordingManager {
     }
 
     pub async fn start_recording(&self) -> Result<String, String> {
-        self.start(RecordingStart::New, None).await
-    }
-
-    pub async fn ensure_recording(&self) -> Result<String, String> {
-        self.start(RecordingStart::StartOrJoin, None).await
-    }
-
-    pub async fn agent_task_activity(
-        &self,
-        task_id: &str,
-        activity: AgentTaskActivity,
-    ) -> Option<String> {
-        if let AgentTaskActivity::Started { record } = activity {
-            if record && let Err(error) = self.start(RecordingStart::New, Some(task_id)).await {
-                tracing::info!(%task_id, %error, "Agent recording did not start");
-                return Some(error);
-            }
-            return None;
-        }
-        let completion = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let owner = state
-                .active_session()?
-                .agent
-                .as_ref()
-                .filter(|owner| owner.task_id == task_id)?;
-            if matches!(activity, AgentTaskActivity::Progress) {
-                owner.activity.send_replace(());
-                return None;
-            }
-            state.stop(&self.pending_starts)?
-        };
-        wait_for_finalization(completion).await.err()
-    }
-
-    pub fn require_authorization(&self, check: AssignmentCheck) {
-        let _ = self.admission.set(check);
-    }
-
-    async fn start(&self, request: RecordingStart, run_id: Option<&str>) -> Result<String, String> {
-        let mut status = self.begin_recording(request, run_id).await?;
+        let mut status = self.begin_recording().await?;
         let result = status
             .wait_for(|status| !matches!(status, RecordingStatus::Starting { .. }))
             .await
@@ -514,11 +410,11 @@ impl RecordingManager {
         }
     }
 
-    async fn begin_recording(
-        &self,
-        request: RecordingStart,
-        run_id: Option<&str>,
-    ) -> Result<watch::Receiver<RecordingStatus>, String> {
+    pub fn require_authorization(&self, check: AssignmentCheck) {
+        let _ = self.admission.set(check);
+    }
+
+    async fn begin_recording(&self) -> Result<watch::Receiver<RecordingStatus>, String> {
         // WHY: The store check can wait on persistence and may revoke an
         // existing session. Stop and finalization must still acquire the lock.
         let pending = self.pending_starts.subscribe();
@@ -535,14 +431,8 @@ impl RecordingManager {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("The server is shutting down".into());
         }
-        if let Some(session) = state.active_session() {
-            return match request {
-                RecordingStart::New => Err("A recording is already active".into()),
-                RecordingStart::StartOrJoin if session.stop.is_none() => {
-                    Err("A recording is stopping".into())
-                }
-                RecordingStart::StartOrJoin => Ok(session.status.subscribe()),
-            };
+        if state.active_session().is_some() {
+            return Err("The previous recording is still being saved".into());
         }
         if self.recording.is_none() {
             return Err("LiveKit recording is not configured".into());
@@ -555,8 +445,7 @@ impl RecordingManager {
             "{started_at_milliseconds}-{}",
             uuid::Uuid::new_v4().simple()
         );
-        self.refresh_controller_availability();
-        let controller_interrupted = !*self.controller_online.borrow();
+        let controller_interrupted = !(self.controller_available)();
         let rooms = self
             .camera_rooms
             .lock()
@@ -581,11 +470,6 @@ impl RecordingManager {
                     return Err(detail);
                 }
             };
-        let agent = run_id.map(|task_id| AgentRecording {
-            task_id: task_id.to_owned(),
-            activity: watch::Sender::new(()),
-        });
-        let agent_activity = agent.as_ref().map(|owner| owner.activity.subscribe());
         let (stop, stopped) = oneshot::channel();
         // INVARIANT: Each capture owns its status channel so a later start cannot replace
         // the result seen by callers still waiting for this capture.
@@ -594,24 +478,15 @@ impl RecordingManager {
             name: name.clone(),
             controller_interrupted,
             camera_rooms,
-            agent,
             stop: Some(stop),
             status,
         });
         drop(state);
-        let source = match (run_id, request) {
-            (Some(_), _) => "agent",
-            (None, RecordingStart::New) => "manual_or_unattributed",
-            (None, RecordingStart::StartOrJoin) => "ensure",
-        };
-        tracing::info!(recording = %name, source, ?run_id, "Starting recording");
-        tokio::spawn(self.clone().supervise_recording(
-            name,
-            recorder,
-            output,
-            stopped,
-            agent_activity,
-        ));
+        tracing::info!(recording = %name, "Starting recording");
+        tokio::spawn(
+            self.clone()
+                .supervise_recording(name, recorder, output, stopped),
+        );
         Ok(progress)
     }
 
@@ -621,7 +496,6 @@ impl RecordingManager {
         recorder: ChildProcessGroup,
         output: ChildStdout,
         stopped: oneshot::Receiver<()>,
-        agent_activity: Option<watch::Receiver<()>>,
     ) {
         let mut startup = Ok(());
         let shutdown = async {
@@ -632,17 +506,7 @@ impl RecordingManager {
                 return;
             }
             self.mark_ready();
-            tokio::select! {
-                _ = stopped => {}
-                () = wait_for_controller_outage(self.controller_online.subscribe()) => {
-                    tracing::info!(recording = %recording_name, "Stopping recording after sustained controller disconnect");
-                    self.stop_matching_recording(Some(&recording_name));
-                }
-                () = wait_for_agent_inactivity(agent_activity) => {
-                    tracing::info!(recording = %recording_name, "Stopping recording after agent inactivity");
-                    self.stop_matching_recording(Some(&recording_name));
-                }
-            }
+            let _ = stopped.await;
         };
         let finalized = recorder
             .wait_or_stop(
@@ -778,6 +642,13 @@ impl RecordingManager {
         });
     }
 
+    pub async fn finish_recording(&self, name: &str) -> Result<(), String> {
+        match self.stop_matching_recording(Some(name)) {
+            Some(status) => wait_for_finalization(status).await,
+            None => Ok(()),
+        }
+    }
+
     pub fn stop_recording(&self) {
         self.stop_matching_recording(None);
     }
@@ -898,46 +769,12 @@ impl RecordingManager {
 
 pub fn router(manager: RecordingManager) -> Router {
     Router::new()
-        .route("/recording/start", post(start_recording))
-        .route("/recording/ensure", post(ensure_recording))
         .route("/recording/status", get(recording_status))
-        .route("/recording/stop", post(stop_recording))
         .with_state(manager)
-}
-
-fn conflict(detail: String) -> Refusal {
-    crate::web_types::refusal(StatusCode::CONFLICT, detail)
 }
 
 async fn recording_status(State(manager): State<RecordingManager>) -> Json<RecordingStatus> {
     Json(manager.recording_status())
-}
-
-async fn start_recording(State(manager): State<RecordingManager>) -> Result<Json<String>, Refusal> {
-    manager.start_recording().await.map(Json).map_err(conflict)
-}
-
-async fn ensure_recording(
-    State(manager): State<RecordingManager>,
-) -> Result<Json<String>, Refusal> {
-    manager.ensure_recording().await.map(Json).map_err(conflict)
-}
-
-#[derive(serde::Deserialize)]
-struct StopRecordingQuery {
-    name: Option<String>,
-}
-
-async fn stop_recording(
-    State(manager): State<RecordingManager>,
-    Query(query): Query<StopRecordingQuery>,
-) -> Result<Json<()>, Refusal> {
-    if let Some(status) = manager.stop_matching_recording(query.name.as_deref()) {
-        wait_for_finalization(status).await.map_err(|detail| {
-            crate::web_types::refusal(StatusCode::INTERNAL_SERVER_ERROR, detail)
-        })?;
-    }
-    Ok(Json(()))
 }
 
 #[cfg(test)]

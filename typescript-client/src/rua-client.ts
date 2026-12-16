@@ -3,7 +3,6 @@ import { Effect, Schedule, Semaphore } from "effect";
 import type { HttpClient } from "effect/http";
 import type { z } from "zod";
 import {
-  type AgentHistoryEventReceiptSchemaType,
   type AgentHistoryEventSchemaType,
   type AgentHistoryPageSchemaType,
   type CompilationOutcomeSchemaType,
@@ -30,6 +29,10 @@ import {
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
+import {
+  createRobotConnection,
+  type RobotConnection,
+} from "./robot-session.js";
 import { attempt, startBackground } from "./sdk-effect.js";
 import { RuaTimeoutError } from "./server-errors.js";
 import { createServerLifecycle, type LiveServer } from "./server-lifecycle.js";
@@ -66,6 +69,8 @@ function jobTraceContext(
 const TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS = 5_000;
 /** How long a request, or an awaited state, waits before it is given up on. */
 const REPLY_TIMEOUT_MILLISECONDS = 30_000;
+/** Disabling an arm answers only after the arm returns home. */
+const RETURN_HOME_TIMEOUT_MILLISECONDS = 5 * 60_000;
 
 interface JobRequests {
   /** Start an ordered job and return its durable job handle. */
@@ -144,15 +149,12 @@ export interface JobRunHandle {
   cancel(): Promise<void>;
 }
 
-export interface RuaClient extends JobRequests, LiveServer {
+export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
   getServerCapabilities(): Promise<ServerCapabilitiesSchemaType>;
   recordingEnabled(): Promise<boolean>;
-  startRecording(): Promise<string>;
-  ensureRecording(): Promise<string>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
-  stopRecording(name?: string): Promise<void>;
   /**
    * Immediate controls for one arm: `enable`, `disable`,
    * `clear_fault`, `approve_recovery` and `stop`. They run to their outcome
@@ -191,9 +193,8 @@ export interface RuaClient extends JobRequests, LiveServer {
   cancelJobRun(jobRunId: string): Promise<void>;
   /** Report a model-loop event to the viewer's live run. */
   recordRunEvent(event: unknown): void;
-  recordAgentHistoryEvent(
-    event: AgentHistoryEventSchemaType,
-  ): Promise<AgentHistoryEventReceiptSchemaType>;
+  /** Save a harness event under its task and the active session. */
+  recordAgentHistoryEvent(event: AgentHistoryEventSchemaType): Promise<void>;
   readTaskHistoryEvents(
     taskId: string,
     after?: string,
@@ -228,18 +229,24 @@ export function createRuaClient(
 ): RuaClient {
   const serverAddress = typeof serverUrl === "string" ? serverUrl : serverUrl();
   const api = createServerEffectApi(serverAddress);
-  const { provide: provideServerHttpClient, run: runServerEffect } =
-    createServerTransport(
-      serverAddress,
-      options.bearerToken,
-      options.telemetry,
-    );
-  const { live, requestSignal, waitForStateEvent, connectedInstance } =
-    createServerLifecycle(
-      serverAddress,
-      provideServerHttpClient,
-      options.runAfter,
-    );
+  const transport = createServerTransport(
+    serverAddress,
+    options.bearerToken,
+    options.telemetry,
+    () => connectionId(),
+  );
+  const { provide: provideServerHttpClient, run: runServerEffect } = transport;
+  const { live, requestSignal, waitForStateEvent, connectedInstance } = createServerLifecycle(
+    serverAddress,
+    provideServerHttpClient,
+    options.runAfter,
+  );
+  const { connectionId, ...robotConnection } = createRobotConnection(
+    serverAddress,
+    api,
+    transport,
+    requestSignal,
+  );
   const automaticTracing = tracingEnabled(options.telemetry);
   const telemetry = Semaphore.makeUnsafe(1);
 
@@ -280,6 +287,9 @@ export function createRuaClient(
         );
         const answer = yield* retryOperationEffect(
           api.submitCommandHttp(submission),
+          command.kind === "disable" && !command.immediately
+            ? RETURN_HOME_TIMEOUT_MILLISECONDS
+            : REPLY_TIMEOUT_MILLISECONDS,
         );
         if (answer.status === "refused" || !awaitCompletion) return answer;
         const result = yield* waitForCompletion(
@@ -292,16 +302,22 @@ export function createRuaClient(
     );
   }
 
+  /**
+   * Repeat a request until it is answered. Each attempt names the same operation,
+   * so a later attempt follows the work that an earlier one started.
+   */
   function retryOperationEffect<Result, Requirements>(
     request: Effect.Effect<Result, unknown, Requirements>,
+    timeLimitMilliseconds = REPLY_TIMEOUT_MILLISECONDS,
   ): Effect.Effect<Result, unknown, Requirements> {
     return request.pipe(
       Effect.retry({
         schedule: Schedule.spaced(100),
-        while: (error) => error instanceof TypeError,
+        while: (error) =>
+          error instanceof TypeError || error instanceof RuaTimeoutError,
       }),
       Effect.timeoutOrElse({
-        duration: REPLY_TIMEOUT_MILLISECONDS,
+        duration: timeLimitMilliseconds,
         orElse: () =>
           Effect.fail(new RuaTimeoutError("Server request timed out")),
       }),
@@ -546,18 +562,13 @@ export function createRuaClient(
     ...jobRequests,
     baseUrl,
     ...live,
+    ...robotConnection,
     getServerCapabilities: () =>
       runServerEffect(api.getServerCapabilities(), requestSignal()),
     recordingEnabled: () =>
       runServerEffect(api.getRecordingEnabled(), requestSignal()),
-    startRecording: () =>
-      runServerEffect(api.startRecording(), requestSignal()),
-    ensureRecording: () =>
-      runServerEffect(api.ensureRecording(), requestSignal()),
     recordingStatus: () =>
       runServerEffect(api.recordingStatus(), requestSignal()),
-    stopRecording: (name) =>
-      runServerEffect(api.stopRecording(name), requestSignal()),
     arm: (arm, options = {}) => armPowerCommands(sendAs(arm, options)),
     captureObservation: (selection, signal) =>
       runServerEffect(

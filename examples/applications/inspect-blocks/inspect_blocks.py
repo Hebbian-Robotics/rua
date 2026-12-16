@@ -14,7 +14,6 @@ from hebbian_rua.client.contract.server_api import (
     ArmMode,
     JobJointsGoal,
     JobMove,
-    JobRehome,
     JobRun,
     JobRunCompleted,
 )
@@ -179,8 +178,7 @@ async def ask(
         if answer:
             await gesture(arm, answer)
     finally:
-        await expect_job(arm.run_job([JobRehome()], purpose="Return the arm to rest"))
-        await expect(arm.disable())  # the rest pose is supported by the table
+        await expect(arm.disable())  # returns to the rest pose on the table first
 
 
 command_line = App(help=CLI_HELP, version_flags=())
@@ -194,9 +192,16 @@ async def main(
     workspace: Annotated[
         str, Parameter(help="Where questions apply. Objects elsewhere are ignored.")
     ] = DEFAULT_WORKSPACE,
+    record: Annotated[
+        bool, Parameter(help="Record the robot session that this run starts.")
+    ] = True,
 ) -> None:
     load_environment()
-    async with RuaClient() as server, AsyncOpenAI() as client:
+    async with (
+        RuaClient() as server,
+        AsyncOpenAI() as client,
+        server.session(record=record),
+    ):
         await server.camera_jpeg(camera)
         while True:
             # Main-thread stdin lets Ctrl-C exit promptly.

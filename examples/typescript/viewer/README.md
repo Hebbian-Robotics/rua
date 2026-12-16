@@ -162,14 +162,14 @@ server separately.
 Use `pnpm check` and `pnpm test:viewer` to check changes.
 
 - [`src/app/`](src/app/) contains the page entry points and workspace. The full
-  viewer entry point adds recording controls and the auto-record preference to the
-  live workspace. Playback has its own entry point.
+  viewer entry point adds recording status to the live workspace. Playback has its own entry point.
 - [`src/features/`](src/features/) contains the controls, cameras, scene,
-  recordings, and settings.
+  sessions, recordings, and settings.
 - [`server/src/`](server/src/) hosts the [reference agent](../agent/README.md).
-- The [recording controls](src/features/recordings/recording-controls.tsx)
-  use the SDK through the viewer's `/api` proxy. They stop the recording
-  named in the displayed status. Reloading the viewer leaves it running.
+- The [session controls](src/features/session/session-controls.tsx) connect one
+  browser tab to the robot through the viewer backend. An agent run connects
+  separately. After a reload, connect within 30 seconds to stay in the
+  same [session](../../../docs/sessions.md).
 - The [TypeScript SDK](../../../typescript-client/README.md) owns server access
   and shared schemas. See the [server reference](../../../docs/reference.md#rua-server)
   to build a different viewer.

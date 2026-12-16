@@ -33,6 +33,7 @@ function bearerAuthorization(bearerToken: string): string {
 function authenticatedFetch(
   serverUrl: string,
   bearerToken: BearerToken,
+  send: typeof fetch,
 ): typeof fetch {
   const server = new URL(serverUrl);
   // INVARIANT: Credentials travel only over HTTPS, or HTTP to this computer.
@@ -57,7 +58,27 @@ function authenticatedFetch(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
     headers.set("Authorization", await getAuthorization());
-    return globalThis.fetch(input, { ...init, headers, redirect: "error" });
+    return send(input, { ...init, headers, redirect: "error" });
+  };
+}
+
+const CONNECTION_HEADER = "X-RUA-Connection";
+
+/** Name the robot connection that a request's commands and jobs belong to. */
+function connectedFetch(
+  send: typeof fetch | undefined,
+  connectionId: () => string | undefined,
+): typeof fetch {
+  return (input, init) => {
+    // WHY: Resolve global fetch at runtime so callers and tests can replace it.
+    const sendRequest = send ?? globalThis.fetch;
+    const id = connectionId();
+    if (id === undefined) return sendRequest(input, init);
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+    headers.set(CONNECTION_HEADER, id);
+    return sendRequest(input, { ...init, headers });
   };
 }
 
@@ -66,17 +87,12 @@ export function createServerTransport(
   serverUrl: string,
   bearerToken?: BearerToken,
   telemetry = true,
+  connectionId?: () => string | undefined,
 ) {
-  const fetchWithAuthentication =
-    bearerToken === undefined
-      ? undefined
-      : authenticatedFetch(serverUrl, bearerToken);
-
-  const send: typeof fetch =
-    fetchWithAuthentication ?? ((input, init) => globalThis.fetch(input, init));
-  const transport = tracingEnabled(telemetry)
-    ? tracedFetch(serverUrl, send)
-    : send;
+  const send: typeof fetch = (input,init) => globalThis.fetch(input,init);
+  const traced = tracingEnabled(telemetry) ? tracedFetch(serverUrl,send) : send;
+  const authenticated = bearerToken === undefined ? traced : authenticatedFetch(serverUrl,bearerToken,traced);
+  const transport = connectionId === undefined ? authenticated : connectedFetch(authenticated,connectionId);
 
   function provide<Result, Failure, Requirements>(
     effect: Effect.Effect<Result, Failure, Requirements>,

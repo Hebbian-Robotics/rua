@@ -3,7 +3,7 @@
 Use `rua` to read robot state, fetch camera images and send commands
 to a running RUA server. The command is built on the RUA Rust SDK.
 Coding agents can chain these commands in the shell. Each invocation runs one command.
-HTTP requests such as `rua debug record status` need no event stream. Commands print JSON to stdout, with plain-text
+Commands print JSON to stdout, with plain-text
 output for the phone invite URL.
 
 For a server you manage, see [controller configuration](../docs/controller-configuration.md)
@@ -79,9 +79,15 @@ to host your own robot. On Windows, use [WSL2](../docs/windows-wsl.md) to run th
 ```sh
 rua --help
 rua state
+rua connect
 rua enable arm
 echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
 ```
+
+[Connect](../docs/sessions.md) before you enable an arm or run a job. Every shell
+and agent on the computer shares the connection. `rua disable ARM` returns the
+arm home before turning off its motors. `--immediately` turns them off where the
+arm is, so support it first.
 
 ## Account API tokens
 
@@ -143,6 +149,9 @@ fields `position_mm`, `joints_degrees`, and
 ## Commands
 
 ```text
+rua connect
+rua disconnect
+rua session  status | list
 rua state
 rua describe
 rua observation
@@ -158,7 +167,7 @@ rua camera  list | snapshot
 rua debug
   operation
   compilation  compile | inspect | import | run
-  record  start | stop [NAME] | status
+  recording
   traces  list | pull
 rua auth
   login

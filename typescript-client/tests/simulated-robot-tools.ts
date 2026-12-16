@@ -24,6 +24,7 @@ const apiUrl = process.argv[2];
 assert.ok(apiUrl);
 const connection = await connectRobot(apiUrl);
 await connection.waitUntilConnected();
+const session = await connection.connectToRobot({ record: false });
 const robot = createRobotTools({
   tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],
   connection,
@@ -253,7 +254,9 @@ try {
     });
   assert.equal(Object.hasOwn(history.spec.parameters, "$schema"), false);
   assert.doesNotMatch(JSON.stringify(history.spec.parameters), /"type":\[/);
-  const search = await queryHistory({ search: { text: "commanded motion" } });
+  const search = await queryHistory({
+    search: { text: "commanded motion", session_ids: [session.id] },
+  });
   assert.equal(search.isError, false, search.text);
   const [matchingJob] = historyMatchesSchema.parse(
     JSON.parse(search.text),
@@ -311,5 +314,8 @@ try {
   assert.ok(Math.abs(rehomedOpening - savedOpening) < 0.02);
 } finally {
   robot.close();
+  const ended = await connection.disconnectFromRobot();
+  assert.equal(ended?.id, session.id);
+  assert.notEqual(ended.phase.state, "active");
   connection.close();
 }

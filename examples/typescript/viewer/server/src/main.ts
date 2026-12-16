@@ -4,7 +4,6 @@ import { parseArgs } from "node:util";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
-import { csrf } from "hono/csrf";
 import { proxy } from "hono/proxy";
 import { API_KEY_VARIABLES } from "../../../agent/src/providers/types.js";
 import { configuredProviders } from "../../../agent/src/run.js";
@@ -108,13 +107,6 @@ const app = createApp({
   allowedOrigins,
   configuredProviders: configuredProviders(environment),
 });
-const protectRecordingWrite = csrf({
-  origin: (origin, context) =>
-    origin === new URL(context.req.url).origin ||
-    allowedOrigins.includes(origin),
-});
-app.post("/api/recording/start", protectRecordingWrite, forwardServerApi);
-app.post("/api/recording/stop", protectRecordingWrite, forwardServerApi);
 app.route("/api/manual", manualSessions(serverUrl, bearerToken));
 app.get("/", (context) => context.redirect("/viewer/"));
 app.get("/viewer", (context) => context.redirect("/viewer/"));
@@ -126,6 +118,8 @@ app.get("/api/cameras/:name", forwardServerApi);
 app.get("/api/media/access-token", forwardServerApi);
 app.get("/api/media/shared-cameras", forwardServerApi);
 app.post("/api/media/phone-invites", forwardServerApi);
+app.get("/api/session", forwardServerApi);
+app.post("/api/session/search", forwardServerApi);
 app.get("/api/recording/enabled", forwardServerApi);
 app.get("/api/recording/status", forwardServerApi);
 app.get("/api/recordings", forwardServerApi);

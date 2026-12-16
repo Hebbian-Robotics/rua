@@ -140,6 +140,7 @@ struct Workspaces {
     tokens: Arc<dyn AccountTokenStore>,
     catalog: Catalog,
     event_sessions: Arc<session_limits::SessionLimits>,
+    connection_sessions: Arc<session_limits::SessionLimits>,
     download_sessions: Arc<session_limits::SessionLimits>,
     job_sessions: Arc<session_limits::SessionLimits>,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
@@ -222,6 +223,8 @@ fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
         tokens: stores.tokens,
         catalog: stores.catalog,
         event_sessions: Arc::new(session_limits::SessionLimits::new(32, 4)),
+        // WHY: Each agent on each robot holds one for as long as it is connected.
+        connection_sessions: Arc::new(session_limits::SessionLimits::new(256, 32)),
         download_sessions: Arc::new(session_limits::SessionLimits::new(64, 12)),
         job_sessions: Arc::new(session_limits::SessionLimits::new(16, 4)),
         camera_journal: None,

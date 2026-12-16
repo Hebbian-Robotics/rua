@@ -23,6 +23,11 @@ works for tasks that can be verified without physical hardware.
 A read-only state call can verify arm names and feedback on a new connection.
 Arms on the same controller can share an SDK client.
 
+Enabling an arm and running jobs need a
+[session](https://github.com/Hebbian-Robotics/rua/blob/main/docs/sessions.md).
+Connect for the length of the task, disable the arms you enabled, then
+disconnect. Disabling returns the arm home unless `immediately` is set.
+
 ## Use feedback and outcomes
 
 A state read or observation can help when the next action depends on the

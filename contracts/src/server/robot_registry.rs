@@ -54,7 +54,9 @@ macro_rules! refined_text {
     };
 }
 
-fn canonical_uuid(value: &str) -> bool {
+pub(super) use refined_text;
+
+pub(super) fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.char_indices().all(|(index, character)| match index {
             8 | 13 | 18 | 23 => character == '-',

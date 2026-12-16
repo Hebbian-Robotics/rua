@@ -39,7 +39,7 @@ def server(server_binary: Path) -> Generator[RunningServer]:
 @pytest.mark.server
 def test_model_can_return_to_the_enable_time_pose(server: RunningServer) -> None:
     async def exercise() -> None:
-        async with RuaClient(server.server) as client:
+        async with RuaClient(server.server) as client, client.session(record=False):
             enabled = await client.arm(ARM).state()
             original = enabled.rest_pose
             assert original is not None
@@ -74,7 +74,7 @@ def test_job_execution_round_trips_python_models(
     server: RunningServer,
 ) -> None:
     async def exercise() -> None:
-        async with RuaClient(server.server) as client:
+        async with RuaClient(server.server) as client, client.session(record=False):
             joints = list((await client.arm(ARM).state()).measured_joints)
             request = Job(
                 steps=[JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))})],
@@ -128,6 +128,7 @@ def test_unresponsive_optional_camera_does_not_stall_observation(
             ) as server:
                 async with (
                     RuaClient(server.server) as client,
+                    client.session(record=False),
                 ):
                     assert (await client.arm(ARM).enable()).completed
                     robot = RobotTools(client, ARM, optional_cameras=["front"])
@@ -144,7 +145,7 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
     server: RunningServer,
 ) -> None:
     async def exercise() -> None:
-        async with RuaClient(server.server) as client:
+        async with RuaClient(server.server) as client, client.session(record=False):
             arm = client.arm(ARM)
             direct = await arm.run_job(
                 [JobGripper(gripper_opening=0.005, max_joint_speed=0.04)],
@@ -182,7 +183,7 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
 @pytest.mark.server
 def test_preview_preserves_the_python_candidates_id(server: RunningServer) -> None:
     async def exercise() -> None:
-        async with RuaClient(server.server) as client:
+        async with RuaClient(server.server) as client, client.session(record=False):
             arm = client.arm(ARM)
             pose = (await arm.state()).tool
             assert pose is not None

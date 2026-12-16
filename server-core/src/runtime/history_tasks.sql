@@ -42,5 +42,16 @@ WHERE (?1 IS NULL OR EXISTS (
           WHERE jobs.robot_id = ?8
             AND json_extract(submitted.payload, '$.trace_context.task_id') = candidates.task_id
       ))
+  AND (?9 IS NULL OR EXISTS (
+          SELECT 1 FROM agent_events in_session
+          WHERE in_session.task_id = candidates.task_id
+            AND in_session.session_id IN (SELECT value FROM json_each(?9))
+      ))
+  AND ((?10 IS NULL AND ?11 IS NULL) OR EXISTS (
+          SELECT 1 FROM agent_events in_range
+          WHERE in_range.task_id = candidates.task_id
+            AND (?10 IS NULL OR CAST(in_range.received_unix_nano AS INTEGER) >= ?10)
+            AND (?11 IS NULL OR CAST(in_range.received_unix_nano AS INTEGER) < ?11)
+      ))
 ORDER BY last_sequence DESC
 LIMIT ?6

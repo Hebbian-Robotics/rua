@@ -102,7 +102,7 @@ one adapter can belong to only one arm.
 
 Check the server, group, expected revision, changed fields and confirmations.
 The example uses stand-ins, so it can switch directly. For physical hardware,
-finish jobs and recordings, release control, support the arms and disable
+finish jobs, [end the session](sessions.md#how-a-session-ends), support the arms and disable
 them. With the existing bindings intact, first plan and apply a configuration
 with `parked` set to true. The controller can be waiting for feedback or the
 servo supplies can already be off. Verify that
@@ -148,7 +148,7 @@ new revision even when its controller bundle is identical to an earlier one.
 
 | Result | Next step |
 | --- | --- |
-| Busy, reserved, active recovery or finalizing recording | Resolve the reported blocker before applying. Stop and disable remain available. |
+| Open session, busy, reserved or active recovery | Resolve the reported blocker before applying. Stop and disable remain available. |
 | Stale proposal | Read the latest configuration and make a new plan. |
 | Desired and applied revisions differ | Inspect status and retry the reviewed proposal if the target still matches. |
 | Current revision differs from the last verified one | Verify the current revision once it is applied. Check controller and media status separately. |

@@ -43,10 +43,11 @@ Wait for populated `measured_joints` in
 [Python example](../examples/python/hello_robot.py) in a third terminal:
 
 ```sh
-uv run --locked python examples/python/hello_robot.py
+uv run --locked python examples/python/hello_robot.py --no-record
 ```
 
-The example enables the arm, previews a target 160 mm above the table, moves
+This server has no recording, so the example [connects](sessions.md) with
+`--no-record`. It enables the arm, previews a target 160 mm above the table, moves
 to it, and opens the gripper after the move completes.
 
 For two arms, restart the server with
@@ -120,7 +121,7 @@ if you pass a camera name:
 
 ```sh
 uv run --locked python examples/python/agent_quickstart.py \
-  --provider openai --model gpt-6.3-astra "Wave hello" --camera sim_overview
+  --provider openai --model gpt-6.3-astra "Wave hello" --camera sim_overview --no-record
 ```
 
 Omit `--camera` for a state-only run. See the

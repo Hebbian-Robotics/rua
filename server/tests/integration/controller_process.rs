@@ -63,6 +63,16 @@ fn write_simulated_config(root: &Path, directory: &Path) -> PathBuf {
     config_path
 }
 
+async fn connect_client(client: &hebbian_rua::RuaClient) -> anyhow::Result<()> {
+    client
+        .connect_to_robot(&hebbian_contracts::ConnectRequest {
+            client: "test".to_owned().try_into().map_err(anyhow::Error::msg)?,
+            record: false,
+        })
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow::Result<()> {
     use reqwest::StatusCode;
@@ -930,6 +940,8 @@ async fn losing_one_robots_controller_leaves_the_other_robot_in_control()
 
         let http = reqwest::Client::new();
         verify_robot_boundaries(&http, &address, &stand_in).await?;
+        connect_client(&stand_in).await?;
+        connect_client(&simulation).await?;
         stand_in.enable("left").await?;
         simulation.enable("right").await?;
         let (left_run, right_run) = tokio::try_join!(
@@ -1281,6 +1293,7 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
         };
         assert_eq!(initial.mode, ArmMode::Disabled);
         assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
+        connect_client(&client).await?;
         let refusal = client.enable("arm").await.unwrap_err();
         assert!(
             refusal.to_string().contains("observation-only"),
@@ -1348,6 +1361,8 @@ async fn robots_keep_independent_reservations_and_stable_ids() -> anyhow::Result
     let pair_client =
         RuaClient::connect_through(&api, ConnectOptions::robot(&origin, "bench")).await?;
     let solo_client = RuaClient::open_robot(&api, &single.id, None)?;
+    connect_client(&pair_client).await?;
+    connect_client(&solo_client).await?;
     pair_client.enable("left").await?;
     pair_client.enable("right").await?;
     solo_client.enable("single").await?;

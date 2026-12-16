@@ -27,10 +27,19 @@ export function armPowerCommands<Result>(
       return send({ kind: "approve_recovery" }, expectedRevision);
     },
     /**
-     * Turn torque off where the arm is; an unsupported arm will fall.
+     * Stop, return to the rest pose, then turn torque off. If the arm cannot
+     * reach its rest pose, it stays powered and the command is refused.
+     *
+     * `immediately`: Turn torque off where the arm is. An unsupported arm will fall.
      */
-    disable(expectedRevision?: number): Result {
-      return send({ kind: "disable" }, expectedRevision);
+    disable(
+      options: { immediately?: boolean } = {},
+      expectedRevision?: number,
+    ): Result {
+      return send(
+        { kind: "disable", immediately: options.immediately ?? false },
+        expectedRevision,
+      );
     },
     /**
      * End the active motion with outcome stopped and hold where the arm is.

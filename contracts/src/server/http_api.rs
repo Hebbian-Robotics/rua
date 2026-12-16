@@ -63,6 +63,12 @@ pub struct HistoryQuery {
     pub failures_only: bool,
     /// Only runs, and tasks with runs or events, recorded for this robot.
     pub robot_id: Option<crate::RobotId>,
+    /// Only runs and tasks from any of these sessions. Omit it to search everything.
+    pub session_ids: Option<Vec<crate::SessionId>>,
+    /// Only runs submitted, and tasks with events received, at or after this time.
+    pub from_unix_nano: Option<crate::UnixNanos>,
+    /// Only runs submitted, and tasks with events received, before this time.
+    pub until_unix_nano: Option<crate::UnixNanos>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -85,6 +91,8 @@ pub struct HistoryJobMatch {
     /// The robot the controller was when the run was admitted. Runs from before
     /// robots were recorded have none.
     pub robot_id: Option<crate::RobotId>,
+    /// The session the run was submitted in. Runs from before sessions have none.
+    pub session_id: Option<crate::SessionId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

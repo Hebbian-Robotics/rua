@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use hebbian_contracts::{
     AgentHistoryEvent, AgentHistoryPage, CompiledJob, ExecutionFailure, ExecutionTrace,
     HistoryJobMatch, HistoryMatches, HistoryQuery, HistoryTaskMatch, JobRecordingReference, JobRun,
-    JobRunPhase, JobSubmissionRecord, OperatorRole, RobotId, UnixNanos,
+    JobRunPhase, JobSubmissionRecord, OperatorRole, RobotId, SessionId, UnixNanos,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::watch;
@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use super::submissions::OperationId;
 
 mod postgres;
+mod sessions;
 
 #[derive(Clone)]
 enum HistoryStorage {
@@ -26,14 +27,16 @@ pub struct JobHistory {
     storage: HistoryStorage,
     active_recording: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     current_robot: Arc<dyn Fn() -> Option<RobotId> + Send + Sync>,
+    current_session: Arc<dyn Fn() -> Option<SessionId> + Send + Sync>,
     changes: watch::Sender<()>,
 }
 
 // WHY: History reads live facts from the server when it records: the active
-// recording and the robot the controller currently is.
+// recording, the open session and the robot the controller currently is.
 pub struct HistorySources {
     pub active_recording: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     pub current_robot: Arc<dyn Fn() -> Option<RobotId> + Send + Sync>,
+    pub current_session: Arc<dyn Fn() -> Option<SessionId> + Send + Sync>,
 }
 
 impl HistorySources {
@@ -43,6 +46,7 @@ impl HistorySources {
         Self {
             active_recording: Arc::new(|| None),
             current_robot: Arc::new(|| None),
+            current_session: Arc::new(|| None),
         }
     }
 }
@@ -99,12 +103,14 @@ impl JobHistory {
              ) STRICT;
              CREATE INDEX IF NOT EXISTS agent_events_by_task ON agent_events(task_id, sequence);",
         )?;
-        add_robot_columns(&connection)?;
+        sessions::create_tables(&connection)?;
+        add_tag_columns(&connection)?;
         connection.execute_batch(include_str!("history_search.sql"))?;
         Ok(Self {
             storage: HistoryStorage::Sqlite(Arc::new(Mutex::new(connection))),
             active_recording: sources.active_recording,
             current_robot: sources.current_robot,
+            current_session: sources.current_session,
             changes: watch::channel(()).0,
         })
     }
@@ -121,6 +127,7 @@ impl JobHistory {
             )?),
             active_recording: sources.active_recording,
             current_robot: sources.current_robot,
+            current_session: sources.current_session,
             changes: watch::channel(()).0,
         })
     }
@@ -155,13 +162,14 @@ impl JobHistory {
         submission: JobSubmissionRecord,
     ) -> Result<bool> {
         let robot = (self.current_robot)();
+        let session = (self.current_session)();
         if let HistoryStorage::Postgres(history) = &self.storage {
             let run_id = id.canonical_string();
             let attempt_id = uuid::Uuid::new_v4();
             let reservation = postgres::with_deadline(history.persist_reservation(
                 &run_id,
                 &server_instance_id,
-                robot.as_ref(),
+                (robot.as_ref(), session.as_ref()),
                 submission.clone(),
                 attempt_id,
                 postgres::ReservationState::Pending,
@@ -173,7 +181,7 @@ impl JobHistory {
                     let repaired = postgres::with_deadline(history.persist_reservation(
                         &run_id,
                         &server_instance_id,
-                        robot.as_ref(),
+                        (robot.as_ref(), session.as_ref()),
                         submission,
                         attempt_id,
                         postgres::ReservationState::Unconfirmed,
@@ -200,14 +208,15 @@ impl JobHistory {
             let transaction = connection.unchecked_transaction()?;
             let rows = transaction.execute(
                 "INSERT INTO job_submissions
-                 (run_id, server_instance_id, submitted_unix_nano, robot_id)
-                 VALUES (?1, ?2, ?3, ?4)
+                 (run_id, server_instance_id, submitted_unix_nano, robot_id, session_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(run_id) DO NOTHING",
                 params![
                     id.canonical_string(),
                     server_instance_id,
                     UnixNanos::now().0.to_string(),
-                    robot.as_ref().map(RobotId::as_str)
+                    robot.as_ref().map(RobotId::as_str),
+                    session.as_ref().map(SessionId::as_str)
                 ],
             )?;
             if rows == 1 {
@@ -245,9 +254,14 @@ impl JobHistory {
     // ingest, never with anything the agent claims.
     pub async fn append_agent_event(&self, event: AgentHistoryEvent) -> Result<AgentEventReceipt> {
         let robot = (self.current_robot)();
+        let session = (self.current_session)();
         if let HistoryStorage::Postgres(history) = &self.storage {
-            let receipt =
-                postgres::with_deadline(history.append_agent_event(event, robot.as_ref())).await?;
+            let receipt = postgres::with_deadline(history.append_agent_event(
+                event,
+                robot.as_ref(),
+                session.as_ref(),
+            ))
+            .await?;
             if matches!(receipt, AgentEventReceipt::Recorded) {
                 self.changes.send_replace(());
             }
@@ -257,14 +271,15 @@ impl JobHistory {
         self.access(move |connection| {
             let payload = serde_json::to_string(&event)?;
             let inserted = connection.execute(
-                "INSERT INTO agent_events (event_id, task_id, received_unix_nano, payload, robot_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(event_id) DO NOTHING",
+                "INSERT INTO agent_events (event_id, task_id, received_unix_nano, payload, robot_id, session_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(event_id) DO NOTHING",
                 params![
                     event.event_id,
                     event.task_id,
                     UnixNanos::now().0.to_string(),
                     payload,
-                    robot.as_ref().map(RobotId::as_str)
+                    robot.as_ref().map(RobotId::as_str),
+                    session.as_ref().map(SessionId::as_str)
                 ],
             )?;
             if inserted == 1 {
@@ -384,6 +399,11 @@ impl JobHistory {
                 OperatorRole::Agent => "agent",
                 OperatorRole::Manual => "manual",
             });
+            let session_ids = query
+                .session_ids
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
             let filters = params![
                 text,
                 query.task_id,
@@ -392,7 +412,10 @@ impl JobHistory {
                 role,
                 LIMIT + 1,
                 current_instance,
-                query.robot_id.as_ref().map(RobotId::as_str)
+                query.robot_id.as_ref().map(RobotId::as_str),
+                session_ids,
+                sessions::signed(query.from_unix_nano)?,
+                sessions::signed(query.until_unix_nano)?
             ];
             let mut tasks = search_tasks(connection, filters)?;
             let mut jobs = search_jobs(connection, filters, &current_instance)?;
@@ -665,24 +688,30 @@ fn search_tasks(
 
 // WHY: History files from before robots were recorded lack these columns;
 // their runs keep no robot.
-fn add_robot_columns(connection: &Connection) -> Result<()> {
+// WHY: Databases from before robots or sessions were recorded gain the columns here.
+fn add_tag_columns(connection: &Connection) -> Result<()> {
     for table in ["job_submissions", "agent_events"] {
-        let present: bool = connection.query_row(
-            &format!(
-                "SELECT count(*) > 0 FROM pragma_table_info('{table}') WHERE name = 'robot_id'"
-            ),
-            [],
-            |row| row.get(0),
-        )?;
-        if !present {
-            connection.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN robot_id TEXT"))?;
+        for column in ["robot_id", "session_id"] {
+            let present: bool = connection.query_row(
+                "SELECT count(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, column],
+                |row| row.get(0),
+            )?;
+            if !present {
+                connection
+                    .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+            }
         }
     }
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS job_submissions_by_robot ON job_submissions(robot_id)
              WHERE robot_id IS NOT NULL;
          CREATE INDEX IF NOT EXISTS agent_events_by_robot ON agent_events(robot_id, task_id)
-             WHERE robot_id IS NOT NULL;",
+             WHERE robot_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS job_submissions_by_session ON job_submissions(session_id)
+             WHERE session_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS agent_events_by_session ON agent_events(session_id, task_id)
+             WHERE session_id IS NOT NULL;",
     )?;
     Ok(())
 }
@@ -701,6 +730,7 @@ fn search_jobs(
         let time: String = row.get(6)?;
         let recorded_instance: String = row.get(7)?;
         let robot_id: Option<String> = row.get(8)?;
+        let session_id: Option<String> = row.get(9)?;
         let phase = phase.as_deref().map(serde_json::from_str).transpose()?;
         let rejection = resolve_interrupted_submission(
             row.get(5)?,
@@ -720,6 +750,10 @@ fn search_jobs(
             submitted_unix_nano: UnixNanos(time.parse()?),
             robot_id: robot_id
                 .map(RobotId::try_from)
+                .transpose()
+                .map_err(anyhow::Error::msg)?,
+            session_id: session_id
+                .map(SessionId::try_from)
                 .transpose()
                 .map_err(anyhow::Error::msg)?,
         });
@@ -827,7 +861,6 @@ mod tests {
             occurred_unix_nano: UnixNanos::now(),
             event: AgentHistoryPayload::TaskStarted {
                 description: "red cube".into(),
-                record: false,
             },
         };
         assert!(matches!(
@@ -940,7 +973,7 @@ mod tests {
             .persist_reservation(
                 &committed_id,
                 &instance,
-                None,
+                (None, None),
                 sample_submission(),
                 attempt_id,
                 ReservationState::Pending,
@@ -950,7 +983,7 @@ mod tests {
             .persist_reservation(
                 &committed_id,
                 &instance,
-                None,
+                (None, None),
                 sample_submission(),
                 uuid::Uuid::new_v4(),
                 ReservationState::Unconfirmed,
@@ -967,7 +1000,7 @@ mod tests {
                 .persist_reservation(
                     &id,
                     &instance,
-                    None,
+                    (None, None),
                     sample_submission(),
                     attempt_id,
                     ReservationState::Unconfirmed,
@@ -1122,6 +1155,7 @@ mod tests {
             crate::runtime::HistorySources {
                 active_recording: Arc::new(|| None),
                 current_robot: Arc::new(move || robot.lock().unwrap().clone()),
+                current_session: Arc::new(|| None),
             },
         )?;
         let on_first = reserve_job(&history, "instance").await?;
@@ -1132,7 +1166,6 @@ mod tests {
                 occurred_unix_nano: UnixNanos::now(),
                 event: AgentHistoryPayload::TaskStarted {
                     description: "stack".into(),
-                    record: false,
                 },
             })
             .await?;

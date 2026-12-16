@@ -19,6 +19,22 @@ geometry, frames, and camera names. Use the commands that answer what you
 need for the task. Current feedback from the selected robot can often serve
 several steps of a task.
 
+### Connect before moving
+
+Run `rua connect --robot ROBOT_ID` before `rua enable` or `rua job run`. Every
+shell and agent on this computer shares that connection, so connect once per
+task and check `rua session status` if a command asks you to connect. Reads,
+`stop` and `disable` work without it. When the whole task is done, run
+`rua disable ARM` for the arms you enabled, then `rua disconnect`. Sub-agents
+leave disconnecting to the agent that connected. Sessions are recorded. If
+recording is unavailable, ask before using `--no-record`.
+
+`rua disable ARM` returns the arm home before turning off its motors. Use
+`--immediately` only when someone is supporting the arm, because it falls.
+
+See [sessions](https://github.com/Hebbian-Robotics/rua/blob/main/docs/sessions.md)
+for shared connections, separate connections and earlier sessions.
+
 ### Choose a command
 
 - Run `rua observation --robot ROBOT_ID --camera CAMERA --output observations`

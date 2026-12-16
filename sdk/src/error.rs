@@ -40,7 +40,7 @@ pub enum Error {
     #[error("camera response exceeds maximum of {0} bytes")]
     FrameTooLarge(usize),
     /// An HTTP route answered with an error status.
-    #[error("HTTP {status}: {body}")]
+    #[error("HTTP {status}: {}", http_detail(.body))]
     Http { status: u16, body: String },
     /// No single robot matches the requested robot ID or alias.
     #[error("{0}")]
@@ -55,6 +55,16 @@ impl From<hebbian_contracts::InvalidCameraName> for Error {
         }
     }
 }
+/// The server's explanation in an error response, or the whole body without one.
+#[must_use]
+pub fn http_detail(body: &str) -> String {
+    #[derive(serde::Deserialize)]
+    struct ErrorBody {
+        detail: String,
+    }
+    serde_json::from_str::<ErrorBody>(body).map_or_else(|_| body.to_owned(), |error| error.detail)
+}
+
 fn describe_cameras(listed: &[CameraListing]) -> String {
     if listed.is_empty() {
         return "the media service lists no cameras; check that the media service is running and \

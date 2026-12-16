@@ -252,8 +252,8 @@ that process and its guards running throughout a controller update.
    requires a full installation with the arms disabled or powered off.
 2. On a [managed group](controller-configuration.md#enable-local-configuration-management),
    read `GET /v1/controllers/{id}/configuration/status`. Record the revision,
-   configuration ID, motor runtime ID and arm modes. Wait for all work and
-   recording to finish. Each arm must be holding, disabled or reporting an idle disconnected bus.
+   configuration ID, motor runtime ID and arm modes. Wait for all work and the
+   [session](sessions.md) to end. Each arm must be holding, disabled or reporting an idle disconnected bus.
    A lost controller connection does not qualify. Independently
    check the host's motor service and its active lock on `motor.lock` in the
    shared directory. The file holds two space-separated UUIDs. The first

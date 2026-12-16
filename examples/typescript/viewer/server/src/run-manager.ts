@@ -220,7 +220,7 @@ export class RunManager {
           model,
           reasoningEffort,
           inferenceMode,
-          record: request.autoRecord ?? false,
+          record: request.record,
           serverUrl: this.options.serverUrl,
           ...(this.options.bearerToken === undefined
             ? {}

@@ -12,6 +12,7 @@ use super::history::JobEvent;
 use super::submissions::{JobReservation, OperationId, SubmissionCompletion, wait_for_outcome};
 use super::{
     ExecutionRefusal, JobCompilation, JobError, JobHistory, JobRuntime, RetainedJobArtifact,
+    SubmissionContext, WorkAuthority,
 };
 
 type SubmissionGenerations =
@@ -60,15 +61,19 @@ impl JobRuntime {
         request: SubmitJobRunRequest,
         authorization: Option<SessionAuthorization>,
     ) -> Result<String, JobError> {
-        self.submit_authorized_job_with_trace(request, authorization, None)
-            .await
+        self.submit_authorized_job_with_context(
+            request,
+            authorization,
+            SubmissionContext::default(),
+        )
+        .await
     }
 
-    pub(crate) async fn submit_authorized_job_with_trace(
+    pub(crate) async fn submit_authorized_job_with_context(
         self: &Arc<Self>,
         mut request: SubmitJobRunRequest,
         authorization: Option<SessionAuthorization>,
-        transport_trace: Option<hebbian_contracts::TraceContext>,
+        context: SubmissionContext,
     ) -> Result<String, JobError> {
         self.require_server_instance(&request.server_instance_id)?;
         let id = OperationId::try_from(request.request_id.as_str())?;
@@ -93,7 +98,12 @@ impl JobRuntime {
             }
         }
 
-        let generations = self.capture_generations();
+        let generations = self.capture_generations().map(|mut generations| {
+            if let WorkAuthority::ReturnHome { arm, ticket } = &context.authority {
+                generations.insert(arm.clone(), ticket.clone());
+            }
+            generations
+        });
         let runtime = Arc::clone(self);
         let request = Arc::new(request);
         let submission = Arc::clone(&request);
@@ -122,7 +132,7 @@ impl JobRuntime {
                                     submission,
                                     cancellation,
                                     generations,
-                                    (authorization, transport_trace),
+                                    (authorization, context),
                                     completion,
                                 );
                                 tokio::spawn(worker.instrument(span));
@@ -161,13 +171,9 @@ async fn run_submission(
     request: Arc<SubmitJobRunRequest>,
     cancellation: tokio::sync::watch::Sender<bool>,
     generations: Result<SubmissionGenerations, JobError>,
-    context: (
-        Option<SessionAuthorization>,
-        Option<hebbian_contracts::TraceContext>,
-    ),
+    (authorization, context): (Option<SessionAuthorization>, SubmissionContext),
     completion: SubmissionCompletion<String, JobError>,
 ) {
-    let (authorization, transport_trace) = context;
     let shared_job = authorization.is_some();
     let work_cancellation = cancellation.clone();
     let work = async move {
@@ -177,7 +183,7 @@ async fn run_submission(
             &request,
             work_cancellation.clone(),
             generations,
-            transport_trace,
+            context,
         )
         .await;
         let job_id = result.as_ref().ok().filter(|_| shared_job).cloned();
@@ -222,9 +228,9 @@ async fn execute_recorded_submission(
     request: &SubmitJobRunRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
     generations: Result<SubmissionGenerations, JobError>,
-    transport_trace: Option<hebbian_contracts::TraceContext>,
+    context: SubmissionContext,
 ) -> Result<String, JobError> {
-    let trace_context = motion_trace_context(request, transport_trace);
+    let trace_context = motion_trace_context(request, context.trace.clone());
     let purpose = request.purpose.trim();
     if purpose.is_empty() {
         return Err(JobError::MissingPurpose);
@@ -277,7 +283,20 @@ async fn execute_recorded_submission(
     }
     // WHY: A retry can still return a previous outcome while the assignment
     // is unavailable. Only a new operation needs current authority.
-    let result = match generations {
+    // INVARIANT: Check the connection once. A job accepted before its session
+    // began to end runs to completion.
+    // A client cannot connect while the robot is unavailable, so report that first.
+    let admitted = runtime
+        .ensure_assignment_ready()
+        .await
+        .map_err(JobError::Unavailable)
+        .and_then(|()| {
+            runtime
+                .ensure_connected(&context)
+                .map_err(JobError::SessionRequired)
+        })
+        .and(generations);
+    let result = match admitted {
         Ok(generations) => {
             execute_submission(
                 runtime,
@@ -346,10 +365,6 @@ async fn execute_submission(
     trace_context: Option<hebbian_contracts::TraceContext>,
 ) -> Result<String, JobError> {
     runtime.check_accepting_jobs()?;
-    runtime
-        .ensure_assignment_ready()
-        .await
-        .map_err(JobError::Unavailable)?;
     let assignment = runtime.assigned_arms()?;
     let prepared = {
         let runtime = Arc::clone(&runtime);

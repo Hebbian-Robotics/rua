@@ -43,8 +43,8 @@ Run it with `pnpm exec tsx --conditions=development read-state.ts`.
 
 ## Run a job
 
-Start a server from this checkout and enable the arm before running this
-example.
+Start a server from this checkout before running this example. The arm holds
+its pose when enabled and returns home when disabled.
 
 ```ts
 import { connectRobot } from "hebbian-rua";
@@ -52,6 +52,8 @@ import { connectRobot } from "hebbian-rua";
 const connection = await connectRobot("http://127.0.0.1:8792");
 
 try {
+  await connection.connectToRobot();
+  await connection.arm("arm").enable();
   const execution = await connection.startJobExecution({
     steps: [
       { arms: { arm: { goal: { kind: "joints", joints: [0, 0, 0, 0, 0] }, gripper_opening: 1 } } },
@@ -59,6 +61,8 @@ try {
   }, "Open the gripper at the reference pose.");
   const result = await execution.wait();
   console.log(result.phase, result.steps);
+  await connection.arm("arm").disable();
+  await connection.disconnectFromRobot();
 } finally {
   connection.close();
 }
@@ -162,6 +166,8 @@ telemetry, and leaves accepted jobs running. Call `start()` to reopen it.
   `clearFault()`, `approveRecovery()` and `stop()`. Pass
   `{ waitForOutcome: false }` to resolve on acceptance or `{ signal }` to stop
   waiting. Submit motion through `connection.startJobExecution()`.
+  `disable()` returns the arm home first. `disable({ immediately: true })` turns
+  off its motors where it is, so support the arm.
 - `waitForState(predicate)` checks the cached state and waits for a matching
   state frame. `state()` waits up to 10 s for the first frame.
 - Use `requiredCameras` when submitting a motion job that depends on cameras.
@@ -202,36 +208,29 @@ const connection = api.openRobot(robot.id);
 const cameras = createRuaHttpClient({ serverUrl: api.robotUrl(robot.id), ...auth });
 ```
 
-### Record a session
+### Connect for the length of a task
 
-Recording requests use the same client and credentials. They work without
-`start()`, which opens the live event stream. This example starts a new
-recording and waits for local finalization even if the state read fails.
+`withSession` connects before your work and disconnects after it, including
+when the work fails. [Sessions](../docs/sessions.md) are recorded by default.
 
 ```ts
 import { connectRobot } from "hebbian-rua";
 
 const client = await connectRobot("http://127.0.0.1:8792");
 try {
-  if (await client.recordingEnabled()) {
-    const name = await client.startRecording();
-    try {
-      console.log(await client.state());
-    } finally {
-      await client.stopRecording(name);
-    }
-    console.log(await client.recordingStatus());
-  }
+  await client.withSession({ client: "State check" }, async (session) => {
+    console.log(session.recording, await client.state());
+  });
+  const { sessions } = await client.searchSessions();
+  console.log(sessions);
 } finally {
   client.close();
 }
 ```
 
-Use `await client.ensureRecording()` to start or join a shared recording.
-Start and ensure wait for the first server snapshot. Closing a client leaves
-manual recordings running. Pass the name to `stopRecording(name)` for scoped
-cleanup. Use `stopRecording()` to end the active recording for everyone.
-Both wait for [local finalization](../docs/recording.md#start-a-recording).
+Pass `record: false` to start a session without a recording. Use
+`onRobotSession(listener)` to follow who is connected and to find out when the
+server disconnects this client.
 
 ## Optional history tool
 

@@ -22,6 +22,7 @@ export {
   conciseResponse,
   modelResponse,
 } from "./response-format.js";
+export type { ConnectOptions, RobotConnection } from "./robot-session.js";
 export type {
   JobImage,
   JobImageHistory,

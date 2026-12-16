@@ -25,6 +25,7 @@ use crate::connection::{
 };
 use crate::error::{Error, Result};
 use crate::robot_location::RobotLocation;
+use crate::session::ConnectionSlot;
 
 /// The robot ID a synchronous open needs. Aliases need an API lookup.
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8792";
@@ -33,6 +34,8 @@ pub const DEFAULT_MEDIA_SERVER: &str = "http://127.0.0.1:8781";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Disabling an arm answers only after the arm returns home.
+const RETURN_HOME_TIMEOUT: Duration = Duration::from_mins(5);
 /// How long a command's outcome is awaited across a lost connection.
 const DISCONNECT_PATIENCE: Duration = Duration::from_secs(30);
 
@@ -95,9 +98,10 @@ pub struct CommandOptions {
 /// clone is dropped.
 #[derive(Clone)]
 pub struct RuaClient {
-    reader: Arc<EventReader>,
+    pub(crate) reader: Arc<EventReader>,
     http: reqwest::Client,
     tracked_jobs: Option<Arc<Mutex<BTreeSet<String>>>>,
+    pub(crate) connection: Arc<ConnectionSlot>,
 }
 
 /// Optional metadata for a source job submission.
@@ -541,7 +545,7 @@ impl RuaClient {
     pub async fn record_agent_history_event(
         &self,
         event: &hebbian_contracts::AgentHistoryEvent,
-    ) -> Result<hebbian_contracts::AgentHistoryEventReceipt> {
+    ) -> Result<()> {
         retry_operation_request(|| self.record_agent_history_event_http(event)).await
     }
 
@@ -646,6 +650,7 @@ impl RuaClient {
             reader: Arc::new(EventReader::new(shared)),
             http,
             tracked_jobs: None,
+            connection: Arc::default(),
         })
     }
 
@@ -799,6 +804,14 @@ impl RuaClient {
         self.submit_and_finish_command(
             &submission.operation_id,
             &submission.server_instance_id,
+            match command {
+                ControlCommand::Disable { immediately: false } => RETURN_HOME_TIMEOUT,
+                ControlCommand::Disable { immediately: true }
+                | ControlCommand::Enable
+                | ControlCommand::ApproveRecovery
+                | ControlCommand::ClearFault
+                | ControlCommand::Stop => REPLY_TIMEOUT,
+            },
             || self.submit_command_http(&submission),
         )
         .await
@@ -810,9 +823,12 @@ impl RuaClient {
         &self,
         operation_id: &str,
         server_instance_id: &str,
+        submission_timeout: Duration,
         submit: impl Fn() -> SubmissionFuture + Send,
     ) -> Result<Vec<ArmRecord>> {
-        if let CommandAnswer::Refused { reason, detail } = retry_operation_request(submit).await? {
+        if let CommandAnswer::Refused { reason, detail } =
+            retry_operation_request_within(submission_timeout, submit).await?
+        {
             return Err(Error::Refused { reason, detail });
         }
         let instance = ServerInstance {
@@ -1132,8 +1148,20 @@ impl RuaClient {
 async fn retry_operation_request<Reply, RequestFuture: Future<Output = Result<Reply>> + Send>(
     request: impl Fn() -> RequestFuture + Send,
 ) -> Result<Reply> {
+    retry_operation_request_within(REPLY_TIMEOUT, request).await
+}
+
+/// Repeat a request until it is answered. Each attempt names the same operation,
+/// so a later attempt follows the work that an earlier one started.
+async fn retry_operation_request_within<
+    Reply,
+    RequestFuture: Future<Output = Result<Reply>> + Send,
+>(
+    time_limit: Duration,
+    request: impl Fn() -> RequestFuture + Send,
+) -> Result<Reply> {
     let retry_delay = Duration::from_millis(100);
-    let deadline = tokio::time::Instant::now() + REPLY_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + time_limit;
     let attempt = || {
         let request = request();
         async move {

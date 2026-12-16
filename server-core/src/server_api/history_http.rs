@@ -1,6 +1,5 @@
-use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
@@ -8,44 +7,18 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hebbian_contracts::{
-    AgentHistoryEvent, AgentHistoryEventReceipt, AgentHistoryPayload, HistoryQuery,
-};
-use tokio::sync::{mpsc, oneshot};
+use hebbian_contracts::{AgentHistoryEvent, HistoryQuery};
+use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::runtime::{AgentEventReceipt, JobHistory, JobRuntime};
-
-#[derive(Clone, Copy)]
-pub enum AgentTaskActivity {
-    Started { record: bool },
-    Progress,
-    Finished,
-}
-
-type TaskObservation = std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send>>;
-pub(super) type AgentTaskObserver =
-    Arc<dyn Fn(String, AgentTaskActivity) -> TaskObservation + Send + Sync>;
-
-const RECENT_RECORDING_WARNING_LIMIT: usize = 256;
-type RecordingWarnings = VecDeque<(String, String)>;
-
-struct RecordingEvent {
-    event: AgentHistoryEvent,
-    reply: oneshot::Sender<Response>,
-}
+use crate::runtime::{AgentEventReceipt, JobRuntime};
 
 #[derive(Clone)]
 struct HistoryHttpState {
     runtime: Arc<JobRuntime>,
-    task_observer: Arc<OnceLock<AgentTaskObserver>>,
-    recording_events: Arc<OnceLock<mpsc::Sender<RecordingEvent>>>,
 }
 
-pub(super) fn routes<OuterState>(
-    runtime: Arc<JobRuntime>,
-    task_observer: Arc<OnceLock<AgentTaskObserver>>,
-) -> Router<OuterState>
+pub(super) fn routes<OuterState>(runtime: Arc<JobRuntime>) -> Router<OuterState>
 where
     OuterState: Clone + Send + Sync + 'static,
 {
@@ -57,11 +30,7 @@ where
         .route("/history/tasks/{id}/events/{after}", get(read_task_events))
         .route("/history/search", post(search_history))
         .route("/history/changes", get(stream_history_changes))
-        .with_state(HistoryHttpState {
-            runtime,
-            task_observer,
-            recording_events: Arc::default(),
-        })
+        .with_state(HistoryHttpState { runtime })
 }
 
 fn valid_identifier(value: &str) -> bool {
@@ -154,90 +123,9 @@ async fn record_agent_event(
     let Some(history) = server.runtime.history() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    // INVARIANT: A finish must follow any pending recording start, including
-    // authorization and receipt publication, even if the HTTP caller leaves.
-    if matches!(
-        event.event,
-        AgentHistoryPayload::TaskStarted { record: true, .. }
-            | AgentHistoryPayload::TaskFinished { .. }
-    ) {
-        let events = server
-            .recording_events
-            .get_or_init(|| recording_worker(history.clone(), Arc::clone(&server.task_observer)));
-        let (reply, receipt) = oneshot::channel();
-        if events.send(RecordingEvent { event, reply }).await.is_err() {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        return receipt
-            .await
-            .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
-    }
-    append_agent_event(history, server.task_observer.get(), event, None).await
-}
-
-fn recording_worker(
-    history: JobHistory,
-    observer: Arc<OnceLock<AgentTaskObserver>>,
-) -> mpsc::Sender<RecordingEvent> {
-    let (events, mut pending) = mpsc::channel::<RecordingEvent>(8);
-    tokio::spawn(async move {
-        let mut warnings = RecordingWarnings::new();
-        while let Some(RecordingEvent { event, reply }) = pending.recv().await {
-            let response =
-                append_agent_event(&history, observer.get(), event, Some(&mut warnings)).await;
-            let _ = reply.send(response);
-        }
-    });
-    events
-}
-
-async fn append_agent_event(
-    history: &JobHistory,
-    observer: Option<&AgentTaskObserver>,
-    event: AgentHistoryEvent,
-    mut warnings: Option<&mut RecordingWarnings>,
-) -> Response {
-    let task_activity = observer.map(|observer| {
-        let activity = match &event.event {
-            AgentHistoryPayload::TaskStarted { record, .. } => {
-                AgentTaskActivity::Started { record: *record }
-            }
-            AgentHistoryPayload::TaskFinished { .. } => AgentTaskActivity::Finished,
-            AgentHistoryPayload::ModelTurn { .. } | AgentHistoryPayload::ToolResult { .. } => {
-                AgentTaskActivity::Progress
-            }
-        };
-        (observer, event.task_id.clone(), activity)
-    });
-    let event_id = warnings.as_ref().map(|_| event.event_id.clone());
     match history.append_agent_event(event).await {
-        Ok(AgentEventReceipt::Recorded) => {
-            let recording_warning = match task_activity {
-                Some((observer, task_id, activity)) => observer(task_id, activity).await,
-                None => None,
-            };
-            if let Some((warnings, event_id)) = warnings.as_mut().zip(event_id)
-                && let Some(warning) = &recording_warning
-            {
-                if warnings.len() == RECENT_RECORDING_WARNING_LIMIT {
-                    warnings.pop_front();
-                }
-                warnings.push_back((event_id, warning.clone()));
-            }
-            Json(AgentHistoryEventReceipt { recording_warning }).into_response()
-        }
-        Ok(AgentEventReceipt::AlreadyRecorded) => {
-            let recording_warning =
-                warnings
-                    .as_ref()
-                    .zip(event_id)
-                    .and_then(|(warnings, event_id)| {
-                        warnings
-                            .iter()
-                            .find(|(id, _)| *id == event_id)
-                            .map(|(_, warning)| warning.clone())
-                    });
-            Json(AgentHistoryEventReceipt { recording_warning }).into_response()
+        Ok(AgentEventReceipt::Recorded | AgentEventReceipt::AlreadyRecorded) => {
+            Json(()).into_response()
         }
         Ok(AgentEventReceipt::ConflictingId) => (
             StatusCode::CONFLICT,
@@ -284,8 +172,6 @@ mod tests {
     fn state() -> HistoryHttpState {
         HistoryHttpState {
             runtime: JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default()),
-            task_observer: Arc::new(OnceLock::new()),
-            recording_events: Arc::default(),
         }
     }
 

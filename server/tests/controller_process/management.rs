@@ -2,7 +2,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use hebbian_contracts::{ArmMode, ConfigurationStatus, ControllerStatus, RobotState};
+use hebbian_contracts::{
+    ArmMode, ConfigurationStatus, ConnectionId, ControllerStatus, RobotSession, RobotState,
+    SessionConnection, SessionEndReason, SessionPhase,
+};
 use hebbian_rua::configuration::{ConfigurationClient, Confirmations};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
@@ -26,6 +29,7 @@ struct Server {
     // WHY: Any change to the setup is a new robot, so the path follows the
     // controller's current robot each time it is ready.
     robot: std::sync::Mutex<String>,
+    connection: std::sync::Mutex<Option<ConnectionId>>,
     token: String,
     http: Client,
     group: ConfigurationClient,
@@ -203,9 +207,94 @@ impl Server {
             robot: std::sync::Mutex::new(pair_robot),
             token: token.clone(),
             group: ConfigurationClient::new(&root, "pair", &token)?,
+            connection: std::sync::Mutex::default(),
             root,
             http: Client::builder().timeout(STARTUP).build()?,
         })
+    }
+
+    async fn connect(&self) -> Result<SessionConnection> {
+        self.connect_to(&self.robot()).await
+    }
+
+    async fn connect_to(&self, robot: &str) -> Result<SessionConnection> {
+        let connected: SessionConnection = self
+            .http
+            .post(format!("{robot}/session/connect"))
+            .json(&json!({"client":"test", "record":false}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let live = format!(
+            "{robot}/session/connections/{}/live",
+            connected.connection_id
+        );
+        let http = self.http.clone();
+        tokio::spawn(async move {
+            while let Ok(mut stream) = http.get(&live).send().await
+                && stream.status().is_success()
+            {
+                while let Ok(Some(_)) = stream.chunk().await {}
+            }
+        });
+        *self
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(connected.connection_id.clone());
+        Ok(connected)
+    }
+
+    async fn end_session(&self) -> Result<RobotSession> {
+        let robot = self.robot();
+        let session: RobotSession = self
+            .http
+            .get(format!("{robot}/session"))
+            .send()
+            .await?
+            .json()
+            .await?;
+        self.http
+            .post(format!("{robot}/session/end"))
+            .json(&json!({"session_id":session.id}))
+            .send()
+            .await?
+            .error_for_status()?;
+        self.closed_session().await
+    }
+
+    async fn closed_session(&self) -> Result<RobotSession> {
+        timeout(STARTUP, async {
+            loop {
+                let session: RobotSession = self
+                    .http
+                    .get(self.url("session"))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                if matches!(session.phase, SessionPhase::Ended { .. }) {
+                    return Ok(session);
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?
+    }
+
+    fn post_work(&self, url: String) -> reqwest::RequestBuilder {
+        let request = self.http.post(url);
+        match &*self
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(id) => request.header("x-rua-connection", id.as_str()),
+            None => request,
+        }
     }
 
     fn robot(&self) -> String {
@@ -296,18 +385,17 @@ impl Server {
         operation_id: Uuid,
     ) -> Result<Response> {
         Ok(self
-            .http
-            .post(self.url("commands"))
+            .post_work(self.url("commands"))
             .json(&json!({
                 "operation_id":operation_id, "server_instance_id":instance["id"],
-                "arm":"left", "command":{"kind":command},
+                "arm":"left", "command":command_body(command),
             }))
             .send()
             .await?)
     }
 
     fn rehome(&self, instance: &Value, cameras: &[&str]) -> reqwest::RequestBuilder {
-        self.http.post(self.url("job-runs")).json(&json!({
+        self.post_work(self.url("job-runs")).json(&json!({
             "request_id":Uuid::new_v4(),
             "server_instance_id":instance["id"],
             "purpose":"Rehome the simulated left arm",
@@ -504,7 +592,9 @@ async fn camera_edits_keep_an_enabled_controller_attached() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let server = Server::start(temporary.path(), None).await?;
     let initial = server.ready(&["left", "right"]).await?;
+    server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    server.end_session().await?;
 
     let mut target = initial.desired.configuration.clone();
     assert!(target.cameras.remove("offline_camera").is_some());
@@ -518,7 +608,7 @@ async fn camera_edits_keep_an_enabled_controller_attached() -> Result<()> {
     server.group.apply(&plan, CONFIRMED, None).await?;
     let restored = wait_pair(&server, ArmMode::Holding).await?;
     assert_eq!(restored.configuration_id, initial.configuration_id);
-    set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
+    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
     Ok(())
 }
 
@@ -578,7 +668,9 @@ async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_cont
     )
     .await?;
     let ready = server.ready(&["left", "right"]).await?;
+    server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    server.end_session().await?;
 
     let cameras = format!("{}/v1/cameras", server.root);
     let listed: Vec<Value> = server
@@ -637,7 +729,7 @@ async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_cont
         let current = wait_pair(&server, ArmMode::Holding).await?;
         assert_eq!(current.configuration_id, ready.configuration_id);
     }
-    set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
+    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
     Ok(())
 }
 
@@ -674,6 +766,7 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
             "application/problem+json"
         );
     }
+    server.connect().await?;
     server
         .control("enable", &instance)
         .await?
@@ -692,6 +785,7 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
         .await?
         .error_for_status()?;
     server.wait_mode(ArmMode::Disabled).await?;
+    server.end_session().await?;
     let held = server.group.reserve(1).await?;
     assert!(
         server
@@ -736,11 +830,133 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
 }
 
 #[tokio::test]
+async fn the_last_client_to_leave_ends_the_session() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let ready = server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    let refused = server.control("enable", &instance).await?;
+    assert!(!refused.text().await?.contains("accepted"));
+
+    let first = server.connect().await?;
+    let second = server.connect().await?;
+    assert!(first.started);
+    assert!(!second.started);
+    assert_eq!(first.session.id, second.session.id);
+    assert_eq!(first.session.devices.len(), 3);
+    server
+        .control("enable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Holding).await?;
+
+    let mut target = ready.desired.configuration;
+    target.arms.remove("right");
+    let refused = server.group.plan(target.clone()).await;
+    let refused = match refused {
+        Ok(plan) => server.group.apply(&plan, CONFIRMED, None).await.err(),
+        Err(error) => Some(error),
+    }
+    .context("A configuration change was accepted during a session")?;
+    assert!(
+        refused.to_string().contains("rua disconnect --all"),
+        "{refused}"
+    );
+
+    let disconnect = |connection: ConnectionId| {
+        server
+            .http
+            .post(server.url("session/disconnect"))
+            .json(&json!({"connection_id":connection}))
+            .send()
+    };
+    let remaining: RobotSession = disconnect(second.connection_id).await?.json().await?;
+    assert_eq!(remaining.phase, SessionPhase::Active);
+    disconnect(first.connection_id).await?.error_for_status()?;
+    let ended = server.closed_session().await?;
+    assert!(matches!(
+        ended.phase,
+        SessionPhase::Ended {
+            reason: SessionEndReason::LastClientLeft,
+            ..
+        }
+    ));
+
+    // INVARIANT: Ending a session keeps the arm's torque, and disabling needs no session.
+    server.wait_mode(ArmMode::Holding).await?;
+    let rehome = server.rehome(&instance, &[]).send().await?;
+    assert_eq!(rehome.status(), StatusCode::CONFLICT);
+    server
+        .control("disable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Disabled).await?;
+
+    let stored: Value = server
+        .http
+        .post(server.url("session/search"))
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(stored["sessions"], json!([ended]));
+    let returned_home: Value = server
+        .http
+        .post(server.url("history/search"))
+        .json(&json!({"session_ids":[ended.id]}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(returned_home["jobs"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ending_a_session_lets_its_job_finish() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    let robot = server.robot();
+    let job = start_slow_move(&server, &robot, &instance, "left").await?;
+    let session: RobotSession = serde_json::from_value(server.get("session").await?)?;
+    server
+        .http
+        .post(server.url("session/end"))
+        .json(&json!({"session_id":session.id}))
+        .send()
+        .await?
+        .error_for_status()?;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        job_phase(&server, &robot, &job).await?,
+        (StatusCode::OK, json!("running"))
+    );
+    let ending: RobotSession = serde_json::from_value(server.get("session").await?)?;
+    assert!(matches!(ending.phase, SessionPhase::Ending { .. }));
+    assert_eq!(
+        server.rehome(&instance, &[]).send().await?.status(),
+        StatusCode::CONFLICT
+    );
+    server
+        .control("stop", &instance)
+        .await?
+        .error_for_status()?;
+    server.closed_session().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let server = Server::start(temporary.path(), None).await?;
     server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
+    server.connect().await?;
     let id = Uuid::new_v4();
     let enable = || server.control_with_id("enable", &instance, id);
     let accepted = enable().await?.error_for_status()?.json::<Value>().await?;
@@ -751,6 +967,7 @@ async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Res
         .await?
         .error_for_status()?;
     server.wait_mode(ArmMode::Disabled).await?;
+    server.end_session().await?;
     let reservation = server.group.reserve(1).await?;
     assert_eq!(
         enable().await?.error_for_status()?.json::<Value>().await?,
@@ -793,6 +1010,7 @@ async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
     .await?;
     server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
+    server.connect().await?;
     server
         .control("enable", &instance)
         .await?
@@ -839,6 +1057,7 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
     let server = Server::start(temporary.path(), None).await?;
     server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
+    server.connect().await?;
     server
         .control("enable", &instance)
         .await?
@@ -853,7 +1072,8 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         server.rehome(&instance, &[]).send().await?.status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    for command in ["stop", "disable"] {
+    // WHY: Without its configuration the server cannot confirm that it may move the arm.
+    for command in ["stop", "disable_immediately"] {
         server
             .control(command, &instance)
             .await?
@@ -868,6 +1088,7 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         temporary.path().join("unavailable"),
         temporary.path().join("configurations"),
     )?;
+    server.connect().await?;
     server
         .control("enable", &instance)
         .await?
@@ -1338,8 +1559,7 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     assert!(blocked.applied_revision.is_none());
     assert_eq!(
         server
-            .http
-            .post(server.url("commands"))
+            .post_work(server.url("commands"))
             .json(&json!({}))
             .send()
             .await?
@@ -1367,15 +1587,21 @@ async fn stop_service(service: &mut Child) -> Result<()> {
     Ok(())
 }
 
+fn command_body(command: &str) -> Value {
+    match command {
+        "disable_immediately" => json!({"kind":"disable", "immediately":true}),
+        kind => json!({"kind":kind}),
+    }
+}
+
 async fn set_pair_mode(server: &Server, command: &str, mode: ArmMode) -> Result<()> {
     let instance = server.get("instance").await?;
     for arm in ["left", "right"] {
         server
-            .http
-            .post(server.url("commands"))
+            .post_work(server.url("commands"))
             .json(&json!({
                 "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
-                "arm":arm, "command":{"kind":command},
+                "arm":arm, "command":command_body(command),
             }))
             .send()
             .await?
@@ -1480,6 +1706,7 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
     } = supervised_pair(temporary.path()).await?;
     let mut connection = controller.spawn()?;
     server.ready(&["left", "right"]).await?;
+    server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     let socket = temporary.path().join("motor/motor.sock");
     let configuration =
@@ -1543,7 +1770,9 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     } = supervised_pair(temporary.path()).await?;
     let mut first = controller.spawn()?;
     let initial = server.ready(&["left", "right"]).await?;
+    server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    server.end_session().await?;
     assert!(server.group.reserve(1).await.is_err());
     let receipt = || -> Result<Uuid> {
         let contents = std::fs::read_to_string(temporary.path().join("motor/motor.lock"))?;
@@ -1603,7 +1832,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         .status_for_motor_attachment(&reservation, receipt()?)
         .await?;
     assert!(motor.try_wait()?.is_none());
-    set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
+    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
     let mut target = resumed.desired.configuration;
     target.arms.remove("right");
     let plan = server.group.plan(target).await?;
@@ -1937,11 +2166,17 @@ async fn start_slow_move(
     instance: &Value,
     arm: &str,
 ) -> Result<String> {
+    timeout(STARTUP, async {
+        // WHY: A controller that has just started is not ready for a session yet.
+        while server.connect_to(robot).await.is_err() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
     let enabled = timeout(STARTUP, async {
         loop {
             let response = server
-                .http
-                .post(format!("{robot}/commands"))
+                .post_work(format!("{robot}/commands"))
                 .json(&json!({
                     "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
                     "arm":arm, "command":{"kind":"enable"},
@@ -1977,8 +2212,7 @@ async fn start_slow_move(
     })
     .await??;
     Ok(server
-        .http
-        .post(format!("{robot}/job-runs"))
+        .post_work(format!("{robot}/job-runs"))
         .json(&json!({
             "request_id":Uuid::new_v4(),
             "server_instance_id":instance["id"],
@@ -2006,6 +2240,40 @@ async fn job_phase(server: &Server, robot: &str, job: &str) -> Result<(StatusCod
     Ok((status, body["phase"]["state"].clone()))
 }
 
+async fn end_session_and_stop(
+    server: &Server,
+    robot: &str,
+    instance: &Value,
+    arm: &str,
+) -> Result<()> {
+    let session: RobotSession = server
+        .http
+        .get(format!("{robot}/session"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    for (path, body) in [
+        ("session/end", json!({"session_id":session.id})),
+        (
+            "commands",
+            json!({
+                "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
+                "arm":arm, "command":{"kind":"stop"},
+            }),
+        ),
+    ] {
+        server
+            .http
+            .post(format!("{robot}/{path}"))
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> Result<()> {
     let temporary = tempfile::tempdir()?;
@@ -2016,8 +2284,8 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
     let pair_job = start_slow_move(&server, &pair_robot, &pair_instance, "left").await?;
 
     let (extra_record, extra_robot) = add_extra_controller(&server).await?;
-    // INVARIANT: Retiring a controller with a running job stops the job while its routes
-    // still answer, and only then removes them.
+    // INVARIANT: Retiring a controller waits for its session to end, so its job and
+    // routes stay until then.
     let extra_instance: Value = server
         .http
         .get(format!("{extra_robot}/instance"))
@@ -2049,6 +2317,12 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
         .json()
         .await?;
     assert!(retired.retired_unix_millis.is_some());
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        job_phase(&server, &extra_robot, &extra_job).await?,
+        (StatusCode::OK, json!("running"))
+    );
+    end_session_and_stop(&server, &extra_robot, &extra_instance, "extra").await?;
     timeout(STARTUP, async {
         loop {
             let (status, _) = job_phase(&server, &extra_robot, &extra_job).await?;
