@@ -7,7 +7,7 @@ use super::{Begun, BusRecovery, Flow, Runner, runner_for};
 use crate::arm::Now;
 use crate::config::{ControllerConfig, EnableChecks};
 use crate::control_link::Link;
-use crate::plant::{Feedback, Plant, PlantWritePermit, RecoveryObservation};
+use crate::plant::{Feedback, Pacing, Plant, PlantWritePermit, RecoveryObservation};
 use hebbian_contracts::{ArmMode, Command};
 #[path = "inter_arm_tests.rs"]
 mod inter_arm_tests;
@@ -35,6 +35,7 @@ struct FollowWrites {
 }
 
 struct ScriptedPlant {
+    pacing: Pacing,
     readings: VecDeque<Feedback>,
     last: Feedback,
     heartbeat_fails: bool,
@@ -50,6 +51,7 @@ struct ScriptedPlant {
 impl ScriptedPlant {
     fn new(readings: Vec<Feedback>, calls: &Calls) -> Self {
         Self {
+            pacing: Pacing::Clock,
             last: readings[0].clone(),
             readings: readings.into(),
             heartbeat_fails: false,
@@ -65,6 +67,10 @@ impl ScriptedPlant {
 }
 
 impl Plant for ScriptedPlant {
+    fn pacing(&self) -> Pacing {
+        self.pacing
+    }
+
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
         if self.unanswered_reads > 0 {
             self.unanswered_reads -= 1;
