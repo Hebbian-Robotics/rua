@@ -2322,8 +2322,9 @@ async fn live_motion_reserves_one_arm_then_returns_it_to_jobs() -> TestResult {
     let state = within(client.state()).await??;
     let arm = &state.arms[0];
     let tool = arm.tool.as_ref().ok_or("expected tool feedback")?;
-    let stale = within(client.open_live_motion(ARM, arm.revision.wrapping_add(1), None)).await?;
-    assert!(matches!(stale, Err(error) if error.to_string().contains("revision changed")));
+    let refused_open =
+        within(client.open_live_motion(ARM, arm.revision.wrapping_add(1), None)).await?;
+    assert!(matches!(refused_open, Err(error) if error.to_string().contains("revision changed")));
     let mut motion = within(client.open_live_motion(ARM, arm.revision, None)).await??;
     assert!(
         client
