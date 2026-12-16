@@ -51,13 +51,7 @@ fn connectable_local_address(address: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, address.port())
 }
 
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CameraPublishIssuerPolicy {
-    AllowLocal,
-    #[default]
-    RequireGateway,
-}
+pub use hebbian_contracts::CameraPublishIssuer;
 
 #[derive(Debug, Clone)]
 pub struct SharedCameraRoom {
@@ -100,7 +94,7 @@ impl SharedCameraRole {
 #[derive(Debug, Clone)]
 pub struct WebSettings {
     pub local_cameras_only: bool,
-    pub camera_publish_issuer: CameraPublishIssuerPolicy,
+    pub camera_publish_issuer: CameraPublishIssuer,
     pub recordings_directory: PathBuf,
     pub recording_archive: Option<recordings::RecordingArchive>,
     pub enable_recording: bool,
@@ -232,14 +226,14 @@ struct Access {
     phone_page_url: String,
 }
 
-fn camera_publisher_access(policy: CameraPublishIssuerPolicy) -> CameraPublisherAccess {
+fn camera_publisher_access(policy: CameraPublishIssuer) -> CameraPublisherAccess {
     match std::env::var("RUA_CAMERA_PUBLISH_ISSUER_TOKEN") {
         Ok(credential) => uuid::Uuid::parse_str(&credential).map_or(
             CameraPublisherAccess::Disabled,
             CameraPublisherAccess::Gateway,
         ),
         Err(std::env::VarError::NotPresent)
-            if matches!(policy, CameraPublishIssuerPolicy::AllowLocal) =>
+            if matches!(policy, CameraPublishIssuer::AllowLocal) =>
         {
             CameraPublisherAccess::Local
         }

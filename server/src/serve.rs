@@ -109,11 +109,7 @@ fn clear_simulator_arms(directory: &Path) -> anyhow::Result<()> {
     }
 }
 
-fn publish_simulator_arms<'a>(
-    directory: &Path,
-    arms: impl IntoIterator<Item = &'a ConfiguredArm>,
-) -> anyhow::Result<()> {
-    let names: Vec<&str> = arms.into_iter().map(|arm| arm.name.as_str()).collect();
+fn publish_simulator_arm_names(directory: &Path, names: &[&str]) -> anyhow::Result<()> {
     let mut manifest = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut manifest, &names)?;
     manifest.persist(directory.join(SIMULATOR_ARMS_FILE))?;

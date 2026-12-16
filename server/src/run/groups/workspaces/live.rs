@@ -239,7 +239,7 @@ async fn authorized_robot(
         .directory
         .group(&robot.controller_id)
         .ok_or_else(robot_unavailable)?;
-    Ok((Arc::clone(group), robot.workspace_id.clone()))
+    Ok((group, robot.workspace_id.clone()))
 }
 
 #[derive(Clone)]

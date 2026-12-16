@@ -13,20 +13,20 @@ use serde::Deserialize;
 
 use super::{Problem, Result, authorize, management_token};
 use crate::run::Management;
-use crate::run::groups::Group;
+use crate::run::groups::Fleet;
 
 struct RobotApi {
     store: Arc<dyn Management>,
-    groups: Vec<Arc<Group>>,
+    fleet: Arc<Fleet>,
 }
 
 pub(in crate::run) fn routes(
     store: &Arc<dyn Management>,
-    groups: Vec<Arc<Group>>,
+    fleet: Arc<Fleet>,
 ) -> anyhow::Result<Router> {
     let robots = Arc::new(RobotApi {
         store: Arc::clone(store),
-        groups,
+        fleet,
     });
     Ok(Router::new()
         .route("/v1/robot-records/{robot_id}/related", get(related))
@@ -128,7 +128,8 @@ async fn related(
     let id =
         RobotId::try_from(raw_id).map_err(|detail| Problem(StatusCode::BAD_REQUEST, detail))?;
     let controller_robots: BTreeMap<String, RobotId> = robots
-        .groups
+        .fleet
+        .groups()
         .iter()
         .filter_map(|group| {
             group

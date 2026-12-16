@@ -20,6 +20,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use crate::controller_setup::ConfiguredArm;
 
 mod controller;
+mod fleet;
 mod groups;
 mod management;
 mod trace_archives;
@@ -222,8 +223,45 @@ pub(crate) struct ApiDeployment {
     pub media: crate::media::MediaPlan,
 }
 
+// WHY: Controllers come from the configuration store, so the server starts and
+// retires them while it runs. A managed and an unmanaged server differ only in
+// where the records are and whether operators may edit them.
+pub(crate) trait ControllerSource: Send + Sync {
+    fn fleet(&self) -> anyhow::Result<hebbian_contracts::ControllerFleet>;
+    // INVARIANT: Admitting prepares the controller's first deployment; nothing
+    // runs until the fleet starts it. A failed admission leaves nothing behind.
+    fn admit(
+        &self,
+        controller: &str,
+        provisioning: &hebbian_contracts::ControllerProvisioning,
+    ) -> anyhow::Result<Admission>;
+    fn release(&self, controller: &str);
+}
+
+pub(crate) struct Admission {
+    pub(crate) deployment: ApiDeployment,
+    pub(crate) revision: Option<ConfigurationRevision>,
+}
+
 pub(crate) trait Management: Send + Sync {
-    fn initial(&self, group: &str) -> anyhow::Result<ConfigurationRevision>;
+    fn list_controllers(&self) -> anyhow::Result<hebbian_contracts::ControllerFleet>;
+    fn read_controller(
+        &self,
+        controller: &hebbian_contracts::Identifier,
+    ) -> anyhow::Result<Option<hebbian_contracts::ControllerProvisioningRevision>>;
+    fn commit_controller(
+        &self,
+        controller: &hebbian_contracts::Identifier,
+        expected: u64,
+        provisioning: &hebbian_contracts::ControllerProvisioning,
+        operator_proof: Option<&str>,
+    ) -> anyhow::Result<hebbian_contracts::ControllerProvisioningRevision>;
+    fn retire_controller(
+        &self,
+        controller: &hebbian_contracts::Identifier,
+        expected: u64,
+        operator_proof: Option<&str>,
+    ) -> anyhow::Result<hebbian_contracts::ControllerProvisioningRevision>;
     fn read(&self, group: &str) -> anyhow::Result<ConfigurationRevision>;
     fn provisioned_arms(&self, group: &str) -> Vec<String>;
     fn build(
@@ -498,7 +536,7 @@ impl RunningApi {
 }
 
 pub(crate) fn run_supervised(
-    deployments: Vec<ApiDeployment>,
+    source: Arc<dyn ControllerSource>,
     http_address: &str,
     capabilities: &web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
@@ -514,7 +552,6 @@ pub(crate) fn run_supervised(
         Err(error) => return Err(error).context("Read RUA_REQUIRE_CONTROLLER_MEMBERSHIP"),
     };
     let shutdown_requested = shutdown_flag()?;
-    let stopping = Arc::clone(&shutdown_requested);
     let crate::ServerExtensions {
         workspace_catalog,
         workspace_identity,
@@ -524,14 +561,17 @@ pub(crate) fn run_supervised(
         .as_ref()
         .map(|_| trace_archives::trace_archive_routes(recording_archive.clone()))
         .transpose()?;
-    let (server, groups) = HttpListener::start(http_address, move |runtime, bound| {
-        let (routes, groups) = groups::mount(
-            deployments,
+    let status = Arc::new(fleet::FleetStatus::default());
+    let provisioning_routes = management
+        .as_ref()
+        .map(|store| management::controllers::routes(store, Arc::clone(&status)))
+        .transpose()?;
+    let (server, controllers) = HttpListener::start(http_address, move |runtime, bound| {
+        let (routes, controllers) = groups::mount(
             runtime,
             bound,
             capabilities,
             management.as_ref(),
-            &stopping,
             groups::MountOptions {
                 require_controller_membership,
                 workspace_catalog,
@@ -539,19 +579,26 @@ pub(crate) fn run_supervised(
                 recording_archive,
             },
         )?;
-        Ok((routes.merge(archive_routes.unwrap_or_default()), groups))
+        Ok((
+            routes
+                .merge(archive_routes.unwrap_or_default())
+                .merge(provisioning_routes.unwrap_or_default()),
+            controllers,
+        ))
     })?;
+    let mut reconciler = fleet::Reconciler::new(source, Arc::clone(&controllers), status);
+    reconciler.step();
     // CONSTRAINT: Launchers read the bound address from this startup announcement.
     eprintln!("HTTP on http://{}", server.local_address());
+    let mut next_poll = std::time::Instant::now() + fleet::POLL_INTERVAL;
     while !shutdown_requested.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
+        if std::time::Instant::now() >= next_poll {
+            reconciler.step();
+            next_poll = std::time::Instant::now() + fleet::POLL_INTERVAL;
+        }
     }
-    for group in &groups {
-        group.begin_shutdown();
-    }
-    for group in groups {
-        group.shutdown();
-    }
+    controllers.shutdown();
     server.close();
     Ok(())
 }
