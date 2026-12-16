@@ -458,10 +458,13 @@ fn drop_arm_device_names(directory: &Path) -> Result<()> {
             }
         }
         if changed {
-            // INVARIANT: A reader sees the old file or the new one, never a partial one.
-            let partial = path.with_extension("json.partial");
-            std::fs::write(&partial, serde_json::to_vec_pretty(&stored)?)?;
-            std::fs::rename(&partial, &path)?;
+            // INVARIANT: A reader sees the old file or the new one, never a
+            // partial one, and the rewrite survives power loss like any revision.
+            let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+            serde_json::to_writer_pretty(&mut staged, &stored)?;
+            staged.as_file().sync_all()?;
+            staged.persist(&path)?;
+            File::open(directory)?.sync_all()?;
         }
     }
     Ok(())

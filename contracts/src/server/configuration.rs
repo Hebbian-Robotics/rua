@@ -116,7 +116,19 @@ impl ConfigurationStatus {
         }
         let attached =
             matches!(self.controller, ControllerStatus::Online) && self.configuration_id.is_some();
-        for name in &self.provisioned_arms {
+        // WHY: A removed registered arm leaves the membership, but its absence
+        // is still evidence for the previously verified layout.
+        let arms: std::collections::BTreeSet<&String> = self
+            .provisioned_arms
+            .iter()
+            .chain(
+                self.desired
+                    .verified_configuration
+                    .iter()
+                    .flat_map(|previous| previous.arms.keys()),
+            )
+            .collect();
+        for name in arms {
             let field = format!("arms.{name}");
             let active = self.active_arms.contains(name);
             if let Some(arm) = applied.arms.get(name) {
