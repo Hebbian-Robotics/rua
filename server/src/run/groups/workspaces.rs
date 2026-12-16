@@ -310,6 +310,11 @@ fn initialize_database(path: &FilePath) -> Result<()> {
             id TEXT PRIMARY KEY NOT NULL,
             controller_id TEXT NOT NULL UNIQUE
         );
+        CREATE TABLE IF NOT EXISTS retired_robots (
+            id TEXT PRIMARY KEY NOT NULL,
+            controller_id TEXT NOT NULL,
+            retired_unix_millis INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS robot_aliases (
             workspace_id TEXT NOT NULL REFERENCES workspaces(id),
             robot_id TEXT NOT NULL REFERENCES workspace_robots(id),

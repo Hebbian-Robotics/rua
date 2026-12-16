@@ -121,7 +121,7 @@ fn only_removed_camera_grants_are_revoked_and_readding_issues_a_new_grant() -> a
     let overview = CameraName::try_from("overview")?;
     let camera = |room: &str| SharedCameraRoom {
         room: room.into(),
-        can_publish: false,
+        role: crate::web::SharedCameraRole::Watch,
         recording_notice: SharedRecordingNotice::default(),
     };
     let grants = SharedCameraGrants::from(BTreeMap::from([
@@ -129,14 +129,47 @@ fn only_removed_camera_grants_are_revoked_and_readding_issues_a_new_grant() -> a
         (overview.clone(), camera("overview-room")),
     ]));
     let initial = grants.snapshot();
-    grants.replace(BTreeMap::from([(wrist.clone(), camera("wrist-room"))]));
+    let _ = grants.replace(BTreeMap::from([(wrist.clone(), camera("wrist-room"))]));
     assert!(initial[&overview].revoked.load(Ordering::Acquire));
     assert!(!initial[&wrist].revoked.load(Ordering::Acquire));
-    grants.replace(BTreeMap::from([
+    let _ = grants.replace(BTreeMap::from([
         (wrist, camera("wrist-room")),
         (overview.clone(), camera("overview-room")),
     ]));
     assert!(initial[&overview].revoked.load(Ordering::Acquire));
     assert!(!grants.snapshot()[&overview].revoked.load(Ordering::Acquire));
+    Ok(())
+}
+
+#[test]
+fn losing_a_role_revokes_exactly_what_that_role_granted() -> anyhow::Result<()> {
+    use crate::web::SharedCameraRole::{Publish, PublishAndWatch, Watch};
+    let overview = CameraName::try_from("overview")?;
+    let camera = |role| SharedCameraRoom {
+        room: "overview-room".into(),
+        role,
+        recording_notice: SharedRecordingNotice::default(),
+    };
+    let lost_publisher = [("overview-room".to_owned(), overview.clone())];
+    let grants = SharedCameraGrants::from(BTreeMap::from([(overview.clone(), camera(Publish))]));
+    let gained_watch = grants.replace(BTreeMap::from([(
+        overview.clone(),
+        camera(PublishAndWatch),
+    )]));
+    assert!(gained_watch.is_empty());
+    let watching = grants.snapshot();
+    assert_eq!(
+        grants.replace(BTreeMap::from([(overview.clone(), camera(Publish))])),
+        []
+    );
+    assert!(
+        watching[&overview].revoked.load(Ordering::Acquire),
+        "Viewers lose the feed"
+    );
+    assert_eq!(
+        grants.replace(BTreeMap::from([(overview.clone(), camera(Watch))])),
+        lost_publisher
+    );
+    assert_eq!(grants.replace(BTreeMap::new()), []);
     Ok(())
 }

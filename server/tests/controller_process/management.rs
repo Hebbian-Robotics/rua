@@ -23,7 +23,9 @@ const STARTUP: Duration = Duration::from_secs(15);
 struct Server {
     _child: Child,
     root: String,
-    robot: String,
+    // WHY: Any change to the setup is a new robot, so the path follows the
+    // controller's current robot each time it is ready.
+    robot: std::sync::Mutex<String>,
     token: String,
     http: Client,
     group: ConfigurationClient,
@@ -168,7 +170,7 @@ impl Server {
             .context("Missing the pair robot")?;
         Ok(Self {
             _child: child,
-            robot: pair_robot,
+            robot: std::sync::Mutex::new(pair_robot),
             token: token.clone(),
             group: ConfigurationClient::new(&root, "pair", &token)?,
             root,
@@ -176,8 +178,25 @@ impl Server {
         })
     }
 
+    fn robot(&self) -> String {
+        self.robot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn follow_robot(&self) -> Result<()> {
+        if let Some(robot) = robot_paths(&self.root).await?.remove("pair") {
+            *self
+                .robot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = robot;
+        }
+        Ok(())
+    }
+
     fn url(&self, suffix: &str) -> String {
-        format!("{}/{suffix}", self.robot)
+        format!("{}/{suffix}", self.robot())
     }
 
     fn operator_url(&self, suffix: &str) -> String {
@@ -225,6 +244,7 @@ impl Server {
                             })
                     })
                 {
+                    self.follow_robot().await?;
                     return Ok(status);
                 }
                 sleep(Duration::from_millis(30)).await;
@@ -1006,6 +1026,7 @@ async fn a_camera_change_can_be_verified_without_live_frames() -> Result<()> {
         server.group.status().await?.desired.verified_revision,
         Some(committed.revision)
     );
+    server.follow_robot().await?;
     assert_eq!(server.get("instance").await?, instance);
     Ok(())
 }
@@ -1346,6 +1367,7 @@ async fn wait_pair(server: &Server, mode: ArmMode) -> Result<ConfigurationStatus
                         })
                 })
             {
+                server.follow_robot().await?;
                 return Ok(status);
             }
             sleep(Duration::from_millis(30)).await;
@@ -1583,7 +1605,7 @@ async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<
 
     let camera = json!({
         "name": "overview",
-        "publisher": {"kind": "usb", "controller": "bench", "port": "usb-1"},
+        "publisher": {"kind": "external", "controller": "bench"},
         "robots": ["pair", "bench"]
     });
     let created: Value = operator(server.http.post(&cameras))
@@ -1597,7 +1619,7 @@ async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<
     let camera_url = format!("{cameras}/{id}");
 
     let mut moved = camera.clone();
-    moved["publisher"] = json!({"kind": "usb", "controller": "pair", "port": "usb-3"});
+    moved["publisher"] = json!({"kind": "external", "controller": "pair"});
     let saved: Value = operator(server.http.put(&camera_url))
         .header("If-Match", "\"1\"")
         .json(&moved)
@@ -1698,5 +1720,108 @@ async fn a_camera_edit_waits_for_a_controller_in_maintenance() -> Result<()> {
         server.get("media/shared-cameras").await?,
         json!(["overview"])
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_setup_is_a_new_robot_and_the_old_one_answers_gone() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let initial = server.ready(&["left", "right"]).await?;
+    let first = server.robot();
+    let current_pair = || async {
+        timeout(STARTUP, async {
+            loop {
+                let robot = robot_paths(&server.root).await?.remove("pair");
+                if let Some(robot) = robot.filter(|robot| *robot != first) {
+                    return Ok::<_, anyhow::Error>(robot);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?
+    };
+
+    let mut moved = initial.desired.configuration.clone();
+    moved
+        .arms
+        .get_mut("left")
+        .context("Missing left arm")?
+        .base_pose = Some(hebbian_contracts::BasePose {
+        position_meters: [0.0, 0.35, 0.0],
+        yaw_radians: 0.0,
+    });
+    let plan = server.group.plan(moved.clone()).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let second = current_pair().await?;
+
+    let gone = server.http.get(&first).send().await?;
+    assert_eq!(gone.status(), StatusCode::GONE);
+    let record: Value = gone.json().await?;
+    assert_eq!(record["controller"], "pair");
+    assert!(record.get("successor").is_none());
+    assert_eq!(
+        server
+            .http
+            .get(format!("{first}/state"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::GONE
+    );
+
+    let plan = server.group.plan(initial.desired.configuration).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let third = timeout(STARTUP, async {
+        loop {
+            let robot = robot_paths(&server.root).await?.remove("pair");
+            if let Some(robot) = robot.filter(|robot| *robot != second) {
+                return Ok::<_, anyhow::Error>(robot);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    assert_ne!(third, first, "Undoing a change still makes a new robot");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_remote_controller_names_the_board_its_robot_runs_on() -> Result<()> {
+    use hebbian_rua_controller::controller_transport::ControllerInstanceId;
+    use hebbian_rua_controller_cloud::{
+        CONFIGURATION_LIMIT, attach_controller, fetch_controller_manifest,
+    };
+
+    let temporary = tempfile::tempdir()?;
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let server = Server::start(temporary.path(), Some((address, &credential))).await?;
+    let before = server.robot();
+    let endpoint = controller_endpoint(address)?;
+    let manifest =
+        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let _connection = attach_controller(
+        endpoint,
+        &credential,
+        ControllerInstanceId([5; 16]),
+        manifest.arms.into_iter().map(|arm| arm.name).collect(),
+        Uuid::from_slice(&manifest.configuration_id)?,
+        Some("100000003E2A9F1C".to_owned()),
+    )
+    .await?;
+    let retired = timeout(STARTUP, async {
+        loop {
+            let response = server.http.get(&before).send().await?;
+            if response.status() == StatusCode::GONE {
+                return Ok::<_, anyhow::Error>(response.json::<Value>().await?);
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await??;
+    assert_eq!(retired["composition"]["host"]["kind"], "unidentified");
+    server.follow_robot().await?;
+    assert_ne!(server.robot(), before);
     Ok(())
 }

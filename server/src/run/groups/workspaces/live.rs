@@ -232,7 +232,9 @@ async fn authorized_robot(
         .catalog(actor.clone(), &controllers)
         .await
         .map_err(|error| catalog_failure(&error))?;
-    let robot = view.robot(robot_id).ok_or_else(robot_unavailable)?;
+    let Some(robot) = view.robot(robot_id) else {
+        return Err(super::robots::retired_robot(state, actor, robot_id).await);
+    };
     let group = state
         .directory
         .group(&robot.controller_id)

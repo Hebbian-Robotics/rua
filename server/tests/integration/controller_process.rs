@@ -1131,6 +1131,12 @@ fn server_command_with_media(
         .arg(directory.join("traces"))
         .arg("--recordings-directory")
         .arg(directory.join("recordings"))
+        // WHY: Servers on one machine share the workspace catalog by default, and
+        // parallel tests reuse controller names.
+        .env(
+            "RUA_WORKSPACE_DATABASE",
+            directory.join("workspaces.sqlite3"),
+        )
         .args([
             "--http-address",
             "127.0.0.1:0",

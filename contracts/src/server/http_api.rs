@@ -26,6 +26,9 @@ pub struct CameraListing {
 pub struct ControllerDescriptor {
     pub id: String,
     pub arm_ids: Vec<String>,
+    /// The robot the controller currently runs, when robots are recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robot_id: Option<String>,
 }
 
 /// Configured robot and camera capabilities, independent of live arm feedback.

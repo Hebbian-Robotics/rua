@@ -212,6 +212,8 @@ impl Drop for ControllerGroups {
 
 #[derive(Clone)]
 pub(crate) struct ApiDeployment {
+    // INVARIANT: The robot this deployment runs; None when nothing records robots.
+    pub(crate) composition: Option<hebbian_contracts::Composition>,
     pub(crate) activation_directory: Option<Arc<tempfile::TempDir>>,
     // INVARIANT: Stable name for this robot's recordings, history and archived traces.
     pub storage_id: String,
@@ -260,6 +262,15 @@ pub(crate) trait Management: Send + Sync {
         camera: &hebbian_contracts::CameraRecord,
         operator_proof: Option<&str>,
     ) -> anyhow::Result<hebbian_contracts::CameraRevision>;
+    fn record_robot(
+        &self,
+        group: &str,
+        composition: &hebbian_contracts::Composition,
+    ) -> anyhow::Result<hebbian_contracts::RobotRecord>;
+    fn read_robot(
+        &self,
+        id: &hebbian_contracts::RobotId,
+    ) -> anyhow::Result<Option<hebbian_contracts::RobotRecord>>;
 }
 
 struct RunningApi {

@@ -123,7 +123,12 @@ On a managed server, cameras are records edited live through `/v1/cameras`
 with the operator token. Each camera has a stable ID, a name, an optional
 publisher controller, and the robots it is linked to. An edit applies to
 running controllers without restarting them, and removing a robot's link
-disconnects its viewers. To create a camera at an ID you choose, send `PUT` with
+disconnects its viewers. Publishing and viewing are separate: the publisher's
+own users see the feed only if its robot is linked too. Moving or clearing the
+publisher removes the previous one from the room and rejects its earlier
+publishing tokens. A USB publisher must be a controller provisioned with a
+capture input of the camera's name; the port records the approved port alias.
+To create a camera at an ID you choose, send `PUT` with
 `If-None-Match: *` instead of `If-Match`. Every revision stays readable at
 `/v1/cameras/{camera_id}/revisions/{revision}`:
 
@@ -134,8 +139,10 @@ curl -X PUT "$RUA_API_URL/v1/cameras/$CAMERA_ID" \
        "robots":["arm-a","arm-b"]}'
 ```
 
-The first time a managed server starts with no cameras registered, it imports
-`shared_cameras` from the server JSON. On an unmanaged server,
+The first time a managed server starts with shared cameras and none
+registered, it imports `shared_cameras` from the server JSON. Each import keeps
+the viewing access robots had: the publisher, and viewers whose saved
+configuration selects the camera. On an unmanaged server,
 declare which controller publishes each shared camera and which other
 controllers can watch it. Add this entry to the server JSON alongside
 `controllers`:

@@ -6,9 +6,18 @@ controllers run the motor cycles, and the media companion handles cameras.
 ## Workspaces and robots
 
 A workspace groups people and the robots they can use. One person can belong
-to several workspaces. A robot has a stable ID and a controller that manages
-one or more arms. A two-arm robot accepts a coordinated job. Two independent
-robots accept separate jobs even if their controllers run on the same machine.
+to several workspaces. A controller manages one or more arms. A two-arm robot
+accepts a coordinated job. Two independent robots accept separate jobs even if
+their controllers run on the same machine.
+
+A robot is one exact setup: the computer its controller runs on, each arm's
+USB controller board, the arm mounts and calibration, and its cameras with their
+placement. The server records that composition when a configuration is applied.
+The same composition keeps its robot ID. Any change, including undoing an
+earlier one, gives the controller a new robot ID. The previous ID answers
+`410 Gone` with its record, which names the controller but no successor:
+list `/v1/robots` to choose the robot the controller runs now. Robots that
+share parts can still be compared, because every record keeps its composition.
 
 Clients use the [workspace API](write-your-own-loop.md#choose-a-robot-in-a-workspace)
 for discovery. Membership determines what a caller can see. The server checks

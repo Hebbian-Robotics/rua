@@ -17,7 +17,7 @@ use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
 use hebbian_rua_server::profile::{self, JointLimitSource, RobotProfile};
 use hebbian_rua_server::recording::SharedRecordingNotice;
-use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRoom, WebSettings};
+use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRole, SharedCameraRoom, WebSettings};
 use serde::Deserialize;
 use server_access::new_room_name;
 use sha2::{Digest, Sha256};
@@ -163,6 +163,7 @@ impl DeploymentConfiguration {
                         pairing_issuer,
                         trace_directories: BTreeMap::new(),
                         trace_archive: None,
+                        reported_board: std::sync::Arc::new(tokio::sync::watch::Sender::new(None)),
                         identity: tonic::transport::Identity::from_pem(
                             std::fs::read(config_directory.join(tls_certificate))?,
                             std::fs::read(config_directory.join(tls_key))?,
@@ -648,7 +649,14 @@ fn configured_arm(
         input.base_pose = Some(base_pose);
     }
     input.trace_directory = trace_directory.to_string_lossy().into_owned();
-    write_arm_config(name, work_directory, input, uses_local_hardware)
+    let mut configured = write_arm_config(name, work_directory, input, uses_local_hardware)?;
+    configured.adapter_serial = arm
+        .so101_serial
+        .clone()
+        .map(hebbian_contracts::AdapterSerial::try_from)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
+    Ok(configured)
 }
 
 fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration, PathBuf)> {
@@ -855,13 +863,15 @@ fn robot_deployments(
             let shared_cameras: BTreeMap<_, _> = camera_rooms
                 .iter()
                 .filter_map(|(camera, configuration, room, recording_notice)| {
-                    let can_publish = configuration.publisher_group == name;
-                    (can_publish || configuration.viewer_groups.contains(&name)).then(|| {
+                    // WHY: A declared publisher has always watched its own feed.
+                    let publishes = configuration.publisher_group == name;
+                    let watches = publishes || configuration.viewer_groups.contains(&name);
+                    SharedCameraRole::new(publishes, watches).map(|role| {
                         (
                             camera.clone(),
                             SharedCameraRoom {
                                 room: room.clone(),
-                                can_publish,
+                                role,
                                 recording_notice: recording_notice.clone(),
                             },
                         )
@@ -895,6 +905,7 @@ fn robot_deployments(
                 simulator_camera_socket,
             };
             Ok(ApiDeployment {
+                composition: None,
                 activation_directory: None,
                 storage_id: media_config.storage_id,
                 group,

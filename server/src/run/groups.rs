@@ -28,6 +28,7 @@ use crate::media::{MediaPlan, MediaSupervisor};
 
 pub(super) struct Group {
     provisioned: ControllerDescriptor,
+    robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
     pub(super) shutdown_requested: Arc<AtomicBool>,
@@ -288,6 +289,7 @@ impl Group {
             controller.arm_ids = management.provisioned_arms(id);
             controller.arm_ids.sort_unstable();
         }
+        controller.robot_id = self.current_robot().map(|robot| robot.id.to_string());
         controller
     }
 
@@ -365,6 +367,88 @@ impl Group {
     // INVARIANT: Called off the async workers with exclusive admission and only
     // after the desired revision has been durably committed.
     pub(super) fn install(
+        self: &Arc<Self>,
+        current: RwLockWriteGuard<'_, Option<Installed>>,
+        deployment: ApiDeployment,
+        previous: &ConfigurationRevision,
+        target: ConfigurationRevision,
+    ) -> Result<()> {
+        let composition = deployment.composition.clone();
+        self.install_deployment(current, deployment, previous, target)?;
+        self.record_robot(composition.as_ref());
+        Ok(())
+    }
+
+    // WHY: The robot is recorded after it runs, so a failed install never mints
+    // one. A failed record leaves the controller running; the next install
+    // records the robot again.
+    fn record_robot(&self, composition: Option<&hebbian_contracts::Composition>) {
+        let (Some((store, id)), Some(composition)) = (&self.source, composition) else {
+            return;
+        };
+        match store.record_robot(id, composition) {
+            Ok(robot) => {
+                *self
+                    .robot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(robot);
+            }
+            Err(error) => tracing::warn!(group = id, %error, "Could not record the robot"),
+        }
+    }
+
+    // WHY: Every group shares one configuration store, so any group can resolve
+    // a robot that its controller once ran.
+    pub(super) fn read_robot(
+        &self,
+        id: &hebbian_contracts::RobotId,
+    ) -> anyhow::Result<Option<hebbian_contracts::RobotRecord>> {
+        self.source
+            .as_ref()
+            .map_or(Ok(None), |(store, _)| store.read_robot(id))
+    }
+
+    // INVARIANT: A remote controller names its board when it attaches. A board other
+    // than the recorded host is a different robot.
+    fn follow_reported_board(
+        self: &Arc<Self>,
+        mut reported: tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>,
+    ) {
+        let group = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            while reported.changed().await.is_ok() {
+                let Some(serial) = reported.borrow_and_update().clone() else {
+                    continue;
+                };
+                let Some(group) = group.upgrade() else {
+                    return;
+                };
+                let Some(mut composition) =
+                    group.current_robot().and_then(|robot| robot.composition)
+                else {
+                    continue;
+                };
+                let host = hebbian_contracts::HostIdentity::Board { serial };
+                if composition.host == host {
+                    continue;
+                }
+                composition.host = host;
+                let _ = tokio::task::spawn_blocking(move || {
+                    group.record_robot(Some(&composition));
+                })
+                .await;
+            }
+        });
+    }
+
+    pub(super) fn current_robot(&self) -> Option<hebbian_contracts::RobotRecord> {
+        self.robot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn install_deployment(
         self: &Arc<Self>,
         mut current: RwLockWriteGuard<'_, Option<Installed>>,
         deployment: ApiDeployment,
@@ -634,6 +718,10 @@ fn tagged_response(mut response: Response, revision: Option<u64>) -> Response {
 struct Directory(Vec<Arc<Group>>);
 
 impl Directory {
+    fn any_group(&self) -> Option<Arc<Group>> {
+        self.0.first().cloned()
+    }
+
     fn group(&self, controller_id: &str) -> Option<&Arc<Group>> {
         self.0
             .iter()
@@ -713,7 +801,9 @@ pub(super) fn mount(
                     .iter()
                     .map(|arm| arm.name.as_str().to_owned())
                     .collect(),
+                robot_id: None,
             },
+            robot: std::sync::Mutex::default(),
             current: RwLock::new(None),
             maintenance: Arc::default(),
             shutdown_requested: Arc::clone(shutdown_requested),
@@ -725,6 +815,11 @@ pub(super) fn mount(
             recording_archive: recording_archive.clone(),
         });
         let revision = management.map(|store| store.initial(&id)).transpose()?;
+        let composition = deployment.composition.clone();
+        let reported_board = match &deployment.group.deployment {
+            super::ControllerDeployment::Remote(remote) => Some(remote.reported_board.subscribe()),
+            super::ControllerDeployment::Local(_) => None,
+        };
         let pending = Installed::start(&group, deployment, revision, None)?;
         let mut operator_routes = group.internal_routes(recorder_credential);
         if let Some(store) = management {
@@ -736,6 +831,10 @@ pub(super) fn mount(
         // workspace authorization.
         listener = scope.nest(listener, operator_routes, require_controller_membership);
         pending.publish(group.current.blocking_write());
+        group.record_robot(composition.as_ref());
+        if let Some(reported_board) = reported_board {
+            group.follow_reported_board(reported_board);
+        }
         group.watch_assignment();
         groups.push(group);
     }

@@ -32,6 +32,9 @@ message Hello {
   bytes instance_id = 1;
   repeated string arms = 2;
   bytes configuration_id = 3;
+  // The serial of the computer's board, when it has one. It identifies the
+  // host a robot runs on.
+  optional string board_serial = 4;
 }
 
 message Ready {

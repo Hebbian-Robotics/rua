@@ -227,6 +227,8 @@ impl Store {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.into()),
                 }
+                // INVARIANT: Ordered by ID, as the hosted store lists them.
+                cameras.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
                 Ok(cameras)
             }
             Self::Postgres(database) => {
@@ -349,10 +351,18 @@ impl Store {
     pub(super) fn import_cameras(&self, cameras: &[CameraRevision]) -> Result<()> {
         match self {
             Self::Local(directory) => {
+                if cameras.is_empty() {
+                    return Ok(());
+                }
                 let _lock = lock_group(directory, CAMERA_DIRECTORY)?;
                 let registry = directory.join(CAMERA_DIRECTORY);
-                if registry.exists() {
-                    return Ok(());
+                // WHY: Only a registry that holds a camera was edited. An empty
+                // folder is removed so the import can take its place.
+                match std::fs::remove_dir(&registry) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) if registry.is_dir() => return Ok(()),
+                    Err(error) => return Err(error.into()),
                 }
                 // INVARIANT: Stage every camera, then publish the registry with one
                 // rename, so an interrupted import leaves no partial registry.
@@ -381,6 +391,8 @@ impl Store {
         }
     }
 }
+
+mod robots;
 
 const CAMERA_DIRECTORY: &str = "cameras";
 
@@ -514,6 +526,15 @@ impl PostgresStore {
         statement: &'static str,
         arguments: Vec<CameraArgument>,
     ) -> Result<Value> {
+        self.optional_query(statement, arguments)?
+            .context("No such record")
+    }
+
+    fn optional_query<Value: serde::de::DeserializeOwned>(
+        &self,
+        statement: &'static str,
+        arguments: Vec<CameraArgument>,
+    ) -> Result<Option<Value>> {
         let mut query =
             query_scalar::<_, Option<serde_json::Value>>(statement).bind(self.namespace.clone());
         for argument in arguments {
@@ -523,15 +544,15 @@ impl PostgresStore {
                 CameraArgument::Json(value) => query.bind(value),
             };
         }
-        let value = self
-            .runtime
+        self.runtime
             .block_on(async {
                 tokio::time::timeout(Duration::from_secs(10), query.fetch_one(&self.pool)).await
             })
-            .context("Configuration store timed out. Inspect the camera before retrying.")?
+            .context("Configuration store timed out. Read the record again before retrying.")?
             .map_err(database_error)?
-            .context("No such camera")?;
-        Ok(serde_json::from_value(value)?)
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(Into::into)
     }
 
     fn execute(&self, group: &str, action: Action<'_>) -> Result<ConfigurationRevision> {
@@ -629,7 +650,10 @@ mod tests {
         };
         let first = imported("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "overview")?;
         let second = imported("8f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "side")?;
-        store.import_cameras(&[first.clone(), second.clone()])?;
+        // WHY: A start with no shared cameras must not keep later ones from importing.
+        store.import_cameras(&[])?;
+        std::fs::create_dir(directory.path().join(CAMERA_DIRECTORY))?;
+        store.import_cameras(&[second.clone(), first.clone()])?;
         assert_eq!(store.list_cameras()?.len(), 2);
         store.import_cameras(&[imported("9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "third")?])?;
         assert_eq!(store.list_cameras()?, vec![first, second]);
