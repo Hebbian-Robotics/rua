@@ -359,6 +359,35 @@ export const armModeSchema = z
 
 export type ArmModeSchemaType = z.infer<typeof armModeSchema>;
 
+export const calibrationSnapshotSchema = z
+  .strictObject({
+    content: z.unknown(),
+    sha256: z
+      .string()
+      .describe(
+        "SHA-256 of the calibration file's bytes, in lowercase hexadecimal.",
+      ),
+  })
+  .describe("The calibration an arm was composed with.");
+
+export type CalibrationSnapshotSchemaType = z.infer<
+  typeof calibrationSnapshotSchema
+>;
+
+export const armPartSchema = z.strictObject({
+  adapter_serial: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/)
+    .nullish()
+    .describe("None for arms without hardware."),
+  base_pose: z.union([basePoseSchema, z.null().nullable()]).optional(),
+  calibration: z
+    .union([calibrationSnapshotSchema, z.null().nullable()])
+    .optional(),
+});
+
+export type ArmPartSchemaType = z.infer<typeof armPartSchema>;
+
 export const checkpointSchema = z
   .object({
     destination_position: z.array(z.number()).min(3).max(3).nullable(),
@@ -835,6 +864,18 @@ export const cameraListingSchema = z
 
 export type CameraListingSchemaType = z.infer<typeof cameraListingSchema>;
 
+export const cameraPartSchema = z.strictObject({
+  camera: z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .nullish()
+    .describe("The registered camera, when the feed is a shared camera."),
+  placement: z.union([cameraPlacementSchema, z.null().nullable()]).optional(),
+  port: z.string().nullish(),
+});
+
+export type CameraPartSchemaType = z.infer<typeof cameraPartSchema>;
+
 export const cameraPublicationSchema = z
   .discriminatedUnion("state", [
     z.object({
@@ -869,6 +910,73 @@ export const cameraPublishRequestSchema = z
 export type CameraPublishRequestSchemaType = z.infer<
   typeof cameraPublishRequestSchema
 >;
+
+export const cameraPublisherSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      controller: z.string(),
+      kind: z.enum(["usb"]),
+      port: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,64}$/)
+        .describe(
+          "Approved port alias on the host, as reported by its inventory.",
+        ),
+    }),
+    z.strictObject({
+      controller: z.string(),
+      kind: z.enum(["external"]),
+    }),
+  ])
+  .describe(
+    "What sends a camera's frames. Only the current publisher may publish.",
+  );
+
+export type CameraPublisherSchemaType = z.infer<typeof cameraPublisherSchema>;
+
+export const cameraRecordSchema = z
+  .strictObject({
+    name: z
+      .string()
+      .regex(/^[a-z0-9_]{1,40}$/)
+      .describe("Track and recording-path name."),
+    publisher: z
+      .union([cameraPublisherSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "None while no publisher is assigned; the feed is then unavailable.",
+      ),
+    robots: z
+      .array(z.string())
+      .refine((items) => new Set(items).size === items.length, {
+        message: "Array entries must be unique",
+      })
+      .optional()
+      .default([])
+      .describe(
+        "Controllers whose robots watch the camera. Access to a robot's feeds\nfollows the robot's workspace grant.",
+      ),
+  })
+  .describe("A camera and its live relationships.");
+
+export type CameraRecordSchemaType = z.infer<typeof cameraRecordSchema>;
+
+export const cameraRevisionSchema = z
+  .object({
+    camera: cameraRecordSchema,
+    id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .describe(
+        "A camera's stable ID. It survives moving the camera to another publisher.",
+      ),
+    revision: z.int().min(0),
+  })
+  .describe(
+    "One saved state of a camera. Earlier revisions stay readable so a run can\nresolve the camera selection it used.",
+  );
+
+export type CameraRevisionSchemaType = z.infer<typeof cameraRevisionSchema>;
 
 export const cameraStatusSchema = z
   .discriminatedUnion("state", [
@@ -1227,6 +1335,42 @@ export const compilationOutcomeSchema = z
 export type CompilationOutcomeSchemaType = z.infer<
   typeof compilationOutcomeSchema
 >;
+
+export const hostIdentitySchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["board"]),
+      serial: z
+        .string()
+        .regex(/^[0-9a-f]{16}$/)
+        .describe("A Raspberry Pi's board serial, read from the board itself."),
+    }),
+    z.strictObject({
+      kind: z.enum(["unidentified"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["simulated"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["stand_in"]),
+    }),
+  ])
+  .describe("The computer a robot's controller runs on.");
+
+export type HostIdentitySchemaType = z.infer<typeof hostIdentitySchema>;
+
+export const compositionSchema = z
+  .strictObject({
+    arms: z.record(z.string(), armPartSchema),
+    cameras: z
+      .record(z.string().regex(/^[a-z0-9_]{1,40}$/), cameraPartSchema)
+      .optional()
+      .default({}),
+    host: hostIdentitySchema,
+  })
+  .describe("Everything that makes a robot this robot.");
+
+export type CompositionSchemaType = z.infer<typeof compositionSchema>;
 
 export const groupConfigurationSchema = z
   .strictObject({
@@ -2550,6 +2694,57 @@ export const reconnectRequestSchema = z.object({
 
 export type ReconnectRequestSchemaType = z.infer<typeof reconnectRequestSchema>;
 
+export const robotCorrectionSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["same_setup"]),
+      robots: z
+        .array(
+          z
+            .string()
+            .regex(
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+            ),
+        )
+        .min(2)
+        .max(2),
+    }),
+    z.strictObject({
+      kind: z.enum(["different_setup"]),
+      robots: z
+        .array(
+          z
+            .string()
+            .regex(
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+            ),
+        )
+        .min(2)
+        .max(2),
+    }),
+  ])
+  .describe(
+    "A person's statement about whether two robots are the same setup. It\noverrides what shared parts suggest; records themselves never change.",
+  );
+
+export type RobotCorrectionSchemaType = z.infer<typeof robotCorrectionSchema>;
+
+export const recordedRobotCorrectionSchema = z
+  .object({
+    author: z.string(),
+    correction: robotCorrectionSchema,
+    id: z.string(),
+    reason: z.string(),
+    recorded_unix_millis: z.int(),
+  })
+  .describe(
+    "A correction as recorded. Corrections are only ever appended; a later\ncorrection about the same two robots takes precedence.",
+  );
+
+export type RecordedRobotCorrectionSchemaType = z.infer<
+  typeof recordedRobotCorrectionSchema
+>;
+
 export const recordingSchema = z
   .object({
     mcapPath: z.string().nullish(),
@@ -2608,6 +2803,90 @@ export const recordingsSchema = z.object({
 });
 
 export type RecordingsSchemaType = z.infer<typeof recordingsSchema>;
+
+export const robotRecordSchema = z
+  .object({
+    composition: z
+      .union([compositionSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "None for a robot that existed before compositions were recorded.",
+      ),
+    composition_sha256: z
+      .string()
+      .nullish()
+      .describe("SHA-256 of the composition's canonical JSON."),
+    controller: z.string().describe("The controller that ran it."),
+    id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .describe("A robot's ID. A new composition always gets a new ID."),
+    minted_unix_millis: z.int(),
+    retired_unix_millis: z.int().nullish(),
+  })
+  .describe("One robot. Records are never edited, except to mark one retired.");
+
+export type RobotRecordSchemaType = z.infer<typeof robotRecordSchema>;
+
+export const sharedPartSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["host"]),
+      serial: z
+        .string()
+        .regex(/^[0-9a-f]{16}$/)
+        .describe("A Raspberry Pi's board serial, read from the board itself."),
+    }),
+    z.strictObject({
+      adapter_serial: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,64}$/)
+        .describe(
+          "The serial of an arm's USB controller board. A replaced board is a new arm.",
+        ),
+      kind: z.enum(["arm"]),
+    }),
+    z.strictObject({
+      camera: z
+        .string()
+        .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+        .describe(
+          "A camera's stable ID. It survives moving the camera to another publisher.",
+        ),
+      kind: z.enum(["camera"]),
+    }),
+  ])
+  .describe("A part two robots were both composed of.");
+
+export type SharedPartSchemaType = z.infer<typeof sharedPartSchema>;
+
+export const relatedRobotSchema = z.object({
+  controller_robot: z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .nullish()
+    .describe(
+      "The robot its controller is now. Query that robot's history with this\nrobot's ID to read its runs.",
+    ),
+  corrected: z
+    .boolean()
+    .describe(
+      "A correction, not a shared part, makes this robot the same setup.",
+    ),
+  record: robotRecordSchema,
+  shared: z.array(sharedPartSchema),
+});
+
+export type RelatedRobotSchemaType = z.infer<typeof relatedRobotSchema>;
+
+export const relatedRobotsSchema = z
+  .object({
+    related: z.array(relatedRobotSchema),
+    robot: robotRecordSchema,
+  })
+  .describe("`GET /v1/robot-records/{robot_id}/related`.");
+
+export type RelatedRobotsSchemaType = z.infer<typeof relatedRobotsSchema>;
 
 export const revokeAccountTokenResponseSchema = z
   .object({
@@ -2797,6 +3076,18 @@ export const robotCommandSchema = z
   .describe("A command for one arm.");
 
 export type RobotCommandSchemaType = z.infer<typeof robotCommandSchema>;
+
+export const robotCorrectionRequestSchema = z
+  .strictObject({
+    author: z.string().describe("Who is making the correction."),
+    correction: robotCorrectionSchema,
+    reason: z.string(),
+  })
+  .describe("`POST /v1/robot-corrections`.");
+
+export type RobotCorrectionRequestSchemaType = z.infer<
+  typeof robotCorrectionRequestSchema
+>;
 
 export const robotDescriptionSchema = z
   .object({

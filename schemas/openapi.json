@@ -556,6 +556,40 @@
           }
         ]
       },
+      "ArmPart": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter_serial": {
+            "description": "None for arms without hardware.",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BasePose"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "calibration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalibrationSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ArmRecord": {
         "description": "A command record and the arm it belongs to.",
         "properties": {
@@ -843,6 +877,22 @@
         ],
         "type": "object"
       },
+      "CalibrationSnapshot": {
+        "additionalProperties": false,
+        "description": "The calibration an arm was composed with.",
+        "properties": {
+          "content": true,
+          "sha256": {
+            "description": "SHA-256 of the calibration file's bytes, in lowercase hexadecimal.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "content"
+        ],
+        "type": "object"
+      },
       "CameraBinding": {
         "additionalProperties": false,
         "properties": {
@@ -882,6 +932,36 @@
           "name",
           "available"
         ],
+        "type": "object"
+      },
+      "CameraPart": {
+        "additionalProperties": false,
+        "properties": {
+          "camera": {
+            "description": "The registered camera, when the feed is a shared camera.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "placement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CameraPlacement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "port": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "CameraPlacement": {
@@ -991,6 +1071,112 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "CameraPublisher": {
+        "description": "What sends a camera's frames. Only the current publisher may publish.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A capture device on a controller's host.",
+            "properties": {
+              "controller": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "usb",
+                "type": "string"
+              },
+              "port": {
+                "description": "Approved port alias on the host, as reported by its inventory.",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "controller",
+              "port"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A feed published from outside the host, such as a phone invite or a\nseparately run publisher, issued through this controller.",
+            "properties": {
+              "controller": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "external",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "controller"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "CameraRecord": {
+        "additionalProperties": false,
+        "description": "A camera and its live relationships.",
+        "properties": {
+          "name": {
+            "description": "Track and recording-path name.",
+            "pattern": "^[a-z0-9_]{1,40}$",
+            "type": "string"
+          },
+          "publisher": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CameraPublisher"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None while no publisher is assigned; the feed is then unavailable."
+          },
+          "robots": {
+            "default": [],
+            "description": "Controllers whose robots watch the camera. Access to a robot's feeds\nfollows the robot's workspace grant.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "CameraRevision": {
+        "description": "One saved state of a camera. Earlier revisions stay readable so a run can\nresolve the camera selection it used.",
+        "properties": {
+          "camera": {
+            "$ref": "#/components/schemas/CameraRecord"
+          },
+          "id": {
+            "description": "A camera's stable ID. It survives moving the camera to another publisher.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "camera"
         ],
         "type": "object"
       },
@@ -1973,6 +2159,36 @@
         },
         "required": [
           "at"
+        ],
+        "type": "object"
+      },
+      "Composition": {
+        "additionalProperties": false,
+        "description": "Everything that makes a robot this robot.",
+        "properties": {
+          "arms": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ArmPart"
+            },
+            "type": "object"
+          },
+          "cameras": {
+            "additionalProperties": false,
+            "default": {},
+            "patternProperties": {
+              "^[a-z0-9_]{1,40}$": {
+                "$ref": "#/components/schemas/CameraPart"
+              }
+            },
+            "type": "object"
+          },
+          "host": {
+            "$ref": "#/components/schemas/HostIdentity"
+          }
+        },
+        "required": [
+          "host",
+          "arms"
         ],
         "type": "object"
       },
@@ -3286,6 +3502,73 @@
           "last_event_unix_nano"
         ],
         "type": "object"
+      },
+      "HostIdentity": {
+        "description": "The computer a robot's controller runs on.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A board that reported its serial.",
+            "properties": {
+              "kind": {
+                "const": "board",
+                "type": "string"
+              },
+              "serial": {
+                "description": "A Raspberry Pi's board serial, read from the board itself.",
+                "pattern": "^[0-9a-f]{16}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "serial"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A host that cannot report a board serial, such as a workstation.",
+            "properties": {
+              "kind": {
+                "const": "unidentified",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "The physics simulator.",
+            "properties": {
+              "kind": {
+                "const": "simulated",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A stand-in controller without hardware.",
+            "properties": {
+              "kind": {
+                "const": "stand_in",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "IkFailure": {
         "description": "Why a solve stopped short.",
@@ -5565,6 +5848,35 @@
         ],
         "type": "object"
       },
+      "RecordedRobotCorrection": {
+        "description": "A correction as recorded. Corrections are only ever appended; a later\ncorrection about the same two robots takes precedence.",
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "correction": {
+            "$ref": "#/components/schemas/RobotCorrection"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recorded_unix_millis": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "recorded_unix_millis",
+          "author",
+          "reason",
+          "correction"
+        ],
+        "type": "object"
+      },
       "Recording": {
         "description": "One recording directory. Its data, video included, is `recording.mcap`.",
         "properties": {
@@ -5740,6 +6052,56 @@
           "malformed"
         ],
         "type": "string"
+      },
+      "RelatedRobot": {
+        "properties": {
+          "controller_robot": {
+            "description": "The robot its controller is now. Query that robot's history with this\nrobot's ID to read its runs.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "corrected": {
+            "description": "A correction, not a shared part, makes this robot the same setup.",
+            "type": "boolean"
+          },
+          "record": {
+            "$ref": "#/components/schemas/RobotRecord"
+          },
+          "shared": {
+            "items": {
+              "$ref": "#/components/schemas/SharedPart"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "record",
+          "shared",
+          "corrected"
+        ],
+        "type": "object"
+      },
+      "RelatedRobots": {
+        "description": "`GET /v1/robot-records/{robot_id}/related`.",
+        "properties": {
+          "related": {
+            "items": {
+              "$ref": "#/components/schemas/RelatedRobot"
+            },
+            "type": "array"
+          },
+          "robot": {
+            "$ref": "#/components/schemas/RobotRecord"
+          }
+        },
+        "required": [
+          "robot",
+          "related"
+        ],
+        "type": "object"
       },
       "RequestedOrientation": {
         "description": "The orientation the target asked for, so a caller that sent a quaternion\nlearns the approach and jaw yaw it stands for, and one that sent those gets\nthe quaternion to send instead.",
@@ -6178,6 +6540,83 @@
           }
         ]
       },
+      "RobotCorrection": {
+        "description": "A person's statement about whether two robots are the same setup. It\noverrides what shared parts suggest; records themselves never change.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "The same setup, even though the robots share no part.",
+            "properties": {
+              "kind": {
+                "const": "same_setup",
+                "type": "string"
+              },
+              "robots": {
+                "items": {
+                  "description": "A robot's ID. A new composition always gets a new ID.",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "robots"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Different setups, even though the robots share a part.",
+            "properties": {
+              "kind": {
+                "const": "different_setup",
+                "type": "string"
+              },
+              "robots": {
+                "items": {
+                  "description": "A robot's ID. A new composition always gets a new ID.",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "robots"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "RobotCorrectionRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/robot-corrections`.",
+        "properties": {
+          "author": {
+            "description": "Who is making the correction.",
+            "type": "string"
+          },
+          "correction": {
+            "$ref": "#/components/schemas/RobotCorrection"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "correction",
+          "author",
+          "reason"
+        ],
+        "type": "object"
+      },
       "RobotDescription": {
         "description": "Configured robot and camera capabilities, independent of live arm feedback.",
         "properties": {
@@ -6226,6 +6665,55 @@
           "ready"
         ],
         "type": "string"
+      },
+      "RobotRecord": {
+        "description": "One robot. Records are never edited, except to mark one retired.",
+        "properties": {
+          "composition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Composition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None for a robot that existed before compositions were recorded."
+          },
+          "composition_sha256": {
+            "description": "SHA-256 of the composition's canonical JSON.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "controller": {
+            "description": "The controller that ran it.",
+            "type": "string"
+          },
+          "id": {
+            "description": "A robot's ID. A new composition always gets a new ID.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "minted_unix_millis": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "retired_unix_millis": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "controller",
+          "minted_unix_millis"
+        ],
+        "type": "object"
       },
       "RobotReservation": {
         "description": "A job reserves the participating motion resources until execution settles.",
@@ -6837,6 +7325,68 @@
           "token"
         ],
         "type": "object"
+      },
+      "SharedPart": {
+        "description": "A part two robots were both composed of.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "host",
+                "type": "string"
+              },
+              "serial": {
+                "description": "A Raspberry Pi's board serial, read from the board itself.",
+                "pattern": "^[0-9a-f]{16}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "serial"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "adapter_serial": {
+                "description": "The serial of an arm's USB controller board. A replaced board is a new arm.",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "arm",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "adapter_serial"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "camera": {
+                "description": "A camera's stable ID. It survives moving the camera to another publisher.",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "camera",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "camera"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "SpanStatus": {
         "properties": {
@@ -7481,6 +8031,253 @@
         "x-sdk": true
       }
     },
+    "/v1/cameras": {
+      "get": {
+        "operationId": "list_registered_cameras",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CameraRevision"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "The current revision of every registered camera.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
+      },
+      "post": {
+        "operationId": "create_registered_camera",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CameraRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CameraRevision"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Register a camera. The server assigns its ID.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
+      }
+    },
+    "/v1/cameras/{camera_id}": {
+      "get": {
+        "operationId": "get_registered_camera",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "camera_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CameraRevision"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "A registered camera's current revision, with its revision as the `ETag`.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
+      },
+      "put": {
+        "operationId": "replace_registered_camera",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "camera_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CameraRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CameraRevision"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Replace a registered camera. Send its current ETag in If-Match.",
+        "x-rua-scope": "operator",
+        "x-sdk": false
+      }
+    },
+    "/v1/cameras/{camera_id}/revisions/{revision}": {
+      "get": {
+        "operationId": "get_registered_camera_revision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "camera_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CameraRevision"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "One saved revision of a registered camera.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
+      }
+    },
     "/v1/controllers/{controller_id}/configuration": {
       "get": {
         "operationId": "get_group_configuration",
@@ -8119,6 +8916,150 @@
         "summary": "Issue a one-time pairing code with the configured group's bearer credential. A new code replaces the pending code and expires after 15 minutes.",
         "x-rua-scope": "operator",
         "x-sdk": false
+      }
+    },
+    "/v1/robot-corrections": {
+      "get": {
+        "operationId": "list_robot_corrections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RecordedRobotCorrection"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Every correction, in the order recorded.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
+      },
+      "post": {
+        "operationId": "record_robot_correction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RobotCorrectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordedRobotCorrection"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Append a statement that two robots are, or are not, the same setup.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
+      }
+    },
+    "/v1/robot-records/{robot_id}/related": {
+      "get": {
+        "operationId": "list_related_robots",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Send `true` to ignore corrections and relate robots by shared parts only.",
+            "in": "query",
+            "name": "raw",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelatedRobots"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Robots that share a board, an arm's USB controller or a registered camera with this robot, after corrections.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
       }
     },
     "/v1/robots": {

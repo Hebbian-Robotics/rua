@@ -365,6 +365,80 @@ export function createAccountEffectApi(serverUrl: string | URL) {
         (payload) => schemas.revokeAccountTokenResponseSchema.parse(payload),
       );
     },
+    /** The current revision of every registered camera. */
+    listRegisteredCameras() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/cameras`),
+        "GET",
+        (payload) => z.array(schemas.cameraRevisionSchema).parse(payload),
+      );
+    },
+    /** Register a camera. The server assigns its ID. */
+    createRegisteredCamera(body: z.input<typeof schemas.cameraRecordSchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/cameras`),
+        "POST",
+        (payload) => schemas.cameraRevisionSchema.parse(payload),
+        body,
+      );
+    },
+    /** A registered camera's current revision, with its revision as the `ETag`. */
+    getRegisteredCamera(cameraId: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/cameras/${encodeURIComponent(cameraId)}`,
+          ),
+        "GET",
+        (payload) => schemas.cameraRevisionSchema.parse(payload),
+      );
+    },
+    /** One saved revision of a registered camera. */
+    getRegisteredCameraRevision(cameraId: string, revision: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/cameras/${encodeURIComponent(cameraId)}/revisions/${encodeURIComponent(revision)}`,
+          ),
+        "GET",
+        (payload) => schemas.cameraRevisionSchema.parse(payload),
+      );
+    },
+    /** Every correction, in the order recorded. */
+    listRobotCorrections() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/robot-corrections`),
+        "GET",
+        (payload) =>
+          z.array(schemas.recordedRobotCorrectionSchema).parse(payload),
+      );
+    },
+    /** Append a statement that two robots are, or are not, the same setup. */
+    recordRobotCorrection(
+      body: z.input<typeof schemas.robotCorrectionRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/robot-corrections`),
+        "POST",
+        (payload) => schemas.recordedRobotCorrectionSchema.parse(payload),
+        body,
+      );
+    },
+    /** Robots that share a board, an arm's USB controller or a registered camera with this robot, after corrections. */
+    listRelatedRobots(robotId: string, raw?: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/robot-records/${encodeURIComponent(robotId)}/related`,
+            { raw: raw },
+          ),
+        "GET",
+        (payload) => schemas.relatedRobotsSchema.parse(payload),
+      );
+    },
     /** List the robots the caller can use, with capabilities, feedback and reservations. */
     listRobots() {
       return serverParsedJsonEffect(

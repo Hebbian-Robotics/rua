@@ -659,6 +659,86 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Operator,
+            "list_registered_cameras",
+            HttpMethod::Get,
+            "/v1/cameras",
+            "The current revision of every registered camera.",
+            None,
+            Reply::Json(schema_of::<Vec<hebbian_contracts::CameraRevision>>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "create_registered_camera",
+            HttpMethod::Post,
+            "/v1/cameras",
+            "Register a camera. The server assigns its ID.",
+            Some(schema_of::<hebbian_contracts::CameraRecord>),
+            Reply::Created(schema_of::<hebbian_contracts::CameraRevision>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "get_registered_camera",
+            HttpMethod::Get,
+            "/v1/cameras/{camera_id}",
+            "A registered camera's current revision, with its revision as the `ETag`.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::CameraRevision>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "replace_registered_camera",
+            HttpMethod::Put,
+            "/v1/cameras/{camera_id}",
+            "Replace a registered camera. Send its current ETag in If-Match.",
+            Some(schema_of::<hebbian_contracts::CameraRecord>),
+            Reply::Json(schema_of::<hebbian_contracts::CameraRevision>),
+            false,
+        ),
+        route(
+            Scope::Operator,
+            "get_registered_camera_revision",
+            HttpMethod::Get,
+            "/v1/cameras/{camera_id}/revisions/{revision}",
+            "One saved revision of a registered camera.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::CameraRevision>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "list_related_robots",
+            HttpMethod::Get,
+            "/v1/robot-records/{robot_id}/related",
+            "Robots that share a board, an arm's USB controller or a registered camera with this robot, after corrections.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::RelatedRobots>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "list_robot_corrections",
+            HttpMethod::Get,
+            "/v1/robot-corrections",
+            "Every correction, in the order recorded.",
+            None,
+            Reply::Json(schema_of::<Vec<hebbian_contracts::RecordedRobotCorrection>>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "record_robot_correction",
+            HttpMethod::Post,
+            "/v1/robot-corrections",
+            "Append a statement that two robots are, or are not, the same setup.",
+            Some(schema_of::<hebbian_contracts::RobotCorrectionRequest>),
+            Reply::Created(schema_of::<hebbian_contracts::RecordedRobotCorrection>),
+            true,
+        ),
+        route(
+            Scope::Operator,
             "get_group_configuration",
             HttpMethod::Get,
             "/v1/controllers/{controller_id}/configuration",
@@ -1056,6 +1136,12 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
             "x-rua-scope": route.scope.label(),
         });
         let mut parameters = path_parameters(&path);
+        if route.operation == "list_related_robots" {
+            parameters.push(json!({
+                "name": "raw", "in": "query", "required": false, "schema": {"type": "string"},
+                "description": "Send `true` to ignore corrections and relate robots by shared parts only."
+            }));
+        }
         if route.operation == "stop_recording" {
             parameters.push(json!({
                 "name": "name", "in": "query", "required": false, "schema": {"type": "string"},

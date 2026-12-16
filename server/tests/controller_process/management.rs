@@ -1783,7 +1783,8 @@ async fn a_changed_setup_is_a_new_robot_and_the_old_one_answers_gone() -> Result
     })
     .await??;
     assert_ne!(third, first, "Undoing a change still makes a new robot");
-    Ok(())
+
+    corrections_relate_robots_that_share_no_part(&server, &first, &second, &third).await
 }
 
 #[tokio::test]
@@ -1828,5 +1829,58 @@ async fn a_remote_controller_names_the_board_its_robot_already_ran_on() -> Resul
     .await??;
     server.follow_robot().await?;
     assert_eq!(server.robot(), before, "Learning the board keeps the robot");
+    Ok(())
+}
+
+async fn corrections_relate_robots_that_share_no_part(
+    server: &Server,
+    first: &str,
+    second: &str,
+    third: &str,
+) -> Result<()> {
+    // WHY: Simulated arms report no USB controller, so these robots share no
+    // part; only a correction relates them, and a later one undoes it.
+    let id = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+    let operator = hebbian_rua::RuaApi::open(&server.root, Some(&server.token))?;
+    let related = operator.list_related_robots(&id(first), None).await?;
+    assert_eq!(related.related, Vec::new());
+    let robots = [
+        id(first).try_into().map_err(anyhow::Error::msg)?,
+        id(second).try_into().map_err(anyhow::Error::msg)?,
+    ];
+    let correction = |correction| hebbian_contracts::RobotCorrectionRequest {
+        correction,
+        author: "operator".into(),
+        reason: "same arms, remounted".into(),
+    };
+    operator
+        .record_robot_correction(&correction(hebbian_contracts::RobotCorrection::SameSetup {
+            robots: robots.clone(),
+        }))
+        .await?;
+    let corrected = operator.list_related_robots(&id(first), None).await?;
+    assert_eq!(corrected.related.len(), 1);
+    assert_eq!(corrected.related[0].record.id.as_str(), id(second));
+    assert!(corrected.related[0].corrected);
+    assert_eq!(
+        corrected.related[0]
+            .controller_robot
+            .as_ref()
+            .map(|robot| robot.as_str().to_owned()),
+        Some(id(third)),
+        "The related robot names the robot its controller runs now"
+    );
+    let raw = operator
+        .list_related_robots(&id(first), Some("true"))
+        .await?;
+    assert_eq!(raw.related, Vec::new(), "Raw relations ignore corrections");
+    operator
+        .record_robot_correction(&correction(
+            hebbian_contracts::RobotCorrection::DifferentSetup { robots },
+        ))
+        .await?;
+    let undone = operator.list_related_robots(&id(first), None).await?;
+    assert_eq!(undone.related, Vec::new(), "The later correction applies");
+    assert_eq!(operator.list_robot_corrections().await?.len(), 2);
     Ok(())
 }

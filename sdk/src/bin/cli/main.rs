@@ -5,6 +5,7 @@ mod doctor;
 mod hosted;
 mod hosted_session;
 mod oauth;
+mod operator;
 mod output;
 mod target;
 mod telemetry;
@@ -77,6 +78,7 @@ async fn run() -> ExitCode {
         .subcommand(update::command())
         .subcommand(doctor::command())
         .subcommand(configuration::Configuration::command())
+        .subcommand(operator::command())
         .subcommand(hosted::auth_command())
         .subcommand(hosted::arms_command())
         .subcommand(hosted::workspaces_command())
@@ -131,6 +133,9 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
     }
     if let Some(configuration) = matches.subcommand_matches("configuration") {
         return configuration::run(configuration, &target.api_url).await;
+    }
+    if let Some(operator) = matches.subcommand_matches("operator") {
+        return operator::run(operator, &target.api_url).await;
     }
     if let Some(selection) = matches.subcommand_matches("select") {
         return hosted::run_select(selection, &target).await;

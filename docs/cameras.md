@@ -119,7 +119,8 @@ cargo run --locked -p hebbian-rua-server -- camera livekit --name wrist --device
 
 ### Share a camera across arm groups
 
-On a managed server, cameras are records edited live through `/v1/cameras`
+On a managed server, cameras are records edited live with `rua operator cameras`
+(`list`, `show`, `create`, `update --expected-revision N`) or through `/v1/cameras`
 with the operator token. Each camera has a stable ID, a name, an optional
 publisher controller, and the robots it is linked to. An edit applies to
 running controllers without restarting them, and removing a robot's link
