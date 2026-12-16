@@ -27,9 +27,11 @@ pub struct GroupConfiguration {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ArmBinding {
-    /// Stable arm identifier from the provisioning configuration.
-    #[schemars(extend("pattern" = "^[A-Za-z0-9_-]{1,64}$"))]
-    pub device: String,
+    /// The USB adapter serial of a registered arm. The server loads its profile
+    /// and calibration from the arm registry. Omit it for an arm the server
+    /// provisions itself under this name, such as a simulated arm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial: Option<crate::AdapterSerial>,
     /// If omitted the arm keeps its provisioned transform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_pose: Option<BasePose>,
@@ -257,11 +259,15 @@ impl GroupConfiguration {
         {
             return Err("Invalid host label".into());
         }
+        let mut serials = std::collections::BTreeSet::new();
         for (name, binding) in &self.arms {
-            if !valid_alias(name) || binding.device != *name {
-                return Err(format!(
-                    "Arm {name} must keep its provisioned device identity"
-                ));
+            if !valid_alias(name) {
+                return Err(format!("Invalid arm name {name}"));
+            }
+            if let Some(serial) = &binding.serial
+                && !serials.insert(serial)
+            {
+                return Err(format!("More than one arm uses adapter {serial}"));
             }
             if let Some(pose) = binding.base_pose
                 && (!pose.position_meters.into_iter().all(f64::is_finite)
@@ -512,7 +518,7 @@ mod tests {
     fn setup(port: &str) -> Result<GroupConfiguration, serde_json::Error> {
         serde_json::from_value(serde_json::json!({
             "host": "Pi4b",
-            "arms": {"left": {"device": "left"}},
+            "arms": {"left": {}},
             "cameras": {"wrist": {"port": port}}
         }))
     }
@@ -625,7 +631,7 @@ mod tests {
         invalid.arms.insert(
             "right".into(),
             ArmBinding {
-                device: "right".into(),
+                serial: None,
                 base_pose: None,
             },
         );

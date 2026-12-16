@@ -2089,13 +2089,13 @@ class ArmBinding(BaseModel):
         BasePose | None,
         Field(description="If omitted the arm keeps its provisioned transform."),
     ] = None
-    device: Annotated[
-        str,
+    serial: Annotated[
+        str | None,
         Field(
-            description="Stable arm identifier from the provisioning configuration.",
+            description="The USB adapter serial of a registered arm. The server loads its profile\nand calibration from the arm registry. Omit it for an arm the server\nprovisions itself under this name, such as a simulated arm.",
             pattern="^[A-Za-z0-9_-]{1,64}$",
         ),
-    ]
+    ] = None
 
 
 class ArmPart(BaseModel):

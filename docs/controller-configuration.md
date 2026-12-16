@@ -98,6 +98,13 @@ target/debug/rua configuration --group pair plan "$HOME/.config/rua-demo/left.js
 cat "$HOME/.config/rua-demo/change.json"
 ```
 
+An arm is named by its key in `arms`. To install an arm the server was not
+started with, give it a new name and its USB adapter serial, for example
+`{"arms": {"arm1": {"serial": "5B7B009587"}}}`. The server loads its profile and
+calibration from the SO-101 arm registry (`$SO101_SETUP_DIRECTORY`), so the
+adapter needs an entry there. This works for hardware and remote controllers;
+one adapter can belong to only one arm.
+
 Check the server, group, expected revision, changed fields and confirmations.
 The example uses stand-ins, so it can switch directly. For physical hardware,
 finish jobs and recordings, release control, support the arms and disable

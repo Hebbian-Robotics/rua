@@ -25,6 +25,7 @@ use super::{isolated_directory, store::Store, validate_controller_arms};
 
 pub(super) fn start(
     deployments: Vec<ApiDeployment>,
+    mut registered_arms: BTreeMap<String, super::RegisteredArms>,
     arguments: &ServeArguments,
     capabilities: &MediaCapabilities,
     directory: &Path,
@@ -65,6 +66,7 @@ pub(super) fn start(
         groups.insert(
             name,
             ProvisionedGroup {
+                registered: registered_arms.remove(&deployment.group.name),
                 deployment,
                 initial,
             },
@@ -134,11 +136,10 @@ fn configuration_for_arms(arms: &[ConfiguredArm]) -> GroupConfiguration {
         arms: arms
             .iter()
             .map(|arm| {
-                let device = arm.name.as_str().to_owned();
                 (
-                    device.clone(),
+                    arm.name.as_str().to_owned(),
                     ArmBinding {
-                        device,
+                        serial: arm.adapter_serial.clone(),
                         base_pose: arm.config.base_pose,
                     },
                 )
@@ -150,6 +151,7 @@ fn configuration_for_arms(arms: &[ConfiguredArm]) -> GroupConfiguration {
 
 struct ProvisionedGroup {
     deployment: ApiDeployment,
+    registered: Option<super::RegisteredArms>,
     initial: ConfigurationRevision,
 }
 
@@ -402,6 +404,74 @@ fn import_shared_cameras(store: &Store, groups: &BTreeMap<String, ProvisionedGro
 
 const IMPORTED_CAMERA_NAMESPACE: uuid::Uuid = uuid::uuid!("0d9a4a8e-63b0-4c5e-9d0e-2f0a3b1c7d55");
 
+impl GroupManager {
+    fn arms(
+        provisioned: &ProvisionedGroup,
+        configuration: &GroupConfiguration,
+        deployment: &mut ControllerDeployment,
+        directory: &Path,
+    ) -> Result<Vec<ConfiguredArm>> {
+        let source = &provisioned.deployment.group;
+        let mut arms = Vec::new();
+        // WHY: An arm the server provisioned keeps its provisioned settings. Any
+        // other arm is a registered one, built from the registry by its serial,
+        // so swapping physical arms is a configuration edit.
+        for (name, binding) in &configuration.arms {
+            if source.arms.iter().any(|arm| arm.name.as_str() == name) {
+                continue;
+            }
+            let serial = binding.serial.as_ref().with_context(|| {
+                format!("Arm {name} is not provisioned here. Name its adapter serial.")
+            })?;
+            let registered = provisioned
+                .registered
+                .as_ref()
+                .context("Registered arms need a hardware or remote controller")?;
+            arms.push(registered.build(name, serial, binding.base_pose, directory)?);
+            if let ControllerDeployment::Remote(remote) = deployment {
+                remote.usb_serials.insert(name.clone(), serial.to_string());
+            }
+        }
+        for arm in &source.arms {
+            let name = arm.name.as_str();
+            let Some(binding) = configuration.arms.get(name) else {
+                continue;
+            };
+            ensure!(
+                binding.serial.is_none() || binding.serial == arm.adapter_serial,
+                "Arm {name} is provisioned with a different adapter. Give the new arm a new name."
+            );
+            let mut input = arm.config.clone().into_input();
+            if let Some(pose) = binding.base_pose {
+                input.base_pose = Some(pose);
+            }
+            if source.arms.len() > 1 && configuration.arms.len() == 1 {
+                input.trace_directory = Path::new(&input.trace_directory)
+                    .join(name)
+                    .to_string_lossy()
+                    .into_owned();
+            }
+            let uses_hardware = matches!(
+                &deployment,
+                ControllerDeployment::Local(super::PlantSelection::ConfiguredHardware)
+            );
+            let mut configured = write_arm_config(name, directory, input, uses_hardware)?;
+            configured.adapter_serial = match &*deployment {
+                ControllerDeployment::Remote(remote) => remote
+                    .usb_serials
+                    .get(name)
+                    .cloned()
+                    .map(AdapterSerial::try_from)
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?,
+                ControllerDeployment::Local(_) => arm.adapter_serial.clone(),
+            };
+            arms.push(configured);
+        }
+        Ok(arms)
+    }
+}
+
 impl Management for GroupManager {
     fn initial(&self, group: &str) -> Result<ConfigurationRevision> {
         Ok(self
@@ -440,13 +510,6 @@ impl Management for GroupManager {
         );
         let template = &provisioned.deployment;
         let source = &template.group;
-        ensure!(
-            configuration
-                .arms
-                .keys()
-                .all(|name| source.arms.iter().any(|arm| arm.name.as_str() == name)),
-            "Access is limited to this controller's provisioned arms"
-        );
 
         // WHY: A candidate is validated before the old controller stops. Never overwrite
         // its launch files, even when two plans propose different values for a revision.
@@ -461,39 +524,7 @@ impl Management for GroupManager {
                 .usb_serials
                 .retain(|name, _| configuration.arms.contains_key(name));
         }
-        let mut arms = Vec::new();
-        for arm in &source.arms {
-            let name = arm.name.as_str();
-            let Some(binding) = configuration.arms.get(name) else {
-                continue;
-            };
-            let mut input = arm.config.clone().into_input();
-            if let Some(pose) = binding.base_pose {
-                input.base_pose = Some(pose);
-            }
-            if source.arms.len() > 1 && configuration.arms.len() == 1 {
-                input.trace_directory = Path::new(&input.trace_directory)
-                    .join(name)
-                    .to_string_lossy()
-                    .into_owned();
-            }
-            let uses_hardware = matches!(
-                &deployment,
-                ControllerDeployment::Local(super::PlantSelection::ConfiguredHardware)
-            );
-            let mut configured = write_arm_config(name, directory, input, uses_hardware)?;
-            configured.adapter_serial = match &deployment {
-                ControllerDeployment::Remote(remote) => remote
-                    .usb_serials
-                    .get(name)
-                    .cloned()
-                    .map(AdapterSerial::try_from)
-                    .transpose()
-                    .map_err(anyhow::Error::msg)?,
-                ControllerDeployment::Local(_) => arm.adapter_serial.clone(),
-            };
-            arms.push(configured);
-        }
+        let arms = Self::arms(provisioned, configuration, &mut deployment, directory)?;
         validate_controller_arms(group, &arms)?;
         let mut media = template.media.clone();
         let mut web = template.web.clone();

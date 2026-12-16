@@ -506,7 +506,7 @@ async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
             "configuration": {
                 "host": "camera-host",
                 "parked": false,
-                "arms": {"spare": {"device": "spare"}},
+                "arms": {"spare": {}},
                 "cameras": {"overview": {"port": "usb-overview"}}
             }
         }))?,

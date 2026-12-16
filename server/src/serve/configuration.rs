@@ -562,11 +562,80 @@ fn resolve_arm_profile<'a>(
     ))
 }
 
+// WHY: What drives an arm's joints decides its joint limits and backend.
+#[derive(Clone)]
+enum ArmPlant {
+    Hardware,
+    Remote,
+    Simulator(SimPlantConfig),
+    StandIn,
+}
+
+impl ArmPlant {
+    fn of(deployment: &DeploymentConfiguration, arguments: &ServeArguments) -> Self {
+        match deployment {
+            DeploymentConfiguration::Hardware => Self::Hardware,
+            DeploymentConfiguration::Remote { .. } => Self::Remote,
+            DeploymentConfiguration::StandIn => Self::StandIn,
+            DeploymentConfiguration::Simulator => Self::Simulator(SimPlantConfig {
+                connect_timeout_seconds: arguments.simulator_connect_seconds,
+                reply_timeout_seconds: arguments.simulator_reply_seconds,
+                real_time: true,
+            }),
+        }
+    }
+}
+
+// WHY: An arm named only by its adapter serial is built from the arm registry,
+// so installing a different physical arm needs no server.json entry.
+pub(super) struct RegisteredArms {
+    config_directory: PathBuf,
+    profile_directory: PathBuf,
+    trace_directory: PathBuf,
+    // WHY: None uses the server's configured SO-101 registry checkout.
+    registry_directory: Option<PathBuf>,
+    plant: ArmPlant,
+}
+
+impl RegisteredArms {
+    pub(super) fn build(
+        &self,
+        name: &str,
+        serial: &hebbian_contracts::AdapterSerial,
+        base_pose: Option<BasePose>,
+        work_directory: &Path,
+    ) -> anyhow::Result<ConfiguredArm> {
+        let arm = ArmConfiguration {
+            profile: String::new(),
+            profile_arm: String::new(),
+            so101_serial: Some(serial.to_string()),
+            calibration_directory: None,
+            base_pose,
+            policy_onnx: None,
+            mirror_so101_serial: None,
+            so101_config_directory: self.registry_directory.clone(),
+        };
+        let profiles = ArmProfiles {
+            config_directory: &self.config_directory,
+            profile_directory: &self.profile_directory,
+            discovered: None,
+        };
+        configured_arm(
+            name,
+            &arm,
+            &self.plant,
+            &profiles,
+            work_directory,
+            &self.trace_directory,
+        )
+        .with_context(|| format!("Registered arm {serial}"))
+    }
+}
+
 fn configured_arm(
     name: &str,
     arm: &ArmConfiguration,
-    deployment: &DeploymentConfiguration,
-    arguments: &ServeArguments,
+    plant: &ArmPlant,
     profiles: &ArmProfiles<'_>,
     work_directory: &Path,
     trace_directory: &Path,
@@ -574,13 +643,9 @@ fn configured_arm(
     let registry_calibration = work_directory.join("registered-calibration").join(name);
     let (robot, profile_arm, calibration_root) =
         resolve_arm_profile(arm, profiles, &registry_calibration)?;
-    let joint_limits = match deployment {
-        DeploymentConfiguration::Hardware | DeploymentConfiguration::Remote { .. } => {
-            JointLimitSource::Calibration
-        }
-        DeploymentConfiguration::Simulator | DeploymentConfiguration::StandIn => {
-            JointLimitSource::Urdf
-        }
+    let joint_limits = match plant {
+        ArmPlant::Hardware | ArmPlant::Remote => JointLimitSource::Calibration,
+        ArmPlant::Simulator(_) | ArmPlant::StandIn => JointLimitSource::Urdf,
     };
     ensure!(
         arm.calibration_directory.is_none()
@@ -595,10 +660,7 @@ fn configured_arm(
         && (arm.mirror_so101_serial.is_some() || arm.so101_config_directory.is_some())
     {
         ensure!(
-            matches!(
-                deployment,
-                DeploymentConfiguration::Simulator | DeploymentConfiguration::StandIn
-            ),
+            matches!(plant, ArmPlant::Simulator(_) | ArmPlant::StandIn),
             "Only simulator and stand-in arms can mirror SO-101 calibration"
         );
         let selection = SelectionArguments {
@@ -617,7 +679,7 @@ fn configured_arm(
             input.upper_limits = limits.iter().map(|(_, upper)| *upper).collect();
         }
     }
-    let uses_local_hardware = matches!(deployment, DeploymentConfiguration::Hardware);
+    let uses_local_hardware = matches!(plant, ArmPlant::Hardware);
     if uses_local_hardware {
         if let Some(serial) = &arm.so101_serial {
             // WHY: Resolve only after this arm is selected and its controller process starts.
@@ -630,12 +692,8 @@ fn configured_arm(
             "A hardware group needs a hardware backend in each arm profile"
         );
     }
-    if matches!(deployment, DeploymentConfiguration::Simulator) {
-        input.sim_plant = Some(SimPlantConfig {
-            connect_timeout_seconds: arguments.simulator_connect_seconds,
-            reply_timeout_seconds: arguments.simulator_reply_seconds,
-            real_time: true,
-        });
+    if let ArmPlant::Simulator(simulator) = plant {
+        input.sim_plant = Some(simulator.clone());
     }
     if let Some(base_pose) = arm.base_pose {
         ensure!(
@@ -939,6 +997,8 @@ enum Purpose {
 struct PreparedGroup {
     name: String,
     arms: Vec<ConfiguredArm>,
+    // INVARIANT: Only hardware and remote controllers drive registered arms.
+    registered: Option<RegisteredArms>,
     deployment: DeploymentConfiguration,
     media: RobotMedia,
 }
@@ -1002,8 +1062,7 @@ fn prepare_groups(
                 configured_arm(
                     arm_name,
                     arm,
-                    &group.deployment,
-                    arguments,
+                    &ArmPlant::of(&group.deployment, arguments),
                     &profiles,
                     directory,
                     &trace_directory,
@@ -1013,9 +1072,19 @@ fn prepare_groups(
         }
         validate_controller_arms(&name, &arms)?;
         let media = RobotMedia::resolve(&name, &group, arguments.media_address);
+        let plant = ArmPlant::of(&group.deployment, arguments);
+        let registered =
+            matches!(plant, ArmPlant::Hardware | ArmPlant::Remote).then(|| RegisteredArms {
+                config_directory: config_directory.to_owned(),
+                profile_directory: profile_directory.clone(),
+                trace_directory: trace_directory.clone(),
+                registry_directory: None,
+                plant,
+            });
         groups.push(PreparedGroup {
             name,
             arms,
+            registered,
             deployment: group.deployment,
             media,
         });
@@ -1121,6 +1190,7 @@ pub(super) fn serve(
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
     let directory = work_directory.path();
     clear_simulator_arms(directory)?;
+    let mut registered_arms = BTreeMap::new();
     let groups = prepare_groups(
         &mut configuration,
         &arguments,
@@ -1131,6 +1201,9 @@ pub(super) fn serve(
     )?
     .into_iter()
     .map(|prepared| {
+        if let Some(registered) = prepared.registered {
+            registered_arms.insert(prepared.name.clone(), registered);
+        }
         Ok((
             ControllerGroup {
                 name: prepared.name,
@@ -1152,6 +1225,7 @@ pub(super) fn serve(
     )?;
     management::start(
         deployments,
+        registered_arms,
         &arguments,
         &capabilities,
         directory,
@@ -1393,25 +1467,11 @@ mod tests {
             );
         }
         std::fs::write(&path, serde_json::to_vec(&calibration)?)?;
-        let arguments = ServeArguments {
-            config: None,
-            configuration_directory: None,
-            selection: SelectionArguments::default(),
-            profile_directory: None,
-            http_address: "127.0.0.1:0".into(),
-            media_address: "127.0.0.1:0".parse()?,
-            cameras: Vec::new(),
-            work_directory: None,
-            trace_directory: None,
-            simulator_connect_seconds: 30.0,
-            simulator_reply_seconds: 5.0,
-        };
         let configure = || {
             configured_arm(
                 "arm",
                 &arm,
-                &DeploymentConfiguration::Hardware,
-                &arguments,
+                &ArmPlant::Hardware,
                 &profiles,
                 root,
                 &root.join("traces"),
@@ -1481,6 +1541,67 @@ mod tests {
             .context("Missing arm")?
             .so101_config_directory = Some(separate_registry.path().to_owned());
         source.validate_assignments(Path::new("."))
+    }
+
+    #[test]
+    fn an_arm_named_only_by_its_serial_is_built_from_the_registry() -> anyhow::Result<()> {
+        let registry = tempfile::tempdir()?;
+        let work = tempfile::tempdir()?;
+        let serial = "5B7B009587";
+        let entry = registry.path().join("arms").join(serial);
+        std::fs::create_dir_all(&entry)?;
+        std::fs::write(
+            entry.join("setup.toml"),
+            format!(
+                "serial = \"{serial}\"\n[alignment]\njoint_offsets_radians = [0.0, 0.0, 0.0, 0.0, 0.0]\n[gripper]\nclosed_position_radians = -0.6\nopen_position_radians = 1.1\n[motor_ids]\nshoulder_pan = 1\nshoulder_lift = 2\nelbow_flex = 3\nwrist_flex = 4\nwrist_roll = 5\ngripper = 6\n"
+            ),
+        )?;
+        let calibration: serde_json::Map<String, serde_json::Value> =
+            hebbian_rua_so101::SO101_JOINT_NAMES
+                .into_iter()
+                .chain(["gripper"])
+                .zip(1..=6)
+                .map(|(joint, motor)| {
+                    (
+                        joint.to_owned(),
+                        serde_json::json!({"id": motor, "drive_mode": 0, "homing_offset": 0, "range_min": 1023, "range_max": 3071}),
+                    )
+                })
+                .collect();
+        std::fs::write(
+            entry.join("calibration.json"),
+            serde_json::to_vec(&calibration)?,
+        )?;
+        let registered = RegisteredArms {
+            config_directory: work.path().to_owned(),
+            profile_directory: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .context("Missing workspace")?
+                .join("robots"),
+            trace_directory: work.path().join("traces"),
+            registry_directory: Some(registry.path().to_owned()),
+            plant: ArmPlant::Remote,
+        };
+        let serial = hebbian_contracts::AdapterSerial::try_from(serial.to_owned())
+            .map_err(anyhow::Error::msg)?;
+        let arm = registered.build("arm1", &serial, None, work.path())?;
+        assert_eq!(arm.name.as_str(), "arm1");
+        assert_eq!(arm.adapter_serial, Some(serial));
+        assert!(
+            registered
+                .build(
+                    "arm2",
+                    &"5B00000000"
+                        .to_owned()
+                        .try_into()
+                        .map_err(anyhow::Error::msg)?,
+                    None,
+                    work.path()
+                )
+                .is_err(),
+            "An unregistered adapter has no profile to run"
+        );
+        Ok(())
     }
 
     #[test]

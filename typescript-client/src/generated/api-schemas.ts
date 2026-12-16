@@ -220,10 +220,13 @@ export const armBindingSchema = z.strictObject({
     .union([basePoseSchema, z.null().nullable()])
     .optional()
     .describe("If omitted the arm keeps its provisioned transform."),
-  device: z
+  serial: z
     .string()
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
-    .describe("Stable arm identifier from the provisioning configuration."),
+    .nullish()
+    .describe(
+      "The USB adapter serial of a registered arm. The server loads its profile\nand calibration from the arm registry. Omit it for an arm the server\nprovisions itself under this name, such as a simulated arm.",
+    ),
 });
 
 export type ArmBindingSchemaType = z.infer<typeof armBindingSchema>;

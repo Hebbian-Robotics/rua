@@ -378,15 +378,15 @@
             ],
             "description": "If omitted the arm keeps its provisioned transform."
           },
-          "device": {
-            "description": "Stable arm identifier from the provisioning configuration.",
+          "serial": {
+            "description": "The USB adapter serial of a registered arm. The server loads its profile\nand calibration from the arm registry. Omit it for an arm the server\nprovisions itself under this name, such as a simulated arm.",
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "device"
-        ],
         "type": "object"
       },
       "ArmCommand": {
