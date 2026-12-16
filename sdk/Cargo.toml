@@ -14,7 +14,7 @@ name = "hebbian_rua"
 
 [features]
 default = ["cli"]
-cli = ["dep:axum", "dep:clap", "dep:crossterm", "dep:gethostname", "dep:oauth2", "tokio/signal", "dep:open", "dep:opentelemetry-otlp", "dep:tracing-subscriber", "dep:self_update", "dep:semver", "dep:tempfile"]
+cli = ["dep:axum", "dep:clap", "dep:crossterm", "dep:gethostname", "dep:hex", "dep:sha2", "dep:oauth2", "tokio/signal", "dep:open", "dep:opentelemetry-otlp", "dep:tracing-subscriber", "dep:self_update", "dep:semver", "dep:tempfile"]
 
 [[bin]]
 name = "rua"
@@ -41,6 +41,8 @@ oauth2 = { version = "5.0.0", default-features = false, optional = true }
 open = { version = "5.3.3", optional = true }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 opentelemetry-http = { version = "0.33", default-features = false }
+hex = { version = "0.4.3", optional = true }
+sha2 = { version = "0.11.3", optional = true }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "trace", "reqwest-blocking-client", "reqwest-rustls"], optional = true }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
 tracing-opentelemetry = { version = "0.34", default-features = false }

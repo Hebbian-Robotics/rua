@@ -213,8 +213,24 @@ impl SessionService {
     }
 }
 
-async fn latest_session(State(service): State<SessionService>) -> Json<Option<RobotSession>> {
-    Json(service.sessions.latest())
+// INVARIANT: A controller can move between workspaces. Its earlier sessions stay
+// with the workspace that ran them.
+fn caller_workspace(extensions: &Extensions) -> Option<&str> {
+    extensions
+        .get::<SessionCaller>()
+        .map(|caller| caller.workspace_id.as_str())
+}
+
+async fn latest_session(
+    State(service): State<SessionService>,
+    extensions: Extensions,
+) -> Json<Option<RobotSession>> {
+    let workspace = caller_workspace(&extensions);
+    Json(
+        service.sessions.latest().filter(|session| {
+            workspace.is_none_or(|id| session.workspace_id.as_deref() == Some(id))
+        }),
+    )
 }
 
 async fn connect(
@@ -233,9 +249,12 @@ async fn connect(
         })?
         .session_origin()
         .await;
-    service
-        .connect(request, extensions.get().cloned(), origin)
+    let caller = extensions.get().cloned();
+    // INVARIANT: A client that gives up while recording starts must not leave a
+    // recording without a session. The session then ends as any dropped client's.
+    tokio::spawn(async move { service.connect(request, caller, origin).await })
         .await
+        .unwrap_or_else(|_| Err("The session did not start".into()))
         .map(Json)
         .map_err(|detail| refusal(StatusCode::CONFLICT, detail))
 }
@@ -293,6 +312,7 @@ async fn end_session(
 
 async fn search_sessions(
     State(service): State<SessionService>,
+    extensions: Extensions,
     Json(query): Json<SessionQuery>,
 ) -> Result<Json<SessionMatches>, Refusal> {
     let unavailable = || {
@@ -303,7 +323,7 @@ async fn search_sessions(
     };
     let history = service.job_runtime.history().ok_or_else(unavailable)?;
     history
-        .search_sessions(query)
+        .search_sessions(query, caller_workspace(&extensions).map(str::to_owned))
         .await
         .map(Json)
         .map_err(|error| {

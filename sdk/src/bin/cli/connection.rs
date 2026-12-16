@@ -15,6 +15,7 @@ use hebbian_rua::contracts::{
 use hebbian_rua::{Error, RuaClient};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::commands::ConnectArgs;
 use crate::hosted_session;
@@ -38,11 +39,9 @@ struct ConnectionFiles {
 impl ConnectionFiles {
     fn locate(robot_url: &str, name: Option<&ClientName>) -> Result<Self, Error> {
         let directory = hosted_session::configuration_directory()?.join("connections");
-        let mut file_name = file_name_part(robot_url);
-        if let Some(name) = name {
-            file_name.push('@');
-            file_name.push_str(&file_name_part(name.as_str()));
-        }
+        // WHY: A robot URL and a name together can be longer than a file name may be.
+        let key = json!([robot_url, name]).to_string();
+        let file_name = hex::encode(Sha256::digest(key));
         Ok(Self {
             saved: directory.join(format!("{file_name}.json")),
             lock: directory.join(format!("{file_name}.lock")),
@@ -86,19 +85,6 @@ fn parent(path: &Path) -> &Path {
     path.parent().unwrap_or(Path::new("."))
 }
 
-fn file_name_part(text: &str) -> String {
-    use std::fmt::Write as _;
-
-    text.bytes().fold(String::new(), |mut encoded, byte| {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
-            encoded.push(char::from(byte));
-        } else {
-            let _ = write!(encoded, "_{byte:02x}");
-        }
-        encoded
-    })
-}
-
 fn io_failure(error: &std::io::Error) -> Failure {
     Failure::Io(format!("RUA connection storage: {error}"))
 }
@@ -127,7 +113,14 @@ pub(super) async fn connect(
     if let Some(session) = existing_session(server, &files).await? {
         return report(&session, arguments, false);
     }
-    start_background(target, arguments, name).await
+    match start_background(target, arguments, name).await {
+        // WHY: Another command can connect this computer first. Share its connection.
+        Err(failure) => match existing_session(server, &files).await? {
+            Some(session) => report(&session, arguments, false),
+            None => Err(failure),
+        },
+        connected => connected,
+    }
 }
 
 /// The session this computer is already connected to.
@@ -341,24 +334,4 @@ pub(super) async fn disconnect(
         }
     };
     json_value(&json!({ "disconnected": true, "session": session }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn robots_and_names_never_share_a_connection_file() {
-        let names = [
-            ("https://api.example.com/v1/robots/a", None),
-            ("https://api.example.com/v1/robots/a", Some("b")),
-            ("https://api.example.com/v1/robots/a@b", None),
-            ("https://api.example.com/v1/robots/a", Some("B c")),
-            ("https://api.example.com/v1/robots/a", Some("B_c")),
-        ]
-        .map(|(url, name)| (file_name_part(url), name.map(file_name_part)));
-        let distinct: std::collections::BTreeSet<_> = names.iter().collect();
-        assert_eq!(distinct.len(), names.len());
-        assert!(names.iter().all(|(url, _)| !url.contains(['/', '@'])));
-    }
 }

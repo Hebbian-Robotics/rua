@@ -83,10 +83,11 @@ async def check_compiler(server: RuaClient, joints: list[float]) -> None:
         raise RuntimeError(
             "Imported source did not reproduce its content-addressed identity"
         )
-    handle = await server.start_compiled_job_execution(
-        imported.artifact.compilation_id, purpose="Verify job execution"
-    )
-    execution = await handle.wait()
+    async with server.session(record=False):
+        handle = await server.start_compiled_job_execution(
+            imported.artifact.compilation_id, purpose="Verify job execution"
+        )
+        execution = await handle.wait()
     if not (
         isinstance(execution.phase, JobRunStopped)
         and isinstance(execution.phase.failure, PreparationFailure)

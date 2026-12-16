@@ -8,6 +8,7 @@ use hebbian_contracts::{
 };
 use hebbian_rua_controller::arm::Rejection;
 use hebbian_rua_controller::control_link::LinkHandle;
+use hebbian_rua_controller::motion_authority::GenerationTicket;
 
 use super::{JobRuntime, SubmissionContext, WorkAuthority};
 
@@ -26,17 +27,19 @@ impl JobRuntime {
     pub(super) async fn return_home_before_disable(
         self: &Arc<Self>,
         request: &CommandSubmissionRequest,
-    ) -> Result<(), Rejection> {
+        ticket: GenerationTicket,
+    ) -> Result<GenerationTicket, Rejection> {
         let Some(link) = self.arms().and_then(|arms| arms.get(&request.arm)) else {
-            return Ok(());
+            return Ok(ticket);
         };
         if !is_powered(link) {
-            return Ok(());
+            return Ok(ticket);
         }
-        match self.stop_and_rehome(link, request).await {
-            Ok(()) => Ok(()),
-            // WHY: An immediate disable can overtake the return home.
-            Err(_) if !is_powered(link) => Ok(()),
+        match self.stop_and_rehome(link, request, &ticket).await {
+            // WHY: The return home superseded the earlier ticket. The arm now rests at
+            // home, or an immediate disable overtook it, so cutting torque is safe.
+            Ok(()) => Ok(link.submission_generation()),
+            Err(_) if !is_powered(link) => Ok(link.submission_generation()),
             Err(detail) => Err(Rejection {
                 reason: RejectionReason::ArmBusy,
                 detail: format!(
@@ -51,9 +54,12 @@ impl JobRuntime {
         self: &Arc<Self>,
         link: &LinkHandle,
         request: &CommandSubmissionRequest,
+        ticket: &GenerationTicket,
     ) -> Result<(), String> {
-        link.interrupt_async(request.trace_context.clone())
-            .map_err(|refusal| refusal.detail)?
+        let (ticket, stopping) = link
+            .stop_and_continue(ticket, request.trace_context.clone())
+            .map_err(|refusal| refusal.detail)?;
+        stopping
             .await
             .map_err(|_| "the controller did not confirm the stop")?
             .map_err(|refusal| refusal.detail)?;
@@ -84,7 +90,10 @@ impl JobRuntime {
                 None,
                 SubmissionContext {
                     trace: request.trace_context.clone(),
-                    authority: WorkAuthority::ReturnHome,
+                    authority: WorkAuthority::ReturnHome {
+                        arm: request.arm.clone(),
+                        ticket,
+                    },
                 },
             )
             .await

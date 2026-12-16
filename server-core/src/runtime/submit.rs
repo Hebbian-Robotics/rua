@@ -12,7 +12,7 @@ use super::history::JobEvent;
 use super::submissions::{JobReservation, OperationId, SubmissionCompletion, wait_for_outcome};
 use super::{
     ExecutionRefusal, JobCompilation, JobError, JobHistory, JobRuntime, RetainedJobArtifact,
-    SubmissionContext,
+    SubmissionContext, WorkAuthority,
 };
 
 type SubmissionGenerations =
@@ -98,7 +98,12 @@ impl JobRuntime {
             }
         }
 
-        let generations = self.capture_generations();
+        let generations = self.capture_generations().map(|mut generations| {
+            if let WorkAuthority::ReturnHome { arm, ticket } = &context.authority {
+                generations.insert(arm.clone(), ticket.clone());
+            }
+            generations
+        });
         let runtime = Arc::clone(self);
         let request = Arc::new(request);
         let submission = Arc::clone(&request);

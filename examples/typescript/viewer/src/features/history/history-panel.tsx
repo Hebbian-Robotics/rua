@@ -127,9 +127,13 @@ function HistoryBrowser({ open }: { open: boolean }) {
     enabled: open,
   });
 
+  const sessionRange = {
+    from_unix_nano: filters.from_unix_nano,
+    until_unix_nano: filters.until_unix_nano,
+  };
   const sessions = useQuery({
-    queryKey: ["history", "sessions"],
-    queryFn: ({ signal }) => searchSessions({}, signal),
+    queryKey: ["history", "sessions", sessionRange],
+    queryFn: ({ signal }) => searchSessions(sessionRange, signal),
     enabled: open,
   });
 
@@ -227,6 +231,12 @@ function HistoryBrowser({ open }: { open: boolean }) {
               </option>
             ))}
           </select>
+          {sessions.data?.truncated && (
+            <p>
+              Showing the latest sessions. Set From or Until, then search to
+              list earlier ones.
+            </p>
+          )}
         </div>
         <div className="history-failures">
           <input id="history-failures" name="failures" type="checkbox" />

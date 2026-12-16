@@ -34,7 +34,7 @@ use admission::AdmissionOwner;
 use compiled_jobs::CompiledJobStore;
 use events::EventJournal;
 use hebbian_rua_controller::control_link::LinkHandle;
-use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::motion_authority::{GenerationTicket, MotionAuthority};
 use job_images::JobImages;
 use submissions::ControlIdLedger;
 
@@ -66,8 +66,11 @@ pub struct SubmissionContext {
 pub enum WorkAuthority {
     Client(Option<hebbian_contracts::ConnectionId>),
     // ROBOT-SAFETY: Disabling an arm never needs a session, so neither does the
-    // return home that comes first.
-    ReturnHome,
+    // return home that comes first. The ticket cancels it if anyone stops the arm.
+    ReturnHome {
+        arm: String,
+        ticket: GenerationTicket,
+    },
 }
 
 impl Default for WorkAuthority {
@@ -172,7 +175,7 @@ impl JobRuntime {
             (Some(sessions), WorkAuthority::Client(connection_id)) => {
                 sessions.require_connection(connection_id.as_ref())
             }
-            (None, _) | (_, WorkAuthority::ReturnHome) => Ok(()),
+            (None, _) | (_, WorkAuthority::ReturnHome { .. }) => Ok(()),
         }
     }
 

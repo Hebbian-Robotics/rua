@@ -10,7 +10,7 @@ use crate::arm::Rejection;
 use crate::sync::LockUnpoisoned;
 use hebbian_contracts::{Command, Interlock, RejectionReason};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct GenerationTicket {
     generation: Arc<AtomicU64>,
     expected: u64,

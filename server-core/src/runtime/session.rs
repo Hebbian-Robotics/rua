@@ -12,6 +12,10 @@ use tokio::sync::watch;
 pub const CONNECTION_REQUIRED: &str = "Connect to the robot first: rua connect";
 const SESSION_ENDING: &str = "The session is ending. Connect again once it has ended";
 
+// CONSTRAINT: Every change sends and stores the whole client list, so bound it.
+const CONNECTED_CLIENT_LIMIT: usize = 100;
+const SESSION_CLIENT_LIMIT: usize = 2_000;
+
 pub const CONNECTION_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Default)]
@@ -21,7 +25,7 @@ pub struct SessionOrigin {
     pub devices: Vec<SessionDevice>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ClientAccount {
     pub issuer: String,
     pub subject: String,
@@ -52,6 +56,22 @@ pub struct SessionRecord {
 }
 
 impl SessionRecord {
+    fn admit_client(&self) -> Result<(), &'static str> {
+        let connected = self
+            .connections
+            .iter()
+            .filter(|connection| connection.disconnected_at.is_none())
+            .count();
+        if connected >= CONNECTED_CLIENT_LIMIT {
+            return Err("Too many clients are connected to this robot. Disconnect one first");
+        }
+        if self.connections.len() >= SESSION_CLIENT_LIMIT {
+            return Err("This session has had too many connections. \
+                        End it for everyone, then connect again");
+        }
+        Ok(())
+    }
+
     fn is_connected(&self, id: &ConnectionId) -> bool {
         self.connections
             .iter()
@@ -224,15 +244,19 @@ impl RobotSessions {
             let Some(record) = state.active() else {
                 return false;
             };
+            if let Err(full) = record.admit_client() {
+                joined = Some(Err(full));
+                return false;
+            }
             record.connections.push(connection());
-            joined = Some(RobotSession::from(&*record));
+            joined = Some(Ok(RobotSession::from(&*record)));
             state
                 .streams
                 .insert(connection_id.clone(), LiveStreams::default());
             true
         });
-        let (session, started) = if let Some(session) = joined {
-            (session, false)
+        let (session, started) = if let Some(joined) = joined {
+            (joined?, false)
         } else {
             if !self.is_closed() {
                 return Err(SESSION_ENDING.into());

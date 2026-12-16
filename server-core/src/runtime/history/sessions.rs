@@ -16,7 +16,9 @@ pub(super) fn create_tables(connection: &Connection) -> Result<()> {
              started_unix_nano INTEGER NOT NULL,
              confirmed_unix_nano INTEGER NOT NULL,
              ended_unix_nano INTEGER,
-             session TEXT NOT NULL CHECK (json_valid(session))
+             session TEXT NOT NULL CHECK (json_valid(session)),
+             -- The account behind each of the session's clients, in the same order.
+             accounts TEXT NOT NULL CHECK (json_valid(accounts))
          ) STRICT;
          CREATE INDEX IF NOT EXISTS sessions_by_start ON sessions(started_unix_nano);",
     )?;
@@ -54,14 +56,20 @@ impl JobHistory {
         } else {
             self.access(move |connection| {
                 let session = RobotSession::from(&record);
+                let accounts: Vec<_> = record
+                    .connections
+                    .iter()
+                    .map(|connection| connection.identity.account.as_ref())
+                    .collect();
                 connection.execute(
                     "INSERT INTO sessions
-                     (session_id, started_unix_nano, confirmed_unix_nano, ended_unix_nano, session)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     (session_id, started_unix_nano, confirmed_unix_nano, ended_unix_nano, session, accounts)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(session_id) DO UPDATE SET
                          confirmed_unix_nano = excluded.confirmed_unix_nano,
                          ended_unix_nano = excluded.ended_unix_nano,
-                         session = excluded.session",
+                         session = excluded.session,
+                         accounts = excluded.accounts",
                     params![
                         session.id.as_str(),
                         i64::try_from(session.started_unix_nano.0)?,
@@ -70,6 +78,7 @@ impl JobHistory {
                             .map(|(at, _)| i64::try_from(at.0))
                             .transpose()?,
                         serde_json::to_string(&session)?,
+                        serde_json::to_string(&accounts)?,
                     ],
                 )?;
                 Ok(())
@@ -115,9 +124,14 @@ impl JobHistory {
         .await
     }
 
-    pub async fn search_sessions(&self, query: SessionQuery) -> Result<SessionMatches> {
+    pub async fn search_sessions(
+        &self,
+        query: SessionQuery,
+        workspace_id: Option<String>,
+    ) -> Result<SessionMatches> {
         let mut sessions = if let HistoryStorage::Postgres(history) = &self.storage {
-            postgres::with_deadline(history.search_sessions(&query)).await?
+            postgres::with_deadline(history.search_sessions(&query, workspace_id.as_deref()))
+                .await?
         } else {
             self.access(move |connection| {
                 connection
@@ -125,13 +139,15 @@ impl JobHistory {
                         "SELECT session FROM sessions
                          WHERE (?1 IS NULL OR ended_unix_nano IS NULL OR ended_unix_nano >= ?1)
                            AND (?2 IS NULL OR started_unix_nano < ?2)
+                           AND (?4 IS NULL OR session ->> '$.workspace_id' = ?4)
                          ORDER BY started_unix_nano DESC LIMIT ?3",
                     )?
                     .query_map(
                         params![
                             signed(query.from_unix_nano)?,
                             signed(query.until_unix_nano)?,
-                            i64::try_from(SESSION_LIMIT + 1)?
+                            i64::try_from(SESSION_LIMIT + 1)?,
+                            workspace_id
                         ],
                         |row| row.get::<_, String>(0),
                     )?
@@ -158,7 +174,7 @@ mod tests {
     use super::*;
     use crate::runtime::history::{HistorySources, test_submission};
     use crate::runtime::submissions::OperationId;
-    use crate::runtime::{ClientConnection, ClientIdentity, SessionOrigin};
+    use crate::runtime::{ClientAccount, ClientConnection, ClientIdentity, SessionOrigin};
     use hebbian_contracts::{HistoryQuery, JobProgram, SessionId};
     use std::sync::{Arc, Mutex};
 
@@ -195,7 +211,9 @@ mod tests {
         let after = UnixNanos::now();
         let restarted = open(HistorySources::none())?;
         restarted.close_interrupted_sessions().await?;
-        let matches = restarted.search_sessions(SessionQuery::default()).await?;
+        let matches = restarted
+            .search_sessions(SessionQuery::default(), None)
+            .await?;
         let (ended, reason) = ended_at(&matches.sessions[0].phase).context("Still open")?;
         assert_eq!(reason, SessionEndReason::ServerInterrupted);
         assert!((before.0..=after.0).contains(&ended.0));
@@ -220,10 +238,13 @@ mod tests {
             history.save_session(record).await?;
         }
         let matches = history
-            .search_sessions(SessionQuery {
-                from_unix_nano: Some(UnixNanos(40)),
-                until_unix_nano: Some(UnixNanos(50)),
-            })
+            .search_sessions(
+                SessionQuery {
+                    from_unix_nano: Some(UnixNanos(40)),
+                    until_unix_nano: Some(UnixNanos(50)),
+                },
+                None,
+            )
             .await?;
         let started: Vec<_> = matches
             .sessions
@@ -284,6 +305,32 @@ mod tests {
         Ok(())
     }
 
+    async fn check_workspaces_are_separate(open: OpenHistory<'_>) -> Result<()> {
+        let history = open(HistorySources::none())?;
+        for (id, workspace) in [(1, "before-the-move"), (2, "after-the-move")] {
+            let mut record = session(
+                id,
+                u64::from(id),
+                SessionPhase::Ended {
+                    reason: SessionEndReason::Requested,
+                    ended_unix_nano: UnixNanos(10),
+                },
+            );
+            record.origin.workspace_id = Some(workspace.into());
+            history.save_session(record).await?;
+        }
+        let matches = history
+            .search_sessions(SessionQuery::default(), Some("after-the-move".into()))
+            .await?;
+        let workspaces: Vec<_> = matches
+            .sessions
+            .iter()
+            .map(|session| session.workspace_id.as_deref())
+            .collect();
+        assert_eq!(workspaces, [Some("after-the-move")]);
+        Ok(())
+    }
+
     async fn check_with_sqlite(check: impl AsyncFn(OpenHistory<'_>) -> Result<()>) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite3");
@@ -306,6 +353,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_workspace_sees_only_its_own_sessions() -> Result<()> {
+        check_with_sqlite(check_workspaces_are_separate).await
+    }
+
+    #[tokio::test]
+    async fn local_history_keeps_who_connected() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite3");
+        let mut record = session(1, 1, SessionPhase::Active);
+        record.connections[0].identity.account = Some(ClientAccount {
+            issuer: "https://accounts.example".into(),
+            subject: "operator".into(),
+        });
+        JobHistory::open(&path, HistorySources::none())?
+            .save_session(record)
+            .await?;
+        let subject: String = Connection::open(&path)?.query_row(
+            "SELECT accounts ->> '$[0].subject' FROM sessions",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(subject, "operator");
+        Ok(())
+    }
+
+    #[tokio::test]
     #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
     async fn postgres_sessions_behave_like_local_sessions() -> Result<()> {
         async fn check_with_postgres(
@@ -317,6 +390,7 @@ mod tests {
         }
         check_with_postgres(check_interrupted_sessions).await?;
         check_with_postgres(check_time_range).await?;
+        check_with_postgres(check_workspaces_are_separate).await?;
         check_with_postgres(check_session_filters).await
     }
 }

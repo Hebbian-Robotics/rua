@@ -331,12 +331,12 @@ async fn start_command(
     if matches!(
         input.command,
         ControlCommand::Disable { immediately: false }
-    ) {
-        if let Err(refusal) = server.return_home_before_disable(&input).await {
-            return Ok(Err(refusal));
-        }
-        // WHY: Stopping the arm for its return home superseded the earlier ticket.
-        generation = submission_generation(links, &input.arm);
+    ) && let Some(ticket) = generation.pop()
+    {
+        generation = match server.return_home_before_disable(&input, ticket).await {
+            Ok(ticket) => vec![ticket],
+            Err(refusal) => return Ok(Err(refusal)),
+        };
     }
     match prepare_single_command(links, generation, input) {
         Ok(commit) => server.admission.decide(commit).await,
