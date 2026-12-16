@@ -33,3 +33,38 @@ test("a slow link keeps the newest target and release drops any unsent input", a
     [3, 0, 0],
   ]);
 });
+
+test("hold follows the pending target and precedes the next gesture", async () => {
+  const received: string[] = [];
+  let acknowledge = () => {};
+  const pending = new Promise<void>((resolve) => {
+    acknowledge = resolve;
+  });
+  const job = createInteractiveJob(
+    async (request) => {
+      if (request.kind === "input") {
+        received.push(request.input.kind);
+        if (received.length === 1) await pending;
+      }
+      return "run";
+    },
+    {
+      arm: "arm",
+      expectedRevision: 1,
+      onError(error) {
+        throw error;
+      },
+    },
+  );
+  job.update({ position: [1, 0, 0], orientation: null });
+  await Promise.resolve();
+  const held = job.hold();
+  job.update({ position: [2, 0, 0], orientation: null });
+  await Promise.resolve();
+  expect(received).toEqual(["target"]);
+  acknowledge();
+  await held;
+  await Promise.resolve();
+  expect(received).toEqual(["target", "hold", "target"]);
+  await job.finish();
+});

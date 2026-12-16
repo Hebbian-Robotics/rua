@@ -190,9 +190,20 @@ class Arm(ArmPowerCommands):
     ) -> AsyncGenerator[InteractiveJob]:
         """Hold control during live input and release it on context exit."""
         arm = await self.state()
-        motion = await self._client._native.start_interactive_job(
-            self.name, arm.revision, max_joint_speed, self._required_cameras
+        startup = asyncio.ensure_future(
+            self._client._native.start_interactive_job(
+                self.name, arm.revision, max_joint_speed, self._required_cameras
+            )
         )
+        try:
+            motion = await asyncio.shield(startup)
+        except asyncio.CancelledError as original:
+            try:
+                accepted = await startup
+                await accepted.finish()
+            except Exception as cleanup_error:
+                original.add_note(f"Interactive job startup cleanup: {cleanup_error}")
+            raise
         try:
             yield InteractiveJob(self._client, motion.id, motion)
         except BaseException as original:

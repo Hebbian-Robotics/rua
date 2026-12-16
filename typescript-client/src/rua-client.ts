@@ -587,7 +587,7 @@ export function createRuaClient(
     if (input.kind === "finish") {
       const result = await waitForJobRun(id, api.waitJobRunCompletion(id));
       if (result.phase.state !== "completed")
-        throw new Error("Interactive job ended: " + result.phase.state);
+        throw new Error(`Interactive job ended: ${result.phase.state}`);
     }
     return id;
   }

@@ -1,6 +1,14 @@
 use super::{Failure, RuaClient, Value, connection, json_value, require_completed_job_run};
 use hebbian_rua::contracts::LivePose;
-use tokio::sync::mpsc;
+use tokio::sync::watch;
+
+#[derive(Clone, Default)]
+struct Steering {
+    holds: u64,
+    target: Option<LivePose>,
+    finished: bool,
+    error: Option<String>,
+}
 
 pub(super) async fn run(
     server: &RuaClient,
@@ -32,28 +40,55 @@ pub(super) async fn run(
     let id = job.run.id().to_owned();
     eprintln!("Interactive job {id}. Send a JSON pose in metres, hold or finish on each line.");
     // WHY: A blocking stdin read on Tokio's blocking pool prevents exit on Ctrl+C.
-    let (sender, mut lines) = mpsc::channel(1);
+    let (sender, mut steering) = watch::channel(Steering::default());
     std::thread::spawn(move || {
+        let mut state = Steering::default();
         for line in std::io::stdin().lines() {
-            if sender.blocking_send(line).is_err() {
-                break;
+            match line.as_deref().map(str::trim) {
+                Ok("finish") => break,
+                Ok("") => continue,
+                Ok("hold") => {
+                    state.holds += 1;
+                    state.target = None;
+                }
+                Ok(pose) => match serde_json::from_str(pose) {
+                    Ok(target) => state.target = Some(target),
+                    Err(error) => {
+                        state.error = Some(error.to_string());
+                        break;
+                    }
+                },
+                Err(error) => {
+                    state.error = Some(error.to_string());
+                    break;
+                }
+            }
+            if sender.send(state.clone()).is_err() {
+                return;
             }
         }
+        state.finished = true;
+        let _ = sender.send(state);
     });
     let input = async {
-        while let Some(line) = lines.recv().await {
-            let line = line.map_err(|error| Failure::Io(error.to_string()))?;
-            match line.trim() {
-                "finish" => break,
-                "hold" => job.hold().await?,
-                "" => {}
-                pose => {
-                    job.update(
-                        serde_json::from_str::<LivePose>(pose)
-                            .map_err(|error| Failure::Usage(error.to_string()))?,
-                    )
-                    .await?;
+        let mut acknowledged_holds = 0;
+        while steering.changed().await.is_ok() {
+            let state = steering.borrow_and_update().clone();
+            if let Some(error) = state.error {
+                return Err(Failure::Usage(error));
+            }
+            if state.finished {
+                break;
+            }
+            if state.holds != acknowledged_holds {
+                job.hold().await?;
+                acknowledged_holds = state.holds;
+                if steering.has_changed().unwrap_or(true) {
+                    continue;
                 }
+            }
+            if let Some(target) = state.target {
+                job.update(target).await?;
             }
         }
         Ok::<_, Failure>(())

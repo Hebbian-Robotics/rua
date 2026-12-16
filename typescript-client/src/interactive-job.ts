@@ -33,7 +33,7 @@ export function createInteractiveJob(
 ): InteractiveJob {
   let latest: LivePoseSchemaType | undefined;
   let sequence = 0;
-  let sending = false;
+  let sending: Promise<void> | undefined;
   let release: Promise<void> | undefined;
   const id = send({
     kind: "start",
@@ -55,7 +55,6 @@ export function createInteractiveJob(
     options.onError(error);
   }
   async function drain() {
-    sending = true;
     try {
       const run = await id;
       while (latest && !release && !holding) {
@@ -70,22 +69,23 @@ export function createInteractiveJob(
     } catch (error) {
       fail(error);
     } finally {
-      sending = false;
+      sending = undefined;
     }
   }
-  void drain();
+  sending = drain();
   return {
     id,
     update(target) {
       if (release) return;
       latest = target;
-      if (!sending && !holding) void drain();
+      if (!sending && !holding) sending = drain();
     },
     hold() {
       latest = undefined;
       if (release) return release;
-      holding ??= id
-        .then(async (id) => {
+      holding ??= Promise.all([id, sending])
+        .then(async ([id]) => {
+          if (release) return;
           await send({
             kind: "input",
             id,
@@ -96,7 +96,7 @@ export function createInteractiveJob(
           holding = undefined;
         });
       void holding.then(() => {
-        if (latest && !sending) void drain();
+        if (latest && !sending) sending = drain();
       }, fail);
       return holding;
     },

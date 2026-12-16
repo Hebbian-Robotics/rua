@@ -461,16 +461,16 @@ impl Execution {
     ) -> Result<(), CommandError> {
         let link = self.link.clone();
         let projection = tokio::task::spawn_blocking(move || project(&link, &pose));
-        let target = timeout_at(expires, projection)
-            .await
-            .map_err(|_| ended())?
-            .map_err(|_| ended())??;
+        let Ok(projected) = timeout_at(expires, projection).await else {
+            return self.hold().await;
+        };
+        let target = projected.map_err(|_| ended())??;
         self.check_owner(runtime)?;
         if self.finish.is_cancelled() {
             return Ok(());
         }
         if Instant::now() >= expires {
-            return Err(ended());
+            return self.hold().await;
         }
         let command = match &self.current {
             Some(id) => Command::UpdateLiveMotion {
@@ -483,13 +483,17 @@ impl Execution {
                 joint_speed: self.speed,
             },
         };
-        if let Ok(result) = timeout_at(expires, self.dispatch(command)).await {
-            self.current = Some(result?);
-            Ok(())
-        } else {
+        // Keep the command ID even for a late acknowledgement so we can
+        // confirm a controlled hold before accepting another target.
+        let Ok(result) = timeout(Duration::from_secs(3), self.dispatch(command)).await else {
             let _ = self.link.interrupt(None);
-            Err(ended())
+            return Err(ended());
+        };
+        self.current = Some(result?);
+        if Instant::now() >= expires {
+            return self.hold().await;
         }
+        Ok(())
     }
 }
 fn project(link: &LinkHandle, target: &LivePose) -> Result<LiveTarget, CommandError> {
