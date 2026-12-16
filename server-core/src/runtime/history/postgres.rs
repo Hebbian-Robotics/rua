@@ -361,16 +361,24 @@ impl PostgresHistory {
         Ok(Some(trace))
     }
 
-    pub(super) async fn forget_before(&self, cutoff: UnixNanos) -> Result<u64> {
+    pub(super) async fn forget_before(
+        &self,
+        cutoff: UnixNanos,
+        current_instance: &str,
+    ) -> Result<u64> {
         let cutoff = i64::try_from(cutoff.0)?;
+        let current_instance = Uuid::parse_str(current_instance)?;
         let mut transaction = self.pool.begin().await?;
         // INVARIANT: A submission is always written with its first event, so a
         // submission left without events is one whose finished run was deleted.
         query(
             "DELETE FROM rua_history.job_events WHERE api_group = $1 AND run_id IN (
                  SELECT run_id FROM rua_history.job_submissions jobs
-                 WHERE api_group = $1 AND submitted_unix_nano < $2
-                   AND (EXISTS (SELECT 1 FROM rua_history.job_events
+                 WHERE api_group = $1
+                   AND (SELECT max(received_unix_nano) FROM rua_history.job_events
+                        WHERE api_group = $1 AND run_id = jobs.run_id) < $2
+                   AND (jobs.server_instance_id <> $3
+                        OR EXISTS (SELECT 1 FROM rua_history.job_events
                                 WHERE api_group = $1 AND run_id = jobs.run_id AND kind = 'rejected')
                         OR (SELECT payload #>> '{phase,state}' FROM rua_history.job_events
                             WHERE api_group = $1 AND run_id = jobs.run_id AND kind = 'run_state'
@@ -378,6 +386,7 @@ impl PostgresHistory {
         )
         .bind(self.group.as_ref())
         .bind(cutoff)
+        .bind(current_instance)
         .execute(&mut *transaction)
         .await?;
         let forgotten_runs = query(

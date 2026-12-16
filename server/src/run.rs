@@ -298,7 +298,7 @@ fn history_retention_days() -> anyhow::Result<Option<u32>> {
 
 fn spawn_history_retention(
     runtime: &tokio::runtime::Handle,
-    history: hebbian_rua_core::runtime::JobHistory,
+    job_runtime: std::sync::Weak<JobRuntime>,
     days: u32,
 ) {
     const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_hours(1);
@@ -306,13 +306,22 @@ fn spawn_history_retention(
         let mut sweeps = tokio::time::interval(SWEEP_INTERVAL);
         loop {
             sweeps.tick().await;
+            // INVARIANT: The sweep ends with the installation that started it.
+            let Some(job_runtime) = job_runtime.upgrade() else {
+                return;
+            };
+            let Some(history) = job_runtime.history().cloned() else {
+                return;
+            };
+            let instance = job_runtime.instance_id().to_owned();
+            drop(job_runtime);
             let retained = std::time::Duration::from_hours(u64::from(days) * 24);
             let cutoff = hebbian_contracts::UnixNanos(
                 hebbian_contracts::UnixNanos::now()
                     .0
                     .saturating_sub(u64::try_from(retained.as_nanos()).unwrap_or(u64::MAX)),
             );
-            match history.forget_before(cutoff).await {
+            match history.forget_before(cutoff, instance).await {
                 Ok(0) => {}
                 Ok(forgotten) => tracing::info!(forgotten, days, "Forgot history past retention"),
                 Err(error) => tracing::warn!(%error, "Could not apply history retention"),
@@ -409,9 +418,6 @@ impl RunningApi {
                 sources(),
             )?;
         }
-        if let (Some(days), Some(history)) = (history_retention_days()?, job_runtime.history()) {
-            spawn_history_retention(runtime, history.clone(), days);
-        }
         Ok(())
     }
 
@@ -471,6 +477,9 @@ impl RunningApi {
             move || availability.iter().all(|available| available()),
         );
         self.attach_history(runtime, &job_runtime, &mounted, current_robot)?;
+        if let Some(days) = history_retention_days()? {
+            spawn_history_retention(runtime, Arc::downgrade(&job_runtime), days);
+        }
         let recording = mounted.recording.clone();
         scope.attach_agent_task_observer(move |task_id, activity| {
             let recording = recording.clone();

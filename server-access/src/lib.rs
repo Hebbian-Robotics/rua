@@ -263,8 +263,54 @@ impl Credentials {
         room: &str,
         identity: &str,
     ) -> Result<ViewerRemoval, AccessError> {
+        self.remove_participant(room, identity, SystemTime::now())
+            .await
+    }
+
+    // INVARIANT: Only access granted before `changed_at` is revoked. A participant
+    // that joined later under the same identity, and tokens issued later, keep
+    // working, so a delayed revocation never removes a replacement.
+    pub async fn revoke_issued_before(
+        &self,
+        room: &str,
+        identity: &str,
+        changed_at: SystemTime,
+    ) -> Result<ViewerRemoval, AccessError> {
         let client = RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret);
-        let revoke_token_ts = SystemTime::now()
+        let revoke_token_ts = changed_at
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|time| i64::try_from(time.as_millis()).ok())
+            .unwrap_or_default();
+        let current = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.get_participant(room, identity),
+        )
+        .await
+        .map_err(|_| AccessError::Timeout)?;
+        match current {
+            Ok(participant) if participant.joined_at_ms >= revoke_token_ts => {
+                return Ok(ViewerRemoval::NotConnected);
+            }
+            Ok(_) => {}
+            Err(ServiceError::Twirp(ServerError::Twirp(code)))
+                if code.code == ServerErrorCode::NOT_FOUND =>
+            {
+                return Ok(ViewerRemoval::NotConnected);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        self.remove_participant(room, identity, changed_at).await
+    }
+
+    async fn remove_participant(
+        &self,
+        room: &str,
+        identity: &str,
+        changed_at: SystemTime,
+    ) -> Result<ViewerRemoval, AccessError> {
+        let client = RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret);
+        let revoke_token_ts = changed_at
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|time| i64::try_from(time.as_millis()).ok())

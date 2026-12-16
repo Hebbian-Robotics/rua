@@ -104,22 +104,12 @@ impl CameraApi {
                 crate::serve::ConfigurationDenial::Occupied,
             ));
         }
-        let previous_publisher = self
-            .store
-            .read_camera(id)
-            .ok()
-            .and_then(|previous| previous.camera.publisher)
-            .map(|publisher| publisher.controller().to_owned());
         let saved = self.store.commit_camera(id, expected, camera, proof)?;
-        // INVARIANT: The previous publisher's controller applies the change first.
-        // It revokes the old publisher before another controller can grant the
-        // same camera identity to a new one.
-        let mut groups: Vec<_> = self.groups.iter().collect();
-        groups.sort_by_key(|group| Some(group.id()) != previous_publisher.as_deref());
         // WHY: The camera is saved even when a controller cannot take the change
         // now; the response names those controllers.
-        let deferred = groups
-            .into_iter()
+        let deferred = self
+            .groups
+            .iter()
             .filter(|group| match group.refresh_cameras() {
                 Ok(outcome) => outcome == CameraRefresh::Deferred,
                 Err(error) => {

@@ -411,13 +411,13 @@ impl Group {
         else {
             return;
         };
-        // WHY: A board the controller reported is its host, even when the
-        // composition was built before the report arrived.
-        if composition.host == hebbian_contracts::HostIdentity::Unidentified
-            && let Some(serial) = self
-                .reported_board
-                .as_ref()
-                .and_then(|reported| reported.borrow().clone())
+        // INVARIANT: A remote controller's host is the board it last reported,
+        // whatever the installed composition named, so different hardware is
+        // always a different robot.
+        if let Some(serial) = self
+            .reported_board
+            .as_ref()
+            .and_then(|reported| reported.borrow().clone())
         {
             composition.host = hebbian_contracts::HostIdentity::Board { serial };
         }
@@ -915,6 +915,20 @@ fn recover_shared_camera_journal(
         return Ok(None);
     }
     let grants = if let Some(grants) = stored {
+        // WHY: Earlier servers kept viewer grants in the local workspace
+        // database. Moving them lets recovery revoke viewers connected before
+        // the server moved to an external catalog.
+        if let Some(path) = workspaces::database_path().filter(|path| path.exists()) {
+            let local = web::LocalViewerGrants::open(&path)?;
+            runtime.block_on(async {
+                use hebbian_rua_server::workspace_catalog::ViewerGrantJournal as _;
+                for (identity, rooms) in local.pending().await? {
+                    grants.record(identity.clone(), rooms).await?;
+                    local.finish(identity).await?;
+                }
+                anyhow::Ok(())
+            })?;
+        }
         grants
     } else {
         let path = workspaces::database_path()

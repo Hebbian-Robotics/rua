@@ -278,12 +278,26 @@ impl Store {
                 let folder = directory.join(ROBOT_DIRECTORY);
                 std::fs::create_dir_all(&folder)?;
                 let _lock = lock_group(directory, "robot-corrections")?;
+                let path = folder.join(CORRECTIONS_FILE);
+                // INVARIANT: A write cut short is dropped before the next append,
+                // so every line in the file is a complete correction.
+                let complete = match std::fs::read(&path) {
+                    Ok(bytes) => bytes
+                        .iter()
+                        .rposition(|byte| *byte == b'\n')
+                        .map_or(0, |end| end + 1),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                    Err(error) => return Err(error.into()),
+                };
                 let mut line = serde_json::to_vec(&recorded)?;
                 line.push(b'\n');
                 let mut file = std::fs::OpenOptions::new()
                     .create(true)
-                    .append(true)
-                    .open(folder.join(CORRECTIONS_FILE))?;
+                    .write(true)
+                    .truncate(false)
+                    .open(&path)?;
+                file.set_len(u64::try_from(complete)?)?;
+                std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0))?;
                 std::io::Write::write_all(&mut file, &line)?;
                 file.sync_all()?;
                 Ok(recorded)

@@ -315,12 +315,13 @@ impl JobHistory {
         .await
     }
 
-    // INVARIANT: Retention deletes only runs that finished, or were refused,
-    // before the cutoff, and agent events received before it. A run that may
-    // still be moving is never deleted, however old.
-    pub async fn forget_before(&self, cutoff: UnixNanos) -> Result<u64> {
+    // INVARIANT: Retention deletes a run only when its last event is older than
+    // the cutoff and it can no longer move: it finished, was refused, or was
+    // left unfinished by an earlier server instance. Agent events received
+    // before the cutoff are deleted too.
+    pub async fn forget_before(&self, cutoff: UnixNanos, current_instance: String) -> Result<u64> {
         if let HistoryStorage::Postgres(history) = &self.storage {
-            return postgres::with_deadline(history.forget_before(cutoff)).await;
+            return postgres::with_deadline(history.forget_before(cutoff, &current_instance)).await;
         }
         self.access(move |connection| {
             let transaction = connection.unchecked_transaction()?;
@@ -330,12 +331,14 @@ impl JobHistory {
             transaction.execute(
                 "INSERT INTO forgotten_runs
                  SELECT run_id FROM job_submissions jobs
-                 WHERE CAST(submitted_unix_nano AS INTEGER) < CAST(?1 AS INTEGER)
-                   AND (EXISTS (SELECT 1 FROM job_events WHERE run_id = jobs.run_id AND kind = 'rejected')
+                 WHERE (SELECT max(CAST(received_unix_nano AS INTEGER)) FROM job_events
+                        WHERE run_id = jobs.run_id) < CAST(?1 AS INTEGER)
+                   AND (jobs.server_instance_id <> ?2
+                        OR EXISTS (SELECT 1 FROM job_events WHERE run_id = jobs.run_id AND kind = 'rejected')
                         OR (SELECT payload ->> '$.phase.state' FROM job_events
                             WHERE run_id = jobs.run_id AND kind = 'run_state'
                             ORDER BY sequence DESC LIMIT 1) IN ('completed', 'canceled', 'stopped'))",
-                params![cutoff],
+                params![cutoff, current_instance],
             )?;
             transaction.execute(
                 "DELETE FROM job_event_text WHERE rowid IN (
@@ -1062,9 +1065,18 @@ mod tests {
         history
             .append_run(run(&moving, JobRunPhase::Running { step: 0 }))
             .await?;
-        let before_both = UnixNanos(1);
-        assert_eq!(history.forget_before(before_both).await?, 0);
-        history.forget_before(UnixNanos::now()).await?;
+        let abandoned = reserve_job(&history, "earlier-instance").await?;
+        history
+            .append_run(run(&abandoned, JobRunPhase::Running { step: 0 }))
+            .await?;
+        let before_all = UnixNanos(1);
+        assert_eq!(
+            history.forget_before(before_all, "instance".into()).await?,
+            0
+        );
+        history
+            .forget_before(UnixNanos::now(), "instance".into())
+            .await?;
         let remaining = history
             .search(HistoryQuery::default(), "instance".into())
             .await?;
