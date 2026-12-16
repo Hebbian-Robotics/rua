@@ -8,9 +8,9 @@ import {
   type HttpMethod,
 } from "effect/http";
 import { z } from "zod";
-
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import { RuaHttpError, RuaTimeoutError } from "./server-errors.js";
+import { tracedFetch, tracingEnabled } from "./telemetry.js";
 
 const errorBodySchema = z.object({ detail: z.string() });
 
@@ -33,6 +33,7 @@ function bearerAuthorization(bearerToken: string): string {
 function authenticatedFetch(
   serverUrl: string,
   bearerToken: BearerToken,
+  send: typeof fetch,
 ): typeof fetch {
   const server = new URL(serverUrl);
   // INVARIANT: Credentials travel only over HTTPS, or HTTP to this computer.
@@ -57,7 +58,7 @@ function authenticatedFetch(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
     headers.set("Authorization", await getAuthorization());
-    return globalThis.fetch(input, { ...init, headers, redirect: "error" });
+    return send(input, { ...init, headers, redirect: "error" });
   };
 }
 
@@ -65,19 +66,17 @@ const CONNECTION_HEADER = "X-RUA-Connection";
 
 /** Name the robot connection that a request's commands and jobs belong to. */
 function connectedFetch(
-  send: typeof fetch | undefined,
+  send: typeof fetch,
   connectionId: () => string | undefined,
 ): typeof fetch {
   return (input, init) => {
-    // WHY: Resolve global fetch at runtime so callers and tests can replace it.
-    const sendRequest = send ?? globalThis.fetch;
     const id = connectionId();
-    if (id === undefined) return sendRequest(input, init);
+    if (id === undefined) return send(input, init);
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
     headers.set(CONNECTION_HEADER, id);
-    return sendRequest(input, { ...init, headers });
+    return send(input, { ...init, headers });
   };
 }
 
@@ -85,16 +84,21 @@ function connectedFetch(
 export function createServerTransport(
   serverUrl: string,
   bearerToken?: BearerToken,
+  telemetry = true,
   connectionId?: () => string | undefined,
 ) {
-  const fetchWithCredentials =
+  const send: typeof fetch = (input, init) => globalThis.fetch(input, init);
+  const traced = tracingEnabled(telemetry)
+    ? tracedFetch(serverUrl, send)
+    : send;
+  const authenticated =
     bearerToken === undefined
-      ? undefined
-      : authenticatedFetch(serverUrl, bearerToken);
-  const serverFetch =
+      ? traced
+      : authenticatedFetch(serverUrl, bearerToken, traced);
+  const transport =
     connectionId === undefined
-      ? fetchWithCredentials
-      : connectedFetch(fetchWithCredentials, connectionId);
+      ? authenticated
+      : connectedFetch(authenticated, connectionId);
 
   function provide<Result, Failure, Requirements>(
     effect: Effect.Effect<Result, Failure, Requirements>,
@@ -107,10 +111,7 @@ export function createServerTransport(
     return Effect.suspend(() =>
       effect.pipe(
         Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(
-          FetchHttpClient.Fetch,
-          serverFetch ?? globalThis.fetch,
-        ),
+        Effect.provideService(FetchHttpClient.Fetch, transport),
       ),
     );
   }

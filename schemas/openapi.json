@@ -1310,6 +1310,22 @@
         ],
         "type": "object"
       },
+      "ClientTiming": {
+        "additionalProperties": false,
+        "description": "Client-reported time until response headers arrived, in milliseconds.",
+        "properties": {
+          "elapsed_ms": {
+            "format": "uint32",
+            "maximum": 600000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "elapsed_ms"
+        ],
+        "type": "object"
+      },
       "CommandAnswer": {
         "description": "How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved.",
         "oneOf": [
@@ -9093,6 +9109,47 @@
         "summary": "One saved revision of a registered camera.",
         "x-rua-scope": "operator",
         "x-sdk": true
+      }
+    },
+    "/v1/client-timings": {
+      "post": {
+        "operationId": "report_client_timing",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientTiming"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Report elapsed time for a sampled request using the returned trace parent.",
+        "x-rua-scope": "account",
+        "x-sdk": false
       }
     },
     "/v1/controllers/{controller_id}/configuration": {

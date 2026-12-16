@@ -267,7 +267,9 @@ async fn manage_keys(command: KeyCommand) -> Result<Value, Failure> {
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await.map_err(Error::from)?;
+    let response = hebbian_rua::telemetry::execute(&client, request.build().map_err(Error::from)?)
+        .await
+        .map_err(Error::from)?;
     let status = response.status();
     if status.is_success() {
         return Ok(response.json().await.map_err(Error::from)?);

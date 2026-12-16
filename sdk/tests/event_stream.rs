@@ -356,3 +356,33 @@ async fn planned_rotation_resumes_the_cursor_until_the_reader_is_closed() -> Tes
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn directory_request_reports_timing_on_the_same_trace() -> TestResult {
+    let (reports, mut received) = mpsc::unbounded_channel();
+    let router = Router::new()
+        .route("/lab/v1/workspaces", get(|headers: HeaderMap| async move {
+            let parent = headers["traceparent"].clone();
+            ([("x-rua-timing-parent", parent)], axum::Json(json!({"workspaces":[]})))
+        }))
+        .route("/lab/v1/client-timings", axum::routing::post(move |headers: HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| async move {
+            let _ = reports.send((headers, body));
+            StatusCode::NO_CONTENT
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let api = RuaApi::open(
+        &format!("http://{}/lab", listener.local_addr()?),
+        Some("test"),
+    )?;
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    assert!(api.list_workspaces().await?.workspaces.is_empty());
+    let (headers, body) = tokio::time::timeout(Duration::from_secs(2), received.recv())
+        .await?
+        .ok_or("no timing received")?;
+    server.abort();
+    assert_eq!(headers["authorization"], "Bearer test");
+    assert_eq!(headers["traceparent"].len(), 55);
+    assert!(body["elapsed_ms"].is_u64());
+    assert_eq!(body.as_object().map(serde_json::Map::len), Some(1));
+    Ok(())
+}

@@ -244,3 +244,11 @@ pub fn select_robot<'a>(
         (Some(_), Some(_), _) => Err(RobotSelectionFailure::SeveralMatch),
     }
 }
+
+/// Client-reported time until response headers arrived, in milliseconds.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientTiming {
+    #[schemars(range(max = 600_000))]
+    pub elapsed_ms: u32,
+}

@@ -19,6 +19,7 @@ mod robot_location;
 mod robot_tools;
 mod server;
 mod session;
+pub mod telemetry;
 mod transport;
 mod units;
 

@@ -8,8 +8,7 @@ use tracing_subscriber::{Layer as _, filter::filter_fn, layer::SubscriberExt as 
 const EXPORT_TIMEOUT: Duration = Duration::from_millis(300);
 
 pub(super) fn initialize() -> Option<SdkTracerProvider> {
-    if std::env::var("OTEL_SDK_DISABLED").is_ok_and(|value| value.eq_ignore_ascii_case("true"))
-        || std::env::var("OTEL_TRACES_EXPORTER").is_ok_and(|value| value == "none")
+    if !hebbian_rua::telemetry::enabled()
         || (std::env::var_os("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").is_none()
             && std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_none())
     {
