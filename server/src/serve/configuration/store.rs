@@ -94,9 +94,15 @@ impl Store {
         let _lock = lock_group(directory, group)?;
         if file(directory, group).try_exists()? {
             let mut saved = self.read(group)?;
-            let saved_arm_count = saved.configuration.arms.len();
-            saved
-                .configuration
+            let previous = read_baseline(directory, group)?;
+            if previous.as_ref() == Some(&initial) {
+                return Ok(saved);
+            }
+            let configuration = &mut saved.configuration;
+            let before = configuration.clone();
+            // Preserve operator exclusions on restart. Only a newly provisioned
+            // device should enter the selection automatically.
+            configuration
                 .arms
                 .retain(|name, binding| match initial.arms.get(name) {
                     Some(arm) => binding.serial.is_none() || binding.serial == arm.serial,
@@ -106,24 +112,52 @@ impl Store {
                                 .arms
                                 .values()
                                 .any(|arm| arm.serial == binding.serial)
+                            && !previous
+                                .as_ref()
+                                .is_some_and(|old| old.arms.contains_key(name))
                     }
                 });
-            if saved.configuration.arms.len() != saved_arm_count {
-                saved.revision = saved.revision.checked_add(1).context("Revision overflow")?;
-                for (name, binding) in initial.arms {
-                    saved.configuration.arms.entry(name).or_insert(binding);
+            for (name, binding) in &initial.arms {
+                if previous
+                    .as_ref()
+                    .and_then(|old| old.arms.get(name))
+                    .is_none_or(|old| old.serial != binding.serial)
+                {
+                    configuration
+                        .arms
+                        .entry(name.clone())
+                        .or_insert_with(|| binding.clone());
                 }
-                for camera in saved.configuration.cameras.values_mut() {
-                    if let Some(hebbian_contracts::CameraPlacement::Wrist { arm }) =
-                        &camera.placement
-                        && !saved.configuration.arms.contains_key(arm)
-                    {
-                        camera.placement = None;
-                    }
-                }
-                saved.configuration.validate().map_err(anyhow::Error::msg)?;
-                write_revision(directory, group, &saved)?;
             }
+            configuration.cameras.retain(|name, _| {
+                initial.cameras.contains_key(name)
+                    || !previous
+                        .as_ref()
+                        .is_some_and(|old| old.cameras.contains_key(name))
+            });
+            for (name, camera) in &initial.cameras {
+                if !previous
+                    .as_ref()
+                    .is_some_and(|old| old.cameras.contains_key(name))
+                {
+                    configuration
+                        .cameras
+                        .entry(name.clone())
+                        .or_insert_with(|| camera.clone());
+                }
+            }
+            for camera in configuration.cameras.values_mut() {
+                if let Some(hebbian_contracts::CameraPlacement::Wrist { arm }) = &camera.placement
+                    && !configuration.arms.contains_key(arm)
+                {
+                    camera.placement = None;
+                }
+            }
+            configuration.validate().map_err(anyhow::Error::msg)?;
+            if *configuration != before {
+                saved.revision = saved.revision.checked_add(1).context("Revision overflow")?;
+            }
+            write_revision(directory, group, &saved, Some(&initial))?;
             return Ok(saved);
         }
         {
@@ -132,10 +166,11 @@ impl Store {
                 group,
                 &ConfigurationRevision {
                     revision: 1,
-                    configuration: initial,
+                    configuration: initial.clone(),
                     verified_revision: None,
                     verified_configuration: None,
                 },
+                Some(&initial),
             )?;
         }
         self.read(group)
@@ -237,7 +272,12 @@ impl Store {
         let previous = current.clone();
         change(&mut current)?;
         if current != previous {
-            write_revision(directory, group, &current)?;
+            write_revision(
+                directory,
+                group,
+                &current,
+                read_baseline(directory, group)?.as_ref(),
+            )?;
         }
         Ok(current)
     }
@@ -486,9 +526,35 @@ fn lock_group(directory: &Path, group: &str) -> Result<GroupLock> {
     Ok(GroupLock(lock))
 }
 
-fn write_revision(directory: &Path, group: &str, revision: &ConfigurationRevision) -> Result<()> {
+fn read_baseline(directory: &Path, group: &str) -> Result<Option<GroupConfiguration>> {
+    #[derive(serde::Deserialize)]
+    struct LocalBaseline {
+        provisioning: Option<GroupConfiguration>,
+    }
+    let stored: LocalBaseline = crate::tools::read_json(&file(directory, group))?;
+    Ok(stored.provisioning)
+}
+
+fn write_revision(
+    directory: &Path,
+    group: &str,
+    revision: &ConfigurationRevision,
+    provisioning: Option<&GroupConfiguration>,
+) -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct LocalRevision<'a> {
+        #[serde(flatten)]
+        revision: &'a ConfigurationRevision,
+        provisioning: Option<&'a GroupConfiguration>,
+    }
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer_pretty(&mut staged, revision)?;
+    serde_json::to_writer_pretty(
+        &mut staged,
+        &LocalRevision {
+            revision,
+            provisioning,
+        },
+    )?;
     staged.as_file().sync_all()?;
     staged.persist(file(directory, group))?;
     File::open(directory)?.sync_all()?;
@@ -696,6 +762,30 @@ mod tests {
             created
         );
         assert_eq!(restarted.list_cameras()?, vec![moved]);
+        Ok(())
+    }
+
+    #[test]
+    fn provisioning_additions_preserve_operator_exclusions_across_restarts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let original = serde_json::from_value(serde_json::json!({
+            "arms":{"left":{}, "right":{}}, "cameras":{"old":{}}
+        }))?;
+        let first = store.load_or_initialize("pair", original)?;
+        let selected = serde_json::from_value(serde_json::json!({"arms":{"left":{}}}))?;
+        store.commit("pair", first.revision, &selected, None)?;
+        let expanded: GroupConfiguration = serde_json::from_value(serde_json::json!({
+            "arms":{"left":{}, "right":{}, "extra":{}}, "cameras":{"old":{}, "new":{}}
+        }))?;
+        let next = store.load_or_initialize("pair", expanded.clone())?;
+        assert_eq!(
+            next.configuration,
+            serde_json::from_value(serde_json::json!({
+                "arms":{"left":{}, "extra":{}}, "cameras":{"new":{}}
+            }))?
+        );
+        assert_eq!(store.load_or_initialize("pair", expanded)?, next);
         Ok(())
     }
 
