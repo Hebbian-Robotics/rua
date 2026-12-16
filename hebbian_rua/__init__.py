@@ -47,7 +47,7 @@ from hebbian_rua.client.llm.types import (
     RobotToolResult,
     RobotToolSpec,
 )
-from hebbian_rua.client.rua_client import JobRunHandle, LiveMotion, RuaClient
+from hebbian_rua.client.rua_client import InteractiveJob, JobRunHandle, RuaClient
 from hebbian_rua.client.server_types import JobUnavailable, jobs_traced_with
 from hebbian_rua.client.units import (
     AngleUnit,
@@ -65,6 +65,7 @@ __all__ = [
     "ExecutionTrace",
     "HistoryTool",
     "HttpError",
+    "InteractiveJob",
     "Job",
     "JobContinuation",
     "JobImage",
@@ -76,7 +77,6 @@ __all__ = [
     "JobTraceContext",
     "JobUnavailable",
     "LengthUnit",
-    "LiveMotion",
     "LivePose",
     "ModelContent",
     "NamedArmJob",

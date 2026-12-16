@@ -15,9 +15,8 @@ import {
   type JobCameraHistorySchemaType,
   type JobOperatorSchemaType,
   type JobTraceContextSchemaType,
+  jobInputSchema,
   jobSchema,
-  type LiveMotionReceiptSchemaType,
-  liveMotionRequestSchema,
   type ObservationAnswerSchemaType,
   type ObservationRequestSchemaType,
   type OperationStatusSchemaType,
@@ -32,11 +31,11 @@ import {
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
 import {
-  createLiveMotion,
-  type LiveMotion,
-  type LiveMotionInput,
-  type LiveMotionOptions,
-} from "./live-motion.js";
+  createInteractiveJob,
+  type InteractiveJob,
+  type InteractiveJobOptions,
+  type InteractiveRequest,
+} from "./interactive-job.js";
 import {
   createRobotConnection,
   type RobotConnection,
@@ -157,8 +156,10 @@ export interface JobRunHandle {
 export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
-  startLiveMotion(options: LiveMotionOptions): LiveMotion;
-  sendLiveInput(input: LiveMotionInput): Promise<LiveMotionReceiptSchemaType>;
+  startInteractiveJob(
+    options: InteractiveJobOptions,
+  ): InteractiveJob & Omit<JobRunHandle, "id">;
+  dispatchInteractive(request: InteractiveRequest): Promise<string>;
   getServerCapabilities(): Promise<ServerCapabilitiesSchemaType>;
   recordingEnabled(): Promise<boolean>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
@@ -398,7 +399,8 @@ export function createRuaClient(
       const cancel = () =>
         runServerEffect(api.cancelJobRunHttp(request_id), requestSignal());
       onSubmission?.(cancel);
-      const { id: server_instance_id } = yield* api.getServerInstance();
+      const server_instance_id =
+        currentInstance() ?? (yield* api.getServerInstance()).id;
       const submission = yield* attempt(() =>
         api.submitJobRunHttp(
           submitJobRunRequestSchema.parse({
@@ -559,27 +561,49 @@ export function createRuaClient(
       Effect.flatMap(api.previewPoses),
     );
 
-  const sendLiveInput = (input: LiveMotionInput) =>
-    runServerEffect(
-      Effect.gen(function* () {
-        const request =
-          input.kind === "open"
-            ? {
-                ...input,
-                server_instance_id:
-                  currentInstance() ?? (yield* api.getServerInstance()).id,
-              }
-            : input;
-        return yield* api.liveMotionHttp(
-          yield* attempt(() => liveMotionRequestSchema.parse(request)),
-        );
-      }),
+  async function dispatchInteractive(
+    request: InteractiveRequest,
+  ): Promise<string> {
+    if (request.kind === "start") {
+      const run = await runServerEffect(
+        submitJob({
+          program: {
+            kind: "interactive",
+            arm: request.arm,
+            max_joint_speed: request.max_joint_speed,
+          },
+          expected_revisions: { [request.arm]: request.expected_revision },
+          purpose: "Interactive control",
+        }),
+        requestSignal(),
+      );
+      return run.id;
+    }
+    const { id, input } = request;
+    await runServerEffect(
+      api.sendJobInputHttp(id, jobInputSchema.parse(input)),
       requestSignal(),
     );
+    if (input.kind === "finish") {
+      const result = await waitForJobRun(id, api.waitJobRunCompletion(id));
+      if (result.phase.state !== "completed")
+        throw new Error("Interactive job ended: " + result.phase.state);
+    }
+    return id;
+  }
 
   const connection: RuaClient = {
-    sendLiveInput,
-    startLiveMotion: (options) => createLiveMotion(sendLiveInput, options),
+    dispatchInteractive,
+    startInteractiveJob(options) {
+      const job = createInteractiveJob(dispatchInteractive, options);
+      return {
+        ...job,
+        status: async () => connection.inspectRun(await job.id),
+        wait: async (options) =>
+          connection.waitForJobRun(await job.id, options),
+        cancel: async () => connection.cancelJobRun(await job.id),
+      };
+    },
     ...jobRequests,
     baseUrl,
     ...live,

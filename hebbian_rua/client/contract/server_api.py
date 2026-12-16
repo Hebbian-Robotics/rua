@@ -1052,7 +1052,36 @@ class JobImageBoundary(StrEnum):
     end = "end"
 
 
-class JobProgram2(BaseModel):
+class JobInput2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["hold"] = "hold"
+    sequence: Annotated[int, Field(ge=0)]
+
+
+class JobInput3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["finish"] = "finish"
+
+
+class JobProgram1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm: str
+    kind: Literal["interactive"] = "interactive"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
+
+
+class JobProgram3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1152,37 +1181,6 @@ class NotesUpdateEvent(BaseModel):
     )
     notes: list[str]
     type: Literal["notes_update"] = "notes_update"
-
-
-class LiveMotionReceipt(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    motion_id: str
-
-
-class LiveMotionRequest1(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm: str
-    expected_revision: Annotated[int, Field(ge=0)]
-    kind: Literal["open"] = "open"
-    max_joint_speed: Annotated[
-        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
-    ] = None
-    server_instance_id: str
-
-
-class LiveMotionRequest3(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["finish"] = "finish"
-    motion_id: str
 
 
 class MaintenanceReservation(BaseModel):
@@ -1626,7 +1624,23 @@ class CaptureCamera(RootModel[str]):
 type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
 
 
-class RecordedJobRequest2(BaseModel):
+class RecordedJobRequest1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    await_first_admission: bool
+    capture_cameras: list[CaptureCamera] | None = None
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
+    required_cameras: list[RequiredCamera] | None = None
+    arm: str
+    kind: Literal["interactive"] = "interactive"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
+
+
+class RecordedJobRequest3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -4044,6 +4058,28 @@ class CompiledWaypoint(BaseModel):
     minimum_duration_seconds: Annotated[StrictFloat | None, Field(ge=0.0)] = None
 
 
+class JobInput1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["target"] = "target"
+    sequence: Annotated[int, Field(ge=0)]
+    target: LivePose
+
+
+class JobInput(RootModel[JobInput1 | JobInput2 | JobInput3]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        JobInput1 | JobInput2 | JobInput3,
+        Field(
+            description="Transient input to an interactive job. Each new target supersedes earlier ones."
+        ),
+    ]
+
+
 class JobWaypoint(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -4071,31 +4107,6 @@ class JobWaypoint(BaseModel):
             title="GripperOpening",
         ),
     ] = None
-
-
-class LiveMotionRequest2(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["update"] = "update"
-    motion_id: str
-    sequence: Annotated[int, Field(ge=0)]
-    target: LivePose
-
-
-class LiveMotionRequest(
-    RootModel[LiveMotionRequest1 | LiveMotionRequest2 | LiveMotionRequest3]
-):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        LiveMotionRequest1 | LiveMotionRequest2 | LiveMotionRequest3,
-        Field(
-            description="Opening reserves the arm without moving it. Only the opener may change the target."
-        ),
-    ]
 
 
 class OperationCompletion(BaseModel):
@@ -4372,7 +4383,7 @@ class Job(BaseModel):
     ]
 
 
-class JobProgram1(BaseModel):
+class JobProgram2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -4381,7 +4392,7 @@ class JobProgram1(BaseModel):
     kind: Literal["source"] = "source"
 
 
-class JobProgram3(BaseModel):
+class JobProgram4(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -4397,7 +4408,12 @@ class JobRun(BaseModel):
         frozen=True,
     )
     arms: list[str]
-    compilation_id: str
+    compilation_id: Annotated[
+        str | None,
+        Field(
+            description="Interactive runs receive targets during execution and have no compiled plan."
+        ),
+    ]
     continuation: JobContinuation | None
     id: str
     phase: Annotated[
@@ -4425,7 +4441,7 @@ class JobRun(BaseModel):
     ]
 
 
-class RecordedJobRequest1(BaseModel):
+class RecordedJobRequest2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -4438,7 +4454,7 @@ class RecordedJobRequest1(BaseModel):
     kind: Literal["source"] = "source"
 
 
-class RecordedJobRequest3(BaseModel):
+class RecordedJobRequest4(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -4471,7 +4487,7 @@ class SubmitJobRunRequest(BaseModel):
     demonstration_label: str | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
     operator: JobOperator | None = None
-    program: JobProgram1 | JobProgram2 | JobProgram3
+    program: JobProgram1 | JobProgram2 | JobProgram3 | JobProgram4
     purpose: str
     request_id: str
     required_cameras: list[RequiredCamera] | None = None
@@ -4506,7 +4522,10 @@ class JobSubmissionRecord(BaseModel):
     operator: JobOperator | None = None
     purpose: str
     request: Annotated[
-        RecordedJobRequest1 | RecordedJobRequest2 | RecordedJobRequest3,
+        RecordedJobRequest1
+        | RecordedJobRequest2
+        | RecordedJobRequest3
+        | RecordedJobRequest4,
         Field(description="Submission fields retained in job history."),
     ]
     request_fingerprint: Annotated[

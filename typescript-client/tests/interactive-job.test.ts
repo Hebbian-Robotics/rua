@@ -1,14 +1,14 @@
 import { expect, test } from "vitest";
-import { createLiveMotion } from "../src/live-motion.js";
+import { createInteractiveJob } from "../src/interactive-job.js";
 
 test("a slow link keeps the newest target and release drops any unsent input", async () => {
   const received: number[][] = [];
-  const motion = createLiveMotion(
+  const motion = createInteractiveJob(
     async (input) => {
-      if (input.kind === "update") {
-        received.push(input.target.position);
+      if (input.kind === "input" && input.input.kind === "target") {
+        received.push(input.input.target.position);
       }
-      return { motion_id: "motion" };
+      return "run";
     },
     {
       arm: "arm",

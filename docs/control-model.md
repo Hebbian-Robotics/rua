@@ -9,7 +9,7 @@ An accepted job reserves its arms until the run ends. Competing jobs and
 direct motion commands on those arms receive a busy refusal. The server
 monitors any cameras marked as required throughout the run.
 
-Disconnecting a client leaves accepted work running. Keep the job ID to
+Disconnecting a client leaves accepted batch jobs running. Keep the job ID to
 [inspect or cancel the run](reference.md#durable-job-runs) after reconnecting.
 An arm stop also interrupts the job. Pass the arm revision from your last
 observation to prevent a command based on state from before an interruption.
@@ -18,35 +18,50 @@ The server's [joint limits and protective stops](control-invariants.md)
 require [per-arm calibration](so101-calibration.md). Verify physical workspace
 clearance separately before motion.
 
-## Live control
+## Batch and interactive jobs
 
-Use a job for a path that must run in order, including waypoints or a
-required camera. For a held control, use one live motion per arm. Both
-reserve the arm through the same execution authority. The server projects
-each fresh tool pose from measured joint feedback. The controller can
-change direction before reaching the preceding target. It does not plan a
-detour around an unreachable target.
+Each run has one mode. Batch jobs execute a plan supplied up front. Interactive
+jobs follow the latest tool pose on one arm. Both reserve their arms automatically
+and share job history, recording, cancellation and controller limits. The server
+keeps the interactive run and its outcome in history. Individual target updates
+are transient. An interactive job has no compiled plan or waypoint detours.
 
-Connect to the robot and enable the arm first. Supply positions in metres
-in the arm frame and an optional orientation. Open without moving, update
-while input is active and finish on release or loss of focus.
+Connect and enable the arm first. For a batch job, use
+`rua job run steps.json --purpose "Inspect the part"`. For interactive input:
 
-- TypeScript exposes `client.startLiveMotion({ arm, expectedRevision, onError })`.
-  Call `motion.update(target)` on fresh input. Only the newest unsent target
-  survives a slow request. Call `await motion.finish()` before starting a job.
-- Rust exposes `client.open_live_motion(arm, revision, None).await?`.
-  Await each `motion.update(target)` and then `motion.finish()`.
-- Python exposes `async with client.arm(name).live_motion() as motion`.
-  Await `motion.update(target)` inside the context. Exit to finish.
+```sh
+rua job run --interactive --arm left
+```
 
-The HTTP endpoint is `POST /live-motion`. Open with the observed revision and
-server instance. Only IK controllers accept a `max_joint_speed` override.
-Include the returned motion ID on updates and finish.
-Update sequence numbers start at one. An update acknowledges acceptance,
-not arrival. Finish discards pending input and waits for a hold. Silence
-expires after the controller's configured stream timeout. After an error,
-release the control and check state before starting again. Live motion
-does not create a durable job run or resume after a disconnect.
+The CLI prints the run ID to stderr. Enter one native tool pose per line in
+metres, such as `{"position":[0.20,0.02,0.15],"orientation":null}`. A pose can
+move the arm immediately. Use coordinates appropriate to your workspace.
+Type `hold` to brake while retaining control. Type `finish` or close stdin to
+finish and release the arm. Ctrl+C requests cancellation.
+
+Use `rua job inspect ID` or `rua job cancel ID` from another shell. To take over,
+use `rua job run --interactive --arm left --takeover ID`. This cancels the
+specified run, including any other arms in that run, waits for its outcome,
+then requests a new job. Another client can acquire the arm in between.
+No other run is automatically canceled. Give independent agents distinct
+[named connections](sessions.md#share-one-cli-connection).
+
+- TypeScript exposes `client.startInteractiveJob({ arm, expectedRevision, onError })`.
+  Call `job.update(target)` on fresh input, `await job.hold()` between gestures
+  and `await job.finish()` to release. Only the newest unsent target is retained.
+- Rust exposes `client.start_interactive_job(arm, revision, None).await?`.
+  Await updates, holds and finish. Use `job.run` for status and cancellation.
+- Python exposes `async with client.arm(name).interactive_job() as job`.
+  Await `job.update(target)` and `job.hold()`. Exit to finish.
+
+Both modes use `POST /job-runs`. For interactive jobs, set the program kind to
+`interactive`, include the arm and supply its observed revision in
+`expected_revisions`. Only IK controllers accept a `max_joint_speed` override.
+Send `target`, `hold` or `finish` to `POST /job-runs/{id}/input` on the same
+connection. Targets and holds use increasing sequence numbers starting at one.
+Target acceptance does not guarantee arrival. Wait for run completion after
+finish. Input silence initiates a hold before the controller watchdog expires.
+Losing the owning connection ends the job. A stopped job never resumes on its own.
 
 ## Command outcomes
 

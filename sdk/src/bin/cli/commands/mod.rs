@@ -298,14 +298,28 @@ pub enum JobCommand {
          step's goal. Times are in seconds from the start of the step and must increase."
     ))]
     Run {
-        #[command(flatten)]
-        input: MotionFileArgs,
+        /// Job JSON, or - for stdin.
+        #[arg(
+            required_unless_present = "interactive",
+            conflicts_with = "interactive"
+        )]
+        path: Option<PathBuf>,
+        #[arg(long, conflicts_with = "interactive")]
+        input_native: bool,
+        /// Read newline-delimited tool poses in metres, hold or finish from stdin.
+        #[arg(long,requires="arm",conflicts_with_all=["camera","no_wait","purpose"])]
+        interactive: bool,
+        #[arg(long, requires = "interactive")]
+        arm: Option<String>,
+        /// Cancel this specific run on the arm before starting interactive control.
+        #[arg(long, requires = "interactive", value_name = "RUN_ID")]
+        takeover: Option<String>,
         /// Sample this camera during the job; repeat for multiple cameras.
         #[arg(long)]
         camera: Vec<String>,
         /// A short description of what this job should accomplish.
-        #[arg(long)]
-        purpose: String,
+        #[arg(long, required_unless_present = "interactive")]
+        purpose: Option<String>,
         #[command(flatten)]
         submission: JobSubmissionArgs,
     },

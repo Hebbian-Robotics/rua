@@ -5,6 +5,7 @@ mod connection;
 mod doctor;
 mod hosted;
 mod hosted_session;
+mod interactive;
 mod oauth;
 mod operator;
 mod output;
@@ -471,11 +472,29 @@ async fn job(
 ) -> Result<Value, Failure> {
     match command {
         JobCommand::Run {
-            input,
+            path,
+            input_native,
+            arm,
+            interactive: _,
+            takeover,
             camera,
             purpose,
             submission,
         } => {
+            if let Some(arm) = arm {
+                return interactive::run(
+                    server,
+                    &arm,
+                    takeover,
+                    session.options.expected_revisions.get(&arm).copied(),
+                )
+                .await;
+            }
+            let input = MotionFileArgs {
+                path: path.ok_or_else(|| Failure::Usage("Missing job file".into()))?,
+                input_native,
+            };
+            let purpose = purpose.ok_or_else(|| Failure::Usage("Missing purpose".into()))?;
             let request: Job = read_json(&input)?;
             let cameras = parse_camera_names(camera)?;
             let capture_requested = !cameras.is_empty();

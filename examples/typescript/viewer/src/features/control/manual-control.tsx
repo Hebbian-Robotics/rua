@@ -255,7 +255,7 @@ export function ManualControl({
 
   const following = active && follow && dragging && !blockedReason && !pending;
   const live = useRef<ReturnType<
-    typeof serverConnection.startLiveMotion
+    typeof serverConnection.startInteractiveJob
   > | null>(null);
   const releasing = useRef(false);
   const revision = arm?.revision;
@@ -305,7 +305,7 @@ export function ManualControl({
         return;
       const motion =
         live.current ??
-        serverConnection.startLiveMotion({
+        serverConnection.startInteractiveJob({
           arm: armName,
           expectedRevision,
           maxJointSpeed: speed,

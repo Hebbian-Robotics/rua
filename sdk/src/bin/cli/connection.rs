@@ -190,7 +190,7 @@ async fn hold(
     json_value(&json!({ "disconnected": true, "session": server.disconnect_from_robot().await? }))
 }
 
-async fn stop_requested() {
+pub(super) async fn stop_requested() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

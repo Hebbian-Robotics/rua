@@ -2084,7 +2084,12 @@ export type JobRunPhaseSchemaType = z.infer<typeof jobRunPhaseSchema>;
 export const jobRunSchema = z
   .object({
     arms: z.array(z.string()),
-    compilation_id: z.string(),
+    compilation_id: z
+      .string()
+      .nullable()
+      .describe(
+        "Interactive runs receive targets during execution and have no compiled plan.",
+      ),
     continuation: z.union([jobContinuationSchema, z.null().nullable()]),
     id: z.string(),
     phase: jobRunPhaseSchema,
@@ -2116,6 +2121,14 @@ export type JobOperatorSchemaType = z.infer<typeof jobOperatorSchema>;
 
 export const recordedJobRequestSchema = z
   .discriminatedUnion("kind", [
+    z.object({
+      arm: z.string(),
+      kind: z.enum(["interactive"]),
+      /**
+       * JointSpeed
+       */
+      max_joint_speed: z.number().gt(0).nullish(),
+    }),
     z.object({
       job: jobSchema,
       kind: z.enum(["source"]),
@@ -2359,7 +2372,47 @@ export const jobCameraHistorySchema = z
 
 export type JobCameraHistorySchemaType = z.infer<typeof jobCameraHistorySchema>;
 
+export const livePoseSchema = z
+  .strictObject({
+    orientation: z
+      .union([poseOrientationSchema, z.null().nullable()])
+      .optional(),
+    position: z.array(z.number()).min(3).max(3),
+  })
+  .describe("A replaceable tool target in the same coordinates as a job pose.");
+
+export type LivePoseSchemaType = z.infer<typeof livePoseSchema>;
+
+export const jobInputSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["target"]),
+      sequence: z.uint32().min(0),
+      target: livePoseSchema,
+    }),
+    z.strictObject({
+      kind: z.enum(["hold"]),
+      sequence: z.uint32().min(0),
+    }),
+    z.strictObject({
+      kind: z.enum(["finish"]),
+    }),
+  ])
+  .describe(
+    "Transient input to an interactive job. Each new target supersedes earlier ones.",
+  );
+
+export type JobInputSchemaType = z.infer<typeof jobInputSchema>;
+
 export const jobProgramSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    arm: z.string(),
+    kind: z.enum(["interactive"]),
+    /**
+     * JointSpeed
+     */
+    max_joint_speed: z.number().gt(0).nullish(),
+  }),
   z.strictObject({
     job: jobSchema,
     kind: z.enum(["source"]),
@@ -2431,60 +2484,6 @@ export const knownRunEventSchema = z
   .describe("A run event the server acts on.");
 
 export type KnownRunEventSchemaType = z.infer<typeof knownRunEventSchema>;
-
-export const liveMotionReceiptSchema = z
-  .object({
-    motion_id: z.string(),
-  })
-  .describe(
-    "Admission of a live input, independent of arrival at the requested pose.",
-  );
-
-export type LiveMotionReceiptSchemaType = z.infer<
-  typeof liveMotionReceiptSchema
->;
-
-export const livePoseSchema = z
-  .strictObject({
-    orientation: z
-      .union([poseOrientationSchema, z.null().nullable()])
-      .optional(),
-    position: z.array(z.number()).min(3).max(3),
-  })
-  .describe("A replaceable tool target in the same coordinates as a job pose.");
-
-export type LivePoseSchemaType = z.infer<typeof livePoseSchema>;
-
-export const liveMotionRequestSchema = z
-  .discriminatedUnion("kind", [
-    z.strictObject({
-      arm: z.string(),
-      expected_revision: z.int().min(0),
-      kind: z.enum(["open"]),
-      /**
-       * JointSpeed
-       */
-      max_joint_speed: z.number().gt(0).nullish(),
-      server_instance_id: z.string(),
-    }),
-    z.strictObject({
-      kind: z.enum(["update"]),
-      motion_id: z.string(),
-      sequence: z.uint32().min(0),
-      target: livePoseSchema,
-    }),
-    z.strictObject({
-      kind: z.enum(["finish"]),
-      motion_id: z.string(),
-    }),
-  ])
-  .describe(
-    "Opening reserves the arm without moving it. Only the opener may change the target.",
-  );
-
-export type LiveMotionRequestSchemaType = z.infer<
-  typeof liveMotionRequestSchema
->;
 
 export const runMemorySchema = z
   .object({

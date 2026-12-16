@@ -144,10 +144,31 @@ async def _command_result(result: Awaitable[object]) -> CommandResult:
 
 
 @dataclass(frozen=True)
-class LiveMotion:
+class JobRunHandle:
+    """An accepted execution identified by a durable job ID."""
+
+    client: "RuaClient"
+    id: str
+
+    async def status(self) -> JobRun:
+        return await self.client.inspect_run(self.id)
+
+    async def wait(self) -> JobRun:
+        return await self.client.wait_for_job_run(self.id)
+
+    async def cancel(self) -> None:
+        await self.client.cancel_job_run(self.id)
+
+
+@dataclass(frozen=True)
+class InteractiveJob(JobRunHandle):
     """Replace the tool target without waiting for the arm to arrive."""
 
-    _motion: _native.NativeLiveMotion
+    _motion: _native.NativeInteractiveJob
+
+    async def hold(self) -> None:
+        """Brake and retain this job's arm."""
+        await self._motion.hold()
 
     async def update(self, target: LivePose) -> None:
         await self._motion.update(target.model_dump(mode="json"))
@@ -164,23 +185,21 @@ class Arm(ArmPowerCommands):
         self._required_cameras = required_cameras
 
     @asynccontextmanager
-    async def live_motion(
+    async def interactive_job(
         self, *, max_joint_speed: float | None = None
-    ) -> AsyncGenerator[LiveMotion]:
+    ) -> AsyncGenerator[InteractiveJob]:
         """Hold control during live input and release it on context exit."""
-        if self._required_cameras:
-            raise ValueError("Live motion cannot enforce required job cameras")
         arm = await self.state()
-        motion = await self._client._native.open_live_motion(
-            self.name, arm.revision, max_joint_speed
+        motion = await self._client._native.start_interactive_job(
+            self.name, arm.revision, max_joint_speed, self._required_cameras
         )
         try:
-            yield LiveMotion(motion)
+            yield InteractiveJob(self._client, motion.id, motion)
         except BaseException as original:
             try:
                 await motion.finish()
             except Exception as cleanup_error:
-                original.add_note(f"Live motion cleanup: {cleanup_error}")
+                original.add_note(f"Interactive job cleanup: {cleanup_error}")
             raise
         else:
             await motion.finish()
@@ -249,23 +268,6 @@ class Arm(ArmPowerCommands):
             else None,
             required_cameras=self._required_cameras,
         )
-
-
-@dataclass(frozen=True)
-class JobRunHandle:
-    """An accepted execution identified by a durable job ID."""
-
-    client: "RuaClient"
-    id: str
-
-    async def status(self) -> JobRun:
-        return await self.client.inspect_run(self.id)
-
-    async def wait(self) -> JobRun:
-        return await self.client.wait_for_job_run(self.id)
-
-    async def cancel(self) -> None:
-        await self.client.cancel_job_run(self.id)
 
 
 class RuaClient:

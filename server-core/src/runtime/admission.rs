@@ -10,7 +10,7 @@ use super::{
 };
 
 pub(super) struct AdmissionState {
-    pub(super) live_motions: super::live_motion::LiveMotions,
+    pub(super) interactive: super::interactive::Inputs,
     executions: ExecutionRegistry,
     operations: Operations,
     events: Arc<EventJournal>,
@@ -56,7 +56,7 @@ impl AdmissionOwner {
         let (decisions, mut pending) = mpsc::channel::<Decision>(64);
         runtime.spawn(async move {
             let mut state = AdmissionState {
-                live_motions: super::live_motion::LiveMotions::default(),
+                interactive: super::interactive::Inputs::default(),
                 executions: ExecutionRegistry::default(),
                 operations: Operations::default(),
                 events,
@@ -124,6 +124,7 @@ impl AdmissionOwner {
     ) -> Result<(), AdmissionClosed> {
         self.decide(move |state| {
             if progress.subscribe().borrow().phase.is_active() {
+                state.interactive.remove(&checkpoint.id);
                 motion_authority.release_run(&reservation);
                 progress.update(|snapshot| *snapshot = checkpoint.clone());
                 state.publish_execution(checkpoint);
@@ -201,7 +202,7 @@ mod tests {
         let parent = JobRun {
             id: parent_id.clone(),
             continuation: None,
-            compilation_id: "compilation".into(),
+            compilation_id: Some("compilation".into()),
             arms: vec!["arm".into()],
             requested_steps: vec![],
             phase: JobRunPhase::Completed,

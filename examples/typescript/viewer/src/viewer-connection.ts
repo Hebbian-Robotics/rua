@@ -1,11 +1,10 @@
 import {
   type ArmCommandOptions,
   commandAnswerSchema,
-  createLiveMotion,
+  createInteractiveJob,
+  type InteractiveJobOptions,
   type JobRun,
-  type LiveMotionOptions,
   type LiveRun,
-  liveMotionReceiptSchema,
   newOperationId,
   type PreviewPose,
   previewAnswerSchema,
@@ -221,14 +220,14 @@ export const serverConnection = {
     listener(latestSequence);
     return sequences.subscribe(listener);
   },
-  startLiveMotion(options: LiveMotionOptions) {
+  startInteractiveJob(options: InteractiveJobOptions) {
     const owner = sessionId;
-    return createLiveMotion(async (input) => {
+    return createInteractiveJob(async (input) => {
       if (!owner || sessionId !== owner)
         throw new Error("Viewer session ended");
-      return liveMotionReceiptSchema.parse(
-        await request({ kind: "live", input }),
-      );
+      const id = await request({ kind: "interactive", input });
+      if (typeof id !== "string") throw new Error("Missing job ID");
+      return id;
     }, options);
   },
   async preview(arm: string, pose: PreviewPose) {

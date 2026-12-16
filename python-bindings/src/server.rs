@@ -81,13 +81,14 @@ impl NativeRuaClient {
 }
 
 #[pyclass(module = "hebbian_rua.bindings._native")]
-struct NativeLiveMotion {
-    motion: Arc<Mutex<Option<hebbian_rua::LiveMotion>>>,
+struct NativeInteractiveJob {
+    id: String,
+    motion: Arc<Mutex<Option<hebbian_rua::InteractiveJob>>>,
     closed: watch::Receiver<bool>,
 }
 
 #[pymethods]
-impl NativeLiveMotion {
+impl NativeInteractiveJob {
     fn update<'py>(
         &self,
         py: Python<'py>,
@@ -100,11 +101,27 @@ impl NativeLiveMotion {
         NativeRuaClient::guarded(py, self.closed.clone(), async move {
             let motion = guard
                 .as_mut()
-                .ok_or_else(|| hebbian_rua::Error::Connection("Live motion ended".into()))?;
+                .ok_or_else(|| hebbian_rua::Error::Connection("Interactive job ended".into()))?;
             motion.update(target).await
         })
     }
 
+    #[getter]
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn hold<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let motion = Arc::clone(&self.motion);
+        NativeRuaClient::guarded(py, self.closed.clone(), async move {
+            let mut guard = motion.lock().await;
+            guard
+                .as_mut()
+                .ok_or_else(|| hebbian_rua::Error::Connection("Interactive job ended".into()))?
+                .hold()
+                .await
+        })
+    }
     fn finish<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let motion = Arc::clone(&self.motion);
         NativeRuaClient::guarded(py, self.closed.clone(), async move {
@@ -455,22 +472,33 @@ impl NativeRuaClient {
         })
     }
 
-    fn open_live_motion<'py>(
+    fn start_interactive_job<'py>(
         &self,
         py: Python<'py>,
         arm: String,
         revision: u64,
         speed: &Bound<'_, PyAny>,
+        cameras: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let server = self.current()?;
         let speed = depythonize(speed)?;
+        let required_cameras = depythonize(cameras)?;
         let closed = self.closed.subscribe();
         future_into_py(py, async move {
             let motion = server
-                .open_live_motion(&arm, revision, speed)
+                .start_interactive_job_with(
+                    &arm,
+                    speed,
+                    hebbian_rua::JobSubmissionOptions {
+                        required_cameras,
+                        expected_revisions: [(arm.clone(), revision)].into(),
+                        ..Default::default()
+                    },
+                )
                 .await
                 .map_err(server_error)?;
-            Ok(NativeLiveMotion {
+            Ok(NativeInteractiveJob {
+                id: motion.run.id().to_owned(),
                 motion: Arc::new(Mutex::new(Some(motion))),
                 closed,
             })

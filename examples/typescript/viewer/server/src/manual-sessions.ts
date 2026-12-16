@@ -196,8 +196,10 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
       case "heartbeat":
         session.lastHeartbeat = Date.now();
         return context.body(null, 204);
-      case "live":
-        return context.json(await connection.sendLiveInput(request.input));
+      case "interactive":
+        return context.json(
+          await connection.dispatchInteractive(request.input),
+        );
       case "preview": {
         const id = randomUUID();
         const response = await connection.previewPoses(

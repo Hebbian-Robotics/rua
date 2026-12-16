@@ -136,6 +136,19 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.jobCameraHistorySchema.nullable().parse(payload),
       );
     },
+    /** Update, hold or finish an interactive job. Returns its run ID. */
+    sendJobInputHttp(id: string, body: z.input<typeof schemas.jobInputSchema>) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(id)}/input`,
+          ),
+        "POST",
+        (payload) => z.string().parse(payload),
+        body,
+      );
+    },
     /** Inspect a saved job submission, compilation, outcome, and recording references. */
     inspectExecutionTrace(id: string) {
       return serverParsedJsonEffect(
@@ -173,15 +186,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
           serverRouteUrl(serverUrl, `/jobs/compiled/${encodeURIComponent(id)}`),
         "GET",
         (payload) => schemas.compiledJobSchema.parse(payload),
-      );
-    },
-    /** Open a live motion, replace its tool target, or release it. Acknowledges admission without waiting to reach the pose. */
-    liveMotionHttp(body: z.input<typeof schemas.liveMotionRequestSchema>) {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/live-motion`),
-        "POST",
-        (payload) => schemas.liveMotionReceiptSchema.parse(payload),
-        body,
       );
     },
     /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */
