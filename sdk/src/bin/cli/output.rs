@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use hebbian_rua::{ConciseOptions, Error, concise_response_with};
+use hebbian_rua::{ConciseOptions, Error, concise_response_with, http_detail};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -158,7 +158,7 @@ impl Failure {
                     Error::Http { status, body } => {
                         put("kind", json!("http"));
                         put("status", json!(status));
-                        put("detail", json!(body));
+                        put("detail", json!(http_detail(body)));
                     }
                     Error::RobotSelection(_) => put("kind", json!("robot_selection")),
                 }

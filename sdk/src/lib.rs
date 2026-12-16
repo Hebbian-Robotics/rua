@@ -29,7 +29,7 @@ pub use hebbian_contracts::{
 
 pub use api::{RobotSelector, RuaApi};
 pub use connection::RunUpdate;
-pub use error::{Error, Result};
+pub use error::{Error, Result, http_detail};
 pub use history_tool::{HistoryTool, HistoryToolDefinition};
 pub use job_images::{JobImage, JobImageBoundary, JobImageHistory};
 pub use response_format::{

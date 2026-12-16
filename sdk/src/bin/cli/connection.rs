@@ -235,7 +235,8 @@ fn client_name(name: Option<&ClientName>) -> Result<ClientName, Failure> {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "rua".into());
-    let computer = gethostname::gethostname().to_string_lossy().into_owned();
+    let host_name = gethostname::gethostname().to_string_lossy().into_owned();
+    let computer = host_name.split('.').next().unwrap_or(&host_name);
     let client = match name {
         Some(name) => format!("{name} ({user}@{computer})"),
         None => format!("{user}@{computer}"),

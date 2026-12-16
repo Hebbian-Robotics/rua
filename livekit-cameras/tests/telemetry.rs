@@ -2,6 +2,7 @@ use hebbian_rua_controller::{
     config::ControllerConfig, control_link::Link, motion_authority::MotionAuthority,
 };
 use hebbian_rua_core::server_api::{HttpListener, HttpScope, HttpServer};
+use hebbian_rua_server::recording::RecordingManager;
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use hebbian_rua_server::web::{self, MediaCapabilities, WebSettings};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -175,21 +176,14 @@ exec "$(dirname "$0")/media" "$@"
 }
 
 async fn verify_short_capture(
-    client: &reqwest::Client,
-    recording_url: &str,
+    recording_manager: &RecordingManager,
     directory: &std::path::Path,
     probe_started: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let short_name: String = client
-        .post(format!("{recording_url}/start"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let short_name = recording_manager.start_recording().await?;
     let short_archive = directory
         .join("recordings")
-        .join(short_name)
+        .join(&short_name)
         .join("recording.mcap");
     assert!(short_archive.metadata()?.len() > 0);
     if let Some(marker) = probe_started {
@@ -201,12 +195,11 @@ async fn verify_short_capture(
         .await
         .map_err(|_| "encoder probe did not start")?;
     }
-    client
-        .post(format!("{recording_url}/stop"))
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await?
-        .error_for_status()?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        recording_manager.finish_recording(&short_name),
+    )
+    .await??;
     let data = fs::read(short_archive)?;
     assert!(mcap::Summary::read(&data)?.is_some());
     let messages = mcap::MessageStream::new(&data)?.collect::<Result<Vec<_>, _>>()?;
@@ -228,8 +221,7 @@ async fn verify_short_capture(
 
 #[cfg(target_os = "linux")]
 async fn verify_stop_during_encoder_probe(
-    client: &reqwest::Client,
-    recording_url: &str,
+    recording_manager: &RecordingManager,
     directory: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // WHY: A probe ignoring group signals must not delay the archive until
@@ -245,27 +237,9 @@ exec sleep 30
 "#,
     )?;
     fs::set_permissions(&probe, fs::Permissions::from_mode(0o700))?;
-    verify_short_capture(client, recording_url, directory, Some(&marker)).await?;
+    verify_short_capture(recording_manager, directory, Some(&marker)).await?;
     fs::remove_file(probe)?;
     Ok(())
-}
-
-fn scoped_recording_client(
-    server: &HttpListener,
-) -> Result<(reqwest::Client, String), Box<dyn std::error::Error>> {
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(
-        "x-rua-expected-controller-arms",
-        r#"["left","right"]"#.parse()?,
-    );
-    let client = reqwest::Client::builder()
-        .default_headers(headers)
-        .build()?;
-    let url = format!(
-        "http://{}/v1/controllers/left/recording",
-        server.local_address()
-    );
-    Ok((client, url))
 }
 
 fn recording_controller_config(
@@ -293,17 +267,10 @@ fn back_to_back_recordings_preserve_snapshots_and_controller_interruptions()
         .enable_all()
         .build()?;
     let outcome = runtime.block_on(async {
-        let (client, recording_url) = scoped_recording_client(&server)?;
-        verify_short_capture(&client, &recording_url, directory.path(), None).await?;
+        verify_short_capture(&mounted.recording, directory.path(), None).await?;
         #[cfg(target_os = "linux")]
-        verify_stop_during_encoder_probe(&client, &recording_url, directory.path()).await?;
-        let name: String = client
-            .post(format!("{recording_url}/start"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        verify_stop_during_encoder_probe(&mounted.recording, directory.path()).await?;
+        let name = mounted.recording.start_recording().await?;
         let recording = directory.path().join("recordings").join(&name);
         let active = || Ok(mounted.recording.is_active());
         wait_for_archive_message(
@@ -335,18 +302,8 @@ fn back_to_back_recordings_preserve_snapshots_and_controller_interruptions()
             active,
         )
         .await?;
-        client
-            .post(format!("{recording_url}/stop?name={name}"))
-            .send()
-            .await?
-            .error_for_status()?;
-        let status: hebbian_contracts::RecordingStatus = client
-            .get(format!("{recording_url}/status"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        mounted.recording.finish_recording(&name).await?;
+        let status = mounted.recording.recording_status();
         assert!(
             matches!(status, hebbian_contracts::RecordingStatus::Finished {
         name: finished_name,

@@ -150,17 +150,21 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");
         return ExitCode::from(2);
     }
+    // WHY: The compact view drops record IDs, and history searches need session IDs.
     let raw = cli.raw
         || matches!(
             cli.command,
-            Command::Debug(
-                DebugCommand::Traces(TracesCommand::List)
-                    | DebugCommand::Compilation(
-                        CompilationCommand::Compile { .. }
-                            | CompilationCommand::Inspect { .. }
-                            | CompilationCommand::Import { .. }
-                    )
-            )
+            Command::Connect(_)
+                | Command::Disconnect { .. }
+                | Command::Session(_)
+                | Command::Debug(
+                    DebugCommand::Traces(TracesCommand::List)
+                        | DebugCommand::Compilation(
+                            CompilationCommand::Compile { .. }
+                                | CompilationCommand::Inspect { .. }
+                                | CompilationCommand::Import { .. }
+                        )
+                )
         );
     let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
     match execute(cli).await {

@@ -188,16 +188,15 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_session_left_open_by_a_crash_ends_when_it_was_last_confirmed() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("history.sqlite3");
+    type OpenHistory<'a> = &'a dyn Fn(HistorySources) -> Result<JobHistory>;
+
+    async fn check_interrupted_sessions(open: OpenHistory<'_>) -> Result<()> {
         let before = UnixNanos::now();
-        JobHistory::open(&path, HistorySources::none())?
+        open(HistorySources::none())?
             .save_session(session(1, before.0, SessionPhase::Active))
             .await?;
         let after = UnixNanos::now();
-        let restarted = JobHistory::open(&path, HistorySources::none())?;
+        let restarted = open(HistorySources::none())?;
         restarted.close_interrupted_sessions().await?;
         let matches = restarted.search_sessions(SessionQuery::default()).await?;
         let (ended, reason) = ended_at(&matches.sessions[0].phase).context("Still open")?;
@@ -210,13 +209,8 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_time_range_selects_the_sessions_open_during_it() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let history = JobHistory::open(
-            &directory.path().join("history.sqlite3"),
-            HistorySources::none(),
-        )?;
+    async fn check_time_range(open: OpenHistory<'_>) -> Result<()> {
+        let history = open(HistorySources::none())?;
         let ended = |at| SessionPhase::Ended {
             reason: SessionEndReason::Requested,
             ended_unix_nano: UnixNanos(at),
@@ -243,29 +237,25 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn runs_can_be_searched_in_one_session_several_or_all() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let open: Arc<Mutex<Option<SessionId>>> = Arc::default();
-        let current = Arc::clone(&open);
-        let history = JobHistory::open(
-            &directory.path().join("history.sqlite3"),
-            HistorySources {
-                current_session: Arc::new(move || current.lock().unwrap().clone()),
-                ..HistorySources::none()
-            },
-        )?;
+    async fn check_session_filters(open: OpenHistory<'_>) -> Result<()> {
+        let server = uuid::Uuid::new_v4().to_string();
+        let open_session: Arc<Mutex<Option<SessionId>>> = Arc::default();
+        let current = Arc::clone(&open_session);
+        let history = open(HistorySources {
+            current_session: Arc::new(move || current.lock().unwrap().clone()),
+            ..HistorySources::none()
+        })?;
         let first = session(1, 1, SessionPhase::Active).id;
         let second = session(2, 2, SessionPhase::Active).id;
         for tag in [None, Some(first.clone()), Some(second.clone())] {
-            *open.lock().unwrap() = tag;
+            *open_session.lock().unwrap() = tag;
             let submission = test_submission(JobProgram::Compiled {
                 compilation_id: "compiled".into(),
                 continuation: None,
             });
             let id = OperationId::try_from(uuid::Uuid::new_v4().to_string().as_str())
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
-            assert!(history.reserve(id, "server".into(), submission).await?);
+            assert!(history.reserve(id, server.clone(), submission).await?);
         }
         for (session_ids, expected) in [
             (None, 3),
@@ -279,7 +269,7 @@ mod tests {
                         session_ids: session_ids.clone(),
                         ..HistoryQuery::default()
                     },
-                    "server".into(),
+                    server.clone(),
                 )
                 .await?;
             assert_eq!(matches.jobs.len(), expected, "{session_ids:?}");
@@ -290,10 +280,46 @@ mod tests {
                     from_unix_nano: Some(UnixNanos(UnixNanos::now().0 + 1)),
                     ..HistoryQuery::default()
                 },
-                "server".into(),
+                server.clone(),
             )
             .await?;
         assert!(future.jobs.is_empty());
         Ok(())
+    }
+
+    async fn check_with_sqlite(check: impl AsyncFn(OpenHistory<'_>) -> Result<()>) -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite3");
+        check(&|sources| JobHistory::open(&path, sources)).await
+    }
+
+    #[tokio::test]
+    async fn a_session_left_open_by_a_crash_ends_when_it_was_last_confirmed() -> Result<()> {
+        check_with_sqlite(check_interrupted_sessions).await
+    }
+
+    #[tokio::test]
+    async fn a_time_range_selects_the_sessions_open_during_it() -> Result<()> {
+        check_with_sqlite(check_time_range).await
+    }
+
+    #[tokio::test]
+    async fn runs_can_be_searched_in_one_session_several_or_all() -> Result<()> {
+        check_with_sqlite(check_session_filters).await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    async fn postgres_sessions_behave_like_local_sessions() -> Result<()> {
+        async fn check_with_postgres(
+            check: impl AsyncFn(OpenHistory<'_>) -> Result<()>,
+        ) -> Result<()> {
+            let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+            let group: Arc<str> = Arc::from(uuid::Uuid::new_v4().to_string());
+            check(&|sources| JobHistory::open_postgres(&url, Arc::clone(&group), sources)).await
+        }
+        check_with_postgres(check_interrupted_sessions).await?;
+        check_with_postgres(check_time_range).await?;
+        check_with_postgres(check_session_filters).await
     }
 }
