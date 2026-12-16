@@ -552,19 +552,26 @@ impl Management for GroupManager {
         // The port is the approved alias recorded for host evidence.
         let publishable = match &camera.publisher {
             None => true,
-            Some(publisher) => self.groups.get(publisher.controller()).is_some_and(|group| {
-                let media = &group.deployment.media;
-                match publisher {
-                    CameraPublisher::Usb { .. } => {
-                        media.cameras.contains_key(camera.name.as_str())
-                            || media.usb_cameras.contains_key(camera.name.as_str())
+            Some(publisher) => self
+                .groups
+                .get(publisher.controller())
+                .is_some_and(|group| {
+                    let media = &group.deployment.media;
+                    match publisher {
+                        CameraPublisher::Usb { .. } => {
+                            media.cameras.contains_key(camera.name.as_str())
+                                || media.usb_cameras.contains_key(camera.name.as_str())
+                        }
+                        CameraPublisher::External { .. } => true,
                     }
-                    CameraPublisher::External { .. } => true,
-                }
-            }),
+                }),
         };
         ensure!(
-            publishable && camera.robots.iter().all(|robot| self.groups.contains_key(robot)),
+            publishable
+                && camera
+                    .robots
+                    .iter()
+                    .all(|robot| self.groups.contains_key(robot)),
             super::store::ConfigurationDenial::InvalidBinding
         );
         self.store

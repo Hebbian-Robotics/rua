@@ -156,7 +156,7 @@ fn losing_a_role_revokes_exactly_what_that_role_granted() -> anyhow::Result<()> 
         overview.clone(),
         camera(PublishAndWatch),
     )]));
-    assert!(gained_watch.is_empty());
+    assert_eq!(gained_watch, []);
     let watching = grants.snapshot();
     assert_eq!(
         grants.replace(BTreeMap::from([(overview.clone(), camera(Publish))])),

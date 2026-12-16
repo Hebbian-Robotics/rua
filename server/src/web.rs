@@ -232,6 +232,28 @@ struct Access {
     phone_page_url: String,
 }
 
+fn camera_publisher_access(policy: CameraPublishIssuerPolicy) -> CameraPublisherAccess {
+    match std::env::var("RUA_CAMERA_PUBLISH_ISSUER_TOKEN") {
+        Ok(credential) => uuid::Uuid::parse_str(&credential).map_or(
+            CameraPublisherAccess::Disabled,
+            CameraPublisherAccess::Gateway,
+        ),
+        Err(std::env::VarError::NotPresent)
+            if matches!(policy, CameraPublishIssuerPolicy::AllowLocal) =>
+        {
+            CameraPublisherAccess::Local
+        }
+        Err(_) => CameraPublisherAccess::Disabled,
+    }
+}
+
+fn livekit_credentials(capabilities: &MediaCapabilities) -> Option<Credentials> {
+    match capabilities {
+        MediaCapabilities::LiveKit { credentials, .. } => Some(credentials.clone()),
+        MediaCapabilities::LocalOnly => None,
+    }
+}
+
 fn credentials(access: &Access) -> Result<&Credentials, Refusal> {
     match &access.cameras {
         MediaCapabilities::LiveKit { credentials, .. } => Ok(credentials),
@@ -801,26 +823,9 @@ pub fn mount_with_telemetry(
     let recording_library = recording_library
         .with_active_recording(move || recording_manager.active_recording())
         .with_archive_upload_guard(move |name| upload_manager.archive_upload_pending(name));
-    let publisher = match std::env::var("RUA_CAMERA_PUBLISH_ISSUER_TOKEN") {
-        Ok(credential) => uuid::Uuid::parse_str(&credential).map_or(
-            CameraPublisherAccess::Disabled,
-            CameraPublisherAccess::Gateway,
-        ),
-        Err(std::env::VarError::NotPresent)
-            if matches!(
-                settings.camera_publish_issuer,
-                CameraPublishIssuerPolicy::AllowLocal
-            ) =>
-        {
-            CameraPublisherAccess::Local
-        }
-        Err(_) => CameraPublisherAccess::Disabled,
-    };
+    let publisher = camera_publisher_access(settings.camera_publish_issuer);
     let shared_camera_grants = Arc::new(SharedCameraGrants::from(settings.shared_cameras));
-    let publisher_revocation = match &capabilities {
-        MediaCapabilities::LiveKit { credentials, .. } => Some(credentials.clone()),
-        MediaCapabilities::LocalOnly => None,
-    };
+    let publisher_revocation = livekit_credentials(&capabilities);
     let access = Arc::new(Access {
         publisher,
         cameras: capabilities,
