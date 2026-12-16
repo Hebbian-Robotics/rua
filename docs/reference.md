@@ -243,13 +243,15 @@ The CLI and the Rust, Python and TypeScript SDKs propagate W3C trace context
 by default. A server exporting sampled traces can request a timing for a
 successful API call by returning `X-RUA-Timing-Parent`. The client posts
 `elapsed_ms` to `/v1/client-timings` on the same API origin with the original
-authentication and the server span as parent. Only calls under `/v1/` report
-timings. Reports run in the background with at most four in flight and no
+authentication and the server span as parent. A deployment mounted under
+`/lab` receives reports at `/lab/v1/client-timings`. Only versioned API calls
+report timings. Reports run in the background with at most four in flight and no
 application retries. Short-lived clients can exit before delivery.
 
 Compare `rua.client.elapsed_ms` on the report span with its parent request
-duration. The client measures through receipt of response headers. It
-excludes downloading the body, rendering, and real-time media. Treat the
+duration. Timing starts after credential resolution and ends when the
+response headers arrive. It excludes downloading the body, rendering,
+and real-time media. Treat the
 number as client-reported. A timeout before headers cannot report this way.
 
 Set `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` before creating

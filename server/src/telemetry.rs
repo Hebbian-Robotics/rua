@@ -141,15 +141,9 @@ pub(crate) async fn trace_request(mut request: Request, next: Next) -> Response 
     response
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ClientTiming {
-    elapsed_ms: u32,
-}
-
-/// The timing is reported by the client and never used for control or authorization.
+// INVARIANT: The timing is reported by the client and never used for control or authorization.
 pub(crate) async fn client_timing(
-    axum::Json(timing): axum::Json<ClientTiming>,
+    axum::Json(timing): axum::Json<hebbian_contracts::ClientTiming>,
 ) -> axum::http::StatusCode {
     if timing.elapsed_ms > 600_000 {
         return axum::http::StatusCode::BAD_REQUEST;

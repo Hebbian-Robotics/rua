@@ -73,7 +73,7 @@ pub async fn execute(client: &Client, mut request: Request) -> reqwest::Result<R
     let response = client.execute(request).await?;
     let elapsed = started.elapsed();
     if response.url() == &original
-        && original.path().starts_with("/v1/")
+        && let Some((prefix, _)) = original.path().rsplit_once("/v1/")
         && let Some(parent) = response.headers().get("x-rua-timing-parent")
         && parent.to_str().is_ok_and(|value| {
             value.starts_with(&format!("00-{}-", context.span().span_context().trace_id()))
@@ -82,7 +82,7 @@ pub async fn execute(client: &Client, mut request: Request) -> reqwest::Result<R
         && let Ok(runtime) = tokio::runtime::Handle::try_current()
     {
         let mut url = response.url().clone();
-        url.set_path("/v1/client-timings");
+        url.set_path(&format!("{prefix}/v1/client-timings"));
         url.set_query(None);
         let mut report = client
             .post(url)

@@ -236,11 +236,12 @@ export function createRuaClient(
     () => connectionId(),
   );
   const { provide: provideServerHttpClient, run: runServerEffect } = transport;
-  const { live, requestSignal, waitForStateEvent, connectedInstance } = createServerLifecycle(
-    serverAddress,
-    provideServerHttpClient,
-    options.runAfter,
-  );
+  const { live, requestSignal, waitForStateEvent, connectedInstance } =
+    createServerLifecycle(
+      serverAddress,
+      provideServerHttpClient,
+      options.runAfter,
+    );
   const { connectionId, ...robotConnection } = createRobotConnection(
     serverAddress,
     api,

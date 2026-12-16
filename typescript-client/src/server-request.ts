@@ -66,19 +66,17 @@ const CONNECTION_HEADER = "X-RUA-Connection";
 
 /** Name the robot connection that a request's commands and jobs belong to. */
 function connectedFetch(
-  send: typeof fetch | undefined,
+  send: typeof fetch,
   connectionId: () => string | undefined,
 ): typeof fetch {
   return (input, init) => {
-    // WHY: Resolve global fetch at runtime so callers and tests can replace it.
-    const sendRequest = send ?? globalThis.fetch;
     const id = connectionId();
-    if (id === undefined) return sendRequest(input, init);
+    if (id === undefined) return send(input, init);
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
     headers.set(CONNECTION_HEADER, id);
-    return sendRequest(input, { ...init, headers });
+    return send(input, { ...init, headers });
   };
 }
 
@@ -89,10 +87,18 @@ export function createServerTransport(
   telemetry = true,
   connectionId?: () => string | undefined,
 ) {
-  const send: typeof fetch = (input,init) => globalThis.fetch(input,init);
-  const traced = tracingEnabled(telemetry) ? tracedFetch(serverUrl,send) : send;
-  const authenticated = bearerToken === undefined ? traced : authenticatedFetch(serverUrl,bearerToken,traced);
-  const transport = connectionId === undefined ? authenticated : connectedFetch(authenticated,connectionId);
+  const send: typeof fetch = (input, init) => globalThis.fetch(input, init);
+  const traced = tracingEnabled(telemetry)
+    ? tracedFetch(serverUrl, send)
+    : send;
+  const authenticated =
+    bearerToken === undefined
+      ? traced
+      : authenticatedFetch(serverUrl, bearerToken, traced);
+  const transport =
+    connectionId === undefined
+      ? authenticated
+      : connectedFetch(authenticated, connectionId);
 
   function provide<Result, Failure, Requirements>(
     effect: Effect.Effect<Result, Failure, Requirements>,

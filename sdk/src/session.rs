@@ -96,7 +96,7 @@ impl LiveStream {
                 .authentication
                 .request(&self.http, Method::GET, self.url.clone())
                 .await?;
-            Ok::<_, Error>(request.send().await?)
+            Ok::<_, Error>(crate::telemetry::send(request).await?)
         };
         let Ok(Ok(response)) = tokio::time::timeout(LIVE_HANDSHAKE_TIMEOUT, opened).await else {
             return LiveStreamEnd::Interrupted;

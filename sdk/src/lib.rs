@@ -18,8 +18,8 @@ mod response_format;
 mod robot_location;
 mod robot_tools;
 mod server;
-pub mod telemetry;
 mod session;
+pub mod telemetry;
 mod transport;
 mod units;
 
