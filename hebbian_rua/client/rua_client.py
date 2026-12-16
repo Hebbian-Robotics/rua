@@ -176,7 +176,13 @@ class Arm(ArmPowerCommands):
         )
         try:
             yield LiveMotion(motion)
-        finally:
+        except BaseException as original:
+            try:
+                await motion.finish()
+            except Exception as cleanup_error:
+                original.add_note(f"Live motion cleanup: {cleanup_error}")
+            raise
+        else:
             await motion.finish()
 
     async def state(self) -> ArmState:

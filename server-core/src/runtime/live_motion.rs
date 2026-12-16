@@ -144,9 +144,20 @@ impl JobRuntime {
                     .get()
                     .ok_or(CommandError::ArmsUnavailable)?;
                 let arms = [arm.clone()];
-                let mut revisions = BTreeMap::from([(arm, expected_revision)]);
+                let mut revisions = BTreeMap::new();
                 executor::validate_execution_arms(&assignment.links, &arms, &mut revisions)
                     .map_err(|error| CommandError::Refused(error.to_string()))?;
+                if revisions[&arms[0]] != expected_revision {
+                    return Err(CommandError::Refused(
+                        "Arm revision changed. Read the current state before starting live motion"
+                            .into(),
+                    ));
+                }
+                if link.has_policy() && max_joint_speed.is_some() {
+                    return Err(CommandError::Refused(
+                        "Learned controllers choose their own speed. Omit max_joint_speed".into(),
+                    ));
+                }
                 if link.current_mode() != Some(ArmMode::Holding) {
                     return Err(CommandError::Refused(
                         "Enable the arm and wait for it to hold".into(),
@@ -364,8 +375,16 @@ fn project(link: &LinkHandle, target: &LivePose) -> Result<LiveTarget, CommandEr
             ..
         } => Ok(if link.has_policy() {
             LiveTarget::LearnedPose {
-                position: pose.position,
-                quaternion: pose.quaternion,
+                // INVARIANT: A successful rehearsal can finish inside tolerance without moving.
+                position: target.position,
+                quaternion: projection
+                    .requested
+                    .ok_or_else(|| {
+                        CommandError::Refused(
+                            "Policy projection did not resolve a tool orientation".into(),
+                        )
+                    })?
+                    .quaternion,
             }
         } else {
             LiveTarget::Joints {

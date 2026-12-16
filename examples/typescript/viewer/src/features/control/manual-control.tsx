@@ -257,6 +257,7 @@ export function ManualControl({
   const live = useRef<ReturnType<
     typeof serverConnection.startLiveMotion
   > | null>(null);
+  const releasing = useRef(false);
   const revision = arm?.revision;
   const speed = requestedLimits?.max_joint_speed;
   useEffect(() => {
@@ -264,21 +265,27 @@ export function ManualControl({
     const expectedRevision = revision;
     const initial = latestTarget.current;
     let ended = false;
-    const stop = () => {
+    const stop = (reportFailure = true) => {
       ended = true;
       const motion = live.current;
       live.current = null;
-      if (motion)
-        void motion
-          .finish()
-          .catch((error: unknown) => setMessage(errorMessage(error)));
+      if (!motion) return;
+      releasing.current = true;
+      void motion
+        .finish()
+        .catch((error: unknown) => {
+          if (reportFailure) setMessage(errorMessage(error));
+        })
+        .finally(() => {
+          releasing.current = false;
+        });
     };
     function disarm() {
       stop();
       setFollow(false);
     }
     function sendTarget() {
-      if (ended) return;
+      if (ended || releasing.current) return;
       const position = latestTarget.current;
       if (
         !position ||
@@ -304,8 +311,7 @@ export function ManualControl({
           maxJointSpeed: speed,
           onError(error) {
             if (live.current !== motion) return;
-            ended = true;
-            live.current = null;
+            stop(false);
             setFollow(false);
             setMessage(errorMessage(error));
           },

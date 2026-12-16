@@ -40,7 +40,8 @@ while input is active and finish on release or loss of focus.
   Await `motion.update(target)` inside the context. Exit to finish.
 
 The HTTP endpoint is `POST /live-motion`. Open with the observed revision and
-server instance. Include the returned motion ID on updates and finish.
+server instance. Only IK controllers accept a `max_joint_speed` override.
+Include the returned motion ID on updates and finish.
 Update sequence numbers start at one. An update acknowledges acceptance,
 not arrival. Finish discards pending input and waits for a hold. Silence
 expires after the controller's configured stream timeout. After an error,
