@@ -60,20 +60,6 @@ impl HttpScope {
         router(Arc::clone(&self.server_state))
     }
 
-    pub fn attach_agent_task_observer<Observation>(
-        &self,
-        observer: impl Fn(String, super::AgentTaskActivity) -> Observation + Send + Sync + 'static,
-    ) where
-        Observation: Future<Output = Option<String>> + Send + 'static,
-    {
-        let _ = self
-            .server_state
-            .agent_task_observer
-            .set(Arc::new(move |task_id, activity| {
-                Box::pin(observer(task_id, activity))
-            }));
-    }
-
     pub fn attach_trace_archive(&self, archive: recordings::TraceArchive) {
         let _ = self.server_state.trace_archive.set(archive);
     }
@@ -255,10 +241,9 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         ));
     Router::new()
         .merge(admission_routes)
-        .merge(super::history_http::routes(
-            Arc::clone(&server_state.runtime),
-            Arc::clone(&server_state.agent_task_observer),
-        ))
+        .merge(super::history_http::routes(Arc::clone(
+            &server_state.runtime,
+        )))
         .route(
             "/model/{arm}/{*asset}",
             get(super::model_assets::read_model_asset),
@@ -349,7 +334,9 @@ impl From<CommandError> for HttpFailure {
             | CommandError::AdmissionUnavailable
             | CommandError::Full
             | CommandError::LedgerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            CommandError::Conflict | CommandError::Refused(_) => StatusCode::CONFLICT,
+            CommandError::Conflict
+            | CommandError::Refused(_)
+            | CommandError::SessionRequired(_) => StatusCode::CONFLICT,
             CommandError::Expired => StatusCode::GONE,
             CommandError::NotRetained(_) => StatusCode::NOT_FOUND,
             CommandError::OutcomeLost | CommandError::CommandOutcome(_) => {
@@ -383,12 +370,13 @@ async fn wait_operation(
 async fn submit_command(
     State(server): State<Arc<ServerHttpState>>,
     trace: Option<Extension<super::RequestTraceContext>>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, HttpFailure> {
     Ok(Json(
         server
             .runtime
-            .submit_command_with_trace(input, trace.map(|Extension(trace)| trace.0))
+            .submit_command_with_context(input, super::submission_context(trace, &headers))
             .await?,
     ))
 }
@@ -940,7 +928,7 @@ mod event_stream_tests {
                 "event_id": "event-1",
                 "task_id": "task-1",
                 "occurred_unix_nano": "1",
-                "event": {"kind": "task_started", "description": "Inspect the workspace", "record": false},
+                "event": {"kind": "task_started", "description": "Inspect the workspace"},
             });
             assert_eq!(
                 client

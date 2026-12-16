@@ -144,20 +144,13 @@ pub struct AgentHistoryEvent {
     pub event: AgentHistoryPayload,
 }
 
-/// A saved task event and any recording request that could not be honored.
-#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AgentHistoryEventReceipt {
-    pub recording_warning: Option<String>,
-}
-
+// WHY: Stored task starts can carry a `record` choice from before sessions owned
+// recording, so unknown fields are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentHistoryPayload {
     TaskStarted {
         description: String,
-        #[serde(default)]
-        record: bool,
     },
     ModelTurn {
         turn_id: String,

@@ -372,6 +372,8 @@ fn spawn_history_retention(
 // they are recorded, which changes whenever its composition does.
 type CurrentRobot = Arc<dyn Fn() -> Option<hebbian_contracts::RobotId> + Send + Sync>;
 
+type CurrentSession = Arc<dyn Fn() -> Option<hebbian_contracts::SessionId> + Send + Sync>;
+
 struct RunningApi {
     storage_id: String,
     trace_directories: Vec<PathBuf>,
@@ -424,11 +426,13 @@ impl RunningApi {
         job_runtime: &JobRuntime,
         mounted: &web::Mounted,
         current_robot: CurrentRobot,
+        current_session: CurrentSession,
     ) -> anyhow::Result<()> {
         let recording = mounted.recording.clone();
         let sources = || hebbian_rua_core::runtime::HistorySources {
             active_recording: Arc::new(move || recording.active_recording()),
             current_robot,
+            current_session,
         };
         if let Some(database_url) = std::env::var_os("RUA_HISTORY_DATABASE_URL") {
             let database_url = database_url
@@ -489,6 +493,7 @@ impl RunningApi {
         capabilities: web::MediaCapabilities,
         assignment: Option<&AssignmentCheck>,
         current_robot: CurrentRobot,
+        current_session: CurrentSession,
     ) -> anyhow::Result<(axum::Router, web::Mounted, Arc<JobRuntime>)> {
         let live_run = Arc::new(LiveRunStore::default());
         let job_runtime = JobRuntime::new(runtime, Arc::clone(&self.controllers.shutdown));
@@ -514,15 +519,16 @@ impl RunningApi {
             assignment.cloned(),
             move || availability.iter().all(|available| available()),
         );
-        self.attach_history(runtime, &job_runtime, &mounted, current_robot)?;
+        self.attach_history(
+            runtime,
+            &job_runtime,
+            &mounted,
+            current_robot,
+            current_session,
+        )?;
         if let Some(days) = history_retention_days()? {
             spawn_history_retention(runtime, Arc::downgrade(&job_runtime), days);
         }
-        let recording = mounted.recording.clone();
-        scope.attach_agent_task_observer(move |task_id, activity| {
-            let recording = recording.clone();
-            async move { recording.agent_task_activity(&task_id, activity).await }
-        });
         self.attach_controllers(&job_runtime, &mounted, assignment);
         let routes = scope
             .routes()

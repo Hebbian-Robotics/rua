@@ -19,6 +19,7 @@ function runIn(phase: Run["phase"]): Run {
     request: {
       arm: "follower",
       task: "stack the cups",
+      record: true,
       cameras: [],
       optionalCameras: [],
       settings: {

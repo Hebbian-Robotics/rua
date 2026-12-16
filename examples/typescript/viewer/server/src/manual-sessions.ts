@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import {
   type BearerToken,
   type CommandAnswer,
@@ -14,6 +15,11 @@ import {
   manualRequest,
   type ViewerEvent,
 } from "../../shared/manual-session.js";
+
+const VIEWER_CLIENT_NAME = `Viewer on ${hostname().split(".")[0]}`.slice(
+  0,
+  100,
+);
 
 interface ManualSession {
   connection: ReturnType<typeof createRuaClient>;
@@ -130,6 +136,8 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
         if (closed) return;
         closed = true;
         sessions.delete(id);
+        // WHY: The server keeps the robot session for a short time, so a reloaded
+        // tab can connect again without splitting its recording.
         connection.close();
         wake();
       }
@@ -141,6 +149,12 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
       );
       connection.onConnectionChange((connected) =>
         publish({ kind: "connected", connected }),
+      );
+      connection.onRobotSession((robotSession) =>
+        publish({
+          kind: "robot_connection",
+          connectedToRobot: robotSession !== null,
+        }),
       );
       const timer = setInterval(() => {
         if (Date.now() - session.lastHeartbeat > 12000) {
@@ -206,15 +220,29 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
         if (!result) throw new Error("Preview result is missing");
         return context.json(result.answer);
       }
-      case "power":
+      case "connect":
+        await connection.connectToRobot({
+          client: VIEWER_CLIENT_NAME,
+          record: request.record,
+        });
+        return context.body(null, 204);
+      case "disconnect":
+        await connection.disconnectFromRobot();
+        return context.body(null, 204);
+      case "disconnect_everyone":
+        await connection.disconnectEveryone();
+        return context.body(null, 204);
+      case "power": {
+        const arm = connection.arm(request.arm, {
+          waitForOutcome: request.waitForOutcome,
+          signal: context.req.raw.signal,
+        });
         return context.json(
-          await connection
-            .arm(request.arm, {
-              waitForOutcome: request.waitForOutcome,
-              signal: context.req.raw.signal,
-            })
-            [request.action](),
+          request.action === "disableImmediately"
+            ? await arm.disable({ immediately: true })
+            : await arm[request.action](),
         );
+      }
       case "cancel":
         await connection.cancelJobRun(request.operationId);
         return context.body(null, 204);

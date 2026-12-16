@@ -335,8 +335,18 @@ async fn verify_revoked_control_token_cancels_job(
         .error_for_status()?
         .json()
         .await?;
-    enable_test_controller(client, &controller, token, &instance.id).await?;
-    let job_id = submit_slow_job(client, &controller, token, &instance.id).await?;
+    let connected: hebbian_contracts::SessionConnection = client
+        .post(format!("{controller}/session/connect"))
+        .bearer_auth(token)
+        .json(&json!({"client": "job-monitor", "record": false}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let connection = connected.connection_id.as_str();
+    enable_test_controller(client, &controller, token, connection, &instance.id).await?;
+    let job_id = submit_slow_job(client, &controller, token, connection, &instance.id).await?;
     exhaust_token_request_budget(&workspace_client("192.0.2.4")?, base).await?;
     tokio::time::sleep(Duration::from_millis(2200)).await;
     let client = workspace_client("192.0.2.5")?;
@@ -384,6 +394,7 @@ async fn enable_test_controller(
     client: &Client,
     controller: &str,
     token: &str,
+    connection: &str,
     instance: &str,
 ) -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -391,6 +402,7 @@ async fn enable_test_controller(
             let enabled = client
                 .post(format!("{controller}/commands"))
                 .bearer_auth(token)
+                .header("x-rua-connection", connection)
                 .json(&json!({
                     "operation_id": uuid::Uuid::new_v4().to_string(),
                     "server_instance_id": instance,
@@ -430,6 +442,7 @@ async fn submit_slow_job(
     client: &Client,
     controller: &str,
     token: &str,
+    connection: &str,
     instance: &str,
 ) -> anyhow::Result<String> {
     let steps: Vec<_> = (0..20).map(|step| json!({
@@ -445,6 +458,7 @@ async fn submit_slow_job(
         client
             .post(format!("{controller}/job-runs"))
             .bearer_auth(token)
+            .header("x-rua-connection", connection)
             .json(&input)
             .send()
             .await?

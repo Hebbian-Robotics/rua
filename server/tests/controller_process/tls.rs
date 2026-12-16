@@ -160,8 +160,18 @@ async fn enable_simulated_arm(http: &reqwest::Client, http_address: &str) -> any
         .error_for_status()?
         .json()
         .await?;
+    let connected: serde_json::Value = http
+        .post(format!("{http_address}/session/connect"))
+        .json(&serde_json::json!({"client": "test", "record": false}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let connection = connected["connection_id"].as_str().unwrap_or_default();
     let answer: serde_json::Value = http
         .post(format!("{http_address}/commands"))
+        .header("x-rua-connection", connection)
         .json(&serde_json::json!({
             "operation_id": Uuid::new_v4(),
             "server_instance_id": instance["id"],

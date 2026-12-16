@@ -2,6 +2,7 @@ mod admission;
 mod artifact_workspace;
 mod command_service;
 mod compiled_jobs;
+mod disable;
 mod events;
 mod execution_registry;
 mod executor;
@@ -11,6 +12,7 @@ mod job_images;
 mod jobs;
 mod previews;
 mod required_cameras;
+mod session;
 mod state;
 mod step_preparation;
 mod submissions;
@@ -32,7 +34,7 @@ use admission::AdmissionOwner;
 use compiled_jobs::CompiledJobStore;
 use events::EventJournal;
 use hebbian_rua_controller::control_link::LinkHandle;
-use hebbian_rua_controller::motion_authority::MotionAuthority;
+use hebbian_rua_controller::motion_authority::{GenerationTicket, MotionAuthority};
 use job_images::JobImages;
 use submissions::ControlIdLedger;
 
@@ -45,8 +47,37 @@ pub use job_images::JobCameraSource;
 pub use jobs::JobError;
 pub use previews::PosePreviewBatchError;
 pub use required_cameras::CameraInventorySource;
+pub use session::{
+    CONNECTION_REQUIRED, ClientAccount, ClientConnection, ClientIdentity, RobotSessions,
+    SessionOrigin, SessionRecord,
+};
 pub use state::{arm_state, server_state};
 pub use submissions::{CommandOutcomeUnknown, RequestError};
+
+// WHY: These are not part of the request, so a retry from another connection still
+// matches the original.
+#[derive(Clone, Debug, Default)]
+pub struct SubmissionContext {
+    pub trace: Option<hebbian_contracts::TraceContext>,
+    pub authority: WorkAuthority,
+}
+
+#[derive(Clone, Debug)]
+pub enum WorkAuthority {
+    Client(Option<hebbian_contracts::ConnectionId>),
+    // ROBOT-SAFETY: Disabling an arm never needs a session, so neither does the
+    // return home that comes first. The ticket cancels it if anyone stops the arm.
+    ReturnHome {
+        arm: String,
+        ticket: GenerationTicket,
+    },
+}
+
+impl Default for WorkAuthority {
+    fn default() -> Self {
+        Self::Client(None)
+    }
+}
 
 pub type AssignmentCheck = Arc<dyn Fn() -> Result<(), &'static str> + Send + Sync>;
 
@@ -78,6 +109,7 @@ pub struct JobRuntime {
     retired: CancellationToken,
     assignment_invalidated: CancellationToken,
     current_assignment: OnceLock<AssignmentCheck>,
+    sessions: OnceLock<RobotSessions>,
     assignment: OnceLock<ArmAssignment>,
     camera_inventory: OnceLock<CameraInventorySource>,
     cameras: OnceLock<JobCameraSource>,
@@ -104,6 +136,7 @@ impl JobRuntime {
             assignment_invalidated: retired.child_token(),
             retired,
             current_assignment: OnceLock::new(),
+            sessions: OnceLock::new(),
             assignment: OnceLock::new(),
             camera_inventory: OnceLock::new(),
             cameras: OnceLock::new(),
@@ -118,6 +151,12 @@ impl JobRuntime {
         })
     }
 
+    // INVARIANT: No task outlives the installation, so its history is released.
+    pub fn spawn_until_retired(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.tasks
+            .spawn(self.retired.clone().run_until_cancelled_owned(task));
+    }
+
     #[must_use]
     pub fn instance_id(&self) -> &str {
         &self.instance_id
@@ -125,6 +164,25 @@ impl JobRuntime {
 
     pub fn require_live_assignment(&self, check: AssignmentCheck) {
         let _ = self.current_assignment.set(check);
+    }
+
+    pub fn require_session(&self, sessions: RobotSessions) {
+        let _ = self.sessions.set(sessions);
+    }
+
+    fn ensure_connected(&self, context: &SubmissionContext) -> Result<(), &'static str> {
+        match (self.sessions.get(), &context.authority) {
+            (Some(sessions), WorkAuthority::Client(connection_id)) => {
+                sessions.require_connection(connection_id.as_ref())
+            }
+            (None, _) | (_, WorkAuthority::ReturnHome { .. }) => Ok(()),
+        }
+    }
+
+    pub async fn wait_for_accepted_work(&self) {
+        while !self.is_shutting_down() && !self.ready_for_maintenance().await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     pub fn retire(&self) {
@@ -178,6 +236,13 @@ impl JobRuntime {
             return Err("Waiting for the current controller configuration");
         }
         Ok(())
+    }
+
+    pub async fn confirm_assignment_for_session(&self) -> Result<(), &'static str> {
+        if self.is_shutting_down() {
+            return Err(SHUTTING_DOWN);
+        }
+        self.ensure_current_assignment().await
     }
 
     async fn ensure_assignment_ready(&self) -> Result<(), &'static str> {

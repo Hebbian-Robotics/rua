@@ -715,14 +715,16 @@ test("an arm that faulted ends the run during recovery", async () => {
   expect(result).toBe("Arm follower is faulted");
 });
 
-test("a recorded task publishes its capture request and completion", async () => {
+test("a run records its own session and disconnects when it ends", async () => {
   await runLoop([turn(["finish", { outcome: "succeeded", reason: "ok" }])], {
     record: true,
   });
+  expect(server.recordedSessions).toEqual([true]);
+  expect(server.requests.at(-1)).toBe("POST /session/disconnect");
   expect(server.historyEvents).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
-        event: expect.objectContaining({ kind: "task_started", record: true }),
+        event: expect.objectContaining({ kind: "task_started" }),
       }),
       expect.objectContaining({
         event: expect.objectContaining({
@@ -732,7 +734,6 @@ test("a recorded task publishes its capture request and completion", async () =>
       }),
     ]),
   );
-  expect(server.requests).not.toContain("POST /recording/stop");
 });
 
 test("cancelling before motion publishes a terminal task event", async () => {
@@ -757,7 +758,6 @@ test("cancelling before motion publishes a terminal task event", async () => {
       }),
     }),
   );
-  expect(server.requests).not.toContain("POST /recording/stop");
 });
 
 test("cancellation prevents a pending model response from running tools", async () => {

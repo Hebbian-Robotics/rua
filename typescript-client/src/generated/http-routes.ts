@@ -49,14 +49,13 @@ export function createServerEffectApi(serverUrl: string | URL) {
     recordAgentHistoryEventHttp(
       body: z.input<typeof schemas.agentHistoryEventSchema>,
     ) {
-      return serverParsedJsonEffect(
+      return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/history/events`),
         "POST",
-        (payload) => schemas.agentHistoryEventReceiptSchema.parse(payload),
         body,
       );
     },
-    /** Search saved tasks and job runs by text, task, model, operator, or failure. */
+    /** Search saved tasks and job runs by text, task, model, operator, session, time, or failure. */
     searchHistory(body: z.input<typeof schemas.historyQuerySchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/history/search`),
@@ -250,35 +249,12 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => z.boolean().parse(payload),
       );
     },
-    /** Start or join a recording and return its name. Refuse while a recording is stopping. */
-    ensureRecording() {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/recording/ensure`),
-        "POST",
-        (payload) => z.string().parse(payload),
-      );
-    },
-    /** Start recording and return the recording's name. */
-    startRecording() {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/recording/start`),
-        "POST",
-        (payload) => z.string().parse(payload),
-      );
-    },
     /** Whether the server is recording. */
     recordingStatus() {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/recording/status`),
         "GET",
         (payload) => schemas.recordingStatusSchema.parse(payload),
-      );
-    },
-    /** Stop the active recording and wait for local finalization. A mismatched name has no effect. */
-    stopRecording(name?: string) {
-      return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/recording/stop`, { name: name }),
-        "POST",
       );
     },
     /** Describe configured arms, supported motions, grippers, and cameras. */
@@ -302,6 +278,52 @@ export function createServerEffectApi(serverUrl: string | URL) {
       return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/run/spans`),
         "POST",
+        body,
+      );
+    },
+    /** The robot's active or most recent session since the server started. */
+    getSession() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session`),
+        "GET",
+        (payload) => schemas.robotSessionSchema.nullable().parse(payload),
+      );
+    },
+    /** Connect a client, starting a session and its recording if none is active. Open the connection's live stream within 30 seconds to stay connected. */
+    connectToRobotHttp(body: z.input<typeof schemas.connectRequestSchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session/connect`),
+        "POST",
+        (payload) => schemas.sessionConnectionSchema.parse(payload),
+        body,
+      );
+    },
+    /** Disconnect one client. The session ends when the last client disconnects. */
+    disconnectFromRobotHttp(
+      body: z.input<typeof schemas.disconnectRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session/disconnect`),
+        "POST",
+        (payload) => schemas.robotSessionSchema.nullable().parse(payload),
+        body,
+      );
+    },
+    /** Disconnect every client and end the session once accepted work finishes. */
+    endSession(body: z.input<typeof schemas.endSessionRequestSchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session/end`),
+        "POST",
+        (payload) => schemas.robotSessionSchema.nullable().parse(payload),
+        body,
+      );
+    },
+    /** List saved sessions in a time range, newest first. */
+    searchSessions(body: z.input<typeof schemas.sessionQuerySchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session/search`),
+        "POST",
+        (payload) => schemas.sessionMatchesSchema.parse(payload),
         body,
       );
     },

@@ -58,7 +58,10 @@ def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
     with running_server(server_binary, enabled=False) as running:
 
         async def exercise() -> None:
-            async with RuaClient(running.server) as client:
+            async with (
+                RuaClient(running.server) as client,
+                client.session(record=False),
+            ):
                 arm = client.arm(ARM)
                 assert (await arm.enable()).completed
                 state = await arm.state()

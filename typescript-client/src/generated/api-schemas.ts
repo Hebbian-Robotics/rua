@@ -117,12 +117,11 @@ export const taskOutcomeSchema = z.enum([
 export type TaskOutcomeSchemaType = z.infer<typeof taskOutcomeSchema>;
 
 export const agentHistoryPayloadSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
+  z.object({
     description: z.string(),
     kind: z.enum(["task_started"]),
-    record: z.boolean().optional().default(false),
   }),
-  z.strictObject({
+  z.object({
     input: z.unknown(),
     kind: z.enum(["model_turn"]),
     model: z.string(),
@@ -134,13 +133,13 @@ export const agentHistoryPayloadSchema = z.discriminatedUnion("kind", [
     tool_calls: z.array(agentToolCallSchema).optional().default([]),
     turn_id: z.string(),
   }),
-  z.strictObject({
+  z.object({
     kind: z.enum(["tool_result"]),
     result: z.unknown(),
     tool_call_id: z.string(),
     turn_id: z.string(),
   }),
-  z.strictObject({
+  z.object({
     detail: z.string().nullish(),
     kind: z.enum(["task_finished"]),
     outcome: taskOutcomeSchema,
@@ -166,18 +165,6 @@ export const agentHistoryEventSchema = z
 
 export type AgentHistoryEventSchemaType = z.infer<
   typeof agentHistoryEventSchema
->;
-
-export const agentHistoryEventReceiptSchema = z
-  .strictObject({
-    recording_warning: z.string().nullish(),
-  })
-  .describe(
-    "A saved task event and any recording request that could not be honored.",
-  );
-
-export type AgentHistoryEventReceiptSchemaType = z.infer<
-  typeof agentHistoryEventReceiptSchema
 >;
 
 export const agentHistoryPageSchema = z.object({
@@ -1080,6 +1067,13 @@ export const controlCommandSchema = z
       kind: z.enum(["approve_recovery"]),
     }),
     z.strictObject({
+      immediately: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          "Turn torque off where the arm is. An unsupported arm will fall.",
+        ),
       kind: z.enum(["disable"]),
     }),
     z.strictObject({
@@ -1509,6 +1503,28 @@ export type ConfigurationStatusSchemaType = z.infer<
   typeof configurationStatusSchema
 >;
 
+export const connectRequestSchema = z
+  .strictObject({
+    client: z
+      .string()
+      .regex(/^\S(.{0,98}\S)?$/)
+      .describe(
+        "How a client appears to everyone else connected to the robot.",
+      ),
+    record: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe(
+        "Record a session that this client starts. An active session keeps its choice.",
+      ),
+  })
+  .describe(
+    "Connects one client to a robot, starting a session if none is active.",
+  );
+
+export type ConnectRequestSchemaType = z.infer<typeof connectRequestSchema>;
+
 export const controllerDeploymentModeSchema = z
   .discriminatedUnion("mode", [
     z.strictObject({
@@ -1740,6 +1756,40 @@ export const desiredConfigurationSchema = z
 
 export type DesiredConfigurationSchemaType = z.infer<
   typeof desiredConfigurationSchema
+>;
+
+export const disconnectRequestSchema = z
+  .strictObject({
+    connection_id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .describe(
+        "Identifies one client's connection. Sent with each command and job.",
+      ),
+  })
+  .describe(
+    "Removes one client. The session ends when the last client disconnects.",
+  );
+
+export type DisconnectRequestSchemaType = z.infer<
+  typeof disconnectRequestSchema
+>;
+
+export const endSessionRequestSchema = z
+  .strictObject({
+    session_id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .describe(
+        "Identifies one session. Stored runs and agent events refer to it.",
+      ),
+  })
+  .describe(
+    "Ends a session for every client. It names the session so a delayed request\ncannot end a later one.",
+  );
+
+export type EndSessionRequestSchemaType = z.infer<
+  typeof endSessionRequestSchema
 >;
 
 export const sampleSchema = z
@@ -2161,6 +2211,13 @@ export const historyJobMatchSchema = z.object({
       "The robot the controller was when the run was admitted. Runs from before\nrobots were recorded have none.",
     ),
   run_id: z.string(),
+  session_id: z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .nullish()
+    .describe(
+      "The session the run was submitted in. Runs from before sessions have none.",
+    ),
   submitted_unix_nano: unixNanosSchema,
   task_id: z.string().nullish(),
 });
@@ -2191,6 +2248,12 @@ export type HistoryMatchesSchemaType = z.infer<typeof historyMatchesSchema>;
 export const historyQuerySchema = z
   .strictObject({
     failures_only: z.boolean().optional().default(false),
+    from_unix_nano: z
+      .union([unixNanosSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "Only runs submitted, and tasks with events received, at or after this time.",
+      ),
     model: z.string().nullish(),
     operator: z.union([operatorRoleSchema, z.null().nullable()]).optional(),
     robot_id: z
@@ -2200,8 +2263,26 @@ export const historyQuerySchema = z
       .describe(
         "Only runs, and tasks with runs or events, recorded for this robot.",
       ),
+    session_ids: z
+      .array(
+        z
+          .string()
+          .regex(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+          ),
+      )
+      .nullish()
+      .describe(
+        "Only runs and tasks from any of these sessions. Omit it to search everything.",
+      ),
     task_id: z.string().nullish(),
     text: z.string().nullish(),
+    until_unix_nano: z
+      .union([unixNanosSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "Only runs submitted, and tasks with events received, before this time.",
+      ),
   })
   .describe(
     "Search durable task and job history. Text searches task descriptions,\nreasoning summaries, operator labels, demonstration labels, and diagnostics.",
@@ -3178,6 +3259,13 @@ export const robotCommandSchema = z
       kind: z.enum(["approve_recovery"]),
     }),
     z.strictObject({
+      immediately: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          "Turn torque off where the arm is. An unsupported arm will fall.",
+        ),
       kind: z.enum(["disable"]),
     }),
     z.strictObject({
@@ -3287,6 +3375,114 @@ export const robotDescriptionSchema = z
   );
 
 export type RobotDescriptionSchemaType = z.infer<typeof robotDescriptionSchema>;
+
+export const sessionClientSchema = z
+  .object({
+    client: z
+      .string()
+      .regex(/^\S(.{0,98}\S)?$/)
+      .describe(
+        "How a client appears to everyone else connected to the robot.",
+      ),
+    connected_unix_nano: unixNanosSchema,
+    disconnected_unix_nano: z
+      .union([unixNanosSchema, z.null().nullable()])
+      .optional()
+      .describe("None while the client is connected."),
+  })
+  .describe("One client's time in a session.");
+
+export type SessionClientSchemaType = z.infer<typeof sessionClientSchema>;
+
+export const sessionDeviceSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      adapter_serial: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{1,64}$/)
+        .nullish()
+        .describe("None for arms without hardware."),
+      kind: z.enum(["arm"]),
+      name: z.string(),
+    }),
+    z.object({
+      camera_id: z
+        .string()
+        .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+        .nullish()
+        .describe("None for a camera that is not registered."),
+      kind: z.enum(["camera"]),
+      name: z
+        .string()
+        .regex(/^[a-z0-9_]{1,40}$/)
+        .describe("A camera participant and recording-path name."),
+    }),
+  ])
+  .describe("An arm or camera in use for a whole session.");
+
+export type SessionDeviceSchemaType = z.infer<typeof sessionDeviceSchema>;
+
+export const sessionEndReasonSchema = z
+  .xor([
+    z.enum(["controller_offline", "server_shutdown"]),
+    z.enum(["last_client_left"]),
+    z.enum(["requested"]),
+    z.enum(["controller_reassigned"]),
+    z.enum(["server_interrupted"]),
+  ])
+  .describe("Why a session ended.");
+
+export type SessionEndReasonSchemaType = z.infer<typeof sessionEndReasonSchema>;
+
+export const sessionPhaseSchema = z
+  .discriminatedUnion("state", [
+    z.object({
+      state: z.enum(["active"]),
+    }),
+    z.object({
+      reason: sessionEndReasonSchema,
+      state: z.enum(["ending"]),
+    }),
+    z.object({
+      ended_unix_nano: unixNanosSchema,
+      reason: sessionEndReasonSchema,
+      state: z.enum(["ended"]),
+    }),
+  ])
+  .describe("Where a session is in its lifecycle.");
+
+export type SessionPhaseSchemaType = z.infer<typeof sessionPhaseSchema>;
+
+export const robotSessionSchema = z
+  .object({
+    clients: z
+      .array(sessionClientSchema)
+      .describe("Everyone who has connected, in order."),
+    devices: z.array(sessionDeviceSchema),
+    id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .describe(
+        "Identifies one session. Stored runs and agent events refer to it.",
+      ),
+    phase: sessionPhaseSchema,
+    recording: z
+      .string()
+      .nullish()
+      .describe("The session's recording. None when it started without one."),
+    robot_id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .nullish()
+      .describe("A robot's ID. A new composition always gets a new ID."),
+    started_unix_nano: unixNanosSchema,
+    workspace_id: z.string().nullish(),
+  })
+  .describe(
+    "A period during which a robot accepts work from its connected clients.",
+  );
+
+export type RobotSessionSchemaType = z.infer<typeof robotSessionSchema>;
 
 export const sharedCameraAccessSchema = z.object({
   name: z
@@ -3407,6 +3603,51 @@ export const serverVersionSchema = z
   );
 
 export type ServerVersionSchemaType = z.infer<typeof serverVersionSchema>;
+
+export const sessionConnectionSchema = z
+  .object({
+    connection_id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .describe(
+        "Send this with each command. Keep its live stream open to stay connected.",
+      ),
+    session: robotSessionSchema,
+    started: z.boolean().describe("False when the session was already active."),
+  })
+  .describe("A new connection and the session it belongs to.");
+
+export type SessionConnectionSchemaType = z.infer<
+  typeof sessionConnectionSchema
+>;
+
+export const sessionMatchesSchema = z
+  .object({
+    sessions: z.array(robotSessionSchema),
+    truncated: z
+      .boolean()
+      .describe(
+        "Further matches exist. Narrow the time range to retrieve them.",
+      ),
+  })
+  .describe("Stored sessions, newest first.");
+
+export type SessionMatchesSchemaType = z.infer<typeof sessionMatchesSchema>;
+
+export const sessionQuerySchema = z
+  .strictObject({
+    from_unix_nano: z
+      .union([unixNanosSchema, z.null().nullable()])
+      .optional()
+      .describe("Only sessions that were open at or after this time."),
+    until_unix_nano: z
+      .union([unixNanosSchema, z.null().nullable()])
+      .optional()
+      .describe("Only sessions that started before this time."),
+  })
+  .describe("Select stored sessions. Every filter is optional.");
+
+export type SessionQuerySchemaType = z.infer<typeof sessionQuerySchema>;
 
 export const setRobotAliasRequestSchema = z
   .strictObject({

@@ -158,25 +158,29 @@ export async function drive(
   const motionSettingsProblem = unsupportedRunMotionLimits(requested);
   if (motionSettingsProblem !== null) throw new Error(motionSettingsProblem);
   const print = options.print ?? ((line: string) => console.log(line));
-  return runAgentTask(
-    endpoints.connection,
-    {
-      id: requested.runId,
-      record: requested.record ?? false,
-      description: requested.task,
-      signal: options.signal,
-      reportError: print,
-    },
-    async (task) => {
-      const result = await driveTask(
-        requested,
-        endpoints,
-        options,
-        task,
-        print,
-      );
-      return { result, outcome: result.taskOutcome, detail: result.result };
-    },
+  const { connection } = endpoints;
+  return connection.withSession(
+    { client: "RUA example agent", record: requested.record },
+    () =>
+      runAgentTask(
+        connection,
+        {
+          id: requested.runId,
+          description: requested.task,
+          signal: options.signal,
+          reportError: print,
+        },
+        async (task) => {
+          const result = await driveTask(
+            requested,
+            endpoints,
+            options,
+            task,
+            print,
+          );
+          return { result, outcome: result.taskOutcome, detail: result.result };
+        },
+      ),
   );
 }
 

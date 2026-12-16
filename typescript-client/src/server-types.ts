@@ -7,7 +7,7 @@ import type {
   CommandAnswerSchemaType,
   CommandOutcomeSchemaType,
   CompiledJobSchemaType,
-  ControlCommandSchemaType,
+  controlCommandSchema,
   ExecutionFailureSchemaType,
   ExecutionTraceSchemaType,
   JobContinuationSchemaType,
@@ -30,7 +30,7 @@ export type ArmState = RobotState["arms"][number];
 export type LiveRun = LiveRunSchemaType;
 export type Interlock = ArmState["interlocks"][number];
 
-export type ControlCommand = ControlCommandSchemaType;
+export type ControlCommand = z.input<typeof controlCommandSchema>;
 export type RobotCommand = z.input<typeof robotCommandSchema>;
 export type MoveArmsCommand = z.input<typeof moveArmsCommandSchema>;
 export type PreviewPose = z.input<typeof previewPoseSchema>;

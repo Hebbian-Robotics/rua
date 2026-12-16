@@ -17,6 +17,7 @@ let selectedServer = serverUrl;
 const connection = createRuaClient(() => selectedServer);
 try {
   await connection.waitUntilConnected();
+  await connection.connectToRobot({ record: false });
   if (operation !== "command") {
     const gripper = { kind: "gripper" as const, gripper_opening: 1 };
     const source = { steps: [{ arms: { [arm]: gripper } }] };
@@ -91,5 +92,6 @@ try {
     process.stdout.write(record.command_id);
   }
 } finally {
+  await connection.disconnectFromRobot();
   connection.close();
 }

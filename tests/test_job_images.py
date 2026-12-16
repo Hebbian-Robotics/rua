@@ -59,6 +59,7 @@ def test_missing_camera_does_not_change_job_outcome_or_drop_other_images(
     async def exercise(server_url: str) -> None:
         async with (
             RuaClient(server_url) as server,
+            server.session(record=False),
         ):
             robot = RobotTools(server, ARM, optional_cameras=["missing", "front"])
             missing = await robot.execute_one(
@@ -151,7 +152,9 @@ def test_camera_byte_limit_rejects_oversized_content_before_retaining_it() -> No
     thread.start()
 
     async def exercise() -> None:
-        async with RuaClient(f"http://127.0.0.1:{camera_server.server_port}") as server:
+        async with (
+            RuaClient(f"http://127.0.0.1:{camera_server.server_port}") as server,
+        ):
             with pytest.raises(ValueError, match="maximum"):
                 await server.camera_jpeg("oversized", maximum_bytes=1024)
             assert (await server.camera_jpeg("front", maximum_bytes=4)).jpeg == b"jpeg"

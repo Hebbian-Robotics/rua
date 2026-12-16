@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hebbian_rua::contracts::{
-    ArmCommand, CommandOutcome, CommandRecord, CompilationOutcome, ExecutionFailure, GripperResult,
-    Job, JobRun, JobRunPhase, JobStep, MoveGoal, PoseOrientation, PosePreviewBatchRequest,
-    PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent,
-    TraceContext,
+    ArmCommand, ArmMode, CommandOutcome, CommandRecord, CompilationOutcome, ExecutionFailure,
+    GripperResult, Job, JobRun, JobRunPhase, JobStep, MoveGoal, PoseOrientation,
+    PosePreviewBatchRequest, PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome,
+    RejectionReason, RunEvent, TraceContext,
 };
 use hebbian_rua::{
     CommandOptions, ConnectOptions, Error, HistoryTool, RobotToolCall, RobotToolOutcome,
@@ -500,6 +500,48 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
         home_step[0].record.destination_joints(),
         Some(saved_home.as_slice())
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disable_returns_home_unless_someone_stops_the_arm() -> TestResult {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    let saved_home = client.state().await?.arms.remove(0).measured_joints;
+    completed_step_record(
+        within(run_motion_step(
+            &client,
+            joint_sequence_step(vec![0.8, -0.5, 0.5, 0.0, 0.0], None),
+        ))
+        .await??,
+    )?;
+
+    let disabling = tokio::spawn({
+        let client = client.clone();
+        async move { client.disable(ARM).await }
+    });
+    within(async {
+        while client.state().await?.arms[0].mode != ArmMode::Moving {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok::<_, hebbian_rua::Error>(())
+    })
+    .await??;
+    within(client.stop(ARM)).await??;
+    let refused = within(disabling).await??;
+    assert!(
+        matches!(&refused, Err(error) if error.to_string().contains("still powered")),
+        "{refused:?}"
+    );
+    assert_eq!(client.state().await?.arms[0].mode, ArmMode::Holding);
+
+    within(client.disable(ARM)).await??;
+    let arm = client.state().await?.arms.remove(0);
+    assert_eq!(arm.mode, ArmMode::Disabled);
+    for (measured, home) in arm.measured_joints.iter().zip(&saved_home) {
+        assert!((measured - home).abs() < 0.02, "{measured} is not {home}");
+    }
     Ok(())
 }
 

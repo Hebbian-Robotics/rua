@@ -34,9 +34,11 @@ server or proxy certificate, trust that CA on the machine running the SDK.
 
 ```rust
 use hebbian_rua::RuaClient;
-use hebbian_rua::contracts::{ArmCommand, Job, JobRunPhase, JobStep, MoveGoal};
+use hebbian_rua::contracts::{ArmCommand, ConnectRequest, Job, JobRunPhase, JobStep, MoveGoal};
 
 let client = RuaClient::connect("http://127.0.0.1:8792").await?;
+let request = ConnectRequest { client: "Joint check".parse()?, record: true };
+client.connect_to_robot(&request).await?;
 client.enable("arm").await?;
 let step = JobStep::single("arm", ArmCommand::Move {
     goal: MoveGoal::Joints { joints: vec![0.3, -0.4, 0.6, 0.1, 0.0] },
@@ -51,6 +53,8 @@ let run = client.run_job(Job { steps: vec![step] }, "Check joint motion".into())
 assert_eq!(run.phase, JobRunPhase::Completed);
 let state = client.state().await?;
 println!("{:?}", state.arms[0].measured_joints);
+client.disable("arm").await?;
+client.disconnect_from_robot().await?;
 ```
 
 For explicit compilation, call `client.compile_job(&source).await?`.
@@ -69,7 +73,8 @@ after reconnecting. Supply `JobSubmissionOptions::operation_id` to retry a
 submission with the same ID after losing its response.
 
 - `RuaClient` provides immediate controls such as `enable`, `disable`, `stop`
-  and `approve_recovery`. Submit motion as jobs with `run_job` or
+  and `approve_recovery`. `disable` returns the arm home first, and
+  `disable_immediately` turns off its motors where it is. Submit motion as jobs with `run_job` or
   `start_job_execution`. Group arms in one step when they should move together.
   The job's `phase` reports the overall outcome and `steps` contains each arm's records.
 - `RuaClient::connect(api_url).await?` connects to the API's only robot and
@@ -101,12 +106,12 @@ submission with the same ID after losing its response.
 - `job_run_updates()` is a `watch` receiver fed by the server's updates (the newest
   value, including the snapshot after a reconnect). `cancel_job_run` waits for
   the HTTP response.
-- `let name = client.ensure_recording().await?` starts or joins a recording.
-  `client.stop_recording(Some(&name)).await?` waits for that recording to
-  finish locally. Pass `None` to stop whichever recording is active.
-  Dropping a client leaves manual recordings running.
+- `connect_to_robot` starts or joins a [session](../docs/sessions.md), which
+  records by default. Clones share the connection, which lasts until
+  `disconnect_from_robot` or the last clone is dropped. `use_connection` sends
+  commands through a connection that another process keeps open.
 - `camera_names`, `camera_jpeg`,
-  `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
+  `recording_status`, `phone_invite`, `list_traces` and
   `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
 
 Run `cargo test --locked -p hebbian-rua` for SDK unit and event-stream tests.

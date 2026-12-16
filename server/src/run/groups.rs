@@ -1,3 +1,4 @@
+mod sessions;
 mod workspaces;
 
 use crate::workspace_catalog::{
@@ -16,7 +17,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use hebbian_contracts::{ConfigurationRevision, ControllerDescriptor};
+use hebbian_contracts::{CameraName, ConfigurationRevision, ControllerDescriptor, SessionDevice};
 use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
 use hebbian_rua_core::server_api::health_routes;
 use hebbian_rua_server::web;
@@ -32,9 +33,11 @@ pub(super) struct Group {
     membership: crate::web::Membership,
     robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
     recording: std::sync::Mutex<RobotRecording>,
+    cameras_deferred: AtomicBool,
     reported_board: Option<tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>>,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
+    pub(super) sessions: hebbian_rua_core::runtime::RobotSessions,
     pub(super) shutdown_requested: Arc<AtomicBool>,
     pub(super) runtime: Handle,
     source: Option<(Arc<dyn Management>, String)>,
@@ -62,6 +65,7 @@ pub(super) struct Installed {
     pub(super) mounted: web::Mounted,
     pub(super) job_runtime: Arc<JobRuntime>,
     pub(super) authority: Arc<Authority>,
+    sessions: sessions::SessionService,
     media: Option<MediaSupervisor>,
     routes: Router,
 }
@@ -151,6 +155,7 @@ impl Installed {
 
     pub(super) fn observe_assignment(&self, matches: bool) {
         if self.authority.observe(matches) {
+            self.sessions.end_reassigned();
             self.job_runtime.invalidate_assignment();
             self.mounted.recording.close_admission();
             self.mounted.recording.mark_controller_interruption();
@@ -210,6 +215,10 @@ impl Installed {
                     .and_then(|group| group.current_robot())
                     .map(|robot| robot.id)
             }),
+            Arc::new({
+                let sessions = group.sessions.clone();
+                move || sessions.open_session_id()
+            }),
         )?;
         if let Some(activation) = activation {
             let check = activation.check;
@@ -238,12 +247,15 @@ impl Installed {
                     .ok_or("Waiting for the assigned controller to connect")
             }));
         }
+        let sessions = group.attach_sessions(&api, &job_runtime, &mounted);
+        let routes = routes.merge(sessions.clone().routes());
         let mut installed = Self {
             revision,
             api,
             mounted,
             job_runtime,
             authority,
+            sessions,
             media: retained.map(|(media, _)| media),
             routes,
         };
@@ -286,7 +298,10 @@ impl Installed {
         self.mounted.revoke_shared_camera_grants();
         self.job_runtime.retire();
         let retired = self.api.controllers.join(replacing_until_shutdown);
-        runtime.block_on(self.mounted.recording.shutdown());
+        runtime.block_on(async {
+            self.mounted.recording.shutdown().await;
+            self.sessions.close_retired_session().await;
+        });
         self.stop_media(runtime);
         retired
     }
@@ -294,7 +309,95 @@ impl Installed {
 
 const ASSIGNMENT_UNAVAILABLE: &str = "Waiting for the current controller configuration";
 
+fn composed_devices(composition: hebbian_contracts::Composition) -> Vec<SessionDevice> {
+    let arms = composition
+        .arms
+        .into_iter()
+        .map(|(name, arm)| SessionDevice::Arm {
+            name,
+            adapter_serial: arm.adapter_serial,
+        });
+    let cameras = composition
+        .cameras
+        .into_iter()
+        .map(|(name, camera)| SessionDevice::Camera {
+            name,
+            camera_id: camera.camera,
+        });
+    arms.chain(cameras).collect()
+}
+
 impl Group {
+    fn attach_sessions(
+        self: &Arc<Self>,
+        api: &RunningApi,
+        job_runtime: &Arc<JobRuntime>,
+        mounted: &web::Mounted,
+    ) -> sessions::SessionService {
+        job_runtime.require_session(self.sessions.clone());
+        let service = sessions::SessionService::new(self, job_runtime, &mounted.recording);
+        let availability: Vec<_> = api
+            .controllers
+            .supervisors
+            .values()
+            .map(hebbian_rua_server::controller_supervisor::ControllerSupervisor::availability_reader)
+            .collect();
+        job_runtime.spawn_until_retired(
+            service
+                .clone()
+                .watch_controller(move || availability.iter().all(|available| available())),
+        );
+        job_runtime.spawn_until_retired(service.clone().close_ended_sessions());
+        job_runtime.spawn_until_retired(service.clone().store_sessions());
+        service
+    }
+
+    // INVARIANT: Configuration and camera changes wait for the session to end,
+    // so what a session starts with is what it uses throughout.
+    async fn session_origin(&self) -> hebbian_rua_core::runtime::SessionOrigin {
+        let robot = self.current_robot();
+        let robot_id = robot.as_ref().map(|robot| robot.id.clone());
+        let devices = match robot.and_then(|robot| robot.composition) {
+            Some(composition) => composed_devices(composition),
+            None => self.unrecorded_devices().await,
+        };
+        hebbian_rua_core::runtime::SessionOrigin {
+            robot_id,
+            workspace_id: None,
+            devices,
+        }
+    }
+
+    // WHY: A server without a configuration store never records a composition.
+    async fn unrecorded_devices(&self) -> Vec<SessionDevice> {
+        let arms = self
+            .provisioned
+            .arm_ids
+            .iter()
+            .map(|name| SessionDevice::Arm {
+                name: name.clone(),
+                adapter_serial: None,
+            });
+        let current = self.current.read().await;
+        let cameras: std::collections::BTreeSet<CameraName> = current
+            .iter()
+            .flat_map(|installed| {
+                let media = &installed.api.media;
+                media
+                    .cameras
+                    .keys()
+                    .chain(media.usb_cameras.keys())
+                    .filter_map(|name| CameraName::try_from(name.clone()).ok())
+                    .chain(media.shared_cameras.keys().cloned())
+            })
+            .collect();
+        arms.chain(cameras.into_iter().map(|name| SessionDevice::Camera {
+            name,
+            camera_id: None,
+        }))
+        .collect()
+    }
+
     pub(super) fn same_media_service(&self, current: &MediaPlan, target: &MediaPlan) -> bool {
         current.same_service(target, self.capabilities.remote_cameras())
     }
@@ -563,8 +666,8 @@ impl Group {
     // WHY: Camera relationships live outside the group's own revision. Rebuilding
     // the current revision picks them up through the camera-only install path.
     // ROBOT-SAFETY: Apply only when that path keeps the controller attached, no
-    // maintenance is reserved and no recording would lose its media. Otherwise
-    // the controller picks the change up at its next install.
+    // maintenance is reserved and no session is open. A change saved during a
+    // session is applied when it ends, and any other at the next install.
     pub(super) fn refresh_cameras(self: &Arc<Self>) -> Result<CameraRefresh> {
         let Some((store, id)) = &self.source else {
             return Ok(CameraRefresh::NotRunning);
@@ -582,6 +685,10 @@ impl Group {
         if self.maintenance.remaining().is_some() {
             return Ok(CameraRefresh::Deferred);
         }
+        if !self.sessions.is_closed() {
+            self.cameras_deferred.store(true, Ordering::Release);
+            return Ok(CameraRefresh::Deferred);
+        }
         let candidate = store.build(id, &revision.configuration, revision.revision)?;
         if !self.keeps_media(installed, &candidate.media, &revision.configuration)
             && !installed.mounted.recording.ready_for_maintenance()
@@ -592,16 +699,25 @@ impl Group {
         Ok(CameraRefresh::Applied)
     }
 
+    pub(super) fn apply_deferred_cameras(self: &Arc<Self>) {
+        if self.cameras_deferred.swap(false, Ordering::AcqRel)
+            && let Err(error) = self.refresh_cameras()
+        {
+            tracing::warn!(group = self.id(), %error, "Could not apply a camera change after the session");
+        }
+    }
+
     pub(super) fn id(&self) -> &str {
         &self.provisioned.id
     }
 
-    // WHY: Retiring now would interrupt a maintenance hold or a recording.
+    // WHY: Retiring now would interrupt a maintenance hold, a session or a recording.
     fn begin_retirement(&self) -> bool {
         let Ok(current) = self.current.try_write() else {
             return false;
         };
         if self.maintenance.remaining().is_some()
+            || !self.sessions.is_closed()
             || current
                 .as_ref()
                 .is_some_and(|active| !active.mounted.recording.ready_for_maintenance())
@@ -618,6 +734,7 @@ impl Group {
 
     fn close_admission(&self, active: Option<&Installed>) {
         self.shutdown_requested.store(true, Ordering::Release);
+        self.sessions.retire();
         if let Some(active) = active {
             active
                 .api
@@ -948,6 +1065,7 @@ impl Controllers {
                 installed: None,
                 adopt: self.adoption.existing_robot_id(&id)?,
             }),
+            cameras_deferred: AtomicBool::new(false),
             reported_board: match &deployment.group.deployment {
                 super::ControllerDeployment::Remote(remote) => {
                     Some(remote.reported_board.subscribe())
@@ -956,6 +1074,7 @@ impl Controllers {
             },
             current: RwLock::new(None),
             maintenance: Arc::default(),
+            sessions: hebbian_rua_core::runtime::RobotSessions::default(),
             shutdown_requested: Arc::default(),
             runtime: self.runtime.clone(),
             source: self.management.clone().map(|store| (store, id.clone())),

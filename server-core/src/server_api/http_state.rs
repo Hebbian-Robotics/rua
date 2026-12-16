@@ -9,7 +9,6 @@ use crate::runtime::JobRuntime;
 
 pub(super) struct ServerHttpState {
     pub(super) runtime: Arc<JobRuntime>,
-    pub(super) agent_task_observer: Arc<OnceLock<super::history_http::AgentTaskObserver>>,
     pub(super) trace_directories: Vec<PathBuf>,
     pub(super) trace_archive: OnceLock<recordings::TraceArchive>,
     telemetry: Arc<dyn RunTelemetry>,
@@ -24,7 +23,6 @@ impl ServerHttpState {
     ) -> Self {
         Self {
             runtime,
-            agent_task_observer: Arc::new(OnceLock::new()),
             trace_directories,
             trace_archive: OnceLock::new(),
             telemetry,

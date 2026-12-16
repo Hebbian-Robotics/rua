@@ -29,11 +29,13 @@ function subscriptions<T>() {
 }
 const states = subscriptions<RobotState>();
 const connectivity = subscriptions<boolean>();
+const robotConnectivity = subscriptions<boolean>();
 const sequences = subscriptions<JobRun | null>();
 const runs = subscriptions<LiveRun>();
 let latestState: RobotState | null = null;
 let latestSequence: JobRun | null = null;
 let connected = false;
+let connectedToRobot = false;
 let sessionId: string | null = null;
 let events: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -62,6 +64,10 @@ async function request(
   }
   return data;
 }
+function updateRobotConnection(next: boolean) {
+  connectedToRobot = next;
+  robotConnectivity.notify(next);
+}
 function clearLiveState() {
   connected = false;
   latestState = null;
@@ -72,6 +78,7 @@ function clearLiveState() {
 }
 function disconnected() {
   sessionId = null;
+  updateRobotConnection(false);
   clearLiveState();
 }
 function closeSession() {
@@ -116,6 +123,9 @@ function start() {
         }
         connected = true;
         connectivity.notify(true);
+        break;
+      case "robot_connection":
+        updateRobotConnection(event.connectedToRobot);
         break;
       case "state":
         latestState = event.state;
@@ -192,6 +202,17 @@ export const serverConnection = {
   isConnected: () => connected,
   onState: states.subscribe,
   onConnectionChange: connectivity.subscribe,
+  isConnectedToRobot: () => connectedToRobot,
+  onRobotConnectionChange: robotConnectivity.subscribe,
+  async connectToRobot(record: boolean): Promise<void> {
+    await request({ kind: "connect", record });
+  },
+  async disconnectFromRobot(): Promise<void> {
+    await request({ kind: "disconnect" });
+  },
+  async disconnectEveryone(): Promise<void> {
+    await request({ kind: "disconnect_everyone" });
+  },
   onRun: runs.subscribe,
   onJobRun(listener: (sequence: JobRun | null) => void) {
     listener(latestSequence);
@@ -219,6 +240,7 @@ export const serverConnection = {
     return {
       enable: () => power("enable"),
       disable: () => power("disable"),
+      disableImmediately: () => power("disableImmediately"),
       clearFault: () => power("clearFault"),
       approveRecovery: () => power("approveRecovery"),
       stop: () => power("stop"),

@@ -72,7 +72,10 @@ function createCommand(): Command {
         .choices(INFERENCE_MODES)
         .default(DEFAULT_INFERENCE_MODE),
     )
-    .option("--record", "Record this run.");
+    .option(
+      "--no-record",
+      "Do not record the robot session that this run starts.",
+    );
 }
 
 interface CommandOptions {
@@ -85,7 +88,7 @@ interface CommandOptions {
   model?: string;
   reasoningEffort: ReasoningEffort;
   inferenceMode: InferenceMode;
-  record?: boolean;
+  record: boolean;
 }
 
 export interface CommandLine {
@@ -147,7 +150,7 @@ export function parseCommandLine(
       model,
       reasoningEffort,
       inferenceMode,
-      record: values.record ?? false,
+      record: values.record,
     },
   };
 }

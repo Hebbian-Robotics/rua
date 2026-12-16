@@ -22,14 +22,6 @@ class AccountTokenScope(StrEnum):
     control = "control"
 
 
-class AgentHistoryEventReceipt(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    recording_warning: str | None = None
-
-
 class AgentHistoryPayload1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -37,7 +29,6 @@ class AgentHistoryPayload1(BaseModel):
     )
     description: str
     kind: Literal["task_started"] = "task_started"
-    record: bool = False
 
 
 class AgentHistoryPayload3(BaseModel):
@@ -473,6 +464,26 @@ class CompiledSingleArmOp5(BaseModel):
 type FeedbackAgeMsAdditionalProperty = Annotated[int, Field(ge=0)]
 
 
+class ConnectRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    client: Annotated[
+        str,
+        Field(
+            description="How a client appears to everyone else connected to the robot.",
+            pattern="^\\S(.{0,98}\\S)?$",
+        ),
+    ]
+    record: Annotated[
+        bool,
+        Field(
+            description="Record a session that this client starts. An active session keeps its choice."
+        ),
+    ] = True
+
+
 class ControlAction(StrEnum):
     enable = "enable"
     disable = "disable"
@@ -503,6 +514,12 @@ class DisableControl(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    immediately: Annotated[
+        bool,
+        Field(
+            description="Turn torque off where the arm is. An unsupported arm will fall."
+        ),
+    ] = False
     kind: Literal["disable"] = "disable"
 
 
@@ -712,6 +729,20 @@ class CreatedAccountToken(BaseModel):
     token: str
 
 
+class DisconnectRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    connection_id: Annotated[
+        str,
+        Field(
+            description="Identifies one client's connection. Sent with each command and job.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+
+
 class EffectiveMotionLimits(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -720,6 +751,20 @@ class EffectiveMotionLimits(BaseModel):
     max_joint_acceleration: StrictFloat
     max_joint_jerk: StrictFloat
     max_joint_speed: StrictFloat
+
+
+class EndSessionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    session_id: Annotated[
+        str,
+        Field(
+            description="Identifies one session. Stored runs and agent events refer to it.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
 
 
 class Resync(BaseModel):
@@ -878,6 +923,19 @@ class GripperResult2(BaseModel):
     kind: Literal["stopped_short"] = "stopped_short"
     measured_angle_radians: StrictFloat
     target_angle_radians: StrictFloat
+
+
+class SessionId(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="Identifies one session. Stored runs and agent events refer to it.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
 
 
 class HostIdentity1(BaseModel):
@@ -1681,6 +1739,12 @@ class DisableCommand(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    immediately: Annotated[
+        bool,
+        Field(
+            description="Turn torque off where the arm is. An unsupported arm will fall."
+        ),
+    ] = False
     kind: Literal["disable"] = "disable"
 
 
@@ -1961,6 +2025,73 @@ class ServerVersion(BaseModel):
     ] = None
     commit: str | None = None
     version: str
+
+
+class SessionDevice1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    adapter_serial: Annotated[
+        str | None,
+        Field(
+            description="None for arms without hardware.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+    kind: Literal["arm"] = "arm"
+    name: str
+
+
+class SessionDevice2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera_id: Annotated[
+        str | None,
+        Field(
+            description="None for a camera that is not registered.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    kind: Literal["camera"] = "camera"
+    name: Annotated[
+        str,
+        Field(
+            description="A camera participant and recording-path name.",
+            pattern="^[a-z0-9_]{1,40}$",
+        ),
+    ]
+
+
+class SessionEndReason1(StrEnum):
+    controller_offline = "controller_offline"
+    server_shutdown = "server_shutdown"
+
+
+class SessionPhase1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["active"] = "active"
+
+
+class SessionPhase2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    reason: Annotated[
+        SessionEndReason1
+        | Literal["last_client_left"]
+        | Literal["requested"]
+        | Literal["controller_reassigned"]
+        | Literal["server_interrupted"],
+        Field(description="Why a session ended."),
+    ]
+    state: Literal["ending"] = "ending"
 
 
 class SetRobotAliasRequest(BaseModel):
@@ -2521,6 +2652,12 @@ class HistoryQuery(BaseModel):
         frozen=True,
     )
     failures_only: bool = False
+    from_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(
+            description="Only runs submitted, and tasks with events received, at or after this time."
+        ),
+    ] = None
     model: str | None = None
     operator: OperatorRole | None = None
     robot_id: Annotated[
@@ -2530,8 +2667,20 @@ class HistoryQuery(BaseModel):
             pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         ),
     ] = None
+    session_ids: Annotated[
+        list[SessionId] | None,
+        Field(
+            description="Only runs and tasks from any of these sessions. Omit it to search everything."
+        ),
+    ] = None
     task_id: str | None = None
     text: str | None = None
+    until_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(
+            description="Only runs submitted, and tasks with events received, before this time."
+        ),
+    ] = None
 
 
 class HistoryTaskMatch(BaseModel):
@@ -2985,6 +3134,56 @@ class RunMemory(BaseModel):
     task: str | None
 
 
+class SessionClient(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    client: Annotated[
+        str,
+        Field(
+            description="How a client appears to everyone else connected to the robot.",
+            pattern="^\\S(.{0,98}\\S)?$",
+        ),
+    ]
+    connected_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    disconnected_unix_nano: Annotated[
+        UnixNanos | None, Field(description="None while the client is connected.")
+    ] = None
+
+
+class SessionPhase3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    ended_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    reason: Annotated[
+        SessionEndReason1
+        | Literal["last_client_left"]
+        | Literal["requested"]
+        | Literal["controller_reassigned"]
+        | Literal["server_interrupted"],
+        Field(description="Why a session ended."),
+    ]
+    state: Literal["ended"] = "ended"
+
+
+class SessionQuery(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    from_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(description="Only sessions that were open at or after this time."),
+    ] = None
+    until_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(description="Only sessions that started before this time."),
+    ] = None
+
+
 class SpanStatus(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3300,6 +3499,13 @@ class HistoryJobMatch(BaseModel):
         ),
     ] = None
     run_id: str
+    session_id: Annotated[
+        str | None,
+        Field(
+            description="The session the run was submitted in. Runs from before sessions have none.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
     submitted_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     task_id: str | None = None
 
@@ -3498,6 +3704,41 @@ class Robot(BaseModel):
     workspace_id: str
 
 
+class RobotSession(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    clients: Annotated[
+        list[SessionClient], Field(description="Everyone who has connected, in order.")
+    ]
+    devices: list[SessionDevice1 | SessionDevice2]
+    id: Annotated[
+        str,
+        Field(
+            description="Identifies one session. Stored runs and agent events refer to it.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    phase: Annotated[
+        SessionPhase1 | SessionPhase2 | SessionPhase3,
+        Field(description="Where a session is in its lifecycle."),
+    ]
+    recording: Annotated[
+        str | None,
+        Field(description="The session's recording. None when it started without one."),
+    ] = None
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="A robot's ID. A new composition always gets a new ID.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    started_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    workspace_id: str | None = None
+
+
 class RunSpansRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3540,6 +3781,38 @@ class RunMessage(BaseModel):
     )
     kind: Literal["run"] = "run"
     run: LiveRun
+
+
+class SessionConnection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    connection_id: Annotated[
+        str,
+        Field(
+            description="Send this with each command. Keep its live stream open to stay connected.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    session: RobotSession
+    started: Annotated[
+        bool, Field(description="False when the session was already active.")
+    ]
+
+
+class SessionMatches(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    sessions: list[RobotSession]
+    truncated: Annotated[
+        bool,
+        Field(
+            description="Further matches exist. Narrow the time range to retrieve them."
+        ),
+    ]
 
 
 class ArmRecord(BaseModel):

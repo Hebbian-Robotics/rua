@@ -2,7 +2,8 @@
 
 The server can record arm and agent telemetry alongside [LiveKit video](https://github.com/Hebbian-Robotics/livekit-cameras/tree/main/native/recorder)
 in one [MCAP file](../recordings/README.md#recording-format). Recording is
-available by default. Capture starts on request.
+available by default, and every [session](sessions.md) is recorded unless you
+opt out.
 
 ## Prerequisites
 
@@ -39,46 +40,26 @@ restarting the server to pick up changes.
 
 ## Start a recording
 
-In the viewer, use **Record now** and **Stop recording**. In an SDK, save
-the returned name. Manual recordings continue across client disconnects.
+Connect to the robot. Recording starts with the [session](sessions.md) and
+stops when it ends, so it covers everyone's work and is never split between
+tasks. To opt out, see [record the session](sessions.md#record-the-session).
 
-| Action | Python | TypeScript |
-| --- | --- | --- |
-| Start a new recording | `name = await server.start_recording()` | `const name = await client.startRecording()` |
-| Start or join | `name = await server.ensure_recording()` | `const name = await client.ensureRecording()` |
-| Stop by name | `await server.stop_recording(name)` | `await client.stopRecording(name)` |
+Check `GET /recording/status`, or `rua debug recording`, for state and warnings.
 
-Stopping by name (`POST /recording/stop?name=NAME`) protects a later recording
-from a delayed stop. Omit the name only to stop whichever recording is active
-in this group. Python's `async with server.recording() as name:` handles
-startup and cleanup.
-
-Check `GET /recording/status` for state and warnings.
-
-- **`starting`** — Start and ensure wait up to eight seconds for shutdown
-  handlers and the first server snapshot flushed to disk. Concurrent ensure
-  calls receive the same name or startup error. Video can start later while
+- **`starting`** — Connecting waits up to eight seconds for shutdown handlers
+  and the first server snapshot flushed to disk. Video can start later while
   the recorder checks encoders and connects to cameras.
-- **`stopping`** — The server refuses new starts. Stop waits for the local
-  MCAP index and `/recording/status` message, reporting an error if the file
-  cannot be finalized. After success you can start again immediately.
+- **`stopping`** — The recorder writes the local MCAP index and
+  `/recording/status` message. The session ends once the file is closed.
   Uploads run in the background.
-
-### Automatic task recordings
-
-In **Settings**, enable **Auto-record agent tasks**. The server records from
-task start until completion, failure, cancellation or ten minutes without a
-task event. An existing manual recording stays under manual control and can
-span tasks. A failed start leaves the task running. Task completion waits
-for the local file to close. The viewer reports capture or cleanup failures.
 
 ### Interruptions
 
 | Event | Recording behavior |
 | --- | --- |
-| Controller disconnect | Reconnect within 15 seconds to continue. Otherwise the server stops and saves the recording. Both cases flag the telemetry gap. |
+| Controller disconnect | Reconnect within 15 seconds to continue. Otherwise the session ends and the server saves the recording. Both cases flag the telemetry gap. |
 | Event stream disconnect | Arm and agent events resume independently. An expired cursor leaves a gap marker before the new baseline. |
-| Server shutdown | The server refuses new starts, finishes the active recording and waits for a final LiveKit announcement or timeout. |
+| Server shutdown | The session ends. The server finishes the active recording and waits for a final LiveKit announcement or timeout. |
 | Unexpected server exit | The recorder marks the file incomplete when possible. |
 
 After a controller interruption, a successful save reports `finished` with
@@ -138,7 +119,7 @@ stores leaves existing SQLite history in its original file.
 History is kept until you set `RUA_HISTORY_RETENTION_DAYS`. Then the server
 hourly deletes runs that finished or were refused more than that many days ago,
 and agent events received before then. A run that may still be moving is never
-deleted. Robot records and corrections are always kept.
+deleted. Sessions, robot records and corrections are always kept.
 
 ### Export history across robots
 

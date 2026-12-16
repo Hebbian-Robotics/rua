@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -94,6 +95,8 @@ def python_type(schema: dict, definitions: dict) -> str:
         return "float"
     if kind == "string":
         return "str"
+    if kind == "boolean":
+        return "bool"
     if kind == "array":
         return f"list[{python_type(schema['items'], definitions)}]"
     raise ValueError(f"unsupported schema {schema}")
@@ -123,28 +126,53 @@ def generate_rust(controls: list[Variant]) -> str:
         "impl RuaClient {",
     ]
     for control in controls:
-        if control.fields:
-            raise ValueError(f"Control command {control.kind} has unsupported fields")
         documentation = [
             *[f"    /// {line}".rstrip() for line in doc_lines(control)],
             "    ///",
             "    /// # Errors",
             "    /// As [`RuaClient::run_control`].",
         ]
-        lines += [
-            *documentation,
-            f"    pub async fn {control.kind}(&self, arm: &str) -> Result<CommandRecord> {{",
-            f"        self.{control.kind}_with(arm, CommandOptions::default()).await",
-            "    }",
-            "",
-            *documentation,
-            f"    pub async fn {control.kind}_with(&self, arm: &str, options: CommandOptions) -> Result<CommandRecord> {{",
-            f"        self.run_control(arm, ControlCommand::{control.pascal_name}, options).await",
-            "    }",
-            "",
-        ]
+        # WHY: Each option is a separate method, so a call site always names it.
+        flags = [field.name for field in control.fields]
+        if any(
+            field.required or scalar_type(field.schema) != "boolean"
+            for field in control.fields
+        ):
+            raise ValueError(f"Control command {control.kind} has unsupported fields")
+        for flag in [None, *flags]:
+            lines += rust_control_methods(control, documentation, flags, flag)
     lines[-1] = "}"
     return "\n".join(lines) + "\n"
+
+
+def rust_control_methods(
+    control: Variant, documentation: list[str], flags: list[str], enabled: str | None
+) -> list[str]:
+    method = control.kind if enabled is None else f"{control.kind}_{enabled}"
+    command = f"ControlCommand::{control.pascal_name}"
+    if flags:
+        values = ", ".join(f"{flag}: {str(flag == enabled).lower()}" for flag in flags)
+        command += f" {{ {values} }}"
+    if enabled is not None:
+        field = next(field for field in control.fields if field.name == enabled)
+        documentation = [
+            *[f"    /// {line}".rstrip() for line in field.description.split("\n")],
+            "    ///",
+            "    /// # Errors",
+            "    /// As [`RuaClient::run_control`].",
+        ]
+    return [
+        *documentation,
+        f"    pub async fn {method}(&self, arm: &str) -> Result<CommandRecord> {{",
+        f"        self.{method}_with(arm, CommandOptions::default()).await",
+        "    }",
+        "",
+        *documentation,
+        f"    pub async fn {method}_with(&self, arm: &str, options: CommandOptions) -> Result<CommandRecord> {{",
+        f"        self.run_control(arm, {command}, options).await",
+        "    }",
+        "",
+    ]
 
 
 def generate_python(variants: list[Variant], definitions: dict) -> str:
@@ -193,7 +221,12 @@ def python_method(variant: Variant, definitions: dict) -> list[str]:
     ]
     parameters.append("*")
     parameters += [
-        f"{field.name}: {python_type(field.schema, definitions)} | None = None"
+        f"{field.name}: {python_type(field.schema, definitions)}"
+        + (
+            f" = {default}"
+            if (default := field.schema.get("default")) is not None
+            else " | None = None"
+        )
         for field in optional
     ]
     parameters.append("expected_revision: int | None = None")
@@ -258,8 +291,19 @@ def typescript_method(variant: Variant) -> list[str]:
     parameters = []
     entries = [f'kind: "{variant.kind}"']
     options = [field for field in variant.fields if field.name in TRAJECTORY_OPTIONS]
+    # WHY: A flag goes in an object, so a call site always names it.
+    flags = [field for field in variant.fields if field.schema.get("type") == "boolean"]
+    if flags:
+        flag_fields = "; ".join(
+            f"{snake_to_camel(field.name)}?: boolean" for field in flags
+        )
+        parameters.append(f"options: {{ {flag_fields} }} = {{}}")
+        entries.extend(
+            f"{field.name}: options.{snake_to_camel(field.name)} ?? {json.dumps(field.schema.get('default'))}"
+            for field in flags
+        )
     for field in variant.fields:
-        if field.name in TRAJECTORY_OPTIONS:
+        if field in options or field in flags:
             continue
         name = snake_to_camel(field.name)
         optional_mark = "" if field.required else "?"
@@ -267,7 +311,7 @@ def typescript_method(variant: Variant) -> list[str]:
         entries.append(
             f"{field.name}: {name}"
             if field.required
-            else f"{field.name}: {name} ?? null"
+            else f"{field.name}: {name} ?? {json.dumps(field.schema.get('default'))}"
         )
     parameters.append("expectedRevision?: number")
     if options:

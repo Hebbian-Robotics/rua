@@ -69,6 +69,10 @@ arm, use the [MuJoCo startup commands](simulation.md#1-run-the-server-with-a-sim
 | LiveKit without recording | LiveKit credentials | `--no-recording` |
 | Local snapshots only | Media companion only | `--local-only-no-remote-cameras` |
 
+Clients record their [session](sessions.md#record-the-session) by default. With either
+option that turns recording off, connect with `--no-record` in the CLI and
+examples or `record=False` in Python.
+
 ### Start with a registered arm
 
 The following command builds the server and discovers a registered SO-101.

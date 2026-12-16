@@ -115,6 +115,7 @@ def test_a_viewer_move_completes_after_its_tab_disconnects(
             with client.stream("GET", "/api/manual/events") as operator:
                 operator_lines = operator.iter_lines()
                 operator_id = ready_session(operator_lines)
+                request(operator_id, kind="connect", record=False).raise_for_status()
                 arm = server.get("/state").json()["arms"][0]
                 first_joint, *remaining_joints = arm["measured_joints"]
                 run_id = str(uuid4())
@@ -165,42 +166,6 @@ def test_a_viewer_move_completes_after_its_tab_disconnects(
                 interval=0.05,
                 message="The admitted job did not finish after the submitting tab disconnected",
             )
-
-
-@pytest.mark.typescript
-def test_recording_controls_reject_cross_site_form_posts(
-    server_binary: Path, tmp_path: Path
-) -> None:
-    with (
-        running_server(server_binary, enabled=False) as server,
-        viewer_backend(server.server, tmp_path) as viewer,
-        httpx2.Client(base_url=viewer, timeout=10) as client,
-    ):
-        for route in ("/api/recording/start", "/api/recording/stop"):
-            assert (
-                client.post(
-                    route,
-                    headers={
-                        "Origin": "https://example.invalid",
-                        "Sec-Fetch-Site": "cross-site",
-                        "Content-Type": "application/x-www-form-urlencoded",
-                    },
-                    content="",
-                ).status_code
-                == 403
-            )
-        assert (
-            client.post("/api/recording/stop", headers={"Origin": viewer}).status_code
-            == 200
-        )
-        assert (
-            client.post(
-                "/api/recording/stop",
-                params={"name": "previous"},
-                headers={"Origin": viewer},
-            ).status_code
-            == 200
-        )
 
 
 @pytest.mark.typescript

@@ -46,7 +46,10 @@ one record per resource, so each has its own outcome.
 
 A gripper that stops short may have contacted something. Use camera and state
 feedback to assess the grasp. `stop` brakes motion and holds with torque
-enabled. `disable` removes torque. A stop ends an affected job
+enabled. `disable` stops the arm, returns it home and removes torque. If the arm
+cannot get home, it stays powered and the command is refused. With
+`immediately`, `disable` removes torque where the arm is, so support the arm
+first. A stop ends an affected job
 while the application still owns its agent loop.
 
 Planned IK motion allows time for the trajectory and tracking speed reductions
@@ -217,7 +220,7 @@ Artifacts in active use are protected from eviction.
 
 Compilation can succeed with torque off. To run the example, first check
 gripper clearance, keep the power cutoff accessible and supervise the arm.
-Enable it with `await server.arm("arm").enable()` and check that the returned
+[Connect](sessions.md), enable it with `await server.arm("arm").enable()` and check that the returned
 result has `completed` set to true before proceeding.
 
 ```python
