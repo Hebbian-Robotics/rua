@@ -17,6 +17,19 @@ from pydantic import (
 )
 
 
+class AccountStatus1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    expires_at: Annotated[
+        int, Field(description="Access token expiration as Unix epoch seconds.", ge=0)
+    ]
+    issuer: str
+    method: Literal["session"] = "session"
+    subject: str
+
+
 class AccountTokenScope(StrEnum):
     read = "read"
     control = "control"
@@ -2299,6 +2312,27 @@ class WorkspaceSummary(BaseModel):
     )
     id: str
     name: str
+
+
+class AccountStatus2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    issuer: str
+    method: Literal["api_token"] = "api_token"
+    scope: AccountTokenScope
+    subject: str
+
+
+class AccountStatus(RootModel[AccountStatus1 | AccountStatus2]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        AccountStatus1 | AccountStatus2,
+        Field(description="Identity verified by the server for the current request."),
+    ]
 
 
 class AccountTokenMetadata(BaseModel):

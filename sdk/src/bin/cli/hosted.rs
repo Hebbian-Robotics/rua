@@ -181,6 +181,8 @@ enum AuthCommand {
         )]
         cloud_url: String,
     },
+    /// Verify the current credentials and show the account without printing secrets.
+    Status(AccountOrigin),
     /// Print a short-lived access token for a local client to consume.
     Token {
         /// Only return a token for this hosted RUA API origin.
@@ -197,7 +199,7 @@ enum AuthCommand {
 }
 
 #[derive(Args)]
-struct KeyOrigin {
+struct AccountOrigin {
     /// Override the saved hosted API origin.
     #[arg(long, env = "RUA_API_URL")]
     api_url: Option<String>,
@@ -213,11 +215,11 @@ enum KeyScope {
 #[derive(Subcommand)]
 enum KeyCommand {
     /// List metadata for your account tokens.
-    List(KeyOrigin),
+    List(AccountOrigin),
     /// Create a key and print its token once.
     Create {
         #[command(flatten)]
-        target: KeyOrigin,
+        target: AccountOrigin,
         /// A name that identifies the token.
         #[arg(long)]
         label: String,
@@ -228,7 +230,7 @@ enum KeyCommand {
     /// Revoke a key by its ID.
     Revoke {
         #[command(flatten)]
-        target: KeyOrigin,
+        target: AccountOrigin,
         key_id: Uuid,
     },
 }
@@ -300,6 +302,13 @@ pub(super) async fn run_auth_matches(parsed: &clap::ArgMatches) -> ExitCode {
             AuthCommand::Login { cloud_url } => {
                 let api_origin = hosted_session::login(&cloud_url).await?;
                 serde_json::json!({ "api_url": api_origin.as_str(), "signed_in": true })
+            }
+            AuthCommand::Status(target) => {
+                let (origin, bearer) =
+                    hosted_session::resolve_account(target.api_url.as_deref()).await?;
+                let api = RuaApi::open(origin.as_str(), Some(&bearer))?;
+                let account = api.account_status().await?;
+                json!({"signed_in": true, "api_url": origin.as_str(), "account": account})
             }
             AuthCommand::Token { api_url } => {
                 let (bearer, expires_at) = hosted_session::account_token(&api_url).await?;

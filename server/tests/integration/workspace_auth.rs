@@ -43,7 +43,7 @@ async fn shared_routes_coexist_with_protected_controller_management() -> anyhow:
 }
 
 async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> {
-    let fixture = identity_provider().await?;
+    let (fixture, expiration) = identity_provider().await?;
     let instance = tempfile::tempdir()?;
     let config = instance.path().join("configuration");
     let provider_config = instance.path().join("oidc.json");
@@ -110,7 +110,7 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
     }
     let client = workspace_client("192.0.2.55")?;
     let workspace_id = add_workspace_member(&client, &base).await?;
-    verify_account_token_api(&client, &base, &workspace_id).await?;
+    verify_account_token_api(&client, &base, &workspace_id, &fixture, expiration).await?;
     verify_revoked_control_token_cancels_job(&client, &base).await?;
     server.kill().await?;
     Ok(())
@@ -150,6 +150,8 @@ async fn verify_account_token_api(
     client: &Client,
     base: &str,
     workspace_id: &str,
+    issuer: &str,
+    expiration: u64,
 ) -> anyhow::Result<()> {
     let endpoint = format!("{base}/v1/account/api-tokens");
     let input = json!({"label": "SDK automation", "scope": "read"});
@@ -162,6 +164,28 @@ async fn verify_account_token_api(
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(created.headers()["cache-control"], "no-store");
     let created: hebbian_contracts::CreatedAccountToken = created.json().await?;
+    for (credential, method) in [
+        ("teammate-cli", "session"),
+        (created.token.as_str(), "api_token"),
+    ] {
+        let response = client
+            .get(format!("{base}/v1/account"))
+            .bearer_auth(credential)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let account: serde_json::Value = response.json().await?;
+        assert_eq!(account["subject"], "teammate");
+        assert_eq!(account["method"], method);
+        assert_eq!(account["issuer"], issuer);
+        if method == "session" {
+            assert_eq!(account["expires_at"], expiration);
+        } else {
+            assert_eq!(account["scope"], "read");
+        }
+        assert!(!account.to_string().contains(credential));
+    }
     let listing = client
         .get(&endpoint)
         .bearer_auth("teammate-cli")
@@ -568,7 +592,7 @@ async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Re
     Ok(())
 }
 
-async fn identity_provider() -> anyhow::Result<String> {
+async fn identity_provider() -> anyhow::Result<(String, u64)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let issuer = format!("http://{}", listener.local_addr()?);
     let introspection_issuer = issuer.clone();
@@ -589,5 +613,5 @@ async fn identity_provider() -> anyhow::Result<String> {
         ),
     );
     tokio::spawn(async move { axum::serve(listener, router).await });
-    Ok(issuer)
+    Ok((issuer, expiration))
 }
