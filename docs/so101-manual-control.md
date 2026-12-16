@@ -146,8 +146,9 @@ The server checks [interlocks and command requirements](control-model.md).
   gripper stops short, rehome can still complete the joint move. Clear the
   path for anything the gripper may still hold. A failed or refused release
   command stops rehome before joint travel. The command result reports any
-  jaw shortfall. If the jaw cannot reach its saved opening at home, the arm
-  stays powered and holding.
+  jaw shortfall. Once the joints are home, restoring the saved opening is
+  best effort. If the jaw stops short, **Disable arm** still releases torque.
+  A failed jaw command still stops the sequence.
   A saved joint angle just beyond its limit is clamped within the configured
   recovery tolerance. A larger deviation is refused.
   To disable at the current pose, clear **Rehome first**, physically support
