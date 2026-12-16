@@ -61,6 +61,8 @@ pub struct HistoryQuery {
     pub operator: Option<crate::OperatorRole>,
     #[serde(default)]
     pub failures_only: bool,
+    /// Only runs, and tasks with runs or events, recorded for this robot.
+    pub robot_id: Option<crate::RobotId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -80,6 +82,9 @@ pub struct HistoryJobMatch {
     pub phase: Option<crate::JobRunPhase>,
     pub rejection: Option<String>,
     pub submitted_unix_nano: crate::UnixNanos,
+    /// The robot the controller was when the run was admitted. Runs from before
+    /// robots were recorded have none.
+    pub robot_id: Option<crate::RobotId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

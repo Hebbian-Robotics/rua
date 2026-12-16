@@ -196,11 +196,18 @@ impl Installed {
             activation.as_ref(),
             group.recording_archive.as_ref(),
         )?;
+        let robot_of = Arc::downgrade(group);
         let (routes, mounted, job_runtime) = api.mount(
             &group.runtime,
             group.telemetry.clone(),
             group.capabilities.clone(),
             activation.as_ref().map(|active| &active.check),
+            Arc::new(move || {
+                robot_of
+                    .upgrade()
+                    .and_then(|group| group.current_robot())
+                    .map(|robot| robot.id)
+            }),
         )?;
         if let Some(activation) = activation {
             let check = activation.check;
@@ -864,7 +871,9 @@ pub(super) fn mount(
         workspaces::Access::LocalOperator { .. } => None,
     };
     let listener = match management {
-        Some(store) => listener.merge(management::cameras::routes(store, groups.clone())?),
+        Some(store) => listener
+            .merge(management::cameras::routes(store, groups.clone())?)
+            .merge(management::robots::routes(store, groups.clone())?),
         None => listener,
     };
     let listener = listener

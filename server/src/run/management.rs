@@ -24,6 +24,7 @@ use super::Management;
 use super::groups::{Group, Installed};
 
 pub(super) mod cameras;
+pub(super) mod robots;
 
 struct OperatorApi {
     group: Arc<Group>,

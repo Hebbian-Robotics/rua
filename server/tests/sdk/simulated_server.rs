@@ -153,7 +153,10 @@ impl SimulatedServer {
             })
         })
         .await??;
-        job_runtime.attach_job_history(&directory.join("history.sqlite3"), || None)?;
+        job_runtime.attach_job_history(
+            &directory.join("history.sqlite3"),
+            hebbian_rua_core::runtime::HistorySources::none(),
+        )?;
         let handles = links
             .iter()
             .map(|(name, _, link, _)| (name.clone(), link.handle()))

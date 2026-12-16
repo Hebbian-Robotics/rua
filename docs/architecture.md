@@ -19,6 +19,16 @@ earlier one, gives the controller a new robot ID. The previous ID answers
 list `/v1/robots` to choose the robot the controller runs now. Robots that
 share parts can still be compared, because every record keeps its composition.
 
+Every run and agent event records the robot ID it ran as. Filter a robot's
+history with `robot_id` to read the runs of an earlier composition. On a managed
+server, `GET /v1/robot-records/{robot_id}/related` lists the robots that share a
+board, an arm's USB controller or a registered camera with that robot, and names
+the robot each one's controller runs now, whose history holds its runs. Records
+are never edited. When shared parts give the wrong answer, an operator appends a
+correction with `POST /v1/robot-corrections`, a `same_setup` or
+`different_setup` statement about two robots with an author and a reason. The
+latest correction about a pair applies; add `?raw=true` to ignore corrections.
+
 Clients use the [workspace API](write-your-own-loop.md#choose-a-robot-in-a-workspace)
 for discovery. Membership determines what a caller can see. The server checks
 authorization again when handling requests. Offline robots remain discoverable,

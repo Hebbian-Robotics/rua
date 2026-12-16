@@ -40,7 +40,7 @@ pub use command_service::CommandError;
 pub use compiled_jobs::{JobCompilation, RetainedJobArtifact};
 pub use events::{EventSubscription, ServerEvent, StreamNotice, StreamPayload};
 pub use execution_registry::ExecutionRefusal;
-pub use history::{AgentEventReceipt, JobHistory};
+pub use history::{AgentEventReceipt, HistorySources, JobHistory};
 pub use job_images::JobCameraSource;
 pub use jobs::JobError;
 pub use previews::PosePreviewBatchError;
@@ -234,13 +234,9 @@ impl JobRuntime {
     }
 
     // INVARIANT: Attach before installing arms, so motion cannot begin without its history.
-    pub fn attach_job_history(
-        &self,
-        path: &Path,
-        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
-    ) -> anyhow::Result<()> {
+    pub fn attach_job_history(&self, path: &Path, sources: HistorySources) -> anyhow::Result<()> {
         self.job_history
-            .set(JobHistory::open(path, active_recording)?)
+            .set(JobHistory::open(path, sources)?)
             .map_err(|_| anyhow::anyhow!("Job history is already attached"))
     }
 
@@ -248,14 +244,10 @@ impl JobRuntime {
         &self,
         database_url: &str,
         group: Arc<str>,
-        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
+        sources: HistorySources,
     ) -> anyhow::Result<()> {
         self.job_history
-            .set(JobHistory::open_postgres(
-                database_url,
-                group,
-                active_recording,
-            )?)
+            .set(JobHistory::open_postgres(database_url, group, sources)?)
             .map_err(|_| anyhow::anyhow!("Job history is already attached"))
     }
 

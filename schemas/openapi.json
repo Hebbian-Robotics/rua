@@ -3160,6 +3160,14 @@
               "null"
             ]
           },
+          "robot_id": {
+            "description": "The robot the controller was when the run was admitted. Runs from before\nrobots were recorded have none.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "run_id": {
             "type": "string"
           },
@@ -3227,6 +3235,14 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "robot_id": {
+            "description": "Only runs, and tasks with runs or events, recorded for this robot.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "task_id": {

@@ -133,6 +133,13 @@ and `RUA_HISTORY_NAMESPACE`. Use TLS, a dedicated credential and a distinct
 namespace per deployment. Each API group has separate history. Switching
 stores leaves existing SQLite history in its original file.
 
+### History retention
+
+History is kept until you set `RUA_HISTORY_RETENTION_DAYS`. Then the server
+hourly deletes runs that finished or were refused more than that many days ago,
+and agent events received before then. A run that may still be moving is never
+deleted. Robot records and corrections are always kept.
+
 ### Export history across robots
 
 The CLI in the [Python package](../hebbian_rua/client/README.md#install) exports a SQLite

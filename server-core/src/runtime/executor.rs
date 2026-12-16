@@ -1197,7 +1197,11 @@ mod tests {
         Arc::new(ExecutionAdmission {
             motion_authority: Arc::clone(motion_authority),
             camera_checks: RequiredCameras::default(),
-            history: JobHistory::open(&directory.path().join("history.sqlite3"), || None).unwrap(),
+            history: JobHistory::open(
+                &directory.path().join("history.sqlite3"),
+                crate::runtime::HistorySources::none(),
+            )
+            .unwrap(),
             trace_context: None,
             owner: super::super::admission::AdmissionOwner::start(
                 &tokio::runtime::Handle::current(),
@@ -1309,8 +1313,11 @@ mod tests {
         })
         .await
         .unwrap();
-        let restarted_history =
-            JobHistory::open(&directory.path().join("history.sqlite3"), || None).unwrap();
+        let restarted_history = JobHistory::open(
+            &directory.path().join("history.sqlite3"),
+            crate::runtime::HistorySources::none(),
+        )
+        .unwrap();
         let recovered = restarted_history
             .inspect_run(id, "replacement".into())
             .await
@@ -1454,8 +1461,11 @@ mod tests {
             persist_dispatch_intent(&admission, &progress, 0, prepared).await,
             Err(ExecutionFailure::DispatchNotStarted { step: 0, .. })
         ));
-        let reopened =
-            JobHistory::open(&directory.path().join("history.sqlite3"), || None).unwrap();
+        let reopened = JobHistory::open(
+            &directory.path().join("history.sqlite3"),
+            crate::runtime::HistorySources::none(),
+        )
+        .unwrap();
         let recovered = reopened
             .inspect_run(operation_id, "replacement".into())
             .await

@@ -33,5 +33,14 @@ WHERE (?1 IS NULL OR EXISTS (
             AND json_extract(submitted.payload, '$.trace_context.task_id') = candidates.task_id
             AND submitted.payload ->> '$.operator.holder' = ?5
       ))
+  AND (?8 IS NULL OR EXISTS (
+          SELECT 1 FROM agent_events on_robot
+          WHERE on_robot.task_id = candidates.task_id AND on_robot.robot_id = ?8
+      ) OR EXISTS (
+          SELECT 1 FROM job_submissions jobs JOIN job_events submitted
+              ON submitted.run_id = jobs.run_id AND submitted.kind = 'submitted'
+          WHERE jobs.robot_id = ?8
+            AND json_extract(submitted.payload, '$.trace_context.task_id') = candidates.task_id
+      ))
 ORDER BY last_sequence DESC
 LIMIT ?6

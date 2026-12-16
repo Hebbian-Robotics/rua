@@ -630,6 +630,21 @@ impl Management for GroupManager {
     ) -> Result<Option<hebbian_contracts::RobotRecord>> {
         self.store.read_robot(id)
     }
+
+    fn list_robots(&self) -> Result<Vec<hebbian_contracts::RobotRecord>> {
+        self.store.list_robots()
+    }
+
+    fn record_correction(
+        &self,
+        request: hebbian_contracts::RobotCorrectionRequest,
+    ) -> Result<hebbian_contracts::RecordedRobotCorrection> {
+        self.store.record_correction(request)
+    }
+
+    fn list_corrections(&self) -> Result<Vec<hebbian_contracts::RecordedRobotCorrection>> {
+        self.store.list_corrections()
+    }
 }
 
 #[cfg(test)]

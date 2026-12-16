@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use hebbian_contracts::{
     AgentHistoryEvent, AgentHistoryPage, CompiledJob, ExecutionFailure, ExecutionTrace,
     HistoryJobMatch, HistoryMatches, HistoryQuery, HistoryTaskMatch, JobRecordingReference, JobRun,
-    JobRunPhase, JobSubmissionRecord, OperatorRole, UnixNanos,
+    JobRunPhase, JobSubmissionRecord, OperatorRole, RobotId, UnixNanos,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::watch;
@@ -25,7 +25,26 @@ enum HistoryStorage {
 pub struct JobHistory {
     storage: HistoryStorage,
     active_recording: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    current_robot: Arc<dyn Fn() -> Option<RobotId> + Send + Sync>,
     changes: watch::Sender<()>,
+}
+
+// WHY: History reads live facts from the server when it records: the active
+// recording and the robot the controller currently is.
+pub struct HistorySources {
+    pub active_recording: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    pub current_robot: Arc<dyn Fn() -> Option<RobotId> + Send + Sync>,
+}
+
+impl HistorySources {
+    // WHY: Servers without recordings or robot records still keep history.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            active_recording: Arc::new(|| None),
+            current_robot: Arc::new(|| None),
+        }
+    }
 }
 
 pub(super) enum JobEvent {
@@ -43,10 +62,7 @@ pub enum AgentEventReceipt {
 }
 
 impl JobHistory {
-    pub(super) fn open(
-        path: &Path,
-        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
-    ) -> Result<Self> {
+    pub(super) fn open(path: &Path, sources: HistorySources) -> Result<Self> {
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -83,10 +99,12 @@ impl JobHistory {
              ) STRICT;
              CREATE INDEX IF NOT EXISTS agent_events_by_task ON agent_events(task_id, sequence);",
         )?;
+        add_robot_columns(&connection)?;
         connection.execute_batch(include_str!("history_search.sql"))?;
         Ok(Self {
             storage: HistoryStorage::Sqlite(Arc::new(Mutex::new(connection))),
-            active_recording: Arc::new(active_recording),
+            active_recording: sources.active_recording,
+            current_robot: sources.current_robot,
             changes: watch::channel(()).0,
         })
     }
@@ -94,14 +112,15 @@ impl JobHistory {
     pub(super) fn open_postgres(
         database_url: &str,
         group: Arc<str>,
-        active_recording: impl Fn() -> Option<String> + Send + Sync + 'static,
+        sources: HistorySources,
     ) -> Result<Self> {
         Ok(Self {
             storage: HistoryStorage::Postgres(postgres::PostgresHistory::open(
                 database_url,
                 group,
             )?),
-            active_recording: Arc::new(active_recording),
+            active_recording: sources.active_recording,
+            current_robot: sources.current_robot,
             changes: watch::channel(()).0,
         })
     }
@@ -135,12 +154,14 @@ impl JobHistory {
         server_instance_id: String,
         submission: JobSubmissionRecord,
     ) -> Result<bool> {
+        let robot = (self.current_robot)();
         if let HistoryStorage::Postgres(history) = &self.storage {
             let run_id = id.canonical_string();
             let attempt_id = uuid::Uuid::new_v4();
             let reservation = postgres::with_deadline(history.persist_reservation(
                 &run_id,
                 &server_instance_id,
+                robot.as_ref(),
                 submission.clone(),
                 attempt_id,
                 postgres::ReservationState::Pending,
@@ -152,6 +173,7 @@ impl JobHistory {
                     let repaired = postgres::with_deadline(history.persist_reservation(
                         &run_id,
                         &server_instance_id,
+                        robot.as_ref(),
                         submission,
                         attempt_id,
                         postgres::ReservationState::Unconfirmed,
@@ -177,12 +199,15 @@ impl JobHistory {
         self.access(move |connection| {
             let transaction = connection.unchecked_transaction()?;
             let rows = transaction.execute(
-                "INSERT INTO job_submissions VALUES (?1, ?2, ?3)
+                "INSERT INTO job_submissions
+                 (run_id, server_instance_id, submitted_unix_nano, robot_id)
+                 VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(run_id) DO NOTHING",
                 params![
                     id.canonical_string(),
                     server_instance_id,
-                    UnixNanos::now().0.to_string()
+                    UnixNanos::now().0.to_string(),
+                    robot.as_ref().map(RobotId::as_str)
                 ],
             )?;
             if rows == 1 {
@@ -216,9 +241,13 @@ impl JobHistory {
         .await
     }
 
+    // INVARIANT: An agent event is tagged with the robot the server is at
+    // ingest, never with anything the agent claims.
     pub async fn append_agent_event(&self, event: AgentHistoryEvent) -> Result<AgentEventReceipt> {
+        let robot = (self.current_robot)();
         if let HistoryStorage::Postgres(history) = &self.storage {
-            let receipt = postgres::with_deadline(history.append_agent_event(event)).await?;
+            let receipt =
+                postgres::with_deadline(history.append_agent_event(event, robot.as_ref())).await?;
             if matches!(receipt, AgentEventReceipt::Recorded) {
                 self.changes.send_replace(());
             }
@@ -228,13 +257,14 @@ impl JobHistory {
         self.access(move |connection| {
             let payload = serde_json::to_string(&event)?;
             let inserted = connection.execute(
-                "INSERT INTO agent_events (event_id, task_id, received_unix_nano, payload)
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(event_id) DO NOTHING",
+                "INSERT INTO agent_events (event_id, task_id, received_unix_nano, payload, robot_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(event_id) DO NOTHING",
                 params![
                     event.event_id,
                     event.task_id,
                     UnixNanos::now().0.to_string(),
-                    payload
+                    payload,
+                    robot.as_ref().map(RobotId::as_str)
                 ],
             )?;
             if inserted == 1 {
@@ -285,6 +315,57 @@ impl JobHistory {
         .await
     }
 
+    // INVARIANT: Retention deletes only runs that finished, or were refused,
+    // before the cutoff, and agent events received before it. A run that may
+    // still be moving is never deleted, however old.
+    pub async fn forget_before(&self, cutoff: UnixNanos) -> Result<u64> {
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            return postgres::with_deadline(history.forget_before(cutoff)).await;
+        }
+        self.access(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let cutoff = cutoff.0.to_string();
+            transaction.execute_batch("CREATE TEMP TABLE IF NOT EXISTS forgotten_runs (run_id TEXT PRIMARY KEY)")?;
+            transaction.execute("DELETE FROM forgotten_runs", [])?;
+            transaction.execute(
+                "INSERT INTO forgotten_runs
+                 SELECT run_id FROM job_submissions jobs
+                 WHERE CAST(submitted_unix_nano AS INTEGER) < CAST(?1 AS INTEGER)
+                   AND (EXISTS (SELECT 1 FROM job_events WHERE run_id = jobs.run_id AND kind = 'rejected')
+                        OR (SELECT payload ->> '$.phase.state' FROM job_events
+                            WHERE run_id = jobs.run_id AND kind = 'run_state'
+                            ORDER BY sequence DESC LIMIT 1) IN ('completed', 'canceled', 'stopped'))",
+                params![cutoff],
+            )?;
+            transaction.execute(
+                "DELETE FROM job_event_text WHERE rowid IN (
+                     SELECT sequence FROM job_events WHERE run_id IN (SELECT run_id FROM forgotten_runs))",
+                [],
+            )?;
+            transaction.execute(
+                "DELETE FROM job_events WHERE run_id IN (SELECT run_id FROM forgotten_runs)",
+                [],
+            )?;
+            let runs = transaction.execute(
+                "DELETE FROM job_submissions WHERE run_id IN (SELECT run_id FROM forgotten_runs)",
+                [],
+            )?;
+            transaction.execute(
+                "DELETE FROM agent_event_text WHERE rowid IN (
+                     SELECT sequence FROM agent_events
+                     WHERE CAST(received_unix_nano AS INTEGER) < CAST(?1 AS INTEGER))",
+                params![cutoff],
+            )?;
+            let events = transaction.execute(
+                "DELETE FROM agent_events WHERE CAST(received_unix_nano AS INTEGER) < CAST(?1 AS INTEGER)",
+                params![cutoff],
+            )?;
+            transaction.commit()?;
+            Ok(u64::try_from(runs + events)?)
+        })
+        .await
+    }
+
     pub async fn search(
         &self,
         query: HistoryQuery,
@@ -307,9 +388,10 @@ impl JobHistory {
                 query.failures_only,
                 role,
                 LIMIT + 1,
-                current_instance
+                current_instance,
+                query.robot_id.as_ref().map(RobotId::as_str)
             ];
-            let mut tasks = search_tasks(connection, &filters[..6])?;
+            let mut tasks = search_tasks(connection, filters)?;
             let mut jobs = search_jobs(connection, filters, &current_instance)?;
             let truncated = tasks.len() > usize::from(LIMIT) || jobs.len() > usize::from(LIMIT);
             tasks.truncate(usize::from(LIMIT));
@@ -578,6 +660,30 @@ fn search_tasks(
     Ok(matches)
 }
 
+// WHY: History files from before robots were recorded lack these columns;
+// their runs keep no robot.
+fn add_robot_columns(connection: &Connection) -> Result<()> {
+    for table in ["job_submissions", "agent_events"] {
+        let present: bool = connection.query_row(
+            &format!(
+                "SELECT count(*) > 0 FROM pragma_table_info('{table}') WHERE name = 'robot_id'"
+            ),
+            [],
+            |row| row.get(0),
+        )?;
+        if !present {
+            connection.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN robot_id TEXT"))?;
+        }
+    }
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS job_submissions_by_robot ON job_submissions(robot_id)
+             WHERE robot_id IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS agent_events_by_robot ON agent_events(robot_id, task_id)
+             WHERE robot_id IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
 fn search_jobs(
     connection: &Connection,
     filters: &[&dyn rusqlite::ToSql],
@@ -591,6 +697,7 @@ fn search_jobs(
         let phase: Option<String> = row.get(4)?;
         let time: String = row.get(6)?;
         let recorded_instance: String = row.get(7)?;
+        let robot_id: Option<String> = row.get(8)?;
         let phase = phase.as_deref().map(serde_json::from_str).transpose()?;
         let rejection = resolve_interrupted_submission(
             row.get(5)?,
@@ -608,6 +715,10 @@ fn search_jobs(
             }),
             rejection,
             submitted_unix_nano: UnixNanos(time.parse()?),
+            robot_id: robot_id
+                .map(RobotId::try_from)
+                .transpose()
+                .map_err(anyhow::Error::msg)?,
         });
     }
     Ok(matches)
@@ -666,13 +777,13 @@ mod tests {
             runtime.block_on(async {
                 let directory = tempfile::tempdir().unwrap();
                 let path = directory.path().join("history.sqlite3");
-                let mut history = JobHistory::open(&path, || None).unwrap();
+                let mut history = JobHistory::open(&path, crate::runtime::HistorySources::none()).unwrap();
                 let mut server_instance = 0;
                 let mut accepted_ids = std::collections::BTreeSet::new();
                 let request_ids: [_; 4] = std::array::from_fn(|_| uuid::Uuid::new_v4());
                 for (job_number, restart) in attempts {
                     if restart {
-                        history = JobHistory::open(&path, || None).unwrap();
+                        history = JobHistory::open(&path, crate::runtime::HistorySources::none()).unwrap();
                         server_instance += 1;
                     }
                     let request_id = request_ids[usize::from(job_number)];
@@ -699,8 +810,13 @@ mod tests {
         let separate_group = Arc::from(uuid::Uuid::new_v4().to_string());
         let original = uuid::Uuid::new_v4().to_string();
         let replacement = uuid::Uuid::new_v4().to_string();
-        let history = JobHistory::open_postgres(&url, group.clone(), || None)?;
-        let isolated_history = JobHistory::open_postgres(&url, separate_group, || None)?;
+        let history =
+            JobHistory::open_postgres(&url, group.clone(), crate::runtime::HistorySources::none())?;
+        let isolated_history = JobHistory::open_postgres(
+            &url,
+            separate_group,
+            crate::runtime::HistorySources::none(),
+        )?;
         let id = reserve_job(&history, &original).await?;
         let task = AgentHistoryEvent {
             event_id: "event".into(),
@@ -725,7 +841,8 @@ mod tests {
         );
         drop(history);
 
-        let history = JobHistory::open_postgres(&url, group, || None)?;
+        let history =
+            JobHistory::open_postgres(&url, group, crate::runtime::HistorySources::none())?;
         assert_eq!(
             history.task_events("task".into(), 0).await?.events,
             vec![task]
@@ -761,7 +878,8 @@ mod tests {
 
         let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
-        let history = JobHistory::open_postgres(&url, group, || None)?;
+        let history =
+            JobHistory::open_postgres(&url, group, crate::runtime::HistorySources::none())?;
         let turn = AgentHistoryEvent {
             event_id: "event".into(),
             task_id: "task".into(),
@@ -806,7 +924,8 @@ mod tests {
         let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         let instance = uuid::Uuid::new_v4().to_string();
         let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
-        let history = JobHistory::open_postgres(&url, group, || None)?;
+        let history =
+            JobHistory::open_postgres(&url, group, crate::runtime::HistorySources::none())?;
         let committed_id = uuid::Uuid::new_v4().to_string();
         let attempt_id = uuid::Uuid::new_v4();
         let rolled_back_id = uuid::Uuid::new_v4().to_string();
@@ -818,6 +937,7 @@ mod tests {
             .persist_reservation(
                 &committed_id,
                 &instance,
+                None,
                 sample_submission(),
                 attempt_id,
                 ReservationState::Pending,
@@ -827,6 +947,7 @@ mod tests {
             .persist_reservation(
                 &committed_id,
                 &instance,
+                None,
                 sample_submission(),
                 uuid::Uuid::new_v4(),
                 ReservationState::Unconfirmed,
@@ -843,6 +964,7 @@ mod tests {
                 .persist_reservation(
                     &id,
                     &instance,
+                    None,
                     sample_submission(),
                     attempt_id,
                     ReservationState::Unconfirmed,
@@ -879,7 +1001,8 @@ mod tests {
         let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         let instance = uuid::Uuid::new_v4().to_string();
         let group: std::sync::Arc<str> = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
-        let history = JobHistory::open_postgres(&url, group.clone(), || None)?;
+        let history =
+            JobHistory::open_postgres(&url, group.clone(), crate::runtime::HistorySources::none())?;
         let id = reserve_job(&history, &instance).await?;
         let lock_pool = sqlx_postgres::PgPool::connect(&url).await?;
         let mut locked = lock_pool.begin().await?;
@@ -914,10 +1037,148 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retention_forgets_finished_runs_but_never_one_that_may_still_move()
+    -> anyhow::Result<()> {
+        use hebbian_contracts::UnixNanos;
+        let directory = tempfile::tempdir()?;
+        let history = JobHistory::open(
+            &directory.path().join("history.sqlite3"),
+            crate::runtime::HistorySources::none(),
+        )?;
+        let run = |id: &str, phase: JobRunPhase| JobRun {
+            id: id.to_owned(),
+            compilation_id: "compiled".into(),
+            arms: vec!["arm".into()],
+            phase,
+            continuation: None,
+            requested_steps: Vec::new(),
+            steps: Vec::new(),
+        };
+        let finished = reserve_job(&history, "instance").await?;
+        history
+            .append_run(run(&finished, JobRunPhase::Completed))
+            .await?;
+        let moving = reserve_job(&history, "instance").await?;
+        history
+            .append_run(run(&moving, JobRunPhase::Running { step: 0 }))
+            .await?;
+        let before_both = UnixNanos(1);
+        assert_eq!(history.forget_before(before_both).await?, 0);
+        history.forget_before(UnixNanos::now()).await?;
+        let remaining = history
+            .search(HistoryQuery::default(), "instance".into())
+            .await?;
+        assert_eq!(
+            remaining
+                .jobs
+                .iter()
+                .map(|job| job.run_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![moving.as_str()]
+        );
+        assert!(
+            history
+                .inspect_run(finished, "instance".into())
+                .await?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runs_and_agent_events_keep_the_robot_they_ran_as() -> anyhow::Result<()> {
+        use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, RobotId, UnixNanos};
+        use std::sync::{Arc, Mutex};
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite3");
+        rusqlite::Connection::open(&path)?.execute_batch(
+            "CREATE TABLE job_submissions (
+                 run_id TEXT PRIMARY KEY NOT NULL,
+                 server_instance_id TEXT NOT NULL,
+                 submitted_unix_nano TEXT NOT NULL
+             ) STRICT;
+             INSERT INTO job_submissions VALUES ('earlier', 'instance', '1');",
+        )?;
+        let first = RobotId::try_from("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
+            .map_err(anyhow::Error::msg)?;
+        let second = RobotId::try_from("0b1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
+            .map_err(anyhow::Error::msg)?;
+        let current = Arc::new(Mutex::new(Some(first.clone())));
+        let robot = Arc::clone(&current);
+        let history = JobHistory::open(
+            &path,
+            crate::runtime::HistorySources {
+                active_recording: Arc::new(|| None),
+                current_robot: Arc::new(move || robot.lock().unwrap().clone()),
+            },
+        )?;
+        let on_first = reserve_job(&history, "instance").await?;
+        history
+            .append_agent_event(AgentHistoryEvent {
+                event_id: "started".into(),
+                task_id: "task-on-first".into(),
+                occurred_unix_nano: UnixNanos::now(),
+                event: AgentHistoryPayload::TaskStarted {
+                    description: "stack".into(),
+                    record: false,
+                },
+            })
+            .await?;
+        *current.lock().unwrap() = Some(second.clone());
+        let on_second = reserve_job(&history, "instance").await?;
+        let everything = history
+            .search(HistoryQuery::default(), "instance".into())
+            .await?;
+        assert_eq!(
+            everything.jobs.len(),
+            3,
+            "Earlier runs stay, without a robot"
+        );
+        let first_only = history
+            .search(
+                HistoryQuery {
+                    robot_id: Some(first.clone()),
+                    ..HistoryQuery::default()
+                },
+                "instance".into(),
+            )
+            .await?;
+        assert_eq!(
+            first_only
+                .jobs
+                .iter()
+                .map(|job| (job.run_id.as_str(), job.robot_id.as_ref()))
+                .collect::<Vec<_>>(),
+            vec![(on_first.as_str(), Some(&first))]
+        );
+        assert_eq!(
+            first_only
+                .tasks
+                .iter()
+                .map(|task| task.task_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["task-on-first"]
+        );
+        let second_only = history
+            .search(
+                HistoryQuery {
+                    robot_id: Some(second),
+                    ..HistoryQuery::default()
+                },
+                "instance".into(),
+            )
+            .await?;
+        assert_eq!(second_only.jobs.len(), 1);
+        assert_eq!(second_only.jobs[0].run_id, on_second);
+        assert!(second_only.tasks.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn search_and_trace_agree_when_a_server_restarts_mid_run() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite3");
-        let history = JobHistory::open(&path, || None)?;
+        let history = JobHistory::open(&path, crate::runtime::HistorySources::none())?;
         let id = reserve_job(&history, "original").await?;
         history
             .append_run(JobRun {
@@ -943,7 +1204,7 @@ mod tests {
         );
         drop(history);
 
-        let history = JobHistory::open(&path, || None)?;
+        let history = JobHistory::open(&path, crate::runtime::HistorySources::none())?;
         let results = history.search(query, "replacement".to_owned()).await?;
         let [job] = results.jobs.as_slice() else {
             panic!("expected the interrupted job in failure search");
@@ -966,7 +1227,7 @@ mod tests {
     async fn history_reports_a_restart_before_the_first_checkpoint() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite3");
-        let history = JobHistory::open(&path, || None)?;
+        let history = JobHistory::open(&path, crate::runtime::HistorySources::none())?;
         let interrupted_id = reserve_job(&history, "original").await?;
         let failures = HistoryQuery {
             failures_only: true,
@@ -993,7 +1254,7 @@ mod tests {
             .await?;
         drop(history);
 
-        let history = JobHistory::open(&path, || None)?;
+        let history = JobHistory::open(&path, crate::runtime::HistorySources::none())?;
         reserve_job(&history, "replacement").await?;
         let jobs = history
             .search(failures, "replacement".to_owned())

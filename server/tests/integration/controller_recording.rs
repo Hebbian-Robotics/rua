@@ -75,7 +75,10 @@ async fn a_dropped_agent_start_still_orders_completion_and_publishes_its_receipt
             &tokio::runtime::Handle::current(),
             Arc::default(),
         );
-        job_runtime.attach_job_history(&directory.path().join("history.sqlite3"), || None)?;
+        job_runtime.attach_job_history(
+            &directory.path().join("history.sqlite3"),
+            hebbian_rua_core::runtime::HistorySources::none(),
+        )?;
         let scope = HttpScope::new(job_runtime, Vec::new(), Arc::new(DiscardTelemetry));
         let observer = manager.clone();
         scope.attach_agent_task_observer(move |task_id, activity| {

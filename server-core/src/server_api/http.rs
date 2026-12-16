@@ -912,7 +912,10 @@ mod event_stream_tests {
         .unwrap();
         server
             .job_runtime()
-            .attach_job_history(&directory.path().join("history.sqlite3"), || None)
+            .attach_job_history(
+                &directory.path().join("history.sqlite3"),
+                crate::runtime::HistorySources::none(),
+            )
             .unwrap();
         let base = format!("http://{}", server.local_address());
         let runtime = tokio::runtime::Builder::new_current_thread()

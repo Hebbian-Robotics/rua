@@ -2,13 +2,17 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use hebbian_contracts::{Composition, HostIdentity, RobotId, RobotRecord};
+use hebbian_contracts::{
+    Composition, HostIdentity, RecordedRobotCorrection, RobotCorrectionRequest, RobotId,
+    RobotRecord,
+};
 use sha2::{Digest, Sha256};
 
 use super::{CameraArgument, Store, lock_group};
 
 const ROBOT_DIRECTORY: &str = "robots";
 const CURRENT_DIRECTORY: &str = "current";
+const CORRECTIONS_FILE: &str = "corrections.jsonl";
 
 // INVARIANT: The hash covers the composition's canonical JSON: maps are sorted,
 // so equal compositions always hash equally.
@@ -224,6 +228,101 @@ impl Store {
             Self::Postgres(database) => database.optional_query(
                 "SELECT rua_configuration.read_robot($1, $2)",
                 vec![CameraArgument::Text(id.to_string())],
+            ),
+        }
+    }
+
+    pub(in crate::serve) fn list_robots(&self) -> Result<Vec<RobotRecord>> {
+        match self {
+            Self::Local(directory) => {
+                let folder = directory.join(ROBOT_DIRECTORY);
+                let entries = match std::fs::read_dir(&folder) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(Vec::new());
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                let mut robots = Vec::new();
+                for entry in entries {
+                    let name = entry?.file_name();
+                    let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+                        continue;
+                    };
+                    let id = RobotId::try_from(id.to_owned()).map_err(anyhow::Error::msg)?;
+                    robots.extend(read_local(directory, &id)?);
+                }
+                robots.sort_by(|left, right| left.id.cmp(&right.id));
+                Ok(robots)
+            }
+            Self::Postgres(database) => {
+                database.camera_query("SELECT rua_configuration.list_robot_records($1)", vec![])
+            }
+        }
+    }
+
+    // INVARIANT: Corrections are only appended, never edited or removed.
+    pub(in crate::serve) fn record_correction(
+        &self,
+        request: RobotCorrectionRequest,
+    ) -> Result<RecordedRobotCorrection> {
+        let recorded = RecordedRobotCorrection {
+            id: uuid::Uuid::new_v4().to_string(),
+            recorded_unix_millis: now_millis(),
+            author: request.author,
+            reason: request.reason,
+            correction: request.correction,
+        };
+        match self {
+            Self::Local(directory) => {
+                let folder = directory.join(ROBOT_DIRECTORY);
+                std::fs::create_dir_all(&folder)?;
+                let _lock = lock_group(directory, "robot-corrections")?;
+                let mut line = serde_json::to_vec(&recorded)?;
+                line.push(b'\n');
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(folder.join(CORRECTIONS_FILE))?;
+                std::io::Write::write_all(&mut file, &line)?;
+                file.sync_all()?;
+                Ok(recorded)
+            }
+            Self::Postgres(database) => database.camera_query(
+                "SELECT rua_configuration.record_robot_correction($1, $2)",
+                vec![CameraArgument::Json(serde_json::to_value(&recorded)?)],
+            ),
+        }
+    }
+
+    pub(in crate::serve) fn list_corrections(&self) -> Result<Vec<RecordedRobotCorrection>> {
+        match self {
+            Self::Local(directory) => {
+                let text = match std::fs::read_to_string(
+                    directory.join(ROBOT_DIRECTORY).join(CORRECTIONS_FILE),
+                ) {
+                    Ok(text) => text,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(Vec::new());
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                // WHY: A write cut short leaves at most one partial last line,
+                // which was never acknowledged.
+                let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+                let complete = if text.ends_with('\n') {
+                    lines.len()
+                } else {
+                    lines.len().saturating_sub(1)
+                };
+                lines[..complete]
+                    .iter()
+                    .map(|line| Ok(serde_json::from_str(line)?))
+                    .collect()
+            }
+            Self::Postgres(database) => database.camera_query(
+                "SELECT rua_configuration.list_robot_corrections($1)",
+                vec![],
             ),
         }
     }

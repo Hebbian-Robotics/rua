@@ -272,7 +272,58 @@ pub(crate) trait Management: Send + Sync {
         &self,
         id: &hebbian_contracts::RobotId,
     ) -> anyhow::Result<Option<hebbian_contracts::RobotRecord>>;
+    fn list_robots(&self) -> anyhow::Result<Vec<hebbian_contracts::RobotRecord>>;
+    fn record_correction(
+        &self,
+        request: hebbian_contracts::RobotCorrectionRequest,
+    ) -> anyhow::Result<hebbian_contracts::RecordedRobotCorrection>;
+    fn list_corrections(&self) -> anyhow::Result<Vec<hebbian_contracts::RecordedRobotCorrection>>;
 }
+
+// WHY: History is kept forever unless an operator chooses a retention period,
+// so no deployment loses history it did not opt out of.
+fn history_retention_days() -> anyhow::Result<Option<u32>> {
+    match std::env::var("RUA_HISTORY_RETENTION_DAYS") {
+        Ok(days) => {
+            let days: u32 =
+                days.parse().ok().filter(|days| *days > 0).context(
+                    "RUA_HISTORY_RETENTION_DAYS must be a whole number of days above zero",
+                )?;
+            Ok(Some(days))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn spawn_history_retention(
+    runtime: &tokio::runtime::Handle,
+    history: hebbian_rua_core::runtime::JobHistory,
+    days: u32,
+) {
+    const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_hours(1);
+    runtime.spawn(async move {
+        let mut sweeps = tokio::time::interval(SWEEP_INTERVAL);
+        loop {
+            sweeps.tick().await;
+            let retained = std::time::Duration::from_hours(u64::from(days) * 24);
+            let cutoff = hebbian_contracts::UnixNanos(
+                hebbian_contracts::UnixNanos::now()
+                    .0
+                    .saturating_sub(u64::try_from(retained.as_nanos()).unwrap_or(u64::MAX)),
+            );
+            match history.forget_before(cutoff).await {
+                Ok(0) => {}
+                Ok(forgotten) => tracing::info!(forgotten, days, "Forgot history past retention"),
+                Err(error) => tracing::warn!(%error, "Could not apply history retention"),
+            }
+        }
+    });
+}
+
+// WHY: Runs and agent events are tagged with the robot the controller is when
+// they are recorded, which changes whenever its composition does.
+type CurrentRobot = Arc<dyn Fn() -> Option<hebbian_contracts::RobotId> + Send + Sync>;
 
 struct RunningApi {
     storage_id: String,
@@ -325,9 +376,13 @@ impl RunningApi {
         runtime: &tokio::runtime::Handle,
         job_runtime: &JobRuntime,
         mounted: &web::Mounted,
+        current_robot: CurrentRobot,
     ) -> anyhow::Result<()> {
         let recording = mounted.recording.clone();
-        let active_recording = move || recording.active_recording();
+        let sources = || hebbian_rua_core::runtime::HistorySources {
+            active_recording: Arc::new(move || recording.active_recording()),
+            current_robot,
+        };
         if let Some(database_url) = std::env::var_os("RUA_HISTORY_DATABASE_URL") {
             let database_url = database_url
                 .into_string()
@@ -346,13 +401,16 @@ impl RunningApi {
             job_runtime.attach_postgres_job_history(
                 &database_url,
                 Arc::from(namespace),
-                active_recording,
+                sources(),
             )?;
         } else {
             job_runtime.attach_job_history(
                 &self.web.recordings_directory.join("history.sqlite3"),
-                active_recording,
+                sources(),
             )?;
+        }
+        if let (Some(days), Some(history)) = (history_retention_days()?, job_runtime.history()) {
+            spawn_history_retention(runtime, history.clone(), days);
         }
         Ok(())
     }
@@ -386,6 +444,7 @@ impl RunningApi {
         telemetry: web::TelemetrySource,
         capabilities: web::MediaCapabilities,
         assignment: Option<&AssignmentCheck>,
+        current_robot: CurrentRobot,
     ) -> anyhow::Result<(axum::Router, web::Mounted, Arc<JobRuntime>)> {
         let live_run = Arc::new(LiveRunStore::default());
         let job_runtime = JobRuntime::new(runtime, Arc::clone(&self.controllers.shutdown));
@@ -411,7 +470,7 @@ impl RunningApi {
             assignment.cloned(),
             move || availability.iter().all(|available| available()),
         );
-        self.attach_history(runtime, &job_runtime, &mounted)?;
+        self.attach_history(runtime, &job_runtime, &mounted, current_robot)?;
         let recording = mounted.recording.clone();
         scope.attach_agent_task_observer(move |task_id, activity| {
             let recording = recording.clone();

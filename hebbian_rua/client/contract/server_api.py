@@ -2089,6 +2089,13 @@ class HistoryQuery(BaseModel):
     failures_only: bool = False
     model: str | None = None
     operator: OperatorRole | None = None
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="Only runs, and tasks with runs or events, recorded for this robot.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
     task_id: str | None = None
     text: str | None = None
 
@@ -2783,6 +2790,13 @@ class HistoryJobMatch(BaseModel):
         | None
     ) = None
     rejection: str | None = None
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="The robot the controller was when the run was admitted. Runs from before\nrobots were recorded have none.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
     run_id: str
     submitted_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     task_id: str | None = None

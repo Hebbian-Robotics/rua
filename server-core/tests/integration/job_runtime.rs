@@ -102,7 +102,7 @@ async fn a_canceled_compiled_job_replays_after_restart_without_a_controller() ->
     let history = directory.path().join("history.sqlite3");
     let tasks = tokio::runtime::Handle::current();
     let runtime = JobRuntime::new(&tasks, Arc::default());
-    runtime.attach_job_history(&history, || None)?;
+    runtime.attach_job_history(&history, hebbian_rua_core::runtime::HistorySources::none())?;
     let arms = enable_simulated_arm(&runtime).await?;
     let artifact = match runtime.compile_job(slow_move())? {
         JobCompilation::Ready(artifact) => artifact,
@@ -131,7 +131,7 @@ async fn a_canceled_compiled_job_replays_after_restart_without_a_controller() ->
     drop(runtime);
 
     let restarted = JobRuntime::new(&tasks, Arc::default());
-    restarted.attach_job_history(&history, || None)?;
+    restarted.attach_job_history(&history, hebbian_rua_core::runtime::HistorySources::none())?;
     request.server_instance_id = restarted.instance_id().to_owned();
     request.request_id.make_ascii_uppercase();
     assert_eq!(restarted.submit_job(request.clone()).await?, id);
@@ -150,7 +150,10 @@ async fn invalidating_an_assignment_preserves_replay_and_disable_but_refuses_new
 {
     let directory = tempfile::tempdir()?;
     let runtime = JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default());
-    runtime.attach_job_history(&directory.path().join("history.sqlite3"), || None)?;
+    runtime.attach_job_history(
+        &directory.path().join("history.sqlite3"),
+        hebbian_rua_core::runtime::HistorySources::none(),
+    )?;
     let _arms = enable_simulated_arm(&runtime).await?;
     let mut request = submission(&runtime, JobProgram::Source { job: slow_move() });
     let id = runtime.submit_job(request.clone()).await?;
@@ -189,7 +192,7 @@ async fn a_rejected_submission_preserves_the_original_diagnostic_across_restart(
     let history = directory.path().join("history.sqlite3");
     let tasks = tokio::runtime::Handle::current();
     let runtime = JobRuntime::new(&tasks, Arc::default());
-    runtime.attach_job_history(&history, || None)?;
+    runtime.attach_job_history(&history, hebbian_rua_core::runtime::HistorySources::none())?;
     let arms = enable_simulated_arm(&runtime).await?;
     let mut request = submission(
         &runtime,
@@ -207,7 +210,7 @@ async fn a_rejected_submission_preserves_the_original_diagnostic_across_restart(
     drop(runtime);
 
     let restarted = JobRuntime::new(&tasks, Arc::default());
-    restarted.attach_job_history(&history, || None)?;
+    restarted.attach_job_history(&history, hebbian_rua_core::runtime::HistorySources::none())?;
     request.server_instance_id = restarted.instance_id().to_owned();
     assert!(matches!(
         restarted.submit_job(request).await,

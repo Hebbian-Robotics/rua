@@ -178,6 +178,74 @@ pub struct RobotRecord {
     pub retired_unix_millis: Option<i64>,
 }
 
+/// A person's statement about whether two robots are the same setup. It
+/// overrides what shared parts suggest; records themselves never change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RobotCorrection {
+    /// The same setup, even though the robots share no part.
+    SameSetup { robots: [RobotId; 2] },
+    /// Different setups, even though the robots share a part.
+    DifferentSetup { robots: [RobotId; 2] },
+}
+
+impl RobotCorrection {
+    #[must_use]
+    pub fn robots(&self) -> &[RobotId; 2] {
+        match self {
+            Self::SameSetup { robots } | Self::DifferentSetup { robots } => robots,
+        }
+    }
+}
+
+/// `POST /v1/robot-corrections`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RobotCorrectionRequest {
+    pub correction: RobotCorrection,
+    /// Who is making the correction.
+    pub author: String,
+    pub reason: String,
+}
+
+/// A correction as recorded. Corrections are only ever appended; a later
+/// correction about the same two robots takes precedence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecordedRobotCorrection {
+    pub id: String,
+    pub recorded_unix_millis: i64,
+    pub author: String,
+    pub reason: String,
+    pub correction: RobotCorrection,
+}
+
+/// A part two robots were both composed of.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SharedPart {
+    Host { serial: BoardSerial },
+    Arm { adapter_serial: AdapterSerial },
+    Camera { camera: CameraId },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RelatedRobot {
+    pub record: RobotRecord,
+    /// The robot its controller is now. Query that robot's history with this
+    /// robot's ID to read its runs.
+    pub controller_robot: Option<RobotId>,
+    pub shared: Vec<SharedPart>,
+    /// A correction, not a shared part, makes this robot the same setup.
+    pub corrected: bool,
+}
+
+/// `GET /v1/robot-records/{robot_id}/related`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RelatedRobots {
+    pub robot: RobotRecord,
+    pub related: Vec<RelatedRobot>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

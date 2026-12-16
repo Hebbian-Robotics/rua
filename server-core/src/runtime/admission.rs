@@ -192,7 +192,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let history = super::super::history::JobHistory::open(
             &directory.path().join("history.sqlite3"),
-            || None,
+            crate::runtime::HistorySources::none(),
         )
         .unwrap();
         let parent_id = uuid::Uuid::new_v4().to_string();
