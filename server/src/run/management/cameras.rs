@@ -174,7 +174,13 @@ async fn replace(
 ) -> Result<Response> {
     let id = camera_id(raw)?;
     cameras.check(&camera)?;
-    let expected = super::Conditions::revision(&headers)?;
+    // WHY: A gateway that binds an operator proof to a camera's ID must choose
+    // that ID itself, so creation at a known ID uses the standard precondition.
+    let expected = if single(&headers, "if-none-match")? == Some("*") {
+        0
+    } else {
+        super::Conditions::revision(&headers)?
+    };
     let proof = single(&headers, "x-rua-operator-proof")?.map(str::to_owned);
     let api = Arc::clone(&cameras);
     let saved = tokio::task::spawn_blocking(move || {

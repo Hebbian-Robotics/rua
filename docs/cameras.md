@@ -123,7 +123,8 @@ On a managed server, cameras are records edited live through `/v1/cameras`
 with the operator token. Each camera has a stable ID, a name, an optional
 publisher controller, and the robots it is linked to. An edit applies to
 running controllers without restarting them, and removing a robot's link
-disconnects its viewers. Every revision stays readable at
+disconnects its viewers. To create a camera at an ID you choose, send `PUT` with
+`If-None-Match: *` instead of `If-Match`. Every revision stays readable at
 `/v1/cameras/{camera_id}/revisions/{revision}`:
 
 ```sh

@@ -1621,6 +1621,19 @@ async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<
         .await?;
     assert_eq!(unknown.status(), reqwest::StatusCode::CONFLICT);
 
+    let chosen = format!("{cameras}/7d6c3a52-2f0e-4b8c-9a51-0c7e2b9f4e11");
+    for expected_status in [
+        reqwest::StatusCode::OK,
+        reqwest::StatusCode::PRECONDITION_FAILED,
+    ] {
+        let created = operator(server.http.put(&chosen))
+            .header("If-None-Match", "*")
+            .json(&json!({"name": "side", "robots": {"pair": "side"}}))
+            .send()
+            .await?;
+        assert_eq!(created.status(), expected_status);
+    }
+
     let first: Value = operator(server.http.get(format!("{camera_url}/revisions/1")))
         .send()
         .await?
@@ -1634,6 +1647,7 @@ async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(listed, vec![saved]);
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&saved));
     Ok(())
 }
