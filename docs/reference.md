@@ -237,6 +237,26 @@ Cancellation progresses through `canceling` to `canceled` when the controller
 confirms the stop. An unconfirmed stop retains the arm receipts and reports an
 uncertain outcome.
 
+## Client request timing
+
+The CLI and the Rust, Python and TypeScript SDKs propagate W3C trace context
+by default. A server exporting sampled traces can request a timing for a
+successful API call by returning `X-RUA-Timing-Parent`. The client posts
+`elapsed_ms` to `/v1/client-timings` on the same API origin with the original
+authentication and the server span as parent. Only calls under `/v1/` report
+timings. Reports run in the background with at most four in flight and no
+application retries. Short-lived clients can exit before delivery.
+
+Compare `rua.client.elapsed_ms` on the report span with its parent request
+duration. The client measures through receipt of response headers. It
+excludes downloading the body, rendering, and real-time media. Treat the
+number as client-reported. A timeout before headers cannot report this way.
+
+Set `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` before creating
+clients to opt out. TypeScript clients also accept `{ telemetry: false }` in
+the browser or Node. Explicit job metadata and the server's own tracing
+are independent of this setting.
+
 ## Job trace export
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` on the server to send job spans to an

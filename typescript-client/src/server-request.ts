@@ -8,9 +8,9 @@ import {
   type HttpMethod,
 } from "effect/http";
 import { z } from "zod";
-
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import { RuaHttpError, RuaTimeoutError } from "./server-errors.js";
+import { tracedFetch, tracingEnabled } from "./telemetry.js";
 
 const errorBodySchema = z.object({ detail: z.string() });
 
@@ -65,11 +65,18 @@ function authenticatedFetch(
 export function createServerTransport(
   serverUrl: string,
   bearerToken?: BearerToken,
+  telemetry = true,
 ) {
   const fetchWithAuthentication =
     bearerToken === undefined
       ? undefined
       : authenticatedFetch(serverUrl, bearerToken);
+
+  const send: typeof fetch =
+    fetchWithAuthentication ?? ((input, init) => globalThis.fetch(input, init));
+  const transport = tracingEnabled(telemetry)
+    ? tracedFetch(serverUrl, send)
+    : send;
 
   function provide<Result, Failure, Requirements>(
     effect: Effect.Effect<Result, Failure, Requirements>,
@@ -82,10 +89,7 @@ export function createServerTransport(
     return Effect.suspend(() =>
       effect.pipe(
         Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(
-          FetchHttpClient.Fetch,
-          fetchWithAuthentication ?? globalThis.fetch,
-        ),
+        Effect.provideService(FetchHttpClient.Fetch, transport),
       ),
     );
   }

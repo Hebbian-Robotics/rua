@@ -42,13 +42,15 @@ import type {
   TraceContext,
   TraceSpan,
 } from "./server-types.js";
+import { tracingEnabled } from "./telemetry.js";
 
 export type JobTraceContext = JobTraceContextSchemaType;
 
 function jobTraceContext(
+  enabled: boolean,
   explicit?: JobTraceContext,
 ): JobTraceContext | undefined {
-  if (explicit?.trace != null) return explicit;
+  if (!enabled || explicit?.trace != null) return explicit;
   const active = trace.getSpanContext(context.active());
   if (!active || !isSpanContextValid(active)) return explicit;
   const flags = active.traceFlags.toString(16).padStart(2, "0");
@@ -116,6 +118,7 @@ export interface RuaClientOptions {
   readonly runAfter?: number;
   /** Send this token as a bearer credential to the configured RUA server origin. */
   readonly bearerToken?: BearerToken;
+  readonly telemetry?: boolean;
 }
 
 /** How a command is sent and what is waited for. */
@@ -226,12 +229,18 @@ export function createRuaClient(
   const serverAddress = typeof serverUrl === "string" ? serverUrl : serverUrl();
   const api = createServerEffectApi(serverAddress);
   const { provide: provideServerHttpClient, run: runServerEffect } =
-    createServerTransport(serverAddress, options.bearerToken);
-  const { live, requestSignal, waitForStateEvent } = createServerLifecycle(
-    serverAddress,
-    provideServerHttpClient,
-    options.runAfter,
-  );
+    createServerTransport(
+      serverAddress,
+      options.bearerToken,
+      options.telemetry,
+    );
+  const { live, requestSignal, waitForStateEvent, connectedInstance } =
+    createServerLifecycle(
+      serverAddress,
+      provideServerHttpClient,
+      options.runAfter,
+    );
+  const automaticTracing = tracingEnabled(options.telemetry);
   const telemetry = Semaphore.makeUnsafe(1);
 
   function reportTelemetry(
@@ -256,7 +265,8 @@ export function createRuaClient(
   ): Promise<CommandAnswer> {
     return runServerEffect(
       Effect.gen(function* () {
-        const { id: server_instance_id } = yield* api.getServerInstance();
+        const server_instance_id =
+          connectedInstance() ?? (yield* api.getServerInstance()).id;
         const operation_id = operationId ?? newOperationId();
         const submission = yield* attempt(() =>
           commandSubmissionRequestSchema.parse({
@@ -367,7 +377,8 @@ export function createRuaClient(
       const cancel = () =>
         runServerEffect(api.cancelJobRunHttp(request_id), requestSignal());
       onSubmission?.(cancel);
-      const { id: server_instance_id } = yield* api.getServerInstance();
+      const server_instance_id =
+        connectedInstance() ?? (yield* api.getServerInstance()).id;
       const submission = yield* attempt(() =>
         api.submitJobRunHttp(
           submitJobRunRequestSchema.parse({
@@ -438,7 +449,7 @@ export function createRuaClient(
           ? [...options.requiredCameras]
           : undefined,
         purpose,
-        trace_context: jobTraceContext(options?.traceContext),
+        trace_context: jobTraceContext(automaticTracing, options?.traceContext),
         ...(captureCameras?.length
           ? { capture_cameras: [...captureCameras] }
           : {}),
@@ -482,7 +493,7 @@ export function createRuaClient(
             required_cameras: requiredCameras
               ? [...requiredCameras]
               : undefined,
-            trace_context: jobTraceContext(traceContext),
+            trace_context: jobTraceContext(automaticTracing, traceContext),
             purpose,
             expected_revisions: expectedRevisions,
           },
@@ -510,7 +521,10 @@ export function createRuaClient(
             required_cameras: options?.requiredCameras
               ? [...options.requiredCameras]
               : undefined,
-            trace_context: jobTraceContext(options?.traceContext),
+            trace_context: jobTraceContext(
+              automaticTracing,
+              options?.traceContext,
+            ),
             purpose,
             capture_cameras: options?.captureCameras
               ? [...options.captureCameras]

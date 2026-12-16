@@ -35,7 +35,7 @@ fn invalid(detail: impl Into<String>) -> Error {
 }
 
 async fn checked(request: RequestBuilder) -> Result<Response> {
-    let response = request.send().await?;
+    let response = crate::telemetry::send(request).await?;
     if response.status().is_success() {
         return Ok(response);
     }

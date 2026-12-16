@@ -199,6 +199,10 @@ fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
 
 fn robot_routes(provider: Option<WorkspaceIdentityProvider>) -> Router<Workspaces> {
     Router::new()
+        .route(
+            "/v1/client-timings",
+            post(crate::telemetry::client_timing).layer(DefaultBodyLimit::max(128)),
+        )
         .route("/v1/workspaces", get(list))
         .route("/v1/workspaces/{workspace_id}/arms", get(workspace_arms))
         .merge(robots::routes())

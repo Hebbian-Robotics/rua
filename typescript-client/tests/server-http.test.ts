@@ -353,3 +353,48 @@ test("camera diagnostics preserve the server prefix", async () => {
     "https://server.example/rua-server/media/status",
   ]);
 });
+
+test("workspace timing follows the server span and respects the client opt-out", async () => {
+  const requests: Array<{
+    path: string | undefined;
+    parent: string | undefined;
+    body: string;
+  }> = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const parent = request.headers.traceparent;
+    requests.push({ path: request.url, parent, body });
+    if (request.url === "/v1/client-timings") {
+      response.writeHead(204).end();
+      return;
+    }
+    if (parent)
+      response.setHeader(
+        "x-rua-timing-parent",
+        `00-${parent.split("-")[1]}-1234567890abcdef-01`,
+      );
+    response
+      .setHeader("content-type", "application/json")
+      .end('{"workspaces":[]}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await createRuaApi(url).listWorkspaces();
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[0]?.parent).toMatch(/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/);
+    expect(requests[1]?.path).toBe("/v1/client-timings");
+    expect(requests[1]?.parent).toBe(
+      `00-${requests[0]?.parent?.split("-")[1]}-1234567890abcdef-01`,
+    );
+    expect(JSON.parse(requests[1]?.body ?? "")).toEqual({
+      elapsed_ms: expect.any(Number),
+    });
+    await createRuaApi(url, { telemetry: false }).listWorkspaces();
+    expect(requests[2]?.parent).toBeUndefined();
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});

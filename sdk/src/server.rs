@@ -195,6 +195,13 @@ impl JobRunHandle {
 }
 
 impl RuaClient {
+    async fn submission_instance(&self) -> Result<String> {
+        if let Some(instance) = self.reader.observations().connected_instance() {
+            return Ok(instance);
+        }
+        Ok(self.get_server_instance().await?.id)
+    }
+
     pub(crate) fn with_job_tracking(mut self) -> Self {
         self.tracked_jobs = Some(Arc::default());
         self
@@ -282,7 +289,7 @@ impl RuaClient {
         options: JobSubmissionOptions,
     ) -> Result<JobRunHandle> {
         let submission = SubmitJobRunRequest {
-            server_instance_id: self.get_server_instance().await?.id,
+            server_instance_id: self.submission_instance().await?,
             await_first_admission: false,
             purpose,
             trace_context: options.trace_context,
@@ -342,7 +349,7 @@ impl RuaClient {
         purpose: String,
     ) -> Result<JobRunHandle> {
         let submission = SubmitJobRunRequest {
-            server_instance_id: self.get_server_instance().await?.id,
+            server_instance_id: self.submission_instance().await?,
             await_first_admission: false,
             operator: None,
             demonstration_label: None,
@@ -479,7 +486,7 @@ impl RuaClient {
             None
         };
         let submission = SubmitJobRunRequest {
-            server_instance_id: self.get_server_instance().await?.id,
+            server_instance_id: self.submission_instance().await?,
             await_first_admission: false,
             operator: None,
             demonstration_label: None,
@@ -783,7 +790,7 @@ impl RuaClient {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            server_instance_id: self.get_server_instance().await?.id,
+            server_instance_id: self.submission_instance().await?,
             arm: arm.to_owned(),
             command,
             expected_revision: options.expected_revisions.get(arm).copied(),
