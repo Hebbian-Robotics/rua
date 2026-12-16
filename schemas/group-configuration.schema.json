@@ -57,16 +57,16 @@
             }
           ]
         },
-        "device": {
-          "description": "Stable arm identifier from the provisioning configuration.",
-          "type": "string",
+        "serial": {
+          "description": "The USB adapter serial of a registered arm. The server loads its profile\nand calibration from the arm registry. Omit it for an arm the server\nprovisions itself under this name, such as a simulated arm.",
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[A-Za-z0-9_-]{1,64}$"
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "device"
-      ]
+      "additionalProperties": false
     },
     "BasePose": {
       "description": "A fixed placement of an arm's base: a position, and a turn about the world's\nvertical axis.",

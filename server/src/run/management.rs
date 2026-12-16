@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -29,7 +29,10 @@ pub(super) mod robots;
 struct OperatorApi {
     group: Arc<Group>,
     id: String,
-    provisioned: Arc<BTreeSet<String>>,
+    // INVARIANT: Membership spans the arms this server provisions plus the
+    // registered arms the current revision adds, even while fewer run.
+    provisioned: Vec<String>,
+    membership: crate::web::Membership,
     store: Arc<dyn Management>,
     editing: Mutex<()>,
 }
@@ -139,12 +142,13 @@ pub(super) fn routes(
     group: &Arc<Group>,
     id: &str,
     store: &Arc<dyn Management>,
-    provisioned: &Arc<BTreeSet<String>>,
+    membership: &crate::web::Membership,
 ) -> anyhow::Result<Router> {
     let operations = Arc::new(OperatorApi {
         group: Arc::clone(group),
         id: id.to_owned(),
-        provisioned: Arc::clone(provisioned),
+        provisioned: store.provisioned_arms(id),
+        membership: Arc::clone(membership),
         store: Arc::clone(store),
         editing: Mutex::new(()),
     });
@@ -492,6 +496,15 @@ pub(super) fn installed_matches(active: &Installed, target: &ConfigurationRevisi
 }
 
 impl OperatorApi {
+    fn arms(&self) -> Vec<String> {
+        self.membership
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     // WHY: Reading a remote authority can be slow. Stop and disable commands
     // must still reach a busy controller while we check the expected revision.
     fn expected(&self, conditions: &Conditions) -> Result<ConfigurationRevision> {
@@ -571,7 +584,9 @@ impl OperatorApi {
             }
             desired
         };
-        let provisioned = self.provisioned.iter().cloned().collect::<Vec<_>>();
+        // WHY: Only arms this server provisions may omit a serial; any other
+        // arm, even one already installed, must name its adapter.
+        let provisioned = self.provisioned.clone();
         let revision = ConfigurationPlan::new(&desired, &provisioned, target.clone())
             .and_then(|plan| plan.target_revision())
             .map_err(|error| Problem(StatusCode::UNPROCESSABLE_ENTITY, error))?;
@@ -589,9 +604,7 @@ impl OperatorApi {
         let _attachment = if let Some(active) =
             active.filter(|active| active.can_retain_controller(&desired, target))
         {
-            if !self
-                .group
-                .same_media_service(&active.api.media, &candidate.media)
+            if !self.group.keeps_media(active, &candidate.media, target)
                 && !active.mounted.recording.ready_for_maintenance()
             {
                 return Err(Problem::blocked(
@@ -633,6 +646,12 @@ impl OperatorApi {
             Ok(committed)
                 if committed.revision == revision && &committed.configuration == target =>
             {
+                let mut membership = self
+                    .membership
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *membership = self.provisioned.iter().cloned().collect();
+                membership.extend(target.arms.keys().cloned());
                 Ok(committed)
             }
             Ok(_) => Err(self.failed_write(active, desired, None)),
@@ -787,7 +806,7 @@ impl OperatorApi {
             desired,
             maintenance_remaining_seconds: self.group.maintenance.remaining(),
             applied_revision: None,
-            provisioned_arms: self.provisioned.iter().cloned().collect(),
+            provisioned_arms: self.arms(),
             active_arms: Vec::new(),
             controller: ControllerStatus::Unavailable {
                 reason: "The requested controller configuration could not start".into(),

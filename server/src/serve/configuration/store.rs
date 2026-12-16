@@ -75,7 +75,9 @@ impl Store {
                 let directory = directory
                     .context("Set --configuration-directory for durable local configuration")?;
                 std::fs::create_dir_all(directory)?;
-                Ok(Self::Local(directory.canonicalize()?))
+                let directory = directory.canonicalize()?;
+                drop_arm_device_names(&directory)?;
+                Ok(Self::Local(directory))
             }
             Err(error) => Err(error.into()),
         }
@@ -430,6 +432,44 @@ fn latest_camera_revision(directory: &Path, id: &CameraId) -> Result<Option<u64>
     Ok(latest)
 }
 
+// WHY: Arms were once named twice, by key and by `device`. Stored revisions
+// are rewritten once so every reader sees only the current shape.
+fn drop_arm_device_names(directory: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|extension| extension != "json") || !path.is_file() {
+            continue;
+        }
+        let mut stored: serde_json::Value = crate::tools::read_json(&path)?;
+        let mut changed = false;
+        for key in ["configuration", "verified_configuration"] {
+            let Some(arms) = stored
+                .get_mut(key)
+                .and_then(|configuration| configuration.get_mut("arms"))
+                .and_then(serde_json::Value::as_object_mut)
+            else {
+                continue;
+            };
+            for arm in arms
+                .values_mut()
+                .filter_map(serde_json::Value::as_object_mut)
+            {
+                changed |= arm.remove("device").is_some();
+            }
+        }
+        if changed {
+            // INVARIANT: A reader sees the old file or the new one, never a
+            // partial one, and the rewrite survives power loss like any revision.
+            let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+            serde_json::to_writer_pretty(&mut staged, &stored)?;
+            staged.as_file().sync_all()?;
+            staged.persist(&path)?;
+            File::open(directory)?.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
 fn file(directory: &Path, group: &str) -> PathBuf {
     directory.join(format!("{group}.json"))
 }
@@ -699,7 +739,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store = Store::Local(directory.path().to_owned());
         let original: GroupConfiguration =
-            serde_json::from_value(serde_json::json!({"arms":{"left":{"device":"left"}}}))?;
+            serde_json::from_value(serde_json::json!({"arms":{"left":{}}}))?;
         let first = store.load_or_initialize("pair", original.clone())?;
         store.verify("pair", first.revision, None)?;
         let mut changed = original.clone();

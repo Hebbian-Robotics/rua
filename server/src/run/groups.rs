@@ -28,6 +28,7 @@ use crate::media::{MediaPlan, MediaSupervisor};
 
 pub(super) struct Group {
     provisioned: ControllerDescriptor,
+    membership: crate::web::Membership,
     robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
     recording: std::sync::Mutex<RobotRecording>,
     reported_board: Option<tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>>,
@@ -297,12 +298,45 @@ impl Group {
         current.same_service(target, self.capabilities.remote_cameras())
     }
 
+    // INVARIANT: Media and recorder processes were started with the arm
+    // membership they must send. A change to it restarts them, so they never
+    // present a stale list.
+    pub(super) fn keeps_media(
+        &self,
+        current: &Installed,
+        target_media: &MediaPlan,
+        target: &hebbian_contracts::GroupConfiguration,
+    ) -> bool {
+        let membership = |configuration: Option<&hebbian_contracts::GroupConfiguration>| {
+            self.provisioned
+                .arm_ids
+                .iter()
+                .chain(
+                    configuration
+                        .into_iter()
+                        .flat_map(|configuration| configuration.arms.keys()),
+                )
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        membership(
+            current
+                .revision
+                .as_ref()
+                .map(|revision| &revision.configuration),
+        ) == membership(Some(target))
+            && self.same_media_service(&current.api.media, target_media)
+    }
+
     fn provisioned_controller(&self) -> ControllerDescriptor {
         let mut controller = self.provisioned.clone();
-        if let Some((management, id)) = &self.source {
-            controller.arm_ids = management.provisioned_arms(id);
-            controller.arm_ids.sort_unstable();
-        }
+        controller.arm_ids = self
+            .membership
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
         controller.robot_id = self.current_robot().map(|robot| robot.id.to_string());
         controller
     }
@@ -480,7 +514,7 @@ impl Group {
         let mut retained = None;
         if let Some(mut old) = current.take() {
             let keep_media = !target.configuration.parked
-                && self.same_media_service(&old.api.media, &deployment.media);
+                && self.keeps_media(&old, &deployment.media, &target.configuration);
             // INVARIANT: A missed transition can restore identical bindings at a
             // later revision. Only an uninterrupted camera edit can keep a session.
             if old.can_retain_controller(previous, &target.configuration) {
@@ -548,7 +582,7 @@ impl Group {
             return Ok(CameraRefresh::Deferred);
         }
         let candidate = store.build(id, &revision.configuration, revision.revision)?;
-        if !self.same_media_service(&installed.api.media, &candidate.media)
+        if !self.keeps_media(installed, &candidate.media, &revision.configuration)
             && !installed.mounted.recording.ready_for_maintenance()
         {
             return Ok(CameraRefresh::Deferred);
@@ -765,22 +799,15 @@ fn controller_scope(
     management: Option<&Arc<dyn Management>>,
 ) -> web::ControllerScope {
     let controller = &deployment.group;
-    let arms = management.map_or_else(
-        || {
-            controller
-                .arms
-                .iter()
-                .map(|arm| arm.name.as_str().to_owned())
-                .collect()
-        },
-        |store| {
-            store
-                .provisioned_arms(&controller.name)
-                .into_iter()
-                .collect()
-        },
-    );
-    web::ControllerScope::new(&controller.name, Arc::new(arms))
+    let mut arms: std::collections::BTreeSet<String> = controller
+        .arms
+        .iter()
+        .map(|arm| arm.name.as_str().to_owned())
+        .collect();
+    if let Some(store) = management {
+        arms.extend(store.provisioned_arms(&controller.name));
+    }
+    web::ControllerScope::new(&controller.name, arms)
 }
 
 pub(super) struct MountOptions {
@@ -815,6 +842,7 @@ pub(super) fn mount(
         let mut telemetry = web::TelemetrySource::new(address, Some(scope.clone()));
         let recorder_credential = telemetry.restrict_to_recorder();
         let group = Arc::new(Group {
+            membership: Arc::clone(scope.membership()),
             provisioned: ControllerDescriptor {
                 id: id.clone(),
                 arm_ids: deployment
@@ -852,7 +880,7 @@ pub(super) fn mount(
         let mut operator_routes = group.internal_routes(recorder_credential);
         if let Some(store) = management {
             operator_routes =
-                operator_routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
+                operator_routes.merge(management::routes(&group, &id, store, scope.membership())?);
         }
         // INVARIANT: /v1/controllers serves only the fleet and this server's own
         // processes. Robot users reach a controller through /v1/robots after

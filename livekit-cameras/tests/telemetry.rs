@@ -157,10 +157,8 @@ exec "$(dirname "$0")/media" "$@"
         let job_runtime = hebbian_rua_core::runtime::JobRuntime::new(runtime, Arc::default());
         job_runtime.attach_arms(BTreeMap::from([("left".into(), handle)]), authority);
         let scope = HttpScope::new(job_runtime, vec![], Arc::new(LiveRunStore::default()));
-        let controller = web::ControllerScope::new(
-            "left",
-            Arc::new(["left".to_owned(), "right".to_owned()].into()),
-        );
+        let controller =
+            web::ControllerScope::new("left", ["left".to_owned(), "right".to_owned()].into());
         let (web_routes, mounted) = web::mount_with_telemetry(
             runtime,
             web::TelemetrySource::new(bound, Some(controller.clone())),

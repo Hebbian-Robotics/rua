@@ -8,7 +8,7 @@ pub use workspace_camera_journal::{LocalViewerGrants, SharedCameraJournal};
 #[cfg(test)]
 mod workspace_camera_tests;
 
-pub use controller::{ControllerScope, TelemetrySource};
+pub use controller::{ControllerScope, Membership, TelemetrySource};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
