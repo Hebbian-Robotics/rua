@@ -4,14 +4,14 @@ use hebbian_contracts::{
     CameraRecord, CameraRevision, CommandAnswer, CommandSubmissionRequest, CompilationOutcome,
     CompiledJob, ConnectRequest, ControllerFleetStatus, ControllerProvisioningRevision,
     CreateAccountTokenRequest, CreatedAccountToken, DisconnectRequest, EndSessionRequest,
-    ExecutionTrace, HistoryMatches, HistoryQuery, Job, JobCameraHistory, JobRun, ObservationAnswer,
-    ObservationRequest, OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest,
-    PosePreviewBatchRequest, PosePreviewBatchResponse, RecordedRobotCorrection, RecordingStatus,
-    RelatedRobots, RevokeAccountTokenResponse, Robot, RobotAlias, RobotCorrectionRequest,
-    RobotDescription, RobotSession, RobotState, RoomAccess, RunEvent, RunSpansRequest,
-    ServerCapabilities, ServerInstance, ServerVersion, SessionConnection, SessionMatches,
-    SessionQuery, SetRobotAliasRequest, SubmitJobRunRequest, TraceFile, WorkspaceArms,
-    WorkspaceMemberships,
+    ExecutionTrace, HistoryMatches, HistoryQuery, Job, JobCameraHistory, JobRun, LiveMotionReceipt,
+    LiveMotionRequest, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
+    PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest, PosePreviewBatchResponse,
+    RecordedRobotCorrection, RecordingStatus, RelatedRobots, RevokeAccountTokenResponse, Robot,
+    RobotAlias, RobotCorrectionRequest, RobotDescription, RobotSession, RobotState, RoomAccess,
+    RunEvent, RunSpansRequest, ServerCapabilities, ServerInstance, ServerVersion,
+    SessionConnection, SessionMatches, SessionQuery, SetRobotAliasRequest, SubmitJobRunRequest,
+    TraceFile, WorkspaceArms, WorkspaceMemberships,
 };
 use reqwest::{Method, Response};
 
@@ -224,6 +224,18 @@ impl RuaClient {
     pub async fn inspect_compiled_job(&self, id: &str) -> Result<CompiledJob> {
         Ok(self
             .request(Method::GET, &["jobs", "compiled", id], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// Open a live motion, replace its tool target, or release it. Acknowledges admission without waiting to reach the pose.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn live_motion_http(&self, body: &LiveMotionRequest) -> Result<LiveMotionReceipt> {
+        Ok(self
+            .request(Method::POST, &["live-motion"], Some(body))
             .await?
             .json()
             .await?)

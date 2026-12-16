@@ -154,6 +154,40 @@ pub struct ServerEventCursor {
     pub sequence: u64,
 }
 
+/// A replaceable tool target in the same coordinates as a job pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LivePose {
+    pub position: [f64; 3],
+    pub orientation: Option<PoseOrientation>,
+}
+
+/// Opening reserves the arm without moving it. Only the opener may change the target.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LiveMotionRequest {
+    Open {
+        arm: String,
+        server_instance_id: String,
+        expected_revision: u64,
+        max_joint_speed: Option<JointSpeed>,
+    },
+    Update {
+        motion_id: String,
+        sequence: u32,
+        target: LivePose,
+    },
+    Finish {
+        motion_id: String,
+    },
+}
+
+/// Admission of a live input, independent of arrival at the requested pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LiveMotionReceipt {
+    pub motion_id: String,
+}
+
 /// Submit one arm command with a client-generated operation identifier.
 /// The server uses the identifier to recognize retries of the same submission.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

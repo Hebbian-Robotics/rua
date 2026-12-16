@@ -16,6 +16,8 @@ import {
   type JobOperatorSchemaType,
   type JobTraceContextSchemaType,
   jobSchema,
+  type LiveMotionReceiptSchemaType,
+  liveMotionRequestSchema,
   type ObservationAnswerSchemaType,
   type ObservationRequestSchemaType,
   type OperationStatusSchemaType,
@@ -29,6 +31,12 @@ import {
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
+import {
+  createLiveMotion,
+  type LiveMotion,
+  type LiveMotionInput,
+  type LiveMotionOptions,
+} from "./live-motion.js";
 import {
   createRobotConnection,
   type RobotConnection,
@@ -149,6 +157,8 @@ export interface JobRunHandle {
 export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
+  startLiveMotion(options: LiveMotionOptions): LiveMotion;
+  sendLiveInput(input: LiveMotionInput): Promise<LiveMotionReceiptSchemaType>;
   getServerCapabilities(): Promise<ServerCapabilitiesSchemaType>;
   recordingEnabled(): Promise<boolean>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
@@ -232,11 +242,12 @@ export function createRuaClient(
     () => connectionId(),
   );
   const { provide: provideServerHttpClient, run: runServerEffect } = transport;
-  const { live, requestSignal, waitForStateEvent } = createServerLifecycle(
-    serverAddress,
-    provideServerHttpClient,
-    options.runAfter,
-  );
+  const { live, requestSignal, waitForStateEvent, currentInstance } =
+    createServerLifecycle(
+      serverAddress,
+      provideServerHttpClient,
+      options.runAfter,
+    );
   const { connectionId, ...robotConnection } = createRobotConnection(
     serverAddress,
     api,
@@ -548,7 +559,27 @@ export function createRuaClient(
       Effect.flatMap(api.previewPoses),
     );
 
+  const sendLiveInput = (input: LiveMotionInput) =>
+    runServerEffect(
+      Effect.gen(function* () {
+        const request =
+          input.kind === "open"
+            ? {
+                ...input,
+                server_instance_id:
+                  currentInstance() ?? (yield* api.getServerInstance()).id,
+              }
+            : input;
+        return yield* api.liveMotionHttp(
+          yield* attempt(() => liveMotionRequestSchema.parse(request)),
+        );
+      }),
+      requestSignal(),
+    );
+
   const connection: RuaClient = {
+    sendLiveInput,
+    startLiveMotion: (options) => createLiveMotion(sendLiveInput, options),
     ...jobRequests,
     baseUrl,
     ...live,

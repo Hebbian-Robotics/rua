@@ -231,6 +231,7 @@ async fn server_version() -> impl IntoResponse {
 
 fn router(server_state: Arc<ServerHttpState>) -> Router {
     let admission_routes = Router::new()
+        .route("/live-motion", post(live_motion))
         .route("/commands", post(submit_command))
         .route("/pose_previews", post(preview_poses))
         .route("/jobs/compile", post(job_http::compile_job))
@@ -363,6 +364,20 @@ async fn wait_operation(
         server
             .runtime
             .wait_operation(&id, &instance.id, OPERATION_WAIT)
+            .await?,
+    ))
+}
+
+async fn live_motion(
+    State(server): State<Arc<ServerHttpState>>,
+    trace: Option<Extension<super::RequestTraceContext>>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<hebbian_contracts::LiveMotionRequest>,
+) -> Result<Json<hebbian_contracts::LiveMotionReceipt>, HttpFailure> {
+    Ok(Json(
+        server
+            .runtime
+            .live_motion(input, super::submission_context(trace, &headers))
             .await?,
     ))
 }

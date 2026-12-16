@@ -4702,6 +4702,131 @@
           }
         ]
       },
+      "LiveMotionReceipt": {
+        "description": "Admission of a live input, independent of arrival at the requested pose.",
+        "properties": {
+          "motion_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "motion_id"
+        ],
+        "type": "object"
+      },
+      "LiveMotionRequest": {
+        "description": "Opening reserves the arm without moving it. Only the opener may change the target.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "arm": {
+                "type": "string"
+              },
+              "expected_revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "open",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "server_instance_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "arm",
+              "server_instance_id",
+              "expected_revision"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "update",
+                "type": "string"
+              },
+              "motion_id": {
+                "type": "string"
+              },
+              "sequence": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "$ref": "#/components/schemas/LivePose"
+              }
+            },
+            "required": [
+              "kind",
+              "motion_id",
+              "sequence",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "finish",
+                "type": "string"
+              },
+              "motion_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "motion_id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "LivePose": {
+        "additionalProperties": false,
+        "description": "A replaceable tool target in the same coordinates as a job pose.",
+        "properties": {
+          "orientation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PoseOrientation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
       "LiveRun": {
         "description": "The model loop's live telemetry, as the viewer draws it.",
         "properties": {
@@ -11557,6 +11682,74 @@
           }
         },
         "summary": "Inspect a retained server-owned compilation.",
+        "x-rua-scope": "robot",
+        "x-sdk": true
+      }
+    },
+    "/v1/robots/{robot_id}/live-motion": {
+      "post": {
+        "operationId": "live_motion_http",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The connection ID from `POST /session/connect`. Enabling, motion and jobs require it.",
+            "in": "header",
+            "name": "x-rua-connection",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveMotionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveMotionReceipt"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Open a live motion, replace its tool target, or release it. Acknowledges admission without waiting to reach the pose.",
         "x-rua-scope": "robot",
         "x-sdk": true
       }

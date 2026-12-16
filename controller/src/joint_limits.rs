@@ -94,14 +94,18 @@ mod tests {
     fn a_wire_target_at_the_joint_limit_is_admitted() {
         let upper_limit = 1.709_203_884_727_313_9_f64;
         for (target, should_be_admitted) in [(upper_limit, true), (upper_limit.next_up(), false)] {
-            let command = Command::StreamJoints {
-                positions: vec![target],
-                gripper_angle: None,
+            let command = Command::StartLiveMotion {
+                target: hebbian_contracts::LiveTarget::Joints {
+                    positions: vec![target],
+                    gripper_angle: None,
+                },
                 joint_speed: None,
-                stream_command_id: None,
             };
             let encoded = serde_json::to_vec(&command).unwrap();
-            let Command::StreamJoints { positions, .. } = serde_json::from_slice(&encoded).unwrap()
+            let Command::StartLiveMotion {
+                target: hebbian_contracts::LiveTarget::Joints { positions, .. },
+                ..
+            } = serde_json::from_slice(&encoded).unwrap()
             else {
                 panic!("Expected a joint stream command");
             };

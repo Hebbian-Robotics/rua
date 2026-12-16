@@ -10,6 +10,7 @@ use super::{
 };
 
 pub(super) struct AdmissionState {
+    pub(super) live_motions: super::live_motion::LiveMotions,
     executions: ExecutionRegistry,
     operations: Operations,
     events: Arc<EventJournal>,
@@ -55,6 +56,7 @@ impl AdmissionOwner {
         let (decisions, mut pending) = mpsc::channel::<Decision>(64);
         runtime.spawn(async move {
             let mut state = AdmissionState {
+                live_motions: super::live_motion::LiveMotions::default(),
                 executions: ExecutionRegistry::default(),
                 operations: Operations::default(),
                 events,

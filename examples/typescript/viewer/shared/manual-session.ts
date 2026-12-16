@@ -1,5 +1,6 @@
 import {
   jobRunSchema,
+  liveMotionRequestSchema,
   liveRunSchema,
   previewPoseSchema,
   robotCommandSchema,
@@ -17,6 +18,14 @@ const demonstrationLabel = z
   .max(DEMONSTRATION_LABEL_LIMIT)
   .optional();
 export const manualRequest = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("live"),
+    input: z.union([
+      liveMotionRequestSchema.options[0].omit({ server_instance_id: true }),
+      liveMotionRequestSchema.options[1],
+      liveMotionRequestSchema.options[2],
+    ]),
+  }),
   z.object({ kind: z.literal("heartbeat") }),
   z.object({ kind: z.literal("connect"), record: z.boolean() }),
   z.object({ kind: z.literal("disconnect") }),

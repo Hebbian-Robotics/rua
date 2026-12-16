@@ -18,6 +18,35 @@ The server's [joint limits and protective stops](control-invariants.md)
 require [per-arm calibration](so101-calibration.md). Verify physical workspace
 clearance separately before motion.
 
+## Live control
+
+Use a job for a path that must run in order, including waypoints or a
+required camera. For a held control, use one live motion per arm. Both
+reserve the arm through the same execution authority. The server projects
+each fresh tool pose from measured joint feedback. The controller can
+change direction before reaching the preceding target. It does not plan a
+detour around an unreachable target.
+
+Connect to the robot and enable the arm first. Supply positions in metres
+in the arm frame and an optional orientation. Open without moving, update
+while input is active and finish on release or loss of focus.
+
+- TypeScript exposes `client.startLiveMotion({ arm, expectedRevision, onError })`.
+  Call `motion.update(target)` on fresh input. Only the newest unsent target
+  survives a slow request. Call `await motion.finish()` before starting a job.
+- Rust exposes `client.open_live_motion(arm, revision, None).await?`.
+  Await each `motion.update(target)` and then `motion.finish()`.
+- Python exposes `async with client.arm(name).live_motion() as motion`.
+  Await `motion.update(target)` inside the context. Exit to finish.
+
+The HTTP endpoint is `POST /live-motion`. Open with the observed revision and
+server instance. Include the returned motion ID on updates and finish.
+Update sequence numbers start at one. An update acknowledges acceptance,
+not arrival. Finish discards pending input and waits for a hold. Silence
+expires after the controller's configured stream timeout. After an error,
+release the control and check state before starting again. Live motion
+does not create a durable job run or resume after a disconnect.
+
 ## Command outcomes
 
 An admission refusal leaves that request unapplied. For an admitted command,

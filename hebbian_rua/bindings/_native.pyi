@@ -14,7 +14,14 @@ def concise_output(value: object, *, keep_server_context: bool = False) -> objec
 class Telemetry:
     async def receive(self) -> object | None: ...
 
+class NativeLiveMotion:
+    async def update(self, target: object) -> None: ...
+    async def finish(self) -> None: ...
+
 class NativeRuaClient:
+    async def open_live_motion(
+        self, arm: str, revision: int, speed: float | None
+    ) -> NativeLiveMotion: ...
     def __init__(
         self,
         server: str,

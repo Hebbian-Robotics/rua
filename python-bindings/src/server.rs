@@ -80,6 +80,42 @@ impl NativeRuaClient {
     }
 }
 
+#[pyclass(module = "hebbian_rua.bindings._native")]
+struct NativeLiveMotion {
+    motion: Arc<Mutex<Option<hebbian_rua::LiveMotion>>>,
+    closed: watch::Receiver<bool>,
+}
+
+#[pymethods]
+impl NativeLiveMotion {
+    fn update<'py>(
+        &self,
+        py: Python<'py>,
+        target: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let target = depythonize(target)?;
+        let mut guard = Arc::clone(&self.motion)
+            .try_lock_owned()
+            .map_err(|_| PyRuntimeError::new_err("Wait for the pending target acknowledgement"))?;
+        NativeRuaClient::guarded(py, self.closed.clone(), async move {
+            let motion = guard
+                .as_mut()
+                .ok_or_else(|| hebbian_rua::Error::Connection("Live motion ended".into()))?;
+            motion.update(target).await
+        })
+    }
+
+    fn finish<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let motion = Arc::clone(&self.motion);
+        NativeRuaClient::guarded(py, self.closed.clone(), async move {
+            if let Some(active) = motion.lock().await.take() {
+                active.finish().await?;
+            }
+            Ok(())
+        })
+    }
+}
+
 #[pymethods]
 impl NativeRuaClient {
     #[new]
@@ -416,6 +452,28 @@ impl NativeRuaClient {
         let request = depythonize(request)?;
         self.operation(py, move |server| async move {
             server.capture_observation_http(&request).await
+        })
+    }
+
+    fn open_live_motion<'py>(
+        &self,
+        py: Python<'py>,
+        arm: String,
+        revision: u64,
+        speed: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let server = self.current()?;
+        let speed = depythonize(speed)?;
+        let closed = self.closed.subscribe();
+        future_into_py(py, async move {
+            let motion = server
+                .open_live_motion(&arm, revision, speed)
+                .await
+                .map_err(server_error)?;
+            Ok(NativeLiveMotion {
+                motion: Arc::new(Mutex::new(Some(motion))),
+                closed,
+            })
         })
     }
 

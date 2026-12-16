@@ -392,7 +392,7 @@ impl LinkHandle {
                     authority,
                     admission,
                     std::slice::from_ref(&gate),
-                    || enqueue(0),
+                    || enqueue(self.fencing_token(authority.generation).unwrap_or_default()),
                 )
             }
         }

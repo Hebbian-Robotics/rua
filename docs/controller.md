@@ -351,6 +351,25 @@ startup details alongside warnings and errors. The server's child processes
 inherit the filter. Guard reports and the bound HTTP address are emitted
 independently of it.
 
+## Live target updates
+
+The controller accepts live motion through the same fenced command link as
+other arm commands. These are internal controller messages. The public job API
+still takes a fixed plan.
+
+- `StartLiveMotion` takes the first target and returns one command ID. Joint
+  targets can include a gripper opening. Learned pose targets require a policy.
+- `UpdateLiveMotion` replaces the target for that ID. Sequence numbers start
+  at one and may skip values. A late or duplicate update cannot change the
+  target or refresh its deadline. The target kind and joint speed stay fixed.
+- `FinishLiveMotion` closes updates immediately. The motor loop brakes and
+  holds. Updates also expire after `stream_goal_timeout_seconds` without a
+  valid target, even between motor ticks.
+
+The controller measures that timeout from local receipt. A sender must discard
+superseded input before transmission. Sequence numbers alone cannot identify
+a delayed first target.
+
 ## Motion path boundaries
 
 | Input | Final reference owner |

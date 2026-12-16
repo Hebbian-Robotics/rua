@@ -175,6 +175,15 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.compiledJobSchema.parse(payload),
       );
     },
+    /** Open a live motion, replace its tool target, or release it. Acknowledges admission without waiting to reach the pose. */
+    liveMotionHttp(body: z.input<typeof schemas.liveMotionRequestSchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/live-motion`),
+        "POST",
+        (payload) => schemas.liveMotionReceiptSchema.parse(payload),
+        body,
+      );
+    },
     /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */
     cameraPublishToken(
       body: z.input<typeof schemas.cameraPublishRequestSchema>,

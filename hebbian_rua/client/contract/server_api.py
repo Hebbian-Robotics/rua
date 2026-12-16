@@ -1154,6 +1154,37 @@ class NotesUpdateEvent(BaseModel):
     type: Literal["notes_update"] = "notes_update"
 
 
+class LiveMotionReceipt(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    motion_id: str
+
+
+class LiveMotionRequest1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm: str
+    expected_revision: Annotated[int, Field(ge=0)]
+    kind: Literal["open"] = "open"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
+    server_instance_id: str
+
+
+class LiveMotionRequest3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["finish"] = "finish"
+    motion_id: str
+
+
 class MaintenanceReservation(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3550,6 +3581,15 @@ class PlanUpdateEvent(BaseModel):
     type: Literal["plan_update"] = "plan_update"
 
 
+class LivePose(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    orientation: GraspOrientation | QuaternionOrientation | None = None
+    position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+
+
 class LiveRun(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -4031,6 +4071,31 @@ class JobWaypoint(BaseModel):
             title="GripperOpening",
         ),
     ] = None
+
+
+class LiveMotionRequest2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["update"] = "update"
+    motion_id: str
+    sequence: Annotated[int, Field(ge=0)]
+    target: LivePose
+
+
+class LiveMotionRequest(
+    RootModel[LiveMotionRequest1 | LiveMotionRequest2 | LiveMotionRequest3]
+):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        LiveMotionRequest1 | LiveMotionRequest2 | LiveMotionRequest3,
+        Field(
+            description="Opening reserves the arm without moving it. Only the opener may change the target."
+        ),
+    ]
 
 
 class OperationCompletion(BaseModel):

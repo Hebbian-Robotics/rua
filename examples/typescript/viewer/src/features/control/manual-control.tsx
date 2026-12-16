@@ -25,6 +25,7 @@ import { DEMONSTRATION_LABEL_LIMIT } from "../../../shared/manual-session.js";
 import type { MotionLimits } from "../../../shared/run-api.js";
 import { type CommandResult, commandMessage } from "../../control-logic.js";
 import { errorMessage } from "../../errors.js";
+import { viewerFeedback } from "../../live-feedback.js";
 import { manualJobs } from "../../manual-jobs.js";
 import {
   type Orientation,
@@ -109,6 +110,7 @@ export function ManualControl({
   projectionValidity,
   dragging,
 }: ManualProps) {
+  const [follow, setFollow] = useState(false);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [previewStatus, setPreviewStatus] = useState(
@@ -251,12 +253,85 @@ export function ManualControl({
     };
   }, [setProjection]);
 
+  const following = active && follow && dragging && !blockedReason && !pending;
+  const live = useRef<ReturnType<
+    typeof serverConnection.startLiveMotion
+  > | null>(null);
+  const revision = arm?.revision;
+  const speed = requestedLimits?.max_joint_speed;
+  useEffect(() => {
+    if (!following || revision === undefined) return;
+    const expectedRevision = revision;
+    const initial = latestTarget.current;
+    let ended = false;
+    const stop = () => {
+      ended = true;
+      const motion = live.current;
+      live.current = null;
+      if (motion)
+        void motion
+          .finish()
+          .catch((error: unknown) => setMessage(errorMessage(error)));
+    };
+    function disarm() {
+      stop();
+      setFollow(false);
+    }
+    function sendTarget() {
+      if (ended) return;
+      const position = latestTarget.current;
+      if (
+        !position ||
+        document.hidden ||
+        !serverConnection.isConnected() ||
+        !serverConnection.isConnectedToRobot() ||
+        !viewerFeedback.hasRecentSample(armName)
+      ) {
+        disarm();
+        return;
+      }
+      // ROBOT-SAFETY: Grabbing a previously placed handle must not move the arm.
+      if (
+        !live.current &&
+        initial?.every((coordinate, index) => coordinate === position[index])
+      )
+        return;
+      const motion =
+        live.current ??
+        serverConnection.startLiveMotion({
+          arm: armName,
+          expectedRevision,
+          maxJointSpeed: speed,
+          onError(error) {
+            if (live.current !== motion) return;
+            ended = true;
+            live.current = null;
+            setFollow(false);
+            setMessage(errorMessage(error));
+          },
+        });
+      live.current = motion;
+      motion.update({ position, orientation: latestOrientation.current });
+    }
+    const timer = window.setInterval(sendTarget, 50);
+    window.addEventListener("blur", disarm);
+    document.addEventListener("visibilitychange", disarm);
+    window.addEventListener("pointercancel", disarm);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("blur", disarm);
+      document.removeEventListener("visibilitychange", disarm);
+      window.removeEventListener("pointercancel", disarm);
+      stop();
+    };
+  }, [following, armName, revision, speed]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: Orientation and arm changes require a new projection.
   useEffect(() => {
     setConfirmed(null);
-    if (target) projectionActor.current?.targetChanged();
+    if (target && !following) projectionActor.current?.targetChanged();
     else projectionActor.current?.clear();
-  }, [target, orientation, armName, requestedLimits]);
+  }, [target, orientation, armName, requestedLimits, following]);
 
   useEffect(() => {
     setPositionDraft(
@@ -448,6 +523,15 @@ export function ManualControl({
       >
         <legend className="sr-only">Manual controls</legend>
         <h3>Goal</h3>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={follow}
+            disabled={pending || dragging}
+            onChange={(event) => setFollow(event.target.checked)}
+          />
+          Follow target while dragging
+        </label>
         <div className="control-actions">
           <Button
             variant="outline"
@@ -591,23 +675,28 @@ export function ManualControl({
           )}
         </details>
         <div className="control-actions">
-          <Button disabled={moveBlocked !== null || pending} onClick={move}>
+          <Button
+            disabled={moveBlocked !== null || pending || following}
+            onClick={move}
+          >
             {pending ? "Sending move…" : "Move to goal"}
           </Button>
         </div>
         <p className="manual-target-status">
           {formatMotionDetail(
-            previewUnavailable
-              ? previewStatus
-              : dragging
-                ? "Release the goal to check the preview."
-                : target
-                  ? projectionValidity === false ||
-                    arm?.mode !== "holding" ||
-                    (confirmedForSelection && projectionValidity === null)
-                    ? (moveBlocked ?? previewStatus)
-                    : previewStatus
-                  : "Drag a goal in the robot view or use the current pose.",
+            following
+              ? "Following live. Release to stop."
+              : previewUnavailable
+                ? previewStatus
+                : dragging
+                  ? "Release the goal to check the preview."
+                  : target
+                    ? projectionValidity === false ||
+                      arm?.mode !== "holding" ||
+                      (confirmedForSelection && projectionValidity === null)
+                      ? (moveBlocked ?? previewStatus)
+                      : previewStatus
+                    : "Drag a goal in the robot view or use the current pose.",
           )}
         </p>
       </fieldset>

@@ -10,6 +10,7 @@ mod history;
 mod interlocks;
 mod job_images;
 mod jobs;
+mod live_motion;
 mod previews;
 mod required_cameras;
 mod session;

@@ -44,6 +44,7 @@ from hebbian_rua.client.contract.server_api import (
     JobRun,
     JobStep,
     JobTraceContext,
+    LivePose,
     ObservationAnswer,
     ObservationRequest,
     OperationStatus,
@@ -142,6 +143,16 @@ async def _command_result(result: Awaitable[object]) -> CommandResult:
     return CommandResult(CommandRecord.model_validate(record))
 
 
+@dataclass(frozen=True)
+class LiveMotion:
+    """Replace the tool target without waiting for the arm to arrive."""
+
+    _motion: _native.NativeLiveMotion
+
+    async def update(self, target: LivePose) -> None:
+        await self._motion.update(target.model_dump(mode="json"))
+
+
 class Arm(ArmPowerCommands):
     """Observations, jobs, power and stop controls for one server arm."""
 
@@ -151,6 +162,22 @@ class Arm(ArmPowerCommands):
         self._client = client
         self.name = name
         self._required_cameras = required_cameras
+
+    @asynccontextmanager
+    async def live_motion(
+        self, *, max_joint_speed: float | None = None
+    ) -> AsyncGenerator[LiveMotion]:
+        """Hold control during live input and release it on context exit."""
+        if self._required_cameras:
+            raise ValueError("Live motion cannot enforce required job cameras")
+        arm = await self.state()
+        motion = await self._client._native.open_live_motion(
+            self.name, arm.revision, max_joint_speed
+        )
+        try:
+            yield LiveMotion(motion)
+        finally:
+            await motion.finish()
 
     async def state(self) -> ArmState:
         server = await self._client.state()

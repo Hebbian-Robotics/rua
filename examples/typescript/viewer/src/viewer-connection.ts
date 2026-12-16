@@ -1,8 +1,11 @@
 import {
   type ArmCommandOptions,
   commandAnswerSchema,
+  createLiveMotion,
   type JobRun,
+  type LiveMotionOptions,
   type LiveRun,
+  liveMotionReceiptSchema,
   newOperationId,
   type PreviewPose,
   previewAnswerSchema,
@@ -217,6 +220,16 @@ export const serverConnection = {
   onJobRun(listener: (sequence: JobRun | null) => void) {
     listener(latestSequence);
     return sequences.subscribe(listener);
+  },
+  startLiveMotion(options: LiveMotionOptions) {
+    const owner = sessionId;
+    return createLiveMotion(async (input) => {
+      if (!owner || sessionId !== owner)
+        throw new Error("Viewer session ended");
+      return liveMotionReceiptSchema.parse(
+        await request({ kind: "live", input }),
+      );
+    }, options);
   },
   async preview(arm: string, pose: PreviewPose) {
     const answer = await request({ kind: "preview", arm, pose });

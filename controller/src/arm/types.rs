@@ -41,6 +41,7 @@ impl From<&crate::config::PolicyConfig> for PoseGoalSettings {
 
 #[derive(Debug, Clone)]
 pub struct Limits {
+    pub live_timeout: std::time::Duration,
     pub joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits,
     pub gripper: Option<(f64, f64)>,
     pub pose_goals: Option<PoseGoalSettings>,
@@ -53,6 +54,7 @@ pub struct Limits {
 impl From<&crate::config::ControllerConfig> for Limits {
     fn from(config: &crate::config::ControllerConfig) -> Self {
         Self {
+            live_timeout: config.control_timing.stream_goal_timeout,
             joint_bounds: config.recovery_limits().clone(),
             gripper: config
                 .gripper
@@ -146,6 +148,7 @@ pub(super) struct HeldStreamGoal {
     pub(super) command_id: hebbian_contracts::CommandId,
     pub(super) goal: StreamGoal,
     pub(super) last_goal_at: Instant,
+    pub(super) sequence: u64,
     pub(super) finish_requested: bool,
 }
 

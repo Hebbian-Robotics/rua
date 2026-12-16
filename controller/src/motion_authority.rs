@@ -62,9 +62,9 @@ impl CommandAuthority {
             Command::ClearFault => Self::Admit(ArmAdmission::ClearFault),
             Command::Enable
             | Command::Move { .. }
-            | Command::StreamJoints { .. }
-            | Command::FinishStream { .. }
-            | Command::StreamPose { .. }
+            | Command::StartLiveMotion { .. }
+            | Command::FinishLiveMotion { .. }
+            | Command::UpdateLiveMotion { .. }
             | Command::ReachPose { .. }
             | Command::SetGripper { .. } => Self::Admit(ArmAdmission::Normal),
         }

@@ -2312,3 +2312,31 @@ async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult 
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_motion_reserves_one_arm_then_returns_it_to_jobs() -> TestResult {
+    use hebbian_rua::contracts::LivePose;
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    let state = within(client.state()).await??;
+    let arm = &state.arms[0];
+    let tool = arm.tool.as_ref().ok_or("expected tool feedback")?;
+    let mut motion = within(client.open_live_motion(ARM, arm.revision, None)).await??;
+    assert!(
+        client
+            .open_live_motion(ARM, arm.revision, None)
+            .await
+            .is_err()
+    );
+    let pose = LivePose {
+        position: tool.position,
+        orientation: None,
+    };
+    within(motion.update(pose.clone())).await??;
+    within(motion.update(pose)).await??;
+    within(motion.finish()).await??;
+    let run = within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??;
+    completed_step_record(run)?;
+    Ok(())
+}

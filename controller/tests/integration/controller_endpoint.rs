@@ -139,11 +139,12 @@ fn the_controller_endpoint_drives_motion_and_reports_a_persistent_fault_until_sh
     );
     submit(
         &arm,
-        Command::StreamJoints {
-            gripper_angle: None,
-            positions: vec![0.25, 0.0],
+        Command::StartLiveMotion {
+            target: hebbian_contracts::LiveTarget::Joints {
+                gripper_angle: None,
+                positions: vec![0.25, 0.0],
+            },
             joint_speed: None,
-            stream_command_id: None,
         },
     );
     wait_for_event(

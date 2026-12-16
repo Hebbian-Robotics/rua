@@ -2432,6 +2432,60 @@ export const knownRunEventSchema = z
 
 export type KnownRunEventSchemaType = z.infer<typeof knownRunEventSchema>;
 
+export const liveMotionReceiptSchema = z
+  .object({
+    motion_id: z.string(),
+  })
+  .describe(
+    "Admission of a live input, independent of arrival at the requested pose.",
+  );
+
+export type LiveMotionReceiptSchemaType = z.infer<
+  typeof liveMotionReceiptSchema
+>;
+
+export const livePoseSchema = z
+  .strictObject({
+    orientation: z
+      .union([poseOrientationSchema, z.null().nullable()])
+      .optional(),
+    position: z.array(z.number()).min(3).max(3),
+  })
+  .describe("A replaceable tool target in the same coordinates as a job pose.");
+
+export type LivePoseSchemaType = z.infer<typeof livePoseSchema>;
+
+export const liveMotionRequestSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      arm: z.string(),
+      expected_revision: z.int().min(0),
+      kind: z.enum(["open"]),
+      /**
+       * JointSpeed
+       */
+      max_joint_speed: z.number().gt(0).nullish(),
+      server_instance_id: z.string(),
+    }),
+    z.strictObject({
+      kind: z.enum(["update"]),
+      motion_id: z.string(),
+      sequence: z.uint32().min(0),
+      target: livePoseSchema,
+    }),
+    z.strictObject({
+      kind: z.enum(["finish"]),
+      motion_id: z.string(),
+    }),
+  ])
+  .describe(
+    "Opening reserves the arm without moving it. Only the opener may change the target.",
+  );
+
+export type LiveMotionRequestSchemaType = z.infer<
+  typeof liveMotionRequestSchema
+>;
+
 export const runMemorySchema = z
   .object({
     notes: z.array(z.string()),

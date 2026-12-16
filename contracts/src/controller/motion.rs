@@ -205,6 +205,21 @@ pub enum RejectionReason {
     Malformed,
 }
 
+/// A replaceable destination within one live motion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LiveTarget {
+    Joints {
+        positions: Vec<f64>,
+        gripper_angle: Option<JawAngle>,
+    },
+    /// Tool pose for a controller with a learned policy.
+    LearnedPose {
+        position: [f64; 3],
+        quaternion: [f64; 4],
+    },
+}
+
 /// Client to arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -239,24 +254,19 @@ pub enum Command {
         path_limited: Option<PathLimited>,
         pose_limited: Option<PoseLimited>,
     },
-    /// Track these joint positions; later goals carry the id the first returned.
-    #[schemars(title = "StreamJointsCommand")]
-    StreamJoints {
-        /// The gripper's newest target, applied together with the joints.
-        gripper_angle: Option<JawAngle>,
-        positions: Vec<f64>,
+    /// Open one live motion. The returned command ID identifies every subsequent update.
+    StartLiveMotion {
+        target: LiveTarget,
         joint_speed: Option<JointSpeed>,
-        stream_command_id: Option<crate::CommandId>,
     },
-    /// Brake and hold at the end of an explicitly released stream.
-    FinishStream { stream_command_id: crate::CommandId },
-    /// Reach this tool pose with the learned policy; later goals carry the id.
-    #[schemars(title = "StreamPoseCommand")]
-    StreamPose {
-        position: [f64; 3],
-        quaternion: [f64; 4],
-        stream_command_id: Option<crate::CommandId>,
+    /// Replace the target without scheduling another movement. Sequence numbers start at one.
+    UpdateLiveMotion {
+        command_id: crate::CommandId,
+        sequence: u64,
+        target: LiveTarget,
     },
+    /// Brake and hold. No later updates can extend this motion.
+    FinishLiveMotion { command_id: crate::CommandId },
     /// Reach this tool pose with the learned policy and finish: the command ends
     /// once the tool has stayed within both tolerances and the arm has come to
     /// rest, or times out.

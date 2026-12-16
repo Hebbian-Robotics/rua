@@ -971,7 +971,7 @@ pub(super) fn run_compiled_job(
     {
         return Err(ExecutionRefusal::FreshRevisionsRequired);
     }
-    validate_job_arms(&links, &arms, &mut execution.expected_revisions)?;
+    validate_execution_arms(&links, &arms, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
         compilation_id: execution.artifact.compilation.compilation_id.clone(),
@@ -986,15 +986,7 @@ pub(super) fn run_compiled_job(
         .iter()
         .map(|arm| generations[arm].clone())
         .collect::<Vec<_>>();
-    let reservation = motion_authority
-        .reserve_run(&arm_generations, || {
-            Ok::<_, ExecutionRefusal>(
-                arms.iter()
-                    .map(|arm| links[arm].fence_prior_submissions())
-                    .collect(),
-            )
-        })
-        .map_err(|failure| ExecutionRefusal::Admission(failure.detail))??;
+    let reservation = reserve_execution(&motion_authority, &links, &arms, &arm_generations)?;
     let admission = Arc::new(ExecutionAdmission {
         motion_authority,
         camera_checks,
@@ -1018,7 +1010,24 @@ pub(super) fn run_compiled_job(
     ))
 }
 
-fn validate_job_arms(
+pub(super) fn reserve_execution(
+    motion_authority: &MotionAuthority,
+    links: &BTreeMap<String, LinkHandle>,
+    arms: &[String],
+    arm_generations: &[GenerationTicket],
+) -> Result<Arc<[GenerationTicket]>, ExecutionRefusal> {
+    motion_authority
+        .reserve_run(arm_generations, || {
+            Ok::<_, ExecutionRefusal>(
+                arms.iter()
+                    .map(|arm| links[arm].fence_prior_submissions())
+                    .collect(),
+            )
+        })
+        .map_err(|failure| ExecutionRefusal::Admission(failure.detail))?
+}
+
+pub(super) fn validate_execution_arms(
     links: &BTreeMap<String, LinkHandle>,
     arms: &[String],
     expected_revisions: &mut BTreeMap<String, u64>,

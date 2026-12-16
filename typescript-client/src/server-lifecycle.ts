@@ -567,5 +567,10 @@ export function createServerLifecycle(
       };
     },
   };
-  return { live, requestSignal, waitForStateEvent };
+  return {
+    live,
+    requestSignal,
+    waitForStateEvent,
+    currentInstance: () => eventCursor?.split(":")[0],
+  };
 }

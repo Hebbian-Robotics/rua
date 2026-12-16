@@ -427,8 +427,7 @@ impl Loop<'_> {
             return Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)));
         }
         let command_id = stream.command_id.as_str();
-        let timeout = self.config.control_timing.stream_goal_timeout;
-        let timed_out = self.core.stream_timed_out(command_id, now.instant, timeout);
+        let timed_out = self.core.stream_timed_out(command_id, now.instant);
         match self.core.stream_goal(command_id) {
             None => Err(Trip::Trajectory("The stream has no goal".into())),
             Some(_) if timed_out => {

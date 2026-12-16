@@ -3,6 +3,12 @@ export * from "./generated/api-schemas.js";
 export { armPowerCommands } from "./generated/arm-commands.js";
 export { createHistoryTool } from "./history-tool.js";
 export { jobOutcome } from "./job-outcome.js";
+export {
+  createLiveMotion,
+  type LiveMotion,
+  type LiveMotionInput,
+  type LiveMotionOptions,
+} from "./live-motion.js";
 export type {
   ModelContent,
   OutputFormatter,
