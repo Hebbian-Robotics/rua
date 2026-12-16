@@ -483,7 +483,7 @@ impl Execution {
                 joint_speed: self.speed,
             },
         };
-        // Keep the command ID even for a late acknowledgement so we can
+        // WHY: Keep the command ID even for a late acknowledgement so we can
         // confirm a controlled hold before accepting another target.
         let Ok(result) = timeout(Duration::from_secs(3), self.dispatch(command)).await else {
             let _ = self.link.interrupt(None);
