@@ -794,7 +794,27 @@ export type AssignWorkspaceArmResponseSchemaType = z.infer<
   typeof assignWorkspaceArmResponseSchema
 >;
 
+export const cameraPlacementSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      arm: z.string(),
+      kind: z.enum(["wrist"]),
+    }),
+    z.strictObject({
+      kind: z.enum(["fixed"]),
+    }),
+  ])
+  .describe(
+    "Where a camera sits. A person records it, because it cannot be detected.",
+  );
+
+export type CameraPlacementSchemaType = z.infer<typeof cameraPlacementSchema>;
+
 export const cameraBindingSchema = z.strictObject({
+  placement: z
+    .union([cameraPlacementSchema, z.null().nullable()])
+    .optional()
+    .describe("Where the camera sits, as recorded by a person."),
   port: z
     .string()
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
@@ -1808,6 +1828,13 @@ export const historyJobMatchSchema = z.object({
   operator: z.union([jobOperatorSchema, z.null().nullable()]).optional(),
   phase: z.union([jobRunPhaseSchema, z.null().nullable()]).optional(),
   rejection: z.string().nullish(),
+  robot_id: z
+    .string()
+    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .nullish()
+    .describe(
+      "The robot the controller was when the run was admitted. Runs from before\nrobots were recorded have none.",
+    ),
   run_id: z.string(),
   submitted_unix_nano: unixNanosSchema,
   task_id: z.string().nullish(),
@@ -1841,6 +1868,13 @@ export const historyQuerySchema = z
     failures_only: z.boolean().optional().default(false),
     model: z.string().nullish(),
     operator: z.union([operatorRoleSchema, z.null().nullable()]).optional(),
+    robot_id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .nullish()
+      .describe(
+        "Only runs, and tasks with runs or events, recorded for this robot.",
+      ),
     task_id: z.string().nullish(),
     text: z.string().nullish(),
   })

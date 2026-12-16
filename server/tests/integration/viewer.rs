@@ -267,9 +267,13 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let recording = mounted.recording.clone();
     server
         .job_runtime()
-        .attach_job_history(&scratch.join("history.sqlite3"), move || {
-            recording.active_recording()
-        })
+        .attach_job_history(
+            &scratch.join("history.sqlite3"),
+            hebbian_rua_core::runtime::HistorySources {
+                active_recording: Arc::new(move || recording.active_recording()),
+                current_robot: Arc::new(|| None),
+            },
+        )
         .unwrap();
     let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
     mounted.attach_arms(&arms);

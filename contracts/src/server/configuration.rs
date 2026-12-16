@@ -42,6 +42,9 @@ pub struct CameraBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("pattern" = "^[A-Za-z0-9_-]{1,64}$"))]
     pub port: Option<String>,
+    /// Where the camera sits, as recorded by a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<crate::CameraPlacement>,
 }
 
 /// The immutable representation used for a strong configuration entity tag.

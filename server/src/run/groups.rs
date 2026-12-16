@@ -28,6 +28,9 @@ use crate::media::{MediaPlan, MediaSupervisor};
 
 pub(super) struct Group {
     provisioned: ControllerDescriptor,
+    robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
+    recording: std::sync::Mutex<RobotRecording>,
+    reported_board: Option<tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>>,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
     pub(super) shutdown_requested: Arc<AtomicBool>,
@@ -37,6 +40,18 @@ pub(super) struct Group {
     telemetry: web::TelemetrySource,
     capabilities: web::MediaCapabilities,
     recording_archive: Option<crate::RecordingArchiveFactory>,
+}
+
+struct RobotRecording {
+    installed: Option<hebbian_contracts::Composition>,
+    adopt: Option<hebbian_contracts::RobotId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CameraRefresh {
+    Applied,
+    NotRunning,
+    Deferred,
 }
 
 pub(super) struct Installed {
@@ -181,11 +196,18 @@ impl Installed {
             activation.as_ref(),
             group.recording_archive.as_ref(),
         )?;
+        let robot_of = Arc::downgrade(group);
         let (routes, mounted, job_runtime) = api.mount(
             &group.runtime,
             group.telemetry.clone(),
             group.capabilities.clone(),
             activation.as_ref().map(|active| &active.check),
+            Arc::new(move || {
+                robot_of
+                    .upgrade()
+                    .and_then(|group| group.current_robot())
+                    .map(|robot| robot.id)
+            }),
         )?;
         if let Some(activation) = activation {
             let check = activation.check;
@@ -281,6 +303,7 @@ impl Group {
             controller.arm_ids = management.provisioned_arms(id);
             controller.arm_ids.sort_unstable();
         }
+        controller.robot_id = self.current_robot().map(|robot| robot.id.to_string());
         controller
     }
 
@@ -359,6 +382,96 @@ impl Group {
     // after the desired revision has been durably committed.
     pub(super) fn install(
         self: &Arc<Self>,
+        current: RwLockWriteGuard<'_, Option<Installed>>,
+        deployment: ApiDeployment,
+        previous: &ConfigurationRevision,
+        target: ConfigurationRevision,
+    ) -> Result<()> {
+        let composition = deployment.composition.clone();
+        self.install_deployment(current, deployment, previous, target)?;
+        self.record_robot(composition);
+        Ok(())
+    }
+
+    // WHY: The robot is recorded after it runs, so a failed install never mints
+    // one. A failed record leaves the controller running; the next install
+    // records the robot again.
+    // INVARIANT: Installs and board reports record under one lock, always from
+    // the latest installed composition, so neither restores an older setup.
+    fn record_robot(&self, installed: Option<hebbian_contracts::Composition>) {
+        let mut recording = self
+            .recording
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if installed.is_some() {
+            recording.installed = installed;
+        }
+        let (Some((store, id)), Some(mut composition)) =
+            (&self.source, recording.installed.clone())
+        else {
+            return;
+        };
+        // INVARIANT: A remote controller's host is the board it last reported,
+        // whatever the installed composition named, so different hardware is
+        // always a different robot.
+        if let Some(serial) = self
+            .reported_board
+            .as_ref()
+            .and_then(|reported| reported.borrow().clone())
+        {
+            composition.host = hebbian_contracts::HostIdentity::Board { serial };
+        }
+        match store.record_robot(id, &composition, recording.adopt.as_ref()) {
+            Ok(robot) => {
+                // INVARIANT: The catalog's ID is offered until a record exists,
+                // even if the controller starts parked.
+                recording.adopt = None;
+                *self
+                    .robot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(robot);
+            }
+            Err(error) => tracing::warn!(group = id, %error, "Could not record the robot"),
+        }
+    }
+
+    // WHY: Every group shares one configuration store, so any group can resolve
+    // a robot that its controller once ran.
+    pub(super) fn read_robot(
+        &self,
+        id: &hebbian_contracts::RobotId,
+    ) -> anyhow::Result<Option<hebbian_contracts::RobotRecord>> {
+        self.source
+            .as_ref()
+            .map_or(Ok(None), |(store, _)| store.read_robot(id))
+    }
+
+    // INVARIANT: A remote controller names its board when it attaches. A board other
+    // than the recorded host is a different robot.
+    fn follow_reported_board(self: &Arc<Self>) {
+        let Some(mut reported) = self.reported_board.clone() else {
+            return;
+        };
+        let group = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            while reported.changed().await.is_ok() {
+                let Some(group) = group.upgrade() else {
+                    return;
+                };
+                let _ = tokio::task::spawn_blocking(move || group.record_robot(None)).await;
+            }
+        });
+    }
+
+    pub(super) fn current_robot(&self) -> Option<hebbian_contracts::RobotRecord> {
+        self.robot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn install_deployment(
+        self: &Arc<Self>,
         mut current: RwLockWriteGuard<'_, Option<Installed>>,
         deployment: ApiDeployment,
         previous: &ConfigurationRevision,
@@ -410,6 +523,42 @@ impl Group {
         );
         Installed::start(self, deployment, Some(target), retained)?.publish(current);
         Ok(())
+    }
+
+    // WHY: Camera relationships live outside the group's own revision. Rebuilding
+    // the current revision picks them up through the camera-only install path.
+    // ROBOT-SAFETY: Apply only when that path keeps the controller attached, no
+    // maintenance is reserved and no recording would lose its media. Otherwise
+    // the controller picks the change up at its next install.
+    pub(super) fn refresh_cameras(self: &Arc<Self>) -> Result<CameraRefresh> {
+        let Some((store, id)) = &self.source else {
+            return Ok(CameraRefresh::NotRunning);
+        };
+        let current = self.current.blocking_write();
+        let Some(installed) = current.as_ref() else {
+            return Ok(CameraRefresh::NotRunning);
+        };
+        let Some(revision) = installed.revision.clone() else {
+            return Ok(CameraRefresh::NotRunning);
+        };
+        if !installed.can_retain_controller(&revision, &revision.configuration) {
+            return Ok(CameraRefresh::Deferred);
+        }
+        if self.maintenance.remaining().is_some() {
+            return Ok(CameraRefresh::Deferred);
+        }
+        let candidate = store.build(id, &revision.configuration, revision.revision)?;
+        if !self.same_media_service(&installed.api.media, &candidate.media)
+            && !installed.mounted.recording.ready_for_maintenance()
+        {
+            return Ok(CameraRefresh::Deferred);
+        }
+        self.install(current, candidate, &revision, revision.clone())?;
+        Ok(CameraRefresh::Applied)
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.provisioned.id
     }
 
     pub(super) fn begin_shutdown(&self) {
@@ -591,6 +740,10 @@ fn tagged_response(mut response: Response, revision: Option<u64>) -> Response {
 struct Directory(Vec<Arc<Group>>);
 
 impl Directory {
+    fn any_group(&self) -> Option<Arc<Group>> {
+        self.0.first().cloned()
+    }
+
     fn group(&self, controller_id: &str) -> Option<&Arc<Group>> {
         self.0
             .iter()
@@ -670,6 +823,18 @@ pub(super) fn mount(
                     .iter()
                     .map(|arm| arm.name.as_str().to_owned())
                     .collect(),
+                robot_id: None,
+            },
+            robot: std::sync::Mutex::default(),
+            recording: std::sync::Mutex::new(RobotRecording {
+                installed: None,
+                adopt: workspace_stores.existing_robot_id(&id)?,
+            }),
+            reported_board: match &deployment.group.deployment {
+                super::ControllerDeployment::Remote(remote) => {
+                    Some(remote.reported_board.subscribe())
+                }
+                super::ControllerDeployment::Local(_) => None,
             },
             current: RwLock::new(None),
             maintenance: Arc::default(),
@@ -682,6 +847,7 @@ pub(super) fn mount(
             recording_archive: recording_archive.clone(),
         });
         let revision = management.map(|store| store.initial(&id)).transpose()?;
+        let composition = deployment.composition.clone();
         let pending = Installed::start(&group, deployment, revision, None)?;
         let mut operator_routes = group.internal_routes(recorder_credential);
         if let Some(store) = management {
@@ -693,14 +859,22 @@ pub(super) fn mount(
         // workspace authorization.
         listener = scope.nest(listener, operator_routes, require_controller_membership);
         pending.publish(group.current.blocking_write());
+        group.record_robot(composition);
+        group.follow_reported_board();
         group.watch_assignment();
         groups.push(group);
     }
     let camera_journal = match &access {
         workspaces::Access::SharedIdentity(_) => {
-            recover_shared_camera_journal(runtime, capabilities)?
+            recover_shared_camera_journal(runtime, capabilities, workspace_stores.viewer_grants())?
         }
         workspaces::Access::LocalOperator { .. } => None,
+    };
+    let listener = match management {
+        Some(store) => listener
+            .merge(management::cameras::routes(store, groups.clone())?)
+            .merge(management::robots::routes(store, groups.clone())?),
+        None => listener,
     };
     let listener = listener
         .merge(workspaces::routes(
@@ -732,6 +906,7 @@ async fn removed_route() -> Response {
 fn recover_shared_camera_journal(
     runtime: &Handle,
     capabilities: &web::MediaCapabilities,
+    stored: Option<Arc<dyn hebbian_rua_server::workspace_catalog::ViewerGrantJournal>>,
 ) -> Result<Option<Arc<web::SharedCameraJournal>>> {
     let web::MediaCapabilities::LiveKit { credentials, .. } = capabilities else {
         return Ok(None);
@@ -739,7 +914,32 @@ fn recover_shared_camera_journal(
     if !credentials.supports_viewer_revocation() {
         return Ok(None);
     }
-    let path = workspaces::database_path()
-        .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
-    web::SharedCameraJournal::recover(runtime, &path, credentials.clone()).map(Some)
+    let grants = if let Some(grants) = stored {
+        // WHY: Earlier servers kept viewer grants in the local workspace
+        // database. Moving them lets recovery revoke viewers connected before
+        // the server moved to an external catalog.
+        if let Some(path) = workspaces::database_path().filter(|path| path.exists()) {
+            let local = web::LocalViewerGrants::open(&path)?;
+            runtime.block_on(async {
+                use hebbian_rua_server::workspace_catalog::ViewerGrantJournal as _;
+                for (identity, rooms) in local.pending().await? {
+                    grants.record(identity.clone(), rooms).await?;
+                    local.finish(identity).await?;
+                }
+                anyhow::Ok(())
+            })?;
+        }
+        grants
+    } else {
+        let path = workspaces::database_path()
+            .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
+        Arc::new(web::LocalViewerGrants::open(&path)?)
+    };
+    runtime
+        .block_on(web::SharedCameraJournal::recover(
+            runtime,
+            grants,
+            credentials.clone(),
+        ))
+        .map(Some)
 }

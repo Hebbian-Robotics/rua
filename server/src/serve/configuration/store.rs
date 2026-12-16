@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use hebbian_contracts::{ConfigurationRevision, GroupConfiguration};
+use hebbian_contracts::{
+    CameraId, CameraRecord, CameraRevision, ConfigurationRevision, GroupConfiguration,
+};
 use sqlx_core::query_scalar::query_scalar;
 use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use tokio::runtime::Runtime;
@@ -205,6 +207,229 @@ impl Store {
     }
 }
 
+impl Store {
+    pub(super) fn list_cameras(&self) -> Result<Vec<CameraRevision>> {
+        match self {
+            Self::Local(directory) => {
+                let root = directory.join(CAMERA_DIRECTORY);
+                let mut cameras = Vec::new();
+                match std::fs::read_dir(&root) {
+                    Ok(entries) => {
+                        for entry in entries {
+                            let name = entry?.file_name();
+                            let Ok(id) = CameraId::try_from(name.to_string_lossy().into_owned())
+                            else {
+                                continue;
+                            };
+                            cameras.push(self.read_camera(&id)?);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                // INVARIANT: Ordered by ID, as the hosted store lists them.
+                cameras.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
+                Ok(cameras)
+            }
+            Self::Postgres(database) => {
+                database.camera_query("SELECT rua_configuration.list_cameras($1)", Vec::new())
+            }
+        }
+    }
+
+    pub(super) fn read_camera(&self, id: &CameraId) -> Result<CameraRevision> {
+        match self {
+            Self::Local(directory) => {
+                let latest = latest_camera_revision(directory, id)?
+                    .with_context(|| format!("No camera {id}"))?;
+                self.read_camera_revision(id, latest)
+            }
+            Self::Postgres(database) => database.camera_query(
+                "SELECT rua_configuration.read_camera($1, $2)",
+                vec![CameraArgument::Text(id.to_string())],
+            ),
+        }
+    }
+
+    pub(super) fn read_camera_revision(
+        &self,
+        id: &CameraId,
+        revision: u64,
+    ) -> Result<CameraRevision> {
+        let stored: CameraRevision = match self {
+            Self::Local(directory) => {
+                crate::tools::read_json(&camera_file(directory, id, revision))?
+            }
+            Self::Postgres(database) => {
+                let revision = i64::try_from(revision)?;
+                database.camera_query(
+                    "SELECT rua_configuration.read_camera_revision($1, $2, $3)",
+                    vec![
+                        CameraArgument::Text(id.to_string()),
+                        CameraArgument::Integer(revision),
+                    ],
+                )?
+            }
+        };
+        ensure!(
+            stored.id == *id && stored.revision > 0,
+            "Inconsistent revision for camera {id}"
+        );
+        Ok(stored)
+    }
+
+    // INVARIANT: `expected` is the revision the change was planned against, or 0
+    // to create the camera. A different current revision refuses the change.
+    pub(super) fn commit_camera(
+        &self,
+        id: &CameraId,
+        expected: u64,
+        camera: &CameraRecord,
+        operator_proof: Option<&str>,
+    ) -> Result<CameraRevision> {
+        match self {
+            Self::Local(directory) => {
+                // INVARIANT: One lock covers the whole registry, so the unique-name
+                // check and the write cannot interleave with another camera's write.
+                let _lock = lock_group(directory, CAMERA_DIRECTORY)?;
+                let current = latest_camera_revision(directory, id)?.unwrap_or(0);
+                if current != expected {
+                    return Err(anyhow::Error::new(ConfigurationDenial::Stale));
+                }
+                if current > 0 {
+                    let stored = self.read_camera_revision(id, current)?;
+                    if stored.camera == *camera {
+                        return Ok(stored);
+                    }
+                }
+                if self
+                    .list_cameras()?
+                    .iter()
+                    .any(|other| other.id != *id && other.camera.name == camera.name)
+                {
+                    return Err(anyhow::Error::new(ConfigurationDenial::Occupied));
+                }
+                let next = CameraRevision {
+                    id: id.clone(),
+                    revision: current.checked_add(1).context("Revision overflow")?,
+                    camera: camera.clone(),
+                };
+                let folder = directory.join(CAMERA_DIRECTORY).join(id.as_str());
+                std::fs::create_dir_all(&folder)?;
+                let mut staged = tempfile::NamedTempFile::new_in(&folder)?;
+                serde_json::to_writer_pretty(&mut staged, &next)?;
+                staged.as_file().sync_all()?;
+                // INVARIANT: A revision file is never replaced, so a run can always
+                // resolve the revision it recorded.
+                staged
+                    .persist_noclobber(camera_file(directory, id, next.revision))
+                    .map_err(|error| error.error)?;
+                File::open(&folder)?.sync_all()?;
+                Ok(next)
+            }
+            Self::Postgres(database) => {
+                let expected = i64::try_from(expected)?;
+                let camera = serde_json::to_value(camera)?;
+                let proof = operator_proof.ok_or(ConfigurationDenial::Forbidden)?;
+                database.camera_query(
+                    "SELECT rua_configuration.commit_camera($1, $2, $3, $4, p_proof => $5)",
+                    vec![
+                        CameraArgument::Text(id.to_string()),
+                        CameraArgument::Integer(expected),
+                        CameraArgument::Json(camera),
+                        CameraArgument::Text(proof.to_owned()),
+                    ],
+                )
+            }
+        }
+    }
+
+    // WHY: Seeds the registry from cameras a server was already deployed with.
+    // It writes only while the registry is empty, so it never overrides an edit,
+    // and needs no operator proof because it adds no authority the deployment
+    // did not already grant.
+    pub(super) fn import_cameras(&self, cameras: &[CameraRevision]) -> Result<()> {
+        match self {
+            Self::Local(directory) => {
+                if cameras.is_empty() {
+                    return Ok(());
+                }
+                let _lock = lock_group(directory, CAMERA_DIRECTORY)?;
+                let registry = directory.join(CAMERA_DIRECTORY);
+                // WHY: Only a registry that holds a camera was edited. An empty
+                // folder is removed so the import can take its place.
+                match std::fs::remove_dir(&registry) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) if registry.is_dir() => return Ok(()),
+                    Err(error) => return Err(error.into()),
+                }
+                // INVARIANT: Stage every camera, then publish the registry with one
+                // rename, so an interrupted import leaves no partial registry.
+                let staging = tempfile::Builder::new()
+                    .prefix(".cameras-importing-")
+                    .tempdir_in(directory)?;
+                for imported in cameras {
+                    let folder = staging.path().join(imported.id.as_str());
+                    std::fs::create_dir_all(&folder)?;
+                    let file = File::create_new(folder.join("1.json"))?;
+                    serde_json::to_writer_pretty(&file, imported)?;
+                    file.sync_all()?;
+                    File::open(&folder)?.sync_all()?;
+                }
+                std::fs::rename(staging.keep(), &registry)?;
+                File::open(directory)?.sync_all()?;
+                Ok(())
+            }
+            Self::Postgres(database) => {
+                let _: Vec<CameraRevision> = database.camera_query(
+                    "SELECT rua_configuration.import_cameras($1, $2)",
+                    vec![CameraArgument::Json(serde_json::to_value(cameras)?)],
+                )?;
+                Ok(())
+            }
+        }
+    }
+}
+
+mod robots;
+
+const CAMERA_DIRECTORY: &str = "cameras";
+
+enum CameraArgument {
+    Text(String),
+    Integer(i64),
+    Json(serde_json::Value),
+}
+
+fn camera_file(directory: &Path, id: &CameraId, revision: u64) -> PathBuf {
+    directory
+        .join(CAMERA_DIRECTORY)
+        .join(id.as_str())
+        .join(format!("{revision}.json"))
+}
+
+fn latest_camera_revision(directory: &Path, id: &CameraId) -> Result<Option<u64>> {
+    let folder = directory.join(CAMERA_DIRECTORY).join(id.as_str());
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut latest = None;
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(revision) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json"))
+            .and_then(|revision| revision.parse::<u64>().ok())
+        {
+            latest = latest.max(Some(revision));
+        }
+    }
+    Ok(latest)
+}
+
 fn file(directory: &Path, group: &str) -> PathBuf {
     directory.join(format!("{group}.json"))
 }
@@ -296,6 +521,40 @@ impl PostgresStore {
         })
     }
 
+    fn camera_query<Value: serde::de::DeserializeOwned>(
+        &self,
+        statement: &'static str,
+        arguments: Vec<CameraArgument>,
+    ) -> Result<Value> {
+        self.optional_query(statement, arguments)?
+            .context("No such record")
+    }
+
+    fn optional_query<Value: serde::de::DeserializeOwned>(
+        &self,
+        statement: &'static str,
+        arguments: Vec<CameraArgument>,
+    ) -> Result<Option<Value>> {
+        let mut query =
+            query_scalar::<_, Option<serde_json::Value>>(statement).bind(self.namespace.clone());
+        for argument in arguments {
+            query = match argument {
+                CameraArgument::Text(value) => query.bind(value),
+                CameraArgument::Integer(value) => query.bind(value),
+                CameraArgument::Json(value) => query.bind(value),
+            };
+        }
+        self.runtime
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), query.fetch_one(&self.pool)).await
+            })
+            .context("Configuration store timed out. Read the record again before retrying.")?
+            .map_err(database_error)?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(Into::into)
+    }
+
     fn execute(&self, group: &str, action: Action<'_>) -> Result<ConfigurationRevision> {
         let statement = match action {
             Action::Read => "SELECT rua_configuration.read_group($1, $2)",
@@ -355,6 +614,83 @@ mod tests {
         drop(inherited_descriptor);
         drop(next_writer);
 
+        Ok(())
+    }
+
+    #[test]
+    fn a_camera_name_belongs_to_one_camera() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let camera: CameraRecord = serde_json::from_value(serde_json::json!({"name": "overview"}))?;
+        let first = CameraId::try_from("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
+            .map_err(anyhow::Error::msg)?;
+        let second = CameraId::try_from("8f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
+            .map_err(anyhow::Error::msg)?;
+        store.commit_camera(&first, 0, &camera, None)?;
+        let refused = store.commit_camera(&second, 0, &camera, None);
+        assert!(matches!(
+            refused
+                .as_ref()
+                .map_err(|error| error.downcast_ref::<ConfigurationDenial>()),
+            Err(Some(ConfigurationDenial::Occupied))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn deployed_cameras_import_once_and_never_over_an_edited_registry() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let imported = |id: &str, name: &str| -> Result<CameraRevision> {
+            Ok(CameraRevision {
+                id: CameraId::try_from(id.to_owned()).map_err(anyhow::Error::msg)?,
+                revision: 1,
+                camera: serde_json::from_value(serde_json::json!({"name": name}))?,
+            })
+        };
+        let first = imported("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "overview")?;
+        let second = imported("8f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "side")?;
+        // WHY: A start with no shared cameras must not keep later ones from importing.
+        store.import_cameras(&[])?;
+        std::fs::create_dir(directory.path().join(CAMERA_DIRECTORY))?;
+        store.import_cameras(&[second.clone(), first.clone()])?;
+        assert_eq!(store.list_cameras()?.len(), 2);
+        store.import_cameras(&[imported("9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "third")?])?;
+        assert_eq!(store.list_cameras()?, vec![first, second]);
+        Ok(())
+    }
+
+    #[test]
+    fn camera_revisions_refuse_stale_writes_and_stay_readable_after_restart() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let id = CameraId::try_from("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
+            .map_err(anyhow::Error::msg)?;
+        let mut camera: CameraRecord = serde_json::from_value(serde_json::json!({
+            "name": "overview",
+            "publisher": {"kind": "usb", "controller": "left", "port": "usb-1"},
+            "robots": ["left"]
+        }))?;
+        let created = store.commit_camera(&id, 0, &camera, None)?;
+        assert!(store.commit_camera(&id, 0, &camera, None).is_err());
+
+        camera.publisher = Some(serde_json::from_value(
+            serde_json::json!({"kind": "usb", "controller": "right", "port": "usb-2"}),
+        )?);
+        let moved = store.commit_camera(&id, created.revision, &camera, None)?;
+        assert!(
+            store
+                .commit_camera(&id, created.revision, &camera, None)
+                .is_err()
+        );
+
+        let restarted = Store::Local(directory.path().to_owned());
+        assert_eq!(restarted.read_camera(&id)?, moved);
+        assert_eq!(
+            restarted.read_camera_revision(&id, created.revision)?,
+            created
+        );
+        assert_eq!(restarted.list_cameras()?, vec![moved]);
         Ok(())
     }
 

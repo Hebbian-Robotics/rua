@@ -4,7 +4,7 @@
 
 mod controller;
 mod workspace_camera_journal;
-pub use workspace_camera_journal::SharedCameraJournal;
+pub use workspace_camera_journal::{LocalViewerGrants, SharedCameraJournal};
 #[cfg(test)]
 mod workspace_camera_tests;
 
@@ -62,8 +62,39 @@ pub enum CameraPublishIssuerPolicy {
 #[derive(Debug, Clone)]
 pub struct SharedCameraRoom {
     pub room: String,
-    pub can_publish: bool,
+    pub role: SharedCameraRole,
     pub recording_notice: SharedRecordingNotice,
+}
+
+// INVARIANT: Publishing a camera and watching it are separate grants. A robot
+// can supply a feed its own users may not see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedCameraRole {
+    Watch,
+    Publish,
+    PublishAndWatch,
+}
+
+impl SharedCameraRole {
+    #[must_use]
+    pub fn new(publishes: bool, watches: bool) -> Option<Self> {
+        match (publishes, watches) {
+            (true, true) => Some(Self::PublishAndWatch),
+            (true, false) => Some(Self::Publish),
+            (false, true) => Some(Self::Watch),
+            (false, false) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn publishes(self) -> bool {
+        matches!(self, Self::Publish | Self::PublishAndWatch)
+    }
+
+    #[must_use]
+    pub fn watches(self) -> bool {
+        matches!(self, Self::Watch | Self::PublishAndWatch)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -143,12 +174,32 @@ impl SharedCameraGrants {
             .clone()
     }
 
-    fn replace(&self, cameras: BTreeMap<CameraName, SharedCameraRoom>) {
+    // INVARIANT: Returns each feed this robot published and may no longer publish,
+    // as (room, camera). Its publisher credentials must be revoked.
+    fn replace(
+        &self,
+        cameras: BTreeMap<CameraName, SharedCameraRoom>,
+    ) -> Vec<(String, CameraName)> {
         let mut current = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let mut previous = std::mem::take(&mut *current);
+        let lost_publishing = previous
+            .iter()
+            .filter(|(name, grant)| {
+                grant.camera.role.publishes()
+                    && !cameras.get(*name).is_some_and(|camera| {
+                        camera.role.publishes() && camera.room == grant.camera.room
+                    })
+            })
+            .map(|(name, grant)| (grant.camera.room.clone(), name.clone()))
+            .collect();
         for (name, camera) in cameras {
             let revoked = match previous.remove(&name) {
-                Some(grant) if grant.camera.room == camera.room => grant.revoked,
+                Some(grant)
+                    if grant.camera.room == camera.room
+                        && (camera.role.watches() || !grant.camera.role.watches()) =>
+                {
+                    grant.revoked
+                }
                 grant => {
                     if let Some(grant) = grant {
                         grant.revoked.store(true, Ordering::Release);
@@ -161,13 +212,14 @@ impl SharedCameraGrants {
         for grant in previous.values() {
             grant.revoked.store(true, Ordering::Release);
         }
+        lost_publishing
     }
 }
 
 impl From<BTreeMap<CameraName, SharedCameraRoom>> for SharedCameraGrants {
     fn from(cameras: BTreeMap<CameraName, SharedCameraRoom>) -> Self {
         let grants = Self::default();
-        grants.replace(cameras);
+        let _ = grants.replace(cameras);
         grants
     }
 }
@@ -178,6 +230,54 @@ struct Access {
     room: String,
     shared_cameras: Arc<SharedCameraGrants>,
     phone_page_url: String,
+}
+
+fn camera_publisher_access(policy: CameraPublishIssuerPolicy) -> CameraPublisherAccess {
+    match std::env::var("RUA_CAMERA_PUBLISH_ISSUER_TOKEN") {
+        Ok(credential) => uuid::Uuid::parse_str(&credential).map_or(
+            CameraPublisherAccess::Disabled,
+            CameraPublisherAccess::Gateway,
+        ),
+        Err(std::env::VarError::NotPresent)
+            if matches!(policy, CameraPublishIssuerPolicy::AllowLocal) =>
+        {
+            CameraPublisherAccess::Local
+        }
+        Err(_) => CameraPublisherAccess::Disabled,
+    }
+}
+
+// WHY: LiveKit can refuse briefly while it restarts or reconnects. Retrying for a
+// few seconds covers that without holding a configuration change for long.
+async fn revoke_publisher(
+    credentials: &Credentials,
+    room: &str,
+    camera: &CameraName,
+    changed_at: std::time::SystemTime,
+) {
+    let mut delay = Duration::from_millis(250);
+    for attempt in 1..=8 {
+        match credentials
+            .revoke_issued_before(room, camera.as_str(), changed_at)
+            .await
+        {
+            Ok(_) => return,
+            Err(error) if attempt == 8 => {
+                tracing::error!(%error, room, camera = camera.as_str(), "Could not revoke a former camera publisher");
+            }
+            Err(_) => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(30));
+            }
+        }
+    }
+}
+
+fn livekit_credentials(capabilities: &MediaCapabilities) -> Option<Credentials> {
+    match capabilities {
+        MediaCapabilities::LiveKit { credentials, .. } => Some(credentials.clone()),
+        MediaCapabilities::LocalOnly => None,
+    }
 }
 
 fn credentials(access: &Access) -> Result<&Credentials, Refusal> {
@@ -219,7 +319,9 @@ async fn shared_camera_names(State(access): State<Arc<Access>>) -> impl IntoResp
             access
                 .shared_cameras
                 .snapshot()
-                .into_keys()
+                .into_iter()
+                .filter(|(_, grant)| grant.camera.role.watches())
+                .map(|(name, _)| name)
                 .collect::<Vec<_>>(),
         ),
     )
@@ -247,7 +349,12 @@ async fn create_token(
         .map_err(|error| refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
     };
     let mut granted = subscribe(&access.room)?;
-    let shared_cameras = access.shared_cameras.snapshot();
+    let shared_cameras: BTreeMap<_, _> = access
+        .shared_cameras
+        .snapshot()
+        .into_iter()
+        .filter(|(_, grant)| grant.camera.role.watches())
+        .collect();
     for (name, grant) in &shared_cameras {
         let subscription = subscribe(&grant.camera.room)?;
         granted.shared_cameras.push(SharedCameraAccess {
@@ -504,7 +611,7 @@ async fn create_camera_publish_token(
 
 fn publishing_room(access: &Access, name: &str) -> Result<String, Refusal> {
     match access.shared_cameras.snapshot().get(name) {
-        Some(grant) if grant.camera.can_publish => Ok(grant.camera.room.clone()),
+        Some(grant) if grant.camera.role.publishes() => Ok(grant.camera.room.clone()),
         Some(_) => Err(refusal(
             StatusCode::FORBIDDEN,
             "This arm can only view the shared camera",
@@ -545,21 +652,45 @@ pub struct Mounted {
     pub arms: ServedArms,
     camera_proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
     shared_camera_grants: Arc<SharedCameraGrants>,
+    publisher_revocation: Option<(Credentials, tokio::runtime::Handle)>,
 }
 
 impl Mounted {
     pub fn revoke_shared_camera_grants(&self) {
-        self.shared_camera_grants.replace(BTreeMap::new());
+        let lost = self.shared_camera_grants.replace(BTreeMap::new());
+        self.revoke_publishers(lost);
     }
 
     pub fn replace_shared_camera_grants(&self, cameras: BTreeMap<CameraName, SharedCameraRoom>) {
         self.recording.replace_camera_rooms(
             cameras
                 .values()
+                .filter(|camera| camera.role.watches())
                 .map(|camera| (camera.room.clone(), camera.recording_notice.clone()))
                 .collect(),
         );
-        self.shared_camera_grants.replace(cameras);
+        let lost = self.shared_camera_grants.replace(cameras);
+        self.revoke_publishers(lost);
+    }
+
+    // WHY: A publisher token outlives the edit that moved or cleared its feed.
+    // Publishers join as the camera's name, so removing that participant with a
+    // revocation time rejects every token issued before the change. A new
+    // publisher requests its token after the change.
+    // INVARIANT: Revocation is scoped to access granted before this change, so
+    // it can retry in the background without holding the controller and
+    // without ever removing the publisher that replaces this one.
+    fn revoke_publishers(&self, lost: Vec<(String, CameraName)>) {
+        let Some((credentials, runtime)) = self.publisher_revocation.clone() else {
+            return;
+        };
+        let changed_at = std::time::SystemTime::now();
+        for (room, camera) in lost {
+            let credentials = credentials.clone();
+            runtime.spawn(async move {
+                revoke_publisher(&credentials, &room, &camera, changed_at).await;
+            });
+        }
     }
 
     // WHY: The companion's inventory checks frame age for both local and subscribed tracks.
@@ -694,6 +825,7 @@ pub fn mount_with_telemetry(
             camera_rooms: settings
                 .shared_cameras
                 .values()
+                .filter(|camera| camera.role.watches())
                 .map(|camera| (camera.room.clone(), camera.recording_notice.clone()))
                 .collect(),
             directory: settings.recordings_directory,
@@ -716,22 +848,10 @@ pub fn mount_with_telemetry(
     let recording_library = recording_library
         .with_active_recording(move || recording_manager.active_recording())
         .with_archive_upload_guard(move |name| upload_manager.archive_upload_pending(name));
-    let publisher = match std::env::var("RUA_CAMERA_PUBLISH_ISSUER_TOKEN") {
-        Ok(credential) => uuid::Uuid::parse_str(&credential).map_or(
-            CameraPublisherAccess::Disabled,
-            CameraPublisherAccess::Gateway,
-        ),
-        Err(std::env::VarError::NotPresent)
-            if matches!(
-                settings.camera_publish_issuer,
-                CameraPublishIssuerPolicy::AllowLocal
-            ) =>
-        {
-            CameraPublisherAccess::Local
-        }
-        Err(_) => CameraPublisherAccess::Disabled,
-    };
+    let publisher = camera_publisher_access(settings.camera_publish_issuer);
     let shared_camera_grants = Arc::new(SharedCameraGrants::from(settings.shared_cameras));
+    let publisher_revocation =
+        livekit_credentials(&capabilities).map(|credentials| (credentials, runtime.clone()));
     let access = Arc::new(Access {
         publisher,
         cameras: capabilities,
@@ -778,6 +898,7 @@ pub fn mount_with_telemetry(
             arms,
             camera_proxy: proxy,
             shared_camera_grants,
+            publisher_revocation,
         },
     )
 }
@@ -1015,7 +1136,11 @@ mod tests {
                                 camera.clone(),
                                 SharedCameraRoom {
                                     room: "shared-overview".into(),
-                                    can_publish,
+                                    role: if can_publish {
+                                        SharedCameraRole::PublishAndWatch
+                                    } else {
+                                        SharedCameraRole::Watch
+                                    },
                                     recording_notice: SharedRecordingNotice::default(),
                                 },
                             )

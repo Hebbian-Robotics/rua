@@ -82,7 +82,10 @@ fn start_job_server() -> (tempfile::TempDir, HttpServer) {
     .unwrap();
     server
         .job_runtime()
-        .attach_job_history(&history_directory.path().join("history.sqlite3"), || None)
+        .attach_job_history(
+            &history_directory.path().join("history.sqlite3"),
+            hebbian_rua_core::runtime::HistorySources::none(),
+        )
         .unwrap();
     (history_directory, server)
 }

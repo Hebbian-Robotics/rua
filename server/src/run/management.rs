@@ -23,6 +23,9 @@ use tokio::time::Instant;
 use super::Management;
 use super::groups::{Group, Installed};
 
+pub(super) mod cameras;
+pub(super) mod robots;
+
 struct OperatorApi {
     group: Arc<Group>,
     id: String,
@@ -284,15 +287,14 @@ struct Conditions {
 }
 
 impl Conditions {
-    fn parse(headers: &HeaderMap) -> Result<Self> {
+    fn revision(headers: &HeaderMap) -> Result<u64> {
         let etag = single(headers, "if-match")?.ok_or_else(|| {
             Problem(
                 StatusCode::PRECONDITION_REQUIRED,
                 "Supply the current configuration ETag in If-Match".into(),
             )
         })?;
-        let expected = etag
-            .strip_prefix('"')
+        etag.strip_prefix('"')
             .and_then(|value| value.strip_suffix('"'))
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|revision| etag == format!("\"{revision}\""))
@@ -301,7 +303,11 @@ impl Conditions {
                     StatusCode::BAD_REQUEST,
                     "If-Match must contain one quoted decimal revision".into(),
                 )
-            })?;
+            })
+    }
+
+    fn parse(headers: &HeaderMap) -> Result<Self> {
+        let expected = Self::revision(headers)?;
         Ok(Self {
             expected,
             operator_proof: single(headers, "x-rua-operator-proof")?.map(str::to_owned),
@@ -569,13 +575,16 @@ impl OperatorApi {
         let revision = ConfigurationPlan::new(&desired, &provisioned, target.clone())
             .and_then(|plan| plan.target_revision())
             .map_err(|error| Problem(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+        // INVARIANT: Build while holding the group, so the candidate carries the
+        // camera registry as it stands when it is installed. A camera edit
+        // applied in between could otherwise be reverted.
+        let current = self.reserve()?;
         let candidate = self.store.build(&self.id, target, revision).map_err(|_| {
             Problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Configuration is incompatible with the provisioned arms, cameras or host".into(),
             )
         })?;
-        let current = self.reserve()?;
         let active = current.as_ref();
         let _attachment = if let Some(active) =
             active.filter(|active| active.can_retain_controller(&desired, target))

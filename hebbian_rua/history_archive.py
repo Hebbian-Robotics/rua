@@ -162,9 +162,22 @@ def _copy_recording(
         )
 
 
+def _robot_column(history: sqlite3.Connection, table: str) -> str:
+    # WHY: Archives exported before runs recorded their robot have no robot_id.
+    columns = {row[1] for row in history.execute(f"PRAGMA table_info({table})")}
+    return "robot_id" if "robot_id" in columns else "NULL"
+
+
+def _add_robot_columns(history: sqlite3.Connection) -> None:
+    for table in ("job_submissions", "agent_events"):
+        if _robot_column(history, table) == "NULL":
+            history.execute(f"ALTER TABLE {table} ADD COLUMN robot_id TEXT")
+
+
 def _merge_agent_events(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
-    for event_id, task_id, received, payload in source.execute(
-        "SELECT event_id, task_id, received_unix_nano, payload "
+    robot = _robot_column(source, "agent_events")
+    for event_id, task_id, received, payload, robot_id in source.execute(
+        f"SELECT event_id, task_id, received_unix_nano, payload, {robot} "
         "FROM agent_events ORDER BY sequence"
     ):
         existing = target.execute(
@@ -172,9 +185,10 @@ def _merge_agent_events(target: sqlite3.Connection, source: sqlite3.Connection) 
         ).fetchone()
         if existing is None:
             target.execute(
-                "INSERT INTO agent_events (event_id, task_id, received_unix_nano, payload) "
-                "VALUES (?, ?, ?, ?)",
-                (event_id, task_id, received, payload),
+                "INSERT INTO agent_events "
+                "(event_id, task_id, received_unix_nano, payload, robot_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (event_id, task_id, received, payload, robot_id),
             )
         elif existing != (task_id, payload):
             raise HistoryArchiveError(f"Conflicting agent event ID {event_id}")
@@ -202,8 +216,9 @@ def _merge_job_events(
 
 
 def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
-    for run_id, instance_id, submitted in source.execute(
-        "SELECT run_id, server_instance_id, submitted_unix_nano FROM job_submissions"
+    robot = _robot_column(source, "job_submissions")
+    for run_id, instance_id, submitted, robot_id in source.execute(
+        f"SELECT run_id, server_instance_id, submitted_unix_nano, {robot} FROM job_submissions"
     ):
         existing = target.execute(
             "SELECT server_instance_id, submitted_unix_nano FROM job_submissions "
@@ -212,8 +227,10 @@ def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> N
         ).fetchone()
         if existing is None:
             target.execute(
-                "INSERT INTO job_submissions VALUES (?, ?, ?)",
-                (run_id, instance_id, submitted),
+                "INSERT INTO job_submissions "
+                "(run_id, server_instance_id, submitted_unix_nano, robot_id) "
+                "VALUES (?, ?, ?, ?)",
+                (run_id, instance_id, submitted, robot_id),
             )
         elif existing != (instance_id, submitted):
             raise HistoryArchiveError(f"Conflicting job run ID {run_id}")
@@ -255,6 +272,7 @@ def merge_history(sources: Sequence[Path], destination: Path) -> None:
         with closing(sqlite3.connect(destination / DATABASE_NAME)) as target:
             target.execute("PRAGMA foreign_keys = ON")
             with target:
+                _add_robot_columns(target)
                 for directory in sources[1:]:
                     with closing(_read_history(directory)) as source:
                         source.execute("BEGIN")

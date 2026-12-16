@@ -152,20 +152,6 @@ class BasePose(BaseModel):
     yaw_radians: StrictFloat = 0.0
 
 
-class CameraBinding(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    port: Annotated[
-        str | None,
-        Field(
-            description="Approved port alias on a managed host. Omit for externally published feeds.",
-            pattern="^[A-Za-z0-9_-]{1,64}$",
-        ),
-    ] = None
-
-
 class CameraListing(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -173,6 +159,23 @@ class CameraListing(BaseModel):
     )
     available: bool
     name: str
+
+
+class CameraPlacement1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm: str
+    kind: Literal["wrist"] = "wrist"
+
+
+class CameraPlacement2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["fixed"] = "fixed"
 
 
 class CameraPublication1(BaseModel):
@@ -1885,6 +1888,24 @@ class ArmBinding(BaseModel):
     ]
 
 
+class CameraBinding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    placement: Annotated[
+        CameraPlacement1 | CameraPlacement2 | None,
+        Field(description="Where the camera sits, as recorded by a person."),
+    ] = None
+    port: Annotated[
+        str | None,
+        Field(
+            description="Approved port alias on a managed host. Omit for externally published feeds.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+
+
 class CommandRefused(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2068,6 +2089,13 @@ class HistoryQuery(BaseModel):
     failures_only: bool = False
     model: str | None = None
     operator: OperatorRole | None = None
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="Only runs, and tasks with runs or events, recorded for this robot.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
     task_id: str | None = None
     text: str | None = None
 
@@ -2762,6 +2790,13 @@ class HistoryJobMatch(BaseModel):
         | None
     ) = None
     rejection: str | None = None
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="The robot the controller was when the run was admitted. Runs from before\nrobots were recorded have none.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
     run_id: str
     submitted_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     task_id: str | None = None

@@ -39,13 +39,51 @@ async fn read(
     Extension(actor): Extension<Actor>,
     Path(robot_id): Path<Uuid>,
 ) -> Response {
+    let actor_for_retired = actor.clone();
     match observe_robots(&state, actor, Some(robot_id)).await {
         Ok(mut robots) => match robots.pop() {
             Some(robot) => Json(robot).into_response(),
-            None => robot_unavailable(),
+            None => retired_robot(&state, &actor_for_retired, robot_id).await,
         },
         Err(response) => response,
     }
+}
+
+// INVARIANT: A robot whose setup changed answers 410 with its record and no
+// successor, to anyone who can reach its controller. Moving on to the new robot
+// is a deliberate choice.
+pub(super) async fn retired_robot(state: &Workspaces, actor: &Actor, robot_id: Uuid) -> Response {
+    let Ok(id) = hebbian_contracts::RobotId::try_from(robot_id.to_string()) else {
+        return robot_unavailable();
+    };
+    let controllers = state.directory.workspace_topology();
+    let Some(group) = state.directory.any_group() else {
+        return robot_unavailable();
+    };
+    let record = match tokio::task::spawn_blocking(move || group.read_robot(&id)).await {
+        Ok(Ok(Some(record))) if record.retired_unix_millis.is_some() => record,
+        Ok(Ok(_)) => return robot_unavailable(),
+        _ => {
+            return participant_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Robot records are unavailable",
+            );
+        }
+    };
+    let Ok(view) = state.catalog(actor.clone(), &controllers).await else {
+        return participant_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Robot records are unavailable",
+        );
+    };
+    let reachable = controllers
+        .iter()
+        .find(|controller| controller.id == record.controller)
+        .is_some_and(|controller| view.controller_workspace(controller).is_some());
+    if !reachable {
+        return robot_unavailable();
+    }
+    (StatusCode::GONE, Json(record)).into_response()
 }
 
 pub(super) fn robot_unavailable() -> Response {

@@ -23,7 +23,9 @@ const STARTUP: Duration = Duration::from_secs(15);
 struct Server {
     _child: Child,
     root: String,
-    robot: String,
+    // WHY: Any change to the setup is a new robot, so the path follows the
+    // controller's current robot each time it is ready.
+    robot: std::sync::Mutex<String>,
     token: String,
     http: Client,
     group: ConfigurationClient,
@@ -168,7 +170,7 @@ impl Server {
             .context("Missing the pair robot")?;
         Ok(Self {
             _child: child,
-            robot: pair_robot,
+            robot: std::sync::Mutex::new(pair_robot),
             token: token.clone(),
             group: ConfigurationClient::new(&root, "pair", &token)?,
             root,
@@ -176,23 +178,40 @@ impl Server {
         })
     }
 
+    fn robot(&self) -> String {
+        self.robot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn follow_robot(&self) -> Result<()> {
+        if let Some(robot) = robot_paths(&self.root).await?.remove("pair") {
+            *self
+                .robot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = robot;
+        }
+        Ok(())
+    }
+
     fn url(&self, suffix: &str) -> String {
-        format!("{}/{suffix}", self.robot)
+        format!("{}/{suffix}", self.robot())
     }
 
     fn operator_url(&self, suffix: &str) -> String {
         format!("{}/v1/controllers/pair/{suffix}", self.root)
     }
 
+    // WHY: A changed setup is a new robot. A client that gets 410 lists the
+    // robots again and continues with the controller's current one.
     async fn get(&self, suffix: &str) -> Result<Value> {
-        Ok(self
-            .http
-            .get(self.url(suffix))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+        let mut response = self.http.get(self.url(suffix)).send().await?;
+        if response.status() == StatusCode::GONE {
+            self.follow_robot().await?;
+            response = self.http.get(self.url(suffix)).send().await?;
+        }
+        Ok(response.error_for_status()?.json().await?)
     }
 
     async fn stream(&self, suffix: &str) -> Result<Response> {
@@ -225,6 +244,7 @@ impl Server {
                             })
                     })
                 {
+                    self.follow_robot().await?;
                     return Ok(status);
                 }
                 sleep(Duration::from_millis(30)).await;
@@ -515,7 +535,8 @@ async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
 }
 
 #[tokio::test]
-async fn shared_camera_catalog_and_grants_follow_live_configuration() -> Result<()> {
+async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_controller()
+-> Result<()> {
     let directory = tempfile::tempdir()?;
     let server = Server::configured_with_camera_catalog(
         directory.path(),
@@ -528,24 +549,61 @@ async fn shared_camera_catalog_and_grants_follow_live_configuration() -> Result<
     .await?;
     let ready = server.ready(&["left", "right"]).await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
-    let mut updated = ready.desired.configuration.clone();
-    assert!(updated.cameras.remove("overview").is_some());
 
-    for (configuration, names) in [
-        (updated, json!([])),
-        (ready.desired.configuration, json!(["overview"])),
+    let cameras = format!("{}/v1/cameras", server.root);
+    let listed: Vec<Value> = server
+        .http
+        .get(&cameras)
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let [imported] = listed.as_slice() else {
+        anyhow::bail!("Expected the shared camera to be imported: {listed:?}");
+    };
+    assert_eq!(imported["camera"]["publisher"]["controller"], "bench");
+    let camera_url = format!(
+        "{cameras}/{}",
+        imported["id"].as_str().context("Missing ID")?
+    );
+    let publish = || async {
+        Ok::<_, anyhow::Error>(
+            server
+                .http
+                .post(server.url("media/camera-publish-token"))
+                .json(&json!({"name": "overview"}))
+                .send()
+                .await?
+                .status(),
+        )
+    };
+    assert_eq!(publish().await?, reqwest::StatusCode::FORBIDDEN);
+
+    let mut unlinked = imported["camera"].clone();
+    unlinked["robots"] = json!([]);
+    let mut moved = imported["camera"].clone();
+    moved["publisher"] = json!({"kind": "external", "controller": "pair"});
+    for (revision, camera, names, pair_publishes) in [
+        (1, unlinked, json!([]), None),
+        (2, moved, json!(["overview"]), Some(true)),
     ] {
-        let plan = server.group.plan(configuration).await?;
-        server.group.apply(&plan, CONFIRMED, None).await?;
+        server
+            .http
+            .put(&camera_url)
+            .bearer_auth(&server.token)
+            .header("If-Match", format!("\"{revision}\""))
+            .json(&camera)
+            .send()
+            .await?
+            .error_for_status()?;
         assert_eq!(server.get("media/shared-cameras").await?, names);
-        let access = server.get("media/access-token").await?;
-        let grants: Vec<&Value> = access["shared_cameras"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|camera| &camera["name"])
-            .collect();
-        assert_eq!(json!(grants), names);
+        // WHY: Without a grant, a name falls back to the controller's own room, so
+        // only a granted camera says who may publish into the shared room.
+        if let Some(allowed) = pair_publishes {
+            assert_eq!(publish().await? != reqwest::StatusCode::FORBIDDEN, allowed);
+        }
         let current = wait_pair(&server, ArmMode::Holding).await?;
         assert_eq!(current.configuration_id, ready.configuration_id);
     }
@@ -956,7 +1014,10 @@ async fn a_camera_change_can_be_verified_without_live_frames() -> Result<()> {
     let instance = server.get("instance").await?;
     desired.cameras.insert(
         "wrist".try_into()?,
-        hebbian_contracts::CameraBinding { port: None },
+        hebbian_contracts::CameraBinding {
+            port: None,
+            placement: None,
+        },
     );
     let plan = server.group.plan(desired).await?;
     let committed = server.group.apply(&plan, CONFIRMED, None).await?;
@@ -965,6 +1026,7 @@ async fn a_camera_change_can_be_verified_without_live_frames() -> Result<()> {
         server.group.status().await?.desired.verified_revision,
         Some(committed.revision)
     );
+    server.follow_robot().await?;
     assert_eq!(server.get("instance").await?, instance);
     Ok(())
 }
@@ -1305,6 +1367,7 @@ async fn wait_pair(server: &Server, mode: ArmMode) -> Result<ConfigurationStatus
                         })
                 })
             {
+                server.follow_robot().await?;
                 return Ok(status);
             }
             sleep(Duration::from_millis(30)).await;
@@ -1526,5 +1589,244 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     server.group.verify(1, None).await?;
     stop_service(&mut motor).await?;
     stop_service(&mut second).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let authority = temporary.path().join("authority");
+    let server = Server::configured(temporary.path(), &authority, None, false).await?;
+    let cameras = format!("{}/v1/cameras", server.root);
+    let operator = |request: reqwest::RequestBuilder| request.bearer_auth(&server.token);
+
+    let anonymous = server.http.get(&cameras).send().await?;
+    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let camera = json!({
+        "name": "overview",
+        "publisher": {"kind": "external", "controller": "bench"},
+        "robots": ["pair", "bench"]
+    });
+    let created: Value = operator(server.http.post(&cameras))
+        .json(&camera)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = created["id"].as_str().context("Missing camera ID")?;
+    let camera_url = format!("{cameras}/{id}");
+
+    let mut moved = camera.clone();
+    moved["publisher"] = json!({"kind": "external", "controller": "pair"});
+    let saved: Value = operator(server.http.put(&camera_url))
+        .header("If-Match", "\"1\"")
+        .json(&moved)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(saved["id"], created["id"]);
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["camera"]["publisher"]["controller"], "pair");
+
+    let stale = operator(server.http.put(&camera_url))
+        .header("If-Match", "\"1\"")
+        .json(&camera)
+        .send()
+        .await?;
+    assert_eq!(stale.status(), reqwest::StatusCode::PRECONDITION_FAILED);
+
+    let unknown = operator(server.http.post(&cameras))
+        .json(&json!({"name": "ghost", "robots": ["missing"]}))
+        .send()
+        .await?;
+    assert_eq!(unknown.status(), reqwest::StatusCode::CONFLICT);
+
+    let chosen = format!("{cameras}/7d6c3a52-2f0e-4b8c-9a51-0c7e2b9f4e11");
+    for expected_status in [
+        reqwest::StatusCode::OK,
+        reqwest::StatusCode::PRECONDITION_FAILED,
+    ] {
+        let created = operator(server.http.put(&chosen))
+            .header("If-None-Match", "*")
+            .json(&json!({"name": "side", "robots": ["pair"]}))
+            .send()
+            .await?;
+        assert_eq!(created.status(), expected_status);
+    }
+
+    let first: Value = operator(server.http.get(format!("{camera_url}/revisions/1")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(first["camera"]["publisher"]["controller"], "bench");
+    let listed: Vec<Value> = operator(server.http.get(&cameras))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&saved));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_camera_edit_waits_for_a_controller_in_maintenance() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let server = Server::configured_with_camera_catalog(
+        directory.path(),
+        &directory.path().join("configurations"),
+        None,
+        false,
+        true,
+        None,
+    )
+    .await?;
+    let ready = server.ready(&["left", "right"]).await?;
+    let _held = server.group.reserve(ready.desired.revision).await?;
+    let cameras = format!("{}/v1/cameras", server.root);
+    let listed: Vec<Value> = server
+        .http
+        .get(&cameras)
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let imported = listed.first().context("Missing the imported camera")?;
+    let mut unlinked = imported["camera"].clone();
+    unlinked["robots"] = json!([]);
+    let saved = server
+        .http
+        .put(format!(
+            "{cameras}/{}",
+            imported["id"].as_str().context("Missing ID")?
+        ))
+        .bearer_auth(&server.token)
+        .header("If-Match", "\"1\"")
+        .json(&unlinked)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(saved.headers()["x-rua-deferred-controllers"], "pair");
+    assert_eq!(
+        server.get("media/shared-cameras").await?,
+        json!(["overview"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_setup_is_a_new_robot_and_the_old_one_answers_gone() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let initial = server.ready(&["left", "right"]).await?;
+    let first = server.robot();
+    let current_pair = || async {
+        timeout(STARTUP, async {
+            loop {
+                let robot = robot_paths(&server.root).await?.remove("pair");
+                if let Some(robot) = robot.filter(|robot| *robot != first) {
+                    return Ok::<_, anyhow::Error>(robot);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?
+    };
+
+    let mut moved = initial.desired.configuration.clone();
+    moved
+        .arms
+        .get_mut("left")
+        .context("Missing left arm")?
+        .base_pose = Some(hebbian_contracts::BasePose {
+        position_meters: [0.0, 0.35, 0.0],
+        yaw_radians: 0.0,
+    });
+    let plan = server.group.plan(moved.clone()).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let second = current_pair().await?;
+
+    let gone = server.http.get(&first).send().await?;
+    assert_eq!(gone.status(), StatusCode::GONE);
+    let record: Value = gone.json().await?;
+    assert_eq!(record["controller"], "pair");
+    assert!(record.get("successor").is_none());
+    assert_eq!(
+        server
+            .http
+            .get(format!("{first}/state"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::GONE
+    );
+
+    let plan = server.group.plan(initial.desired.configuration).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let third = timeout(STARTUP, async {
+        loop {
+            let robot = robot_paths(&server.root).await?.remove("pair");
+            if let Some(robot) = robot.filter(|robot| *robot != second) {
+                return Ok::<_, anyhow::Error>(robot);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    assert_ne!(third, first, "Undoing a change still makes a new robot");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_remote_controller_names_the_board_its_robot_already_ran_on() -> Result<()> {
+    use hebbian_rua_controller::controller_transport::ControllerInstanceId;
+    use hebbian_rua_controller_cloud::{
+        CONFIGURATION_LIMIT, attach_controller, fetch_controller_manifest,
+    };
+
+    let temporary = tempfile::tempdir()?;
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let server = Server::start(temporary.path(), Some((address, &credential))).await?;
+    let before = server.robot();
+    let endpoint = controller_endpoint(address)?;
+    let manifest =
+        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let _connection = attach_controller(
+        endpoint,
+        &credential,
+        ControllerInstanceId([5; 16]),
+        manifest.arms.into_iter().map(|arm| arm.name).collect(),
+        Uuid::from_slice(&manifest.configuration_id)?,
+        Some("100000003E2A9F1C".to_owned()),
+    )
+    .await?;
+    let robot_id = before.rsplit('/').next().context("Missing the robot ID")?;
+    let record = temporary
+        .path()
+        .join(format!("configurations/robots/{robot_id}.json"));
+    timeout(STARTUP, async {
+        loop {
+            let recorded: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
+            if recorded["composition"]["host"]
+                == json!({"kind": "board", "serial": "100000003e2a9f1c"})
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await??;
+    server.follow_robot().await?;
+    assert_eq!(server.robot(), before, "Learning the board keeps the robot");
     Ok(())
 }

@@ -8,7 +8,7 @@ job_submissions AS NOT MATERIALIZED (
     SELECT * FROM rua_history.job_submissions WHERE api_group = $1
 ),
 candidates AS (
-    SELECT jobs.run_id, jobs.submitted_unix_nano, jobs.server_instance_id,
+    SELECT jobs.run_id, jobs.submitted_unix_nano, jobs.server_instance_id, jobs.robot_id,
            ( submission.payload #>> '{trace_context,task_id}' ) AS task_id,
            ( submission.payload #>> '{operator}' ) AS operator,
            ( submission.payload #>> '{demonstration_label}' ) AS demonstration_label,
@@ -23,9 +23,10 @@ candidates AS (
         ON submission.run_id = jobs.run_id AND submission.kind = 'submitted'
     WHERE ($3 IS NULL OR ( submission.payload #>> '{trace_context,task_id}' ) = $3)
       AND ($6 IS NULL OR ( submission.payload #>> '{operator,holder}' ) = $6)
+      AND ($9::text IS NULL OR jobs.robot_id = $9)
 )
 SELECT run_id, task_id, operator, demonstration_label, phase, rejection, submitted_unix_nano,
-       server_instance_id
+       server_instance_id, robot_id
 FROM candidates
 WHERE ($2 IS NULL OR EXISTS (
           SELECT 1 FROM job_events matched

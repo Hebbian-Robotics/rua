@@ -4,23 +4,71 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
+use async_trait::async_trait;
 use rusqlite::{Connection, params};
 use server_access::Credentials;
 use tokio::runtime::Handle;
 
 use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_viewer_rooms};
+use crate::workspace_catalog::ViewerGrantJournal;
 
 pub struct SharedCameraJournal {
-    database: Mutex<Connection>,
-    _lock: File,
+    grants: Arc<dyn ViewerGrantJournal>,
 }
 
 impl SharedCameraJournal {
-    pub fn recover(
+    // INVARIANT: Recovery owns only the grants pending at startup. They are read
+    // before any new grant is recorded, so a new viewer is never revoked by it.
+    pub async fn recover(
         runtime: &Handle,
-        workspace_database: &Path,
+        grants: Arc<dyn ViewerGrantJournal>,
         credentials: Credentials,
     ) -> Result<Arc<Self>> {
+        let pending = grants.pending().await?;
+        let journal = Arc::new(Self { grants });
+        if !pending.is_empty() {
+            let journal = Arc::clone(&journal);
+            runtime.spawn(async move {
+                let join_deadline = tokio::time::Instant::now() + SHARED_VIEWER_JOIN_WINDOW;
+                let mut recoveries = tokio::task::JoinSet::new();
+                for (identity, rooms) in pending {
+                    let credentials = credentials.clone();
+                    let journal = Arc::clone(&journal);
+                    recoveries.spawn(async move {
+                        revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
+                        journal.finish(identity).await;
+                    });
+                }
+                while let Some(result) = recoveries.join_next().await {
+                    if let Err(error) = result {
+                        tracing::error!(%error, "Camera session recovery failed");
+                    }
+                }
+            });
+        }
+        Ok(journal)
+    }
+
+    pub(super) async fn record(&self, identity: String, rooms: BTreeSet<String>) -> Result<()> {
+        self.grants.record(identity, rooms).await
+    }
+
+    pub(super) async fn finish(&self, identity: String) {
+        if let Err(error) = self.grants.finish(identity).await {
+            tracing::error!(%error, "Could not clear a revoked camera session from the recovery journal");
+        }
+    }
+}
+
+// WHY: A self-hosted server keeps viewer grants in a file beside its workspace
+// database. The lock keeps a second server from revoking this one's viewers.
+pub struct LocalViewerGrants {
+    database: Arc<Mutex<Connection>>,
+    _lock: File,
+}
+
+impl LocalViewerGrants {
+    pub fn open(workspace_database: &Path) -> Result<Self> {
         let path = workspace_database.with_extension("camera-viewers.sqlite3");
         if let Some(parent) = path
             .parent()
@@ -43,7 +91,29 @@ impl SharedCameraJournal {
                 rooms TEXT NOT NULL
             );",
         )?;
-        let grants = {
+        Ok(Self {
+            database: Arc::new(Mutex::new(database)),
+            _lock: lock,
+        })
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let database = Arc::clone(&self.database);
+        tokio::task::spawn_blocking(move || {
+            let connection = database.lock().ok().context("Camera journal lock failed")?;
+            operation(&connection)
+        })
+        .await?
+    }
+}
+
+#[async_trait]
+impl ViewerGrantJournal for LocalViewerGrants {
+    async fn pending(&self) -> Result<Vec<(String, BTreeSet<String>)>> {
+        self.run(|database| {
             let mut query = database.prepare("SELECT identity, rooms FROM viewer_grants")?;
             let rows = query.query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -53,72 +123,34 @@ impl SharedCameraJournal {
                 let (identity, rooms) = row?;
                 grants.push((identity, serde_json::from_str(&rooms)?));
             }
-            grants
-        };
-        let journal = Arc::new(Self {
-            database: Mutex::new(database),
-            _lock: lock,
-        });
-        if !grants.is_empty() {
-            let journal = Arc::clone(&journal);
-            runtime.spawn(async move {
-                let join_deadline = tokio::time::Instant::now() + SHARED_VIEWER_JOIN_WINDOW;
-                // WHY: Recovery owns only the identities read at startup. New identities
-                // can be recorded while each previous grant is revoked independently.
-                let mut recoveries = tokio::task::JoinSet::new();
-                for (identity, rooms) in grants {
-                    let credentials = credentials.clone();
-                    let journal = Arc::clone(&journal);
-                    recoveries.spawn(async move {
-                        revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
-                        journal.finish(identity).await;
-                    });
-                }
-                while let Some(result) = recoveries.join_next().await {
-                    if let Err(error) = result {
-                        tracing::error!(%error, "Camera session recovery failed");
-                    }
-                }
-            });
-        }
-        Ok(journal)
+            Ok(grants)
+        })
+        .await
     }
 
-    pub(super) async fn record(
-        self: &Arc<Self>,
-        identity: String,
-        rooms: BTreeSet<String>,
-    ) -> Result<()> {
-        let journal = Arc::clone(self);
-        tokio::task::spawn_blocking(move || {
-            journal
-                .database
-                .lock()
-                .ok()
-                .context("Camera journal lock failed")?
-                .execute(
-                    "INSERT INTO viewer_grants (identity, rooms) VALUES (?1, ?2)",
-                    params![identity, serde_json::to_string(&rooms)?],
-                )?;
+    async fn record(&self, identity: String, rooms: BTreeSet<String>) -> Result<()> {
+        let rooms = serde_json::to_string(&rooms)?;
+        self.run(move |database| {
+            database.execute(
+                // INVARIANT: Recording a grant again keeps every room either
+                // record named, so recovery revokes all of them.
+                "INSERT INTO viewer_grants (identity, rooms) VALUES (?1, ?2)
+                 ON CONFLICT (identity) DO UPDATE SET rooms = (
+                     SELECT json_group_array(value) FROM (
+                         SELECT value FROM json_each(viewer_grants.rooms)
+                         UNION SELECT value FROM json_each(excluded.rooms)))",
+                params![identity, rooms],
+            )?;
             Ok(())
         })
-        .await?
+        .await
     }
 
-    pub(super) async fn finish(self: &Arc<Self>, identity: String) {
-        let journal = Arc::clone(self);
-        let result = tokio::task::spawn_blocking(move || -> Result<()> {
-            journal
-                .database
-                .lock()
-                .ok()
-                .context("Camera journal lock failed")?
-                .execute("DELETE FROM viewer_grants WHERE identity = ?1", [identity])?;
+    async fn finish(&self, identity: String) -> Result<()> {
+        self.run(move |database| {
+            database.execute("DELETE FROM viewer_grants WHERE identity = ?1", [identity])?;
             Ok(())
         })
-        .await;
-        if !matches!(result, Ok(Ok(()))) {
-            tracing::error!("Could not clear a revoked camera session from the recovery journal");
-        }
+        .await
     }
 }

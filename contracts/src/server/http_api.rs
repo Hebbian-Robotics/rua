@@ -26,6 +26,9 @@ pub struct CameraListing {
 pub struct ControllerDescriptor {
     pub id: String,
     pub arm_ids: Vec<String>,
+    /// The robot the controller currently runs, when robots are recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robot_id: Option<String>,
 }
 
 /// Configured robot and camera capabilities, independent of live arm feedback.
@@ -58,6 +61,8 @@ pub struct HistoryQuery {
     pub operator: Option<crate::OperatorRole>,
     #[serde(default)]
     pub failures_only: bool,
+    /// Only runs, and tasks with runs or events, recorded for this robot.
+    pub robot_id: Option<crate::RobotId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -77,6 +82,9 @@ pub struct HistoryJobMatch {
     pub phase: Option<crate::JobRunPhase>,
     pub rejection: Option<String>,
     pub submitted_unix_nano: crate::UnixNanos,
+    /// The robot the controller was when the run was admitted. Runs from before
+    /// robots were recorded have none.
+    pub robot_id: Option<crate::RobotId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

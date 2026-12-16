@@ -97,6 +97,7 @@ fn write_arm_config(
         name,
         config,
         config_path,
+        adapter_serial: None,
     })
 }
 
