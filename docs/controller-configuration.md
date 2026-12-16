@@ -203,11 +203,15 @@ a database write returns HTTP 403.
 
 ### Database contract
 
-Provide these functions in the `rua_configuration` schema. All return a
+Provide these functions in the `rua_configuration` schema. Group operations return a
 JSONB [configuration revision](../contracts/src/server/configuration.rs).
 
 | Function | Arguments, in order |
 | --- | --- |
+| `list_controllers` | namespace text |
+| `read_controller` | namespace text, controller text |
+| `commit_controller` | namespace text, controller text, expected revision bigint, provisioning jsonb, `p_proof` text |
+| `retire_controller` | namespace text, controller text, expected revision bigint, `p_proof` text |
 | `read_group` | namespace text, group text |
 | `commit_group` | namespace text, group text, expected revision bigint, target jsonb, `p_proof` text |
 | `verify_group` | namespace text, group text, expected revision bigint, `p_proof` text |
@@ -216,6 +220,14 @@ JSONB [configuration revision](../contracts/src/server/configuration.rs).
 | `read_camera_revision` | namespace text, camera ID text, revision bigint |
 | `commit_camera` | namespace text, camera ID text, expected revision bigint, camera jsonb, `p_proof` text |
 | `import_cameras` | namespace text, camera revisions jsonb |
+
+Controller reads and writes return a [provisioning revision](../contracts/src/server/controller_provisioning.rs)
+with `controller`, `revision`, `provisioning` and optional `retired_unix_millis`.
+An unknown controller reads as null. Creation expects revision zero.
+Retirement keeps the final provisioning and permanently reserves the ID.
+Return the generation and controller array together from `list_controllers`.
+Increment the namespace generation in the same transaction as each change.
+An identical write leaves both counters unchanged.
 
 The camera functions return a JSONB [camera revision](../contracts/src/server/camera_registry.rs),
 or an array of them for `list_cameras`. `read_camera` returns null for an
