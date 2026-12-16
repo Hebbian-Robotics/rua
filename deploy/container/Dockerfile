@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS ubuntu
 
-# Bootstrap TLS from the signed archive. Only the dated snapshot supplies
-# runtime packages. Build tools stay in the intermediate stages.
+# Bootstrap TLS from the signed archive. Use the same dated snapshot for
+# the FFmpeg toolchain, source and runtime libraries.
 FROM ubuntu AS certificates
 # hadolint ignore=DL3008
 RUN apt-get update --error-on=any \
@@ -16,13 +16,19 @@ RUN printf 'deb https://snapshot.ubuntu.com/ubuntu/%s/ %s main universe\n' \
         > /etc/apt/sources.list \
     && mv /etc/apt/sources.list.d/ubuntu.sources /ubuntu.sources
 
-# Build tools follow Ubuntu updates. Pin the FFmpeg source independently.
-FROM ubuntu AS recorder
+FROM snapshot AS recorder
 WORKDIR /build
+# Only the base universe archive contains the pinned FFmpeg source.
+RUN echo "deb-src https://snapshot.ubuntu.com/ubuntu/$UBUNTU_SNAPSHOT/ noble universe" \
+        > /etc/apt/sources.list.d/ffmpeg.list \
+    && apt-get update --error-on=any
+# The snapshot pins build dependencies. Extract the VAAPI headers and linker
+# symlinks separately to avoid installing X11, Mesa and LLVM for a DRM build.
 # hadolint ignore=DL3008
-RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential dpkg-dev libdrm-dev libva-dev libx264-dev nasm pkg-config \
+RUN apt-get install -y --no-install-recommends \
+        dpkg-dev gcc libc6-dev libdrm-dev libva-drm2 libx264-dev make nasm pkg-config \
+    && apt-get download libva-dev \
+    && dpkg-deb --extract libva-dev_*.deb / \
     && apt-get source ffmpeg=7:6.1.1-3ubuntu5
 
 # The recorder pipes raw I420 in and H.264 out through NUT. Keep the VAAPI

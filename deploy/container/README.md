@@ -66,9 +66,10 @@ conversion or inspection with ffprobe.
 
 For security updates, review the Ubuntu image digest, `UBUNTU_SNAPSHOT` and
 the FFmpeg source version in the [Dockerfile](Dockerfile) together. The
-snapshot selects additional runtime packages. The compiler and bootstrap
-certificates come from the regular Ubuntu archive. Rebuild with fresh build
-caches on both architectures and verify startup, camera capture and recording.
+snapshot selects the FFmpeg compiler, source and additional runtime packages.
+Only the certificates used to reach the snapshot come from the regular Ubuntu
+archive. Rebuild with fresh build caches on both architectures and verify
+startup, camera capture and recording.
 The image includes the library versions in `/usr/share/rua-packages.txt` and
 FFmpeg license information in `/usr/share/doc/ffmpeg`.
 
