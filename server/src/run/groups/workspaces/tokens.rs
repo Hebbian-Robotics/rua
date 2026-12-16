@@ -136,6 +136,39 @@ fn unavailable(error: &anyhow::Error) -> Response {
     workspace_unavailable()
 }
 
+pub(super) async fn account_status(Extension(actor): Extension<Actor>) -> Response {
+    use hebbian_contracts::AccountStatus;
+    let status = match actor {
+        Actor::Account {
+            issuer,
+            subject,
+            expires_at,
+            ..
+        } => AccountStatus::Session {
+            issuer,
+            subject,
+            expires_at,
+        },
+        Actor::ApiToken {
+            issuer,
+            subject,
+            scope,
+        } => AccountStatus::ApiToken {
+            issuer,
+            subject,
+            scope,
+        },
+        Actor::Local => {
+            return participant_error(StatusCode::UNAUTHORIZED, "No authenticated account");
+        }
+    };
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(status),
+    )
+        .into_response()
+}
+
 async fn list_api(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
     let Some(owner) = owner(actor) else {
         return forbidden();

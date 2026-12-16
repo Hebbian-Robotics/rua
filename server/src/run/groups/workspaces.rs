@@ -200,6 +200,7 @@ fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
 
 fn robot_routes(provider: Option<WorkspaceIdentityProvider>) -> Router<Workspaces> {
     Router::new()
+        .route("/v1/account", get(tokens::account_status))
         .route(
             "/v1/client-timings",
             post(crate::telemetry::client_timing).layer(DefaultBodyLimit::max(128)),

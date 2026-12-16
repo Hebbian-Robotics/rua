@@ -369,6 +369,14 @@ export function createServerEffectApi(serverUrl: string | URL) {
 /** Effect-native account, workspace and robot directory routes, relative to the API URL. */
 export function createAccountEffectApi(serverUrl: string | URL) {
   return {
+    /** Identify the authenticated account and credential type. */
+    accountStatus() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/account`),
+        "GET",
+        (payload) => schemas.accountStatusSchema.parse(payload),
+      );
+    },
     /** List active API tokens owned by the signed-in account. Requires an account session. */
     listAccountTokens() {
       return serverParsedJsonEffect(

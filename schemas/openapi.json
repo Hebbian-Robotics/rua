@@ -1,6 +1,62 @@
 {
   "components": {
     "schemas": {
+      "AccountStatus": {
+        "description": "Identity verified by the server for the current request.",
+        "oneOf": [
+          {
+            "properties": {
+              "expires_at": {
+                "description": "Access token expiration as Unix epoch seconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "issuer": {
+                "type": "string"
+              },
+              "method": {
+                "const": "session",
+                "type": "string"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "method",
+              "issuer",
+              "subject",
+              "expires_at"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "issuer": {
+                "type": "string"
+              },
+              "method": {
+                "const": "api_token",
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/AccountTokenScope"
+              },
+              "subject": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "method",
+              "issuer",
+              "subject",
+              "scope"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "AccountTokenMetadata": {
         "description": "Metadata for a token owned by the signed-in account.",
         "properties": {
@@ -8814,6 +8870,44 @@
         "summary": "Answers while the process runs.",
         "x-rua-scope": "root",
         "x-sdk": false
+      }
+    },
+    "/v1/account": {
+      "get": {
+        "operationId": "account_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Identify the authenticated account and credential type.",
+        "x-rua-scope": "account",
+        "x-sdk": true
       }
     },
     "/v1/account/api-tokens": {

@@ -158,6 +158,23 @@ pub struct RobotAlias {
     pub alias: String,
 }
 
+/// Identity verified by the server for the current request.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum AccountStatus {
+    Session {
+        issuer: String,
+        subject: String,
+        /// Access token expiration as Unix epoch seconds.
+        expires_at: u64,
+    },
+    ApiToken {
+        issuer: String,
+        subject: String,
+        scope: AccountTokenScope,
+    },
+}
+
 /// Permissions granted by an account API token.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
