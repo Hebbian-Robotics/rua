@@ -64,35 +64,6 @@ impl ArmProfiles<'_> {
     }
 }
 
-fn resolve_arm_profile<'a>(
-    arm: &'a ArmConfiguration,
-    profiles: &'a ArmProfiles<'_>,
-    registry_calibration: &Path,
-) -> anyhow::Result<(std::borrow::Cow<'a, RobotProfile>, &'a str, PathBuf)> {
-    let local_calibration = hebbian_rua_so101::calibration::lerobot_calibration_root();
-    if let Some(serial) = &arm.so101_serial {
-        let selection = SelectionArguments {
-            so101_serial: Some(serial.clone()),
-            so101_config_directory: arm.so101_config_directory.clone(),
-        };
-        let robot = selection.registered_remote_profile(
-            profiles.profile_directory,
-            registry_calibration,
-            None,
-        )?;
-        return Ok((
-            std::borrow::Cow::Owned(robot),
-            "arm",
-            registry_calibration.to_path_buf(),
-        ));
-    }
-    Ok((
-        profiles.load(arm)?,
-        arm.profile_arm.as_str(),
-        local_calibration,
-    ))
-}
-
 // WHY: What drives an arm's joints decides its joint limits and backend.
 #[derive(Clone)]
 pub(super) enum ArmPlant {
@@ -178,35 +149,43 @@ pub(super) fn configured_arm(
     work_directory: &Path,
     trace_directory: &Path,
 ) -> anyhow::Result<ConfiguredArm> {
-    let registry_calibration = work_directory.join("registered-calibration").join(name);
-    let (robot, profile_arm, calibration_root) =
-        resolve_arm_profile(arm, profiles, &registry_calibration)?;
     let joint_limits = match plant {
         ArmPlant::Hardware | ArmPlant::Remote => JointLimitSource::Calibration,
         ArmPlant::Simulator(_) | ArmPlant::StandIn => JointLimitSource::Urdf,
     };
-    let mut input =
-        profile::controller_config_input(&robot, profile_arm, joint_limits, &calibration_root)?;
-    if arm.so101_serial.is_none()
-        && (arm.mirror_so101_serial.is_some() || arm.so101_config_directory.is_some())
-    {
-        ensure!(
-            matches!(plant, ArmPlant::Simulator(_) | ArmPlant::StandIn),
-            "Only simulator and stand-in arms can mirror SO-101 calibration"
-        );
+    let mut input = if let Some(serial) = &arm.so101_serial {
         let selection = SelectionArguments {
+            so101_serial: Some(serial.clone()),
             so101_config_directory: arm.so101_config_directory.clone(),
-            so101_serial: arm.mirror_so101_serial.clone(),
         };
-        if let Some(limits) = selection.mirrored_arm_joint_limits(
+        let (robot, snapshot) = selection.registered_remote_profile(profiles.profile_directory)?;
+        profile::controller_config_input(&robot, "arm", joint_limits, snapshot.path())?
+    } else {
+        let robot = profiles.load(arm)?;
+        let mut input = profile::controller_config_input(
             &robot,
-            profiles.profile_directory,
-            &work_directory.join("calibration"),
-        )? {
-            input.lower_limits = limits.iter().map(|(lower, _)| *lower).collect();
-            input.upper_limits = limits.iter().map(|(_, upper)| *upper).collect();
+            &arm.profile_arm,
+            joint_limits,
+            &hebbian_rua_so101::calibration::lerobot_calibration_root(),
+        )?;
+        if arm.mirror_so101_serial.is_some() || arm.so101_config_directory.is_some() {
+            ensure!(
+                matches!(plant, ArmPlant::Simulator(_) | ArmPlant::StandIn),
+                "Only simulator and stand-in arms can mirror SO-101 calibration"
+            );
+            let selection = SelectionArguments {
+                so101_config_directory: arm.so101_config_directory.clone(),
+                so101_serial: arm.mirror_so101_serial.clone(),
+            };
+            if let Some(limits) =
+                selection.mirrored_arm_joint_limits(&robot, profiles.profile_directory)?
+            {
+                input.lower_limits = limits.iter().map(|(lower, _)| *lower).collect();
+                input.upper_limits = limits.iter().map(|(_, upper)| *upper).collect();
+            }
         }
-    }
+        input
+    };
     let uses_local_hardware = matches!(plant, ArmPlant::Hardware);
     if uses_local_hardware {
         if let Some(serial) = &arm.so101_serial {
