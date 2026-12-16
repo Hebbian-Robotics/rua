@@ -10,7 +10,7 @@ mod tokens;
 use crate::workspace_catalog::{
     Actor, CatalogArm, CatalogView, RobotIdentity, WorkspaceCatalogFactory, workspace_unavailable,
 };
-use catalog::Catalog;
+pub(super) use catalog::Catalog;
 use identity::Provider as WorkspaceIdentityProvider;
 
 use std::collections::BTreeMap;

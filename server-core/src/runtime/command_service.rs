@@ -25,7 +25,7 @@ pub enum CommandError {
     StateUnavailable,
     ArmsUnavailable,
     AssignmentUnavailable(&'static str),
-    SessionRequired(&'static str),
+    SessionRequired(String),
     AdmissionUnavailable,
     Conflict,
     Expired,
@@ -52,12 +52,10 @@ impl std::fmt::Display for CommandError {
         match self {
             Self::Request(error) => error.fmt(formatter),
             Self::NotRetained(id) => write!(formatter, "Operation {id} is not retained"),
-            Self::Refused(detail) => formatter.write_str(detail),
+            Self::Refused(detail) | Self::SessionRequired(detail) => formatter.write_str(detail),
             Self::StateUnavailable => formatter.write_str("Server state is unavailable"),
             Self::ArmsUnavailable => formatter.write_str("Robot arms are not ready"),
-            Self::AssignmentUnavailable(detail) | Self::SessionRequired(detail) => {
-                formatter.write_str(detail)
-            }
+            Self::AssignmentUnavailable(detail) => formatter.write_str(detail),
             Self::AdmissionUnavailable => formatter.write_str("Server admission is unavailable"),
             Self::Conflict => {
                 formatter.write_str("Request ID already used for a different command")

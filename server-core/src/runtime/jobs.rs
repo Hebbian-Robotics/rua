@@ -19,7 +19,7 @@ use hebbian_rua_controller::control_link::LinkHandle;
 pub enum JobError {
     Request(RequestError),
     Unavailable(&'static str),
-    SessionRequired(&'static str),
+    SessionRequired(String),
     Cancelled,
     ConflictingRequest,
     Expired,
@@ -40,9 +40,7 @@ impl std::fmt::Display for JobError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Request(error) => error.fmt(formatter),
-            Self::Unavailable(detail) | Self::SessionRequired(detail) => {
-                formatter.write_str(detail)
-            }
+            Self::Unavailable(detail) => formatter.write_str(detail),
             Self::Cancelled => formatter.write_str("Operation was cancelled before admission"),
             Self::ConflictingRequest => {
                 formatter.write_str("Request identifier already belongs to different work")
@@ -52,9 +50,9 @@ impl std::fmt::Display for JobError {
             Self::PreviouslySubmitted => {
                 formatter.write_str("This job ID was already submitted and will not execute again")
             }
-            Self::PreviouslyRejected(detail) | Self::Internal(detail) => {
-                formatter.write_str(detail)
-            }
+            Self::SessionRequired(detail)
+            | Self::PreviouslyRejected(detail)
+            | Self::Internal(detail) => formatter.write_str(detail),
             Self::InvalidDemonstrationLabel => {
                 formatter.write_str("A demonstration label must contain 1 to 200 characters")
             }

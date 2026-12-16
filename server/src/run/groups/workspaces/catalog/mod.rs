@@ -1,7 +1,7 @@
 mod robots;
 
-use crate::workspace_catalog::WorkspaceCatalog;
-use anyhow::Result;
+use crate::workspace_catalog::{RobotAccess, WorkspaceCatalog};
+use anyhow::{Context, Result};
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -11,6 +11,7 @@ use hebbian_contracts::{
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 use super::{
@@ -19,8 +20,10 @@ use super::{
     run_database_operation, use_database, visible_workspaces,
 };
 
+const ROBOT_ACCESS_DEADLINE: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
-pub(super) struct Catalog(Backend);
+pub(in crate::run::groups) struct Catalog(Backend);
 
 #[derive(Clone)]
 enum Backend {
@@ -60,8 +63,24 @@ impl Catalog {
             .optional()?)
     }
 
-    pub(super) fn external(catalog: Arc<dyn WorkspaceCatalog>) -> Self {
+    pub(in crate::run::groups) fn external(catalog: Arc<dyn WorkspaceCatalog>) -> Self {
         Self(Backend::External(catalog))
+    }
+
+    pub(in crate::run::groups) async fn robot_access(
+        &self,
+        workspace: &str,
+    ) -> Result<RobotAccess> {
+        match &self.0 {
+            // WHY: A catalog that never answers would hold up every later connection
+            // and stop the checks on an open session.
+            Backend::External(catalog) => {
+                tokio::time::timeout(ROBOT_ACCESS_DEADLINE, catalog.robot_access(workspace))
+                    .await
+                    .context("The workspace catalog took too long to answer")?
+            }
+            Backend::BuiltIn(_) => Ok(RobotAccess::Allowed),
+        }
     }
 
     pub(super) fn can_create(&self, actor: &Actor) -> bool {

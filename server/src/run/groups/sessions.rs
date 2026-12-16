@@ -1,5 +1,5 @@
 use std::convert::Infallible;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -18,9 +18,11 @@ use hebbian_rua_core::runtime::{
 };
 use hebbian_rua_server::recording::RecordingManager;
 use hebbian_rua_server::web_types::{Refusal, refusal};
+use hebbian_rua_server::workspace_catalog::RobotAccess;
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::Group;
+use super::workspaces::Catalog;
 
 const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const CONTROLLER_OFFLINE_GRACE: Duration = Duration::from_secs(15);
@@ -29,11 +31,26 @@ const CONTROLLER_OFFLINE_GRACE: Duration = Duration::from_secs(15);
 const LIVE_STREAM_LIMIT: Duration = Duration::from_secs(60);
 // INVARIANT: A crash loses at most this much of an open session.
 const CONFIRMATION_INTERVAL: Duration = Duration::from_secs(60);
+const ACCESS_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub(super) struct SessionCaller {
     pub(super) workspace_id: String,
     pub(super) account: Option<ClientAccount>,
+    pub(super) catalog: Catalog,
+}
+
+impl SessionCaller {
+    async fn ensure_access(&self) -> Result<(), String> {
+        match self.catalog.robot_access(&self.workspace_id).await {
+            Ok(RobotAccess::Allowed) => Ok(()),
+            Ok(RobotAccess::Refused(message)) => Err(message),
+            Err(error) => {
+                tracing::error!(%error, "Cannot check workspace access to robots");
+                Err("The session did not start because workspace access cannot be checked".into())
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -45,6 +62,8 @@ pub(super) struct SessionService {
     // INVARIANT: Writes are serialized, so an older snapshot cannot overwrite the
     // end of a session. It names the last session whose end is stored.
     stored_end: Arc<tokio::sync::Mutex<Option<SessionId>>>,
+    // INVARIANT: Whoever started a session decides which workspace's access it needs.
+    started_by: Arc<std::sync::Mutex<Option<(SessionId, SessionCaller)>>>,
 }
 
 impl SessionService {
@@ -59,6 +78,7 @@ impl SessionService {
             recording: recording.clone(),
             group: Arc::downgrade(group),
             stored_end: Arc::default(),
+            started_by: Arc::default(),
         }
     }
 
@@ -69,6 +89,7 @@ impl SessionService {
         origin: SessionOrigin,
     ) -> Result<SessionConnection, String> {
         let (workspace_id, account) = caller
+            .clone()
             .map(|caller| (caller.workspace_id, caller.account))
             .unzip();
         let origin = SessionOrigin {
@@ -79,8 +100,12 @@ impl SessionService {
             client: request.client,
             account: account.flatten(),
         };
-        self.sessions
+        let connection = self
+            .sessions
             .connect(identity, origin, || async {
+                if let Some(caller) = &caller {
+                    caller.ensure_access().await?;
+                }
                 self.job_runtime
                     .confirm_assignment_for_session()
                     .await
@@ -99,7 +124,15 @@ impl SessionService {
                     )
                 })
             })
-            .await
+            .await?;
+        if connection.started {
+            *self
+                .started_by
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                caller.map(|caller| (connection.session.id.clone(), caller));
+        }
+        Ok(connection)
     }
 
     // INVARIANT: Runs only while no session is open, so every session storage
@@ -143,6 +176,30 @@ impl SessionService {
             tokio::select! {
                 robot_exists = changes.changed() => if !robot_exists { return },
                 () = tokio::time::sleep(CONFIRMATION_INTERVAL) => {}
+            }
+        }
+    }
+
+    pub(super) async fn watch_workspace_access(self) {
+        while !self.job_runtime.is_shutting_down() {
+            tokio::time::sleep(ACCESS_CHECK_INTERVAL).await;
+            let started_by = self
+                .started_by
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let Some((session, caller)) =
+                started_by.filter(|(id, _)| self.sessions.open_session_id().as_ref() == Some(id))
+            else {
+                continue;
+            };
+            match caller.catalog.robot_access(&caller.workspace_id).await {
+                Ok(RobotAccess::Allowed) => {}
+                Ok(RobotAccess::Refused(message)) => {
+                    self.sessions.end_without_access(&session, message);
+                }
+                // WHY: A brief outage must not interrupt people who are operating a robot.
+                Err(error) => tracing::warn!(%error, "Cannot check workspace access to robots"),
             }
         }
     }
@@ -331,3 +388,6 @@ async fn search_sessions(
             unavailable()
         })
 }
+
+#[cfg(test)]
+mod access_tests;

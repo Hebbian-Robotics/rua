@@ -109,6 +109,13 @@ pub type WorkspaceIdentityFactory =
 pub type WorkspaceCatalogFactory =
     fn(&Handle, Option<WorkspaceIdentityKind>) -> anyhow::Result<Arc<dyn WorkspaceCatalog>>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RobotAccess {
+    Allowed,
+    // INVARIANT: Clients show this message unchanged.
+    Refused(String),
+}
+
 #[async_trait]
 pub trait WorkspaceCatalog: Send + Sync {
     fn can_create(&self, actor: &Actor) -> bool;
@@ -142,6 +149,12 @@ pub trait WorkspaceCatalog: Send + Sync {
         workspace: Uuid,
         input: AssignWorkspaceArmRequest,
     ) -> Response;
+
+    // WHY: A deployment can limit when a workspace uses its robots. The server asks
+    // before starting a session and every minute while one is open.
+    async fn robot_access(&self, _workspace: &str) -> anyhow::Result<RobotAccess> {
+        Ok(RobotAccess::Allowed)
+    }
 
     // INVARIANT: A deployment with its own catalog keeps account tokens and
     // viewer grants beside it, so a replaced server keeps both.
