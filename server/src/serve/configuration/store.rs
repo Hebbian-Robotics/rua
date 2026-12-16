@@ -86,7 +86,7 @@ impl Store {
     pub(super) fn load_or_initialize(
         &self,
         group: &str,
-        initial: GroupConfiguration,
+        initial: &GroupConfiguration,
     ) -> Result<ConfigurationRevision> {
         let Self::Local(directory) = self else {
             return self.read(group);
@@ -94,13 +94,17 @@ impl Store {
         let _lock = lock_group(directory, group)?;
         if file(directory, group).try_exists()? {
             let mut saved = self.read(group)?;
-            let previous = read_baseline(directory, group)?;
-            if previous.as_ref() == Some(&initial) {
+            let Some(previous) = read_baseline(directory, group)? else {
+                // WHY: Without a baseline we cannot distinguish additions from exclusions.
+                write_revision(directory, group, &saved, Some(initial))?;
+                return Ok(saved);
+            };
+            if &previous == initial {
                 return Ok(saved);
             }
             let configuration = &mut saved.configuration;
             let before = configuration.clone();
-            // Preserve operator exclusions on restart. Only a newly provisioned
+            // WHY: Preserve operator exclusions on restart. Only a newly provisioned
             // device should enter the selection automatically.
             configuration
                 .arms
@@ -112,15 +116,13 @@ impl Store {
                                 .arms
                                 .values()
                                 .any(|arm| arm.serial == binding.serial)
-                            && !previous
-                                .as_ref()
-                                .is_some_and(|old| old.arms.contains_key(name))
+                            && !previous.arms.contains_key(name)
                     }
                 });
             for (name, binding) in &initial.arms {
                 if previous
-                    .as_ref()
-                    .and_then(|old| old.arms.get(name))
+                    .arms
+                    .get(name)
                     .is_none_or(|old| old.serial != binding.serial)
                 {
                     configuration
@@ -130,16 +132,10 @@ impl Store {
                 }
             }
             configuration.cameras.retain(|name, _| {
-                initial.cameras.contains_key(name)
-                    || !previous
-                        .as_ref()
-                        .is_some_and(|old| old.cameras.contains_key(name))
+                initial.cameras.contains_key(name) || !previous.cameras.contains_key(name)
             });
             for (name, camera) in &initial.cameras {
-                if !previous
-                    .as_ref()
-                    .is_some_and(|old| old.cameras.contains_key(name))
-                {
+                if !previous.cameras.contains_key(name) {
                     configuration
                         .cameras
                         .entry(name.clone())
@@ -157,7 +153,7 @@ impl Store {
             if *configuration != before {
                 saved.revision = saved.revision.checked_add(1).context("Revision overflow")?;
             }
-            write_revision(directory, group, &saved, Some(&initial))?;
+            write_revision(directory, group, &saved, Some(initial))?;
             return Ok(saved);
         }
         {
@@ -170,7 +166,7 @@ impl Store {
                     verified_revision: None,
                     verified_configuration: None,
                 },
-                Some(&initial),
+                Some(initial),
             )?;
         }
         self.read(group)
@@ -772,20 +768,20 @@ mod tests {
         let original = serde_json::from_value(serde_json::json!({
             "arms":{"left":{}, "right":{}}, "cameras":{"old":{}}
         }))?;
-        let first = store.load_or_initialize("pair", original)?;
+        let first = store.load_or_initialize("pair", &original)?;
         let selected = serde_json::from_value(serde_json::json!({"arms":{"left":{}}}))?;
         store.commit("pair", first.revision, &selected, None)?;
         let expanded: GroupConfiguration = serde_json::from_value(serde_json::json!({
             "arms":{"left":{}, "right":{}, "extra":{}}, "cameras":{"old":{}, "new":{}}
         }))?;
-        let next = store.load_or_initialize("pair", expanded.clone())?;
+        let next = store.load_or_initialize("pair", &expanded)?;
         assert_eq!(
             next.configuration,
             serde_json::from_value(serde_json::json!({
                 "arms":{"left":{}, "extra":{}}, "cameras":{"new":{}}
             }))?
         );
-        assert_eq!(store.load_or_initialize("pair", expanded)?, next);
+        assert_eq!(store.load_or_initialize("pair", &expanded)?, next);
         Ok(())
     }
 
@@ -795,7 +791,7 @@ mod tests {
         let store = Store::Local(directory.path().to_owned());
         let original: GroupConfiguration =
             serde_json::from_value(serde_json::json!({"arms":{"left":{}}}))?;
-        let first = store.load_or_initialize("pair", original.clone())?;
+        let first = store.load_or_initialize("pair", &original)?;
         store.verify("pair", first.revision, None)?;
         let mut changed = original.clone();
         changed.parked = true;
@@ -807,7 +803,7 @@ mod tests {
         );
         assert!(store.verify("pair", first.revision, None).is_err());
         let restarted = Store::Local(directory.path().to_owned());
-        let restored = restarted.load_or_initialize("pair", original.clone())?;
+        let restored = restarted.load_or_initialize("pair", &original)?;
         assert_eq!(restored.verified_configuration, Some(original));
         assert_eq!(restored.configuration, changed);
         assert_eq!(restored.revision, second.revision);

@@ -419,7 +419,7 @@ impl ControllerSource for GroupManager {
             &template.deployment.group.arms,
             media.cameras.keys().chain(media.usb_cameras.keys()),
         )?;
-        let initial = self.store.load_or_initialize(controller, baseline)?;
+        let initial = self.store.load_or_initialize(controller, &baseline)?;
         self.groups_mut().insert(
             controller.to_owned(),
             ProvisionedGroup {
