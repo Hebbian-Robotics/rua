@@ -10,8 +10,8 @@ use axum::response::Response;
 
 use crate::web_types::{Refusal, refusal};
 
-/// The arms a controller's current configuration names. A committed edit
-/// replaces it, so the gateway and the server agree on one revision.
+// INVARIANT: One shared set per controller; a committed edit replaces it, so
+// requests, status and plans never disagree about which arms belong.
 pub type Membership = Arc<std::sync::RwLock<BTreeSet<String>>>;
 
 #[derive(Clone)]
