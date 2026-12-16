@@ -76,10 +76,30 @@ fn read_local(directory: &Path, id: &RobotId) -> Result<Option<RobotRecord>> {
     let mut record: RobotRecord = serde_json::from_slice(&bytes)?;
     record.retired_unix_millis = match std::fs::read_to_string(retired_file(directory, id)) {
         Ok(millis) => Some(millis.trim().parse()?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            successor_minted(directory, &record)?
+        }
         Err(error) => return Err(error.into()),
     };
     Ok(Some(record))
+}
+
+// WHY: The controller's pointer moves before the retirement marker is written.
+// If a save stopped between them, the robot the pointer no longer names is
+// retired from the moment its successor was minted.
+fn successor_minted(directory: &Path, record: &RobotRecord) -> Result<Option<i64>> {
+    let current = match std::fs::read_to_string(current_file(directory, &record.controller)) {
+        Ok(current) => current,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let current = RobotId::try_from(current.trim().to_owned()).map_err(anyhow::Error::msg)?;
+    if current == record.id {
+        return Ok(None);
+    }
+    let successor: RobotRecord =
+        serde_json::from_slice(&std::fs::read(record_file(directory, &current))?)?;
+    Ok(Some(successor.minted_unix_millis))
 }
 
 fn current_local(directory: &Path, controller: &str) -> Result<Option<RobotRecord>> {
@@ -159,13 +179,22 @@ impl Store {
                     &record_file(directory, &id),
                     &serde_json::to_vec_pretty(&record)?,
                 )?;
+                // INVARIANT: The pointer moves before the previous robot is marked
+                // retired, so a stopped save never leaves the current robot retired.
+                replace(&current_file(directory, controller), id.as_str().as_bytes())?;
                 if let Some(previous) = previous {
-                    write_new(
+                    match write_new(
                         &retired_file(directory, &previous.id),
                         minted.to_string().as_bytes(),
-                    )?;
+                    ) {
+                        Ok(()) => {}
+                        Err(error)
+                            if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                                error.kind() == std::io::ErrorKind::AlreadyExists
+                            }) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
-                replace(&current_file(directory, controller), id.as_str().as_bytes())?;
                 Ok(record)
             }
             Self::Postgres(database) => database.camera_query(
@@ -266,6 +295,27 @@ mod tests {
         );
         let moved = store.record_robot("pair", &board("100000003e2a9f1d")?, None)?;
         assert_ne!(moved.id, existing, "A different board is a different robot");
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_stopped_before_marking_retirement_still_retires_and_can_continue() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let host = serde_json::json!({"kind": "stand_in"});
+        let first = store.record_robot("pair", &composition(&host, 0.2)?, None)?;
+        let second = store.record_robot("pair", &composition(&host, 0.3)?, None)?;
+        std::fs::remove_file(retired_file(directory.path(), &first.id))?;
+        let retired = store
+            .read_robot(&first.id)?
+            .context("Missing the first robot")?;
+        assert_eq!(retired.retired_unix_millis, Some(second.minted_unix_millis));
+        std::fs::write(retired_file(directory.path(), &second.id), b"1")?;
+        let third = store.record_robot("pair", &composition(&host, 0.4)?, None)?;
+        assert_eq!(
+            store.current_robot("pair")?.map(|robot| robot.id),
+            Some(third.id)
+        );
         Ok(())
     }
 }

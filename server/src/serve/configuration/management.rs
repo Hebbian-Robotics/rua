@@ -221,9 +221,18 @@ impl GroupManager {
                 .find(|camera| &camera.camera.name == name)
                 .map(|camera| camera.id.clone())
         };
+        // INVARIANT: A registered camera is part of the robot only while the robot
+        // watches it; a saved selection alone does not keep it.
+        let watches = |name: &CameraName| {
+            media
+                .shared_cameras
+                .get(name)
+                .is_some_and(|shared| shared.role.watches())
+        };
         let mut cameras: BTreeMap<CameraName, CameraPart> = configuration
             .cameras
             .iter()
+            .filter(|(name, _)| registered_id(name).is_none() || watches(name))
             .map(|(name, binding)| {
                 (
                     name.clone(),

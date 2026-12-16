@@ -29,6 +29,8 @@ use crate::media::{MediaPlan, MediaSupervisor};
 pub(super) struct Group {
     provisioned: ControllerDescriptor,
     robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
+    recording: std::sync::Mutex<RobotRecording>,
+    reported_board: Option<tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>>,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
     pub(super) shutdown_requested: Arc<AtomicBool>,
@@ -38,6 +40,11 @@ pub(super) struct Group {
     telemetry: web::TelemetrySource,
     capabilities: web::MediaCapabilities,
     recording_archive: Option<crate::RecordingArchiveFactory>,
+}
+
+struct RobotRecording {
+    installed: Option<hebbian_contracts::Composition>,
+    adopt: Option<hebbian_contracts::RobotId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -375,23 +382,43 @@ impl Group {
     ) -> Result<()> {
         let composition = deployment.composition.clone();
         self.install_deployment(current, deployment, previous, target)?;
-        self.record_robot(composition.as_ref(), None);
+        self.record_robot(composition);
         Ok(())
     }
 
     // WHY: The robot is recorded after it runs, so a failed install never mints
     // one. A failed record leaves the controller running; the next install
     // records the robot again.
-    fn record_robot(
-        &self,
-        composition: Option<&hebbian_contracts::Composition>,
-        adopt: Option<&hebbian_contracts::RobotId>,
-    ) {
-        let (Some((store, id)), Some(composition)) = (&self.source, composition) else {
+    // INVARIANT: Installs and board reports record under one lock, always from
+    // the latest installed composition, so neither restores an older setup.
+    fn record_robot(&self, installed: Option<hebbian_contracts::Composition>) {
+        let mut recording = self
+            .recording
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if installed.is_some() {
+            recording.installed = installed;
+        }
+        let (Some((store, id)), Some(mut composition)) =
+            (&self.source, recording.installed.clone())
+        else {
             return;
         };
-        match store.record_robot(id, composition, adopt) {
+        // WHY: A board the controller reported is its host, even when the
+        // composition was built before the report arrived.
+        if composition.host == hebbian_contracts::HostIdentity::Unidentified
+            && let Some(serial) = self
+                .reported_board
+                .as_ref()
+                .and_then(|reported| reported.borrow().clone())
+        {
+            composition.host = hebbian_contracts::HostIdentity::Board { serial };
+        }
+        match store.record_robot(id, &composition, recording.adopt.as_ref()) {
             Ok(robot) => {
+                // INVARIANT: The catalog's ID is offered until a record exists,
+                // even if the controller starts parked.
+                recording.adopt = None;
                 *self
                     .robot
                     .lock()
@@ -414,33 +441,17 @@ impl Group {
 
     // INVARIANT: A remote controller names its board when it attaches. A board other
     // than the recorded host is a different robot.
-    fn follow_reported_board(
-        self: &Arc<Self>,
-        mut reported: tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>,
-    ) {
+    fn follow_reported_board(self: &Arc<Self>) {
+        let Some(mut reported) = self.reported_board.clone() else {
+            return;
+        };
         let group = Arc::downgrade(self);
         self.runtime.spawn(async move {
             while reported.changed().await.is_ok() {
-                let Some(serial) = reported.borrow_and_update().clone() else {
-                    continue;
-                };
                 let Some(group) = group.upgrade() else {
                     return;
                 };
-                let Some(mut composition) =
-                    group.current_robot().and_then(|robot| robot.composition)
-                else {
-                    continue;
-                };
-                let host = hebbian_contracts::HostIdentity::Board { serial };
-                if composition.host == host {
-                    continue;
-                }
-                composition.host = host;
-                let _ = tokio::task::spawn_blocking(move || {
-                    group.record_robot(Some(&composition), None);
-                })
-                .await;
+                let _ = tokio::task::spawn_blocking(move || group.record_robot(None)).await;
             }
         });
     }
@@ -808,6 +819,16 @@ pub(super) fn mount(
                 robot_id: None,
             },
             robot: std::sync::Mutex::default(),
+            recording: std::sync::Mutex::new(RobotRecording {
+                installed: None,
+                adopt: workspace_stores.existing_robot_id(&id)?,
+            }),
+            reported_board: match &deployment.group.deployment {
+                super::ControllerDeployment::Remote(remote) => {
+                    Some(remote.reported_board.subscribe())
+                }
+                super::ControllerDeployment::Local(_) => None,
+            },
             current: RwLock::new(None),
             maintenance: Arc::default(),
             shutdown_requested: Arc::clone(shutdown_requested),
@@ -820,10 +841,6 @@ pub(super) fn mount(
         });
         let revision = management.map(|store| store.initial(&id)).transpose()?;
         let composition = deployment.composition.clone();
-        let reported_board = match &deployment.group.deployment {
-            super::ControllerDeployment::Remote(remote) => Some(remote.reported_board.subscribe()),
-            super::ControllerDeployment::Local(_) => None,
-        };
         let pending = Installed::start(&group, deployment, revision, None)?;
         let mut operator_routes = group.internal_routes(recorder_credential);
         if let Some(store) = management {
@@ -835,13 +852,8 @@ pub(super) fn mount(
         // workspace authorization.
         listener = scope.nest(listener, operator_routes, require_controller_membership);
         pending.publish(group.current.blocking_write());
-        group.record_robot(
-            composition.as_ref(),
-            workspace_stores.existing_robot_id(&id)?.as_ref(),
-        );
-        if let Some(reported_board) = reported_board {
-            group.follow_reported_board(reported_board);
-        }
+        group.record_robot(composition);
+        group.follow_reported_board();
         group.watch_assignment();
         groups.push(group);
     }

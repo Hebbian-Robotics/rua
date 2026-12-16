@@ -203,15 +203,15 @@ impl Server {
         format!("{}/v1/controllers/pair/{suffix}", self.root)
     }
 
+    // WHY: A changed setup is a new robot. A client that gets 410 lists the
+    // robots again and continues with the controller's current one.
     async fn get(&self, suffix: &str) -> Result<Value> {
-        Ok(self
-            .http
-            .get(self.url(suffix))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+        let mut response = self.http.get(self.url(suffix)).send().await?;
+        if response.status() == StatusCode::GONE {
+            self.follow_robot().await?;
+            response = self.http.get(self.url(suffix)).send().await?;
+        }
+        Ok(response.error_for_status()?.json().await?)
     }
 
     async fn stream(&self, suffix: &str) -> Result<Response> {

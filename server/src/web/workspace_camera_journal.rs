@@ -132,7 +132,13 @@ impl ViewerGrantJournal for LocalViewerGrants {
         let rooms = serde_json::to_string(&rooms)?;
         self.run(move |database| {
             database.execute(
-                "INSERT INTO viewer_grants (identity, rooms) VALUES (?1, ?2)",
+                // INVARIANT: Recording a grant again keeps every room either
+                // record named, so recovery revokes all of them.
+                "INSERT INTO viewer_grants (identity, rooms) VALUES (?1, ?2)
+                 ON CONFLICT (identity) DO UPDATE SET rooms = (
+                     SELECT json_group_array(value) FROM (
+                         SELECT value FROM json_each(viewer_grants.rooms)
+                         UNION SELECT value FROM json_each(excluded.rooms)))",
                 params![identity, rooms],
             )?;
             Ok(())

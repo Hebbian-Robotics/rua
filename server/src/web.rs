@@ -247,6 +247,24 @@ fn camera_publisher_access(policy: CameraPublishIssuerPolicy) -> CameraPublisher
     }
 }
 
+// WHY: LiveKit can refuse briefly while it restarts or reconnects. Retrying for a
+// few seconds covers that without holding a configuration change for long.
+async fn revoke_publisher(credentials: &Credentials, room: &str, camera: &CameraName) {
+    let mut delay = Duration::from_millis(250);
+    for attempt in 1..=5 {
+        match credentials.revoke_viewer(room, camera.as_str()).await {
+            Ok(_) => return,
+            Err(error) if attempt == 5 => {
+                tracing::error!(%error, room, camera = camera.as_str(), "Could not revoke a former camera publisher");
+            }
+            Err(_) => {
+                tokio::time::sleep(delay).await;
+                delay *= 2;
+            }
+        }
+    }
+}
+
 fn livekit_credentials(capabilities: &MediaCapabilities) -> Option<Credentials> {
     match capabilities {
         MediaCapabilities::LiveKit { credentials, .. } => Some(credentials.clone()),
@@ -651,18 +669,25 @@ impl Mounted {
     // Publishers join as the camera's name, so removing that participant with a
     // revocation time rejects every token issued before the change. A new
     // publisher requests its token after the change.
+    // INVARIANT: Revocation finishes before the change continues, so a later
+    // removal can never disconnect the publisher that replaces this one.
     fn revoke_publishers(&self, lost: Vec<(String, CameraName)>) {
         let Some((credentials, runtime)) = self.publisher_revocation.clone() else {
             return;
         };
-        for (room, camera) in lost {
-            let credentials = credentials.clone();
-            runtime.spawn(async move {
-                if let Err(error) = credentials.revoke_viewer(&room, camera.as_str()).await {
-                    tracing::warn!(%error, room, camera = camera.as_str(), "Could not revoke a former camera publisher");
-                }
-            });
+        if lost.is_empty() {
+            return;
         }
+        let revoke_all = async move {
+            for (room, camera) in lost {
+                revoke_publisher(&credentials, &room, &camera).await;
+            }
+        };
+        // WHY: Installs run on blocking threads and sometimes inside the runtime,
+        // so the wait happens on a thread of its own.
+        std::thread::scope(|scope| {
+            scope.spawn(|| runtime.block_on(revoke_all));
+        });
     }
 
     // WHY: The companion's inventory checks frame age for both local and subscribed tracks.
