@@ -32,20 +32,27 @@ STOP_SECONDS = 10.0
 def write_server_config(
     path: Path, profile: Path, mode: str, arms: tuple[str, ...] = (ARM,)
 ) -> Path:
-    profile_path = str(profile.resolve())
-    path.write_text(
-        json.dumps(
-            {
-                "arms": {
-                    arm: {"profile": profile_path, "profile_arm": arm} for arm in arms
-                },
-                "controllers": {
-                    "main": {"arms": list(arms), "deployment": {"mode": mode}}
-                },
-            }
-        )
-    )
-    return path
+    path.write_text(json.dumps({"files_directory": str(profile.resolve().parent)}))
+    directory = path.parent / "configuration"
+    controllers = directory / "controllers"
+    controllers.mkdir(parents=True, exist_ok=True)
+    record = {
+        "controller": "main",
+        "revision": 1,
+        "provisioning": {
+            "deployment": {"mode": mode},
+            "arms": {
+                arm: {
+                    "source": "profile",
+                    "profile": profile.name,
+                    "profile_arm": arm,
+                }
+                for arm in arms
+            },
+        },
+    }
+    (controllers / "main.json").write_text(json.dumps(record))
+    return directory
 
 
 def resolve_simulator_arm(
@@ -184,6 +191,8 @@ def server_process(
         server = ServerProcess(
             [
                 "--config",
+                str(Path(scratch) / "server.json"),
+                "--configuration-directory",
                 str(
                     write_server_config(
                         Path(scratch) / "server.json", profile, "stand_in", arms

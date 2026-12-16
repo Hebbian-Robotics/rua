@@ -64,7 +64,7 @@ fn write_calibration(root: &Path) -> TestResult {
 fn simulated_web_settings(media_address: Option<std::net::SocketAddr>) -> WebSettings {
     WebSettings {
         local_cameras_only: true,
-        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
+        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuer::AllowLocal,
         recordings_directory: std::env::temp_dir(),
         recording_archive: None,
         enable_recording: false,

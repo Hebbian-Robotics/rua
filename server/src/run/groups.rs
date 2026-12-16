@@ -4,6 +4,7 @@ use crate::workspace_catalog::{
     WorkspaceCatalogFactory, WorkspaceIdentityFactory, participant_error,
 };
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -595,8 +596,29 @@ impl Group {
         &self.provisioned.id
     }
 
+    // WHY: Retiring now would interrupt a maintenance hold or a recording.
+    fn begin_retirement(&self) -> bool {
+        let Ok(current) = self.current.try_write() else {
+            return false;
+        };
+        if self.maintenance.remaining().is_some()
+            || current
+                .as_ref()
+                .is_some_and(|active| !active.mounted.recording.ready_for_maintenance())
+        {
+            return false;
+        }
+        self.close_admission(current.as_ref());
+        true
+    }
+
     pub(super) fn begin_shutdown(&self) {
-        if let Some(active) = self.current.blocking_read().as_ref() {
+        self.close_admission(self.current.blocking_read().as_ref());
+    }
+
+    fn close_admission(&self, active: Option<&Installed>) {
+        self.shutdown_requested.store(true, Ordering::Release);
+        if let Some(active) = active {
             active
                 .api
                 .controllers
@@ -770,24 +792,82 @@ fn tagged_response(mut response: Response, revision: Option<u64>) -> Response {
     response
 }
 
+// WHY: Controllers join and leave while the server runs. Every route that
+// serves a controller looks it up here per request, never in a startup list.
+#[derive(Default)]
+pub(super) struct Fleet {
+    members: std::sync::RwLock<BTreeMap<String, Member>>,
+}
+
 #[derive(Clone)]
-struct Directory(Vec<Arc<Group>>);
+struct Member {
+    group: Arc<Group>,
+    // INVARIANT: Serves /v1/controllers/{id} with the controller's membership check.
+    routes: Router,
+}
+
+impl Fleet {
+    fn members(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, Member>> {
+        self.members
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn groups(&self) -> Vec<Arc<Group>> {
+        self.members()
+            .values()
+            .map(|member| Arc::clone(&member.group))
+            .collect()
+    }
+
+    pub(super) fn group(&self, controller_id: &str) -> Option<Arc<Group>> {
+        self.members()
+            .get(controller_id)
+            .map(|member| Arc::clone(&member.group))
+    }
+
+    pub(super) fn contains(&self, controller_id: &str) -> bool {
+        self.members().contains_key(controller_id)
+    }
+
+    fn routes(&self, controller_id: &str) -> Option<Router> {
+        self.members()
+            .get(controller_id)
+            .map(|member| member.routes.clone())
+    }
+
+    fn insert(&self, member: Member) {
+        self.members
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(member.group.id().to_owned(), member);
+    }
+
+    fn remove(&self, controller_id: &str) {
+        self.members
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(controller_id);
+    }
+}
+
+#[derive(Clone)]
+struct Directory(Arc<Fleet>);
 
 impl Directory {
     fn any_group(&self) -> Option<Arc<Group>> {
-        self.0.first().cloned()
+        self.0.groups().into_iter().next()
     }
 
-    fn group(&self, controller_id: &str) -> Option<&Arc<Group>> {
-        self.0
-            .iter()
-            .find(|group| group.provisioned.id == controller_id)
+    fn group(&self, controller_id: &str) -> Option<Arc<Group>> {
+        self.0.group(controller_id)
     }
 
     // INVARIANT: Keep assignments visible during a controller handoff. Never
     // infer a smaller authorization set from whichever arms are online.
     fn workspace_topology(&self) -> Vec<ControllerDescriptor> {
         self.0
+            .groups()
             .iter()
             .map(|group| group.provisioned_controller())
             .collect()
@@ -817,29 +897,39 @@ pub(super) struct MountOptions {
     pub(super) recording_archive: Option<crate::RecordingArchiveFactory>,
 }
 
-pub(super) fn mount(
-    deployments: Vec<ApiDeployment>,
-    runtime: &Handle,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Retirement {
+    Retired,
+    // WHY: Maintenance or a recording is in progress. Retire it once that ends.
+    Deferred,
+}
+
+// WHY: Holds what starting a controller needs, so the fleet can start one
+// while the server runs exactly as it starts one at boot.
+pub(super) struct Controllers {
+    pub(super) fleet: Arc<Fleet>,
+    runtime: Handle,
     address: SocketAddr,
-    capabilities: &web::MediaCapabilities,
-    management: Option<&Arc<dyn Management>>,
-    shutdown_requested: &Arc<AtomicBool>,
-    options: MountOptions,
-) -> Result<(Router, Vec<Arc<Group>>)> {
-    let MountOptions {
-        require_controller_membership,
-        workspace_catalog,
-        workspace_identity,
-        recording_archive,
-    } = options;
-    let access = workspaces::Access::from_environment(address, workspace_identity)?;
-    let workspace_stores = workspaces::configured_catalog(runtime, &access, workspace_catalog)?;
-    let mut listener = health_routes();
-    let mut groups = Vec::new();
-    for deployment in deployments {
-        let scope = controller_scope(&deployment, management);
+    capabilities: web::MediaCapabilities,
+    management: Option<Arc<dyn Management>>,
+    require_controller_membership: bool,
+    recording_archive: Option<crate::RecordingArchiveFactory>,
+    adoption: workspaces::Adoption,
+}
+
+impl Controllers {
+    pub(super) fn start(
+        &self,
+        deployment: ApiDeployment,
+        revision: Option<ConfigurationRevision>,
+    ) -> Result<()> {
         let id = deployment.group.name.clone();
-        let mut telemetry = web::TelemetrySource::new(address, Some(scope.clone()));
+        anyhow::ensure!(
+            !self.fleet.contains(&id),
+            "Controller {id} is already running"
+        );
+        let scope = controller_scope(&deployment, self.management.as_ref());
+        let mut telemetry = web::TelemetrySource::new(self.address, Some(scope.clone()));
         let recorder_credential = telemetry.restrict_to_recorder();
         let group = Arc::new(Group {
             membership: Arc::clone(scope.membership()),
@@ -856,7 +946,7 @@ pub(super) fn mount(
             robot: std::sync::Mutex::default(),
             recording: std::sync::Mutex::new(RobotRecording {
                 installed: None,
-                adopt: workspace_stores.existing_robot_id(&id)?,
+                adopt: self.adoption.existing_robot_id(&id)?,
             }),
             reported_board: match &deployment.group.deployment {
                 super::ControllerDeployment::Remote(remote) => {
@@ -866,32 +956,118 @@ pub(super) fn mount(
             },
             current: RwLock::new(None),
             maintenance: Arc::default(),
-            shutdown_requested: Arc::clone(shutdown_requested),
-            runtime: runtime.clone(),
-            source: management.cloned().map(|store| (store, id.clone())),
+            shutdown_requested: Arc::default(),
+            runtime: self.runtime.clone(),
+            source: self.management.clone().map(|store| (store, id.clone())),
             draining: tokio::sync::watch::Sender::new(()),
             telemetry,
-            capabilities: capabilities.clone(),
-            recording_archive: recording_archive.clone(),
+            capabilities: self.capabilities.clone(),
+            recording_archive: self.recording_archive.clone(),
         });
-        let revision = management.map(|store| store.initial(&id)).transpose()?;
         let composition = deployment.composition.clone();
         let pending = Installed::start(&group, deployment, revision, None)?;
         let mut operator_routes = group.internal_routes(recorder_credential);
-        if let Some(store) = management {
+        if let Some(store) = &self.management {
             operator_routes =
                 operator_routes.merge(management::routes(&group, &id, store, scope.membership())?);
         }
         // INVARIANT: /v1/controllers serves only the fleet and this server's own
         // processes. Robot users reach a controller through /v1/robots after
         // workspace authorization.
-        listener = scope.nest(listener, operator_routes, require_controller_membership);
+        let routes = scope
+            .nest(
+                Router::new(),
+                operator_routes,
+                self.require_controller_membership,
+            )
+            .fallback(removed_route);
         pending.publish(group.current.blocking_write());
         group.record_robot(composition);
         group.follow_reported_board();
         group.watch_assignment();
-        groups.push(group);
+        self.fleet.insert(Member { group, routes });
+        Ok(())
     }
+
+    // ROBOT-SAFETY: A retiring controller stops admitting work, then finishes
+    // stopping its arms, and only then leaves the fleet and its routes.
+    pub(super) fn retire(&self, controller_id: &str) -> Retirement {
+        let Some(group) = self.fleet.group(controller_id) else {
+            return Retirement::Retired;
+        };
+        if !group.begin_retirement() {
+            return Retirement::Deferred;
+        }
+        group.shutdown();
+        self.fleet.remove(controller_id);
+        Retirement::Retired
+    }
+
+    pub(super) fn shutdown(&self) {
+        let groups = self.fleet.groups();
+        for group in &groups {
+            group.begin_shutdown();
+        }
+        for group in groups {
+            group.shutdown();
+            self.fleet.remove(group.id());
+        }
+    }
+}
+
+async fn dispatch_controller(
+    State(fleet): State<Arc<Fleet>>,
+    axum::extract::Path(parameters): axum::extract::Path<BTreeMap<String, String>>,
+    request: Request,
+) -> Response {
+    let controller_id = parameters.get("controller_id").map_or("", String::as_str);
+    let Some(routes) = fleet.routes(controller_id) else {
+        return participant_error(StatusCode::NOT_FOUND, "No such controller on this server");
+    };
+    match routes.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
+}
+
+pub(super) fn mount(
+    runtime: &Handle,
+    address: SocketAddr,
+    capabilities: &web::MediaCapabilities,
+    management: Option<&Arc<dyn Management>>,
+    options: MountOptions,
+) -> Result<(Router, Arc<Controllers>)> {
+    let MountOptions {
+        require_controller_membership,
+        workspace_catalog,
+        workspace_identity,
+        recording_archive,
+    } = options;
+    let access = workspaces::Access::from_environment(address, workspace_identity)?;
+    let workspace_stores = workspaces::configured_catalog(runtime, &access, workspace_catalog)?;
+    let fleet = Arc::new(Fleet::default());
+    let controllers = Arc::new(Controllers {
+        fleet: Arc::clone(&fleet),
+        runtime: runtime.clone(),
+        address,
+        capabilities: capabilities.clone(),
+        management: management.cloned(),
+        require_controller_membership,
+        recording_archive,
+        adoption: workspace_stores.adoption(),
+    });
+    let listener = health_routes().merge(
+        Router::new()
+            .route(
+                "/v1/controllers/{controller_id}",
+                axum::routing::any(dispatch_controller),
+            )
+            .route(
+                "/v1/controllers/{controller_id}/{*rest}",
+                axum::routing::any(dispatch_controller),
+            )
+            .with_state(Arc::clone(&fleet)),
+    );
     let camera_journal = match &access {
         workspaces::Access::SharedIdentity(_) => {
             recover_shared_camera_journal(runtime, capabilities, workspace_stores.viewer_grants())?
@@ -900,20 +1076,20 @@ pub(super) fn mount(
     };
     let listener = match management {
         Some(store) => listener
-            .merge(management::cameras::routes(store, groups.clone())?)
-            .merge(management::robots::routes(store, groups.clone())?),
+            .merge(management::cameras::routes(store, Arc::clone(&fleet))?)
+            .merge(management::robots::routes(store, Arc::clone(&fleet))?),
         None => listener,
     };
     let listener = listener
         .merge(workspaces::routes(
-            Directory(groups.clone()),
+            Directory(fleet),
             access,
             workspace_stores,
             camera_journal,
         ))
         .fallback(removed_route)
         .layer(axum::middleware::from_fn(crate::telemetry::trace_request));
-    Ok((listener, groups))
+    Ok((listener, controllers))
 }
 
 const REMOVED_ROUTE_MESSAGE: &str = "This RUA API path does not exist. Robot operations are \

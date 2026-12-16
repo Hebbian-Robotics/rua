@@ -23,44 +23,18 @@ target/release/hebbian-rua-server controller --help
 ## Configuring the server
 
 Use [automatic discovery](install-from-source.md#start-with-a-registered-arm)
-for one registered SO-101. For explicit assignments, run `serve --config server.json`.
-Each key in `arms` is an API name. Its `profile` is a bundled name or a TOML
-path relative to the JSON file. `profile_arm` selects an arm in that profile.
-
-Assign each arm to exactly one group. This example uses two independent
-stand-ins with no physical devices.
-
-```json
-{
-  "arms": {
-    "left": {
-      "profile": "so101-sim-only-no-real-arm",
-      "profile_arm": "arm",
-      "base_pose": { "position_meters": [0.0, 0.2, 0.0], "yaw_radians": 0.0 }
-    },
-    "right": {
-      "profile": "so101-sim-only-no-real-arm",
-      "profile_arm": "arm",
-      "base_pose": { "position_meters": [0.0, -0.2, 0.0], "yaw_radians": 0.0 }
-    }
-  },
-  "controllers": {
-    "left_controller": { "arms": ["left"], "deployment": { "mode": "stand_in" } },
-    "right_controller": { "arms": ["right"], "deployment": { "mode": "stand_in" } }
-  }
-}
-```
+for one registered SO-101. For explicit assignments, follow the
+[controller provisioning guide](controller-configuration.md). Each arm key
+is an API name. A registered arm uses its adapter serial. A profile arm
+selects a bundled profile or a TOML path relative to `files_directory`.
 
 Group arms that coordinate or could collide. A synchronized step must fit in
 one group, whose arms need collision models and base poses in the same frame.
 Arms in different groups can run at different rates.
 
-You can start the server before assigning any arms. Use
-`{"arms": {}, "controllers": {}}` as the configuration. The server answers
-`GET /health` and reports empty inventories without starting a controller or
-media process. Add an arm and its controller to the file and restart the
-server when the hardware is ready. Each configured controller must own at
-least one arm.
+Start with an empty configuration directory to serve an empty fleet.
+Use `rua operator controllers apply` to add the first controller while the
+server runs. Each controller must own at least one arm.
 
 The local deployment modes are `hardware`, `simulator`, and `stand_in`.
 For a separately launched controller, use `remote` with `address`,
@@ -75,22 +49,10 @@ classical key exchange with the same listener.
 ### Serving independent controllers from one process
 
 To isolate jobs, events, history, recordings and LiveKit rooms behind one
-HTTP listener, give every entry under `controllers` its own loopback
-`media_address`. Keep each entry's `arms` and `deployment` as in the example
-above.
-
-```json
-{
-  "controllers": {
-    "left_controller": { "media_address": "127.0.0.1:8871" },
-    "right_controller": { "media_address": "127.0.0.1:8872" }
-  }
-}
-```
-
-A controller entry also holds its `storage_id`, `camera_publish_issuer`,
-`cameras` and `usb_cameras`. The server rejects the former top-level
-`api_groups` object and names the fields to move.
+HTTP listener, give each provisioning record a distinct loopback
+`media_address`, such as `127.0.0.1:8871` and `127.0.0.1:8872`.
+The record also holds its `storage_id`, `camera_publish_issuer`, `cameras`
+and `usb_cameras`.
 
 Each controller group is one robot. The server serves it at
 `/v1/robots/{robot_id}`. Pass the server origin to the CLI or SDK and choose
@@ -201,27 +163,27 @@ Set `RUA_CONTROLLER_CREDENTIAL` on both hosts to the
 [group credential](#remote-controller-configuration-and-status). Keep it
 separate from participant API keys. Replace `ARM_A` with the adapter serial.
 
+Save the provisioning record as `main.json`. Put the certificate and key
+in the server's configured files directory.
+
 ```json
 {
-  "arms": { "arm": { "profile": "so101.toml", "profile_arm": "arm" } },
-  "controllers": {
-    "main": {
-      "arms": ["arm"],
-      "deployment": {
-        "mode": "remote",
-        "address": "0.0.0.0:8793",
-        "credential_env": "RUA_CONTROLLER_CREDENTIAL",
-        "tls_certificate": "fullchain.pem",
-        "tls_key": "private-key.pem",
-        "usb_serials": { "arm": "ARM_A" }
-      }
-    }
+  "arms": { "arm": { "source": "registered", "serial": "ARM_A" } },
+  "deployment": {
+    "mode": "remote",
+    "address": "0.0.0.0:8793",
+    "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+    "tls_certificate": "fullchain.pem",
+    "tls_key": "private-key.pem"
   }
 }
 ```
 
+With the [management API](controller-configuration.md#enable-local-configuration-management)
+running, provision the controller.
+
 ```sh
-hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
+rua operator controllers apply main main.json
 ```
 
 On the arm computer, start the controller.

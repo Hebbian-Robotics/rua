@@ -71,8 +71,38 @@ async fn robot_paths(root: &str) -> Result<std::collections::BTreeMap<String, St
 }
 
 fn stand_in(offset: f64) -> Value {
-    json!({"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+    json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
+}
+
+// WHY: Registers the camera bench publishes and pair watches, as an operator
+// would before starting the server. A port bench's saved configuration already
+// names makes it a USB camera.
+fn register_shared_camera(authority: &Path) -> Result<()> {
+    let port = std::fs::read(authority.join("bench.json"))
+        .ok()
+        .and_then(|saved| serde_json::from_slice::<Value>(&saved).ok())
+        .and_then(|saved| {
+            saved["configuration"]["cameras"]["overview"]["port"]
+                .as_str()
+                .map(str::to_owned)
+        });
+    let publisher = match port {
+        Some(port) => json!({"kind": "usb", "controller": "bench", "port": port}),
+        None => json!({"kind": "external", "controller": "bench"}),
+    };
+    let id = "f5c48248-c300-5b3b-bcdf-dffe6565de99";
+    let folder = authority.join("cameras").join(id);
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(
+        folder.join("1.json"),
+        serde_json::to_vec(&json!({
+            "id": id,
+            "revision": 1,
+            "camera": {"name": "overview", "publisher": publisher, "robots": ["bench", "pair"]}
+        }))?,
+    )?;
+    Ok(())
 }
 
 impl Server {
@@ -106,24 +136,21 @@ impl Server {
         reserved_media_address: Option<std::net::SocketAddr>,
     ) -> Result<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let path = directory.join("server.json");
         let media = TcpListener::bind("127.0.0.1:0").await?;
         let other_media = TcpListener::bind("127.0.0.1:0").await?;
         let media_address = reserved_media_address.unwrap_or(media.local_addr()?);
-        let mut configuration = json!({
-            "arms":{"left":stand_in(0.2), "right":stand_in(-0.2), "spare":stand_in(0.0)},
-            "controllers":{
-                "pair": {"arms":["left","right"], "deployment":{"mode":"stand_in"},
-                    "media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
-                "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"},
-                    "media_address":other_media.local_addr()?},
-            }
+        let mut controllers = json!({
+            "pair": {"arms":{"left":stand_in(0.2), "right":stand_in(-0.2)},
+                "deployment":{"mode":"stand_in"},
+                "media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
+            "bench": {"arms":{"spare":stand_in(0.0)}, "deployment":{"mode":"stand_in"},
+                "media_address":other_media.local_addr()?},
         });
+        let settings = directory.join("server.json");
+        std::fs::write(&settings, b"{}")?;
         let mut command = if shared_camera {
-            configuration["shared_cameras"] = json!({
-                "overview": {"publisher_group": "bench", "viewer_groups": ["pair"]}
-            });
-            let mut command = server_command_with_media(&root, directory, &path);
+            register_shared_camera(authority)?;
+            let mut command = server_command_with_media(&root, directory, authority);
             command
                 .arg("--no-recording")
                 .env("LIVEKIT_URL", "http://127.0.0.1:1")
@@ -131,22 +158,25 @@ impl Server {
                 .env("LIVEKIT_API_SECRET", "fixture-secret");
             command
         } else {
-            server_command(&root, directory, &path)
+            server_command(&root, directory, authority)
         };
         if let Some((address, credential)) = remote {
             let fixtures = root.join("server/tests/fixtures");
-            configuration["controllers"]["pair"]["deployment"] = json!({
+            std::fs::write(
+                &settings,
+                serde_json::to_vec(&json!({"files_directory": fixtures}))?,
+            )?;
+            controllers["pair"]["deployment"] = json!({
                 "mode":"remote", "address":address, "credential_env":"RUA_CONTROLLER_CREDENTIAL",
-                "tls_certificate":fixtures.join("controller-loopback-test-cert.pem"),
-                "tls_key":fixtures.join("controller-loopback-test-key.pem")
+                "tls_certificate":"controller-loopback-test-cert.pem",
+                "tls_key":"controller-loopback-test-key.pem"
             });
             command.env("RUA_CONTROLLER_CREDENTIAL", credential);
         }
-        std::fs::write(path, serde_json::to_vec(&configuration)?)?;
+        crate::controller_records::write(authority, &controllers)?;
+        command.arg("--config").arg(&settings);
         let token = Uuid::new_v4().to_string();
         let mut child = command
-            .arg("--configuration-directory")
-            .arg(authority)
             .env("RUA_MANAGEMENT_TOKEN", &token)
             .env(
                 "RUA_REQUIRE_CONTROLLER_MEMBERSHIP",
@@ -1883,4 +1913,235 @@ async fn corrections_relate_robots_that_share_no_part(
     assert_eq!(undone.related, Vec::new(), "The later correction applies");
     assert_eq!(operator.list_robot_corrections().await?.len(), 2);
     Ok(())
+}
+
+async fn robot_with_arm(server: &Server, arm: &str) -> Result<Option<String>> {
+    let robots: Vec<hebbian_contracts::Robot> = server
+        .http
+        .get(format!("{}/v1/robots", server.root))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(robots
+        .into_iter()
+        .find(|robot| robot.arms.iter().any(|entry| entry.name == arm))
+        .map(|robot| format!("{}/v1/robots/{}", server.root, robot.id)))
+}
+
+// WHY: A slow move keeps a job running long enough to change the fleet around it.
+async fn start_slow_move(
+    server: &Server,
+    robot: &str,
+    instance: &Value,
+    arm: &str,
+) -> Result<String> {
+    let enabled = timeout(STARTUP, async {
+        loop {
+            let response = server
+                .http
+                .post(format!("{robot}/commands"))
+                .json(&json!({
+                    "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
+                    "arm":arm, "command":{"kind":"enable"},
+                }))
+                .send()
+                .await?;
+            if response.status().is_success() {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    });
+    enabled.await??;
+    timeout(STARTUP, async {
+        loop {
+            let state: RobotState = server
+                .http
+                .get(format!("{robot}/state"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if state
+                .arms
+                .iter()
+                .any(|entry| entry.arm == arm && entry.mode == ArmMode::Holding)
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    Ok(server
+        .http
+        .post(format!("{robot}/job-runs"))
+        .json(&json!({
+            "request_id":Uuid::new_v4(),
+            "server_instance_id":instance["id"],
+            "purpose":"Move slowly while the fleet changes",
+            "program":{"kind":"source","job":{"steps":[{"arms":{(arm):{
+                "kind":"move", "goal":{"kind":"joints","joints":[1.0,-0.5,0.5,0.0,0.0]},
+                "max_joint_speed":0.02
+            }}}]}},
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+async fn job_phase(server: &Server, robot: &str, job: &str) -> Result<(StatusCode, Value)> {
+    let response = server
+        .http
+        .get(format!("{robot}/job-runs/{job}"))
+        .send()
+        .await?;
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or_default();
+    Ok((status, body["phase"]["state"].clone()))
+}
+
+#[tokio::test]
+async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    server.ready(&["left", "right"]).await?;
+    let pair_robot = server.robot();
+    let pair_instance = server.get("instance").await?;
+    let pair_job = start_slow_move(&server, &pair_robot, &pair_instance, "left").await?;
+
+    let (extra_record, extra_robot) = add_extra_controller(&server).await?;
+    // INVARIANT: Retiring a controller with a running job stops the job while its routes
+    // still answer, and only then removes them.
+    let extra_instance: Value = server
+        .http
+        .get(format!("{extra_robot}/instance"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let extra_job = start_slow_move(&server, &extra_robot, &extra_instance, "extra").await?;
+    timeout(STARTUP, async {
+        loop {
+            let (status, phase) = job_phase(&server, &extra_robot, &extra_job).await?;
+            assert_eq!(status, StatusCode::OK);
+            if phase == "running" {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await??;
+    let retired: hebbian_contracts::ControllerProvisioningRevision = server
+        .http
+        .delete(&extra_record)
+        .bearer_auth(&server.token)
+        .header("If-Match", "\"1\"")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(retired.retired_unix_millis.is_some());
+    timeout(STARTUP, async {
+        loop {
+            let (status, _) = job_phase(&server, &extra_robot, &extra_job).await?;
+            if status == StatusCode::NOT_FOUND {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await??;
+    // WHY: The terminal phase and route removal can fall between two HTTP polls.
+    // Check the last durable outcome as soon as the route disappears.
+    let history = rusqlite::Connection::open_with_flags(
+        temporary
+            .path()
+            .join("recordings/api-groups/recordings/extra/history.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let final_phase: String = history.query_row(
+        "SELECT payload ->> '$.phase.state' FROM job_events
+         WHERE run_id = ?1 AND kind = 'run_state' ORDER BY sequence DESC LIMIT 1",
+        [&extra_job],
+        |row| row.get(0),
+    )?;
+    assert!(
+        matches!(final_phase.as_str(), "stopped" | "canceled"),
+        "Unexpected phase after retirement: {final_phase}"
+    );
+    let operator = server
+        .http
+        .get(format!(
+            "{}/v1/controllers/extra/configuration",
+            server.root
+        ))
+        .bearer_auth(&server.token)
+        .send()
+        .await?;
+    assert_eq!(operator.status(), StatusCode::NOT_FOUND);
+    assert_eq!(robot_with_arm(&server, "extra").await?, None);
+
+    // INVARIANT: The other controller kept its robot, its runtime and its job throughout.
+    assert_eq!(
+        robot_with_arm(&server, "left").await?,
+        Some(pair_robot.clone())
+    );
+    assert_eq!(server.get("instance").await?, pair_instance);
+    assert_eq!(
+        job_phase(&server, &pair_robot, &pair_job).await?,
+        (StatusCode::OK, json!("running"))
+    );
+    Ok(())
+}
+
+async fn add_extra_controller(server: &Server) -> Result<(String, String)> {
+    // INVARIANT: A controller committed to the store starts with no restart.
+    let extra_media = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let extra_record = format!("{}/v1/fleet/controllers/extra", server.root);
+    let created = server
+        .http
+        .put(&extra_record)
+        .bearer_auth(&server.token)
+        .header("If-None-Match", "*")
+        .json(&json!({
+            "deployment": {"mode": "stand_in"},
+            "arms": {"extra": stand_in(0.4)},
+            "media_address": extra_media,
+        }))
+        .send()
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(created.headers()["etag"], "\"1\"");
+    let extra_robot = timeout(STARTUP, async {
+        loop {
+            if let Some(robot) = robot_with_arm(server, "extra").await? {
+                return Ok::<_, anyhow::Error>(robot);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let fleet: hebbian_contracts::ControllerFleetStatus = server
+        .http
+        .get(format!("{}/v1/fleet/controllers", server.root))
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(fleet.controllers.iter().any(|status| {
+        status.record.controller.as_str() == "extra"
+            && status.run == hebbian_contracts::ControllerRunState::Running
+    }));
+
+    Ok((extra_record, extra_robot))
 }

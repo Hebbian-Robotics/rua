@@ -1060,6 +1060,14 @@
           }
         ]
       },
+      "CameraPublishIssuer": {
+        "description": "Who may issue camera publish tokens for this controller's cameras.",
+        "enum": [
+          "allow_local",
+          "require_gateway"
+        ],
+        "type": "string"
+      },
       "CameraPublishRequest": {
         "description": "`POST /media/camera-publish-token`.",
         "properties": {
@@ -2406,6 +2414,118 @@
           }
         ]
       },
+      "ControllerDeploymentMode": {
+        "description": "Where a controller's motor loop runs.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "USB arms attached to this server.",
+            "properties": {
+              "mode": {
+                "const": "hardware",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A simulated plant on this server.",
+            "properties": {
+              "mode": {
+                "const": "simulator",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A stand-in plant that accepts commands without hardware.",
+            "properties": {
+              "mode": {
+                "const": "stand_in",
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A controller on another host that connects over TLS.",
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "credential_env": {
+                "description": "Environment variable holding the controller's UUID credential.",
+                "type": "string"
+              },
+              "mode": {
+                "const": "remote",
+                "type": "string"
+              },
+              "pairing_code_file": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pairing_issuer_credential_env": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tls_certificate": {
+                "description": "Certificate and key, relative to the server's secrets directory.",
+                "type": "string"
+              },
+              "tls_key": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "mode",
+              "address",
+              "credential_env",
+              "tls_certificate",
+              "tls_key"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ControllerFleetStatus": {
+        "description": "Every controller of a server and what the server is doing with each.",
+        "properties": {
+          "controllers": {
+            "items": {
+              "$ref": "#/components/schemas/ProvisionedControllerStatus"
+            },
+            "type": "array"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation",
+          "controllers"
+        ],
+        "type": "object"
+      },
       "ControllerKind": {
         "enum": [
           "ik",
@@ -2425,6 +2545,171 @@
           "code"
         ],
         "type": "object"
+      },
+      "ControllerProvisioning": {
+        "additionalProperties": false,
+        "description": "One controller's provisioning: how a server runs it and the arms it always\nhas. Its group configuration chooses everything an operator may change.",
+        "properties": {
+          "arms": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ProvisionedArm"
+            },
+            "type": "object"
+          },
+          "camera_publish_issuer": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CameraPublishIssuer"
+              }
+            ],
+            "default": "require_gateway"
+          },
+          "cameras": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Network camera URLs by camera name.",
+            "type": "object"
+          },
+          "deployment": {
+            "$ref": "#/components/schemas/ControllerDeploymentMode"
+          },
+          "media_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "storage_id": {
+            "description": "Keeps the robot's stored data when the controller is renamed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usb_cameras": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "USB camera devices by camera name.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "deployment",
+          "arms"
+        ],
+        "type": "object"
+      },
+      "ControllerProvisioningRevision": {
+        "description": "A stored provisioning record, versioned for compare-and-swap edits.",
+        "properties": {
+          "controller": {
+            "type": "string"
+          },
+          "provisioning": {
+            "$ref": "#/components/schemas/ControllerProvisioning"
+          },
+          "retired_unix_millis": {
+            "description": "Set once the controller is retired. A retired controller never runs again.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "controller",
+          "revision",
+          "provisioning"
+        ],
+        "type": "object"
+      },
+      "ControllerRunState": {
+        "description": "What the server is doing with a provisioned controller.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Serving its robot.",
+            "properties": {
+              "state": {
+                "const": "running",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Provisioned but not started yet.",
+            "properties": {
+              "state": {
+                "const": "starting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Removed or changed; it retires once maintenance or a recording ends.",
+            "properties": {
+              "state": {
+                "const": "draining",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Could not start. A new revision retries it.",
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "state": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "error"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Retired for good.",
+            "properties": {
+              "state": {
+                "const": "retired",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "ControllerStatus": {
         "oneOf": [
@@ -5523,6 +5808,99 @@
           }
         ]
       },
+      "ProvisionedArm": {
+        "description": "An arm a controller always has. Its group configuration can add registered\narms by serial, but never removes these from the controller's membership.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "A physical arm, built from the arm registry by its USB adapter serial.\nOnly hardware and remote controllers drive one.",
+            "properties": {
+              "base_pose": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BasePose"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "serial": {
+                "description": "The serial of an arm's USB controller board. A replaced board is a new arm.",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              "source": {
+                "const": "registered",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "serial"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An arm built from a robot profile, such as a simulated arm or one\ndriven by a custom backend.",
+            "properties": {
+              "base_pose": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BasePose"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "mirror_serial": {
+                "description": "Copies the joint limits of this registered arm's calibration.",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "profile": {
+                "description": "A robot profile name, such as `so101`.",
+                "type": "string"
+              },
+              "profile_arm": {
+                "description": "The arm of that profile.",
+                "type": "string"
+              },
+              "source": {
+                "const": "profile",
+                "type": "string"
+              }
+            },
+            "required": [
+              "source",
+              "profile",
+              "profile_arm"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProvisionedControllerStatus": {
+        "description": "A provisioning record and what the server is doing with it.",
+        "properties": {
+          "record": {
+            "$ref": "#/components/schemas/ControllerProvisioningRevision"
+          },
+          "run": {
+            "$ref": "#/components/schemas/ControllerRunState"
+          }
+        },
+        "required": [
+          "record",
+          "run"
+        ],
+        "type": "object"
+      },
       "ReconnectRequest": {
         "properties": {
           "supported": {
@@ -8100,7 +8478,7 @@
             "description": "Created",
             "headers": {
               "ETag": {
-                "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+                "description": "The quoted revision to use in `If-Match`.",
                 "schema": {
                   "type": "string"
                 }
@@ -8161,7 +8539,7 @@
             "description": "OK",
             "headers": {
               "ETag": {
-                "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+                "description": "The quoted revision to use in `If-Match`.",
                 "schema": {
                   "type": "string"
                 }
@@ -8208,7 +8586,7 @@
             }
           },
           {
-            "description": "The quoted revision being replaced. A changed camera answers 412; a missing header answers 428.",
+            "description": "The quoted revision required to change an existing record.",
             "in": "header",
             "name": "If-Match",
             "required": true,
@@ -8239,7 +8617,7 @@
             "description": "OK",
             "headers": {
               "ETag": {
-                "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+                "description": "The quoted revision to use in `If-Match`.",
                 "schema": {
                   "type": "string"
                 }
@@ -8972,6 +9350,286 @@
           }
         },
         "summary": "Issue a one-time pairing code with the configured group's bearer credential. A new code replaces the pending code and expires after 15 minutes.",
+        "x-rua-scope": "operator",
+        "x-sdk": false
+      }
+    },
+    "/v1/fleet/controllers": {
+      "get": {
+        "operationId": "list_controllers",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControllerFleetStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "List controllers and their runtime status.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
+      }
+    },
+    "/v1/fleet/controllers/{controller_id}": {
+      "delete": {
+        "operationId": "retire_controller",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The quoted revision required to change an existing record.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControllerProvisioningRevision"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The quoted revision to use in `If-Match`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Retire the revision named by If-Match.",
+        "x-rua-scope": "operator",
+        "x-sdk": false
+      },
+      "get": {
+        "operationId": "get_controller",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControllerProvisioningRevision"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The quoted revision to use in `If-Match`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Read a controller provisioning revision.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
+      },
+      "put": {
+        "operationId": "apply_controller",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "controller_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Create a controller only if the ID is unused.",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "enum": [
+                "*"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "The quoted revision required to change an existing record.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControllerProvisioning"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControllerProvisioningRevision"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The quoted revision to use in `If-Match`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControllerProvisioningRevision"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "description": "The quoted revision to use in `If-Match`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Create with If-None-Match: * or replace with If-Match.",
         "x-rua-scope": "operator",
         "x-sdk": false
       }

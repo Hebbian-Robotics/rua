@@ -659,6 +659,46 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Operator,
+            "list_controllers",
+            HttpMethod::Get,
+            "/v1/fleet/controllers",
+            "List controllers and their runtime status.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::ControllerFleetStatus>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "get_controller",
+            HttpMethod::Get,
+            "/v1/fleet/controllers/{controller_id}",
+            "Read a controller provisioning revision.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::ControllerProvisioningRevision>),
+            true,
+        ),
+        route(
+            Scope::Operator,
+            "apply_controller",
+            HttpMethod::Put,
+            "/v1/fleet/controllers/{controller_id}",
+            "Create with If-None-Match: * or replace with If-Match.",
+            Some(schema_of::<hebbian_contracts::ControllerProvisioning>),
+            Reply::Json(schema_of::<hebbian_contracts::ControllerProvisioningRevision>),
+            false,
+        ),
+        route(
+            Scope::Operator,
+            "retire_controller",
+            HttpMethod::Delete,
+            "/v1/fleet/controllers/{controller_id}",
+            "Retire the revision named by If-Match.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::ControllerProvisioningRevision>),
+            false,
+        ),
+        route(
+            Scope::Operator,
             "list_registered_cameras",
             HttpMethod::Get,
             "/v1/cameras",
@@ -942,16 +982,24 @@ fn routes() -> Vec<Route> {
 
 // WHY: A camera edit names the revision it replaces, so readers learn the
 // revision from `ETag` and writers send it back in `If-Match`.
-fn camera_revision_headers(operation: &mut Value, responses: &mut Value) {
-    let operation_id = operation["operationId"].as_str().unwrap_or_default();
+fn record_revision_headers(operation: &mut Value, responses: &mut Value) {
+    let operation_id = operation["operationId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     if !matches!(
-        operation_id,
-        "get_registered_camera" | "create_registered_camera" | "replace_registered_camera"
+        operation_id.as_str(),
+        "get_controller"
+            | "apply_controller"
+            | "retire_controller"
+            | "get_registered_camera"
+            | "create_registered_camera"
+            | "replace_registered_camera"
     ) {
         return;
     }
     let etag = json!({"ETag": {
-        "description": "The camera's revision, quoted. Send it as `If-Match` to replace the camera.",
+        "description": "The quoted revision to use in `If-Match`.",
         "schema": {"type": "string"},
     }});
     for status in ["200", "201"] {
@@ -959,10 +1007,23 @@ fn camera_revision_headers(operation: &mut Value, responses: &mut Value) {
             success["headers"] = etag.clone();
         }
     }
-    if operation_id == "replace_registered_camera" {
+    if operation_id == "apply_controller" {
+        responses["201"] = responses["200"].clone();
+        if let Some(parameters) = operation["parameters"].as_array_mut() {
+            parameters.push(json!({
+                "name": "If-None-Match", "in": "header", "required": false,
+                "schema": {"type": "string", "enum": ["*"]},
+                "description": "Create a controller only if the ID is unused."
+            }));
+        }
+    }
+    if matches!(
+        operation_id.as_str(),
+        "replace_registered_camera" | "apply_controller" | "retire_controller"
+    ) {
         let if_match = json!({
-            "name": "If-Match", "in": "header", "required": true, "schema": {"type": "string"},
-            "description": "The quoted revision being replaced. A changed camera answers 412; a missing header answers 428."
+            "name": "If-Match", "in": "header", "required": operation_id != "apply_controller", "schema": {"type": "string"},
+            "description": "The quoted revision required to change an existing record."
         });
         match operation["parameters"].as_array_mut() {
             Some(parameters) => parameters.push(if_match),
@@ -1206,7 +1267,7 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
         {
             operation["security"] = json!([{"management": []}]);
         }
-        camera_revision_headers(&mut operation, &mut responses);
+        record_revision_headers(&mut operation, &mut responses);
         operation["responses"] = responses;
         paths.entry(path).or_insert_with(|| json!({}))[route.method.openapi_key()] = operation;
     }

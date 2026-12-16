@@ -18,8 +18,7 @@ const API_ORIGIN: &str = "https://api.rua.example";
 #[tokio::test]
 async fn a_custom_catalog_requires_a_server_extension() -> anyhow::Result<()> {
     let instance = tempfile::tempdir()?;
-    let config = instance.path().join("server.json");
-    std::fs::write(&config, r#"{"arms":{},"controllers":{}}"#)?;
+    let config = instance.path().join("configuration");
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let output = super::controller_process::server_command(&checkout, instance.path(), &config)
         .env("RUA_WORKSPACE_CATALOG", "external")
@@ -46,14 +45,12 @@ async fn shared_routes_coexist_with_protected_controller_management() -> anyhow:
 async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> {
     let fixture = identity_provider().await?;
     let instance = tempfile::tempdir()?;
-    let config = instance.path().join("server.json");
+    let config = instance.path().join("configuration");
     let provider_config = instance.path().join("oidc.json");
-    std::fs::write(
+    super::controller_records::write(
         &config,
-        serde_json::to_vec(&json!({
-            "arms": {"left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
-            "controllers": {"main": {"arms": ["left"], "deployment": {"mode": "stand_in"}}}
-        }))?,
+        &json!({"main": {"deployment": {"mode": "stand_in"},
+            "arms": {"left": super::controller_records::simulated_arm(None)}}}),
     )?;
     std::fs::write(
         &provider_config,
@@ -75,8 +72,6 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
         super::controller_process::server_command(&checkout, instance.path(), &config);
     if hosted_management {
         command
-            .arg("--configuration-directory")
-            .arg(instance.path().join("configurations"))
             .env(
                 "RUA_MANAGEMENT_TOKEN",
                 "management-fixture-token-for-local-tests",

@@ -222,7 +222,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let media_status = hebbian_rua_server::media_status::MediaStatus::default();
     let settings = WebSettings {
         local_cameras_only: false,
-        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
+        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuer::AllowLocal,
         recordings_directory: scratch.join("recordings"),
         recording_archive: None,
         enable_recording: true,

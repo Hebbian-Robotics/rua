@@ -1,6 +1,7 @@
 mod backoff;
 mod camera_registry;
 mod configuration;
+mod controller_provisioning;
 mod http_api;
 mod recording;
 mod robot_registry;
@@ -15,6 +16,7 @@ mod workspaces;
 pub use backoff::*;
 pub use camera_registry::*;
 pub use configuration::*;
+pub use controller_provisioning::*;
 pub use http_api::*;
 pub use recording::*;
 pub use robot_registry::*;

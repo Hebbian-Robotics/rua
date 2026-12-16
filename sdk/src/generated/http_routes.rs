@@ -2,14 +2,15 @@
 use hebbian_contracts::{
     AccountTokens, AgentHistoryEvent, AgentHistoryEventReceipt, AgentHistoryPage, CameraListing,
     CameraPublishRequest, CameraRecord, CameraRevision, CommandAnswer, CommandSubmissionRequest,
-    CompilationOutcome, CompiledJob, CreateAccountTokenRequest, CreatedAccountToken,
-    ExecutionTrace, HistoryMatches, HistoryQuery, Job, JobCameraHistory, JobRun, ObservationAnswer,
-    ObservationRequest, OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest,
-    PosePreviewBatchRequest, PosePreviewBatchResponse, RecordedRobotCorrection, RecordingStatus,
-    RelatedRobots, RevokeAccountTokenResponse, Robot, RobotAlias, RobotCorrectionRequest,
-    RobotDescription, RobotState, RoomAccess, RunEvent, RunSpansRequest, ServerCapabilities,
-    ServerInstance, ServerVersion, SetRobotAliasRequest, SubmitJobRunRequest, TraceFile,
-    WorkspaceArms, WorkspaceMemberships,
+    CompilationOutcome, CompiledJob, ControllerFleetStatus, ControllerProvisioningRevision,
+    CreateAccountTokenRequest, CreatedAccountToken, ExecutionTrace, HistoryMatches, HistoryQuery,
+    Job, JobCameraHistory, JobRun, ObservationAnswer, ObservationRequest, OperationCompletion,
+    OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
+    PosePreviewBatchResponse, RecordedRobotCorrection, RecordingStatus, RelatedRobots,
+    RevokeAccountTokenResponse, Robot, RobotAlias, RobotCorrectionRequest, RobotDescription,
+    RobotState, RoomAccess, RunEvent, RunSpansRequest, ServerCapabilities, ServerInstance,
+    ServerVersion, SetRobotAliasRequest, SubmitJobRunRequest, TraceFile, WorkspaceArms,
+    WorkspaceMemberships,
 };
 use reqwest::{Method, Response};
 
@@ -533,6 +534,37 @@ impl RuaApi {
             .request(
                 Method::GET,
                 &["v1", "cameras", camera_id, "revisions", revision],
+                None::<&()>,
+            )
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// List controllers and their runtime status.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn list_controllers(&self) -> Result<ControllerFleetStatus> {
+        Ok(self
+            .request(Method::GET, &["v1", "fleet", "controllers"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// Read a controller provisioning revision.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn get_controller(
+        &self,
+        controller_id: &str,
+    ) -> Result<ControllerProvisioningRevision> {
+        Ok(self
+            .request(
+                Method::GET,
+                &["v1", "fleet", "controllers", controller_id],
                 None::<&()>,
             )
             .await?

@@ -86,22 +86,87 @@ impl Store {
     pub(super) fn load_or_initialize(
         &self,
         group: &str,
-        initial: GroupConfiguration,
+        initial: &GroupConfiguration,
     ) -> Result<ConfigurationRevision> {
         let Self::Local(directory) = self else {
             return self.read(group);
         };
         let _lock = lock_group(directory, group)?;
-        if !file(directory, group).try_exists()? {
+        if file(directory, group).try_exists()? {
+            let mut saved = self.read(group)?;
+            let Some(previous) = read_baseline(directory, group)? else {
+                // WHY: Without a baseline we cannot distinguish additions from exclusions.
+                write_revision(directory, group, &saved, Some(initial))?;
+                return Ok(saved);
+            };
+            if &previous == initial {
+                return Ok(saved);
+            }
+            let configuration = &mut saved.configuration;
+            let before = configuration.clone();
+            // WHY: Preserve operator exclusions on restart. Only a newly provisioned
+            // device should enter the selection automatically.
+            configuration
+                .arms
+                .retain(|name, binding| match initial.arms.get(name) {
+                    Some(arm) => binding.serial.is_none() || binding.serial == arm.serial,
+                    None => {
+                        binding.serial.is_some()
+                            && !initial
+                                .arms
+                                .values()
+                                .any(|arm| arm.serial == binding.serial)
+                            && !previous.arms.contains_key(name)
+                    }
+                });
+            for (name, binding) in &initial.arms {
+                if previous
+                    .arms
+                    .get(name)
+                    .is_none_or(|old| old.serial != binding.serial)
+                {
+                    configuration
+                        .arms
+                        .entry(name.clone())
+                        .or_insert_with(|| binding.clone());
+                }
+            }
+            configuration.cameras.retain(|name, _| {
+                initial.cameras.contains_key(name) || !previous.cameras.contains_key(name)
+            });
+            for (name, camera) in &initial.cameras {
+                if !previous.cameras.contains_key(name) {
+                    configuration
+                        .cameras
+                        .entry(name.clone())
+                        .or_insert_with(|| camera.clone());
+                }
+            }
+            for camera in configuration.cameras.values_mut() {
+                if let Some(hebbian_contracts::CameraPlacement::Wrist { arm }) = &camera.placement
+                    && !configuration.arms.contains_key(arm)
+                {
+                    camera.placement = None;
+                }
+            }
+            configuration.validate().map_err(anyhow::Error::msg)?;
+            if *configuration != before {
+                saved.revision = saved.revision.checked_add(1).context("Revision overflow")?;
+            }
+            write_revision(directory, group, &saved, Some(initial))?;
+            return Ok(saved);
+        }
+        {
             write_revision(
                 directory,
                 group,
                 &ConfigurationRevision {
                     revision: 1,
-                    configuration: initial,
+                    configuration: initial.clone(),
                     verified_revision: None,
                     verified_configuration: None,
                 },
+                Some(initial),
             )?;
         }
         self.read(group)
@@ -203,7 +268,12 @@ impl Store {
         let previous = current.clone();
         change(&mut current)?;
         if current != previous {
-            write_revision(directory, group, &current)?;
+            write_revision(
+                directory,
+                group,
+                &current,
+                read_baseline(directory, group)?.as_ref(),
+            )?;
         }
         Ok(current)
     }
@@ -345,55 +415,9 @@ impl Store {
             }
         }
     }
-
-    // WHY: Seeds the registry from cameras a server was already deployed with.
-    // It writes only while the registry is empty, so it never overrides an edit,
-    // and needs no operator proof because it adds no authority the deployment
-    // did not already grant.
-    pub(super) fn import_cameras(&self, cameras: &[CameraRevision]) -> Result<()> {
-        match self {
-            Self::Local(directory) => {
-                if cameras.is_empty() {
-                    return Ok(());
-                }
-                let _lock = lock_group(directory, CAMERA_DIRECTORY)?;
-                let registry = directory.join(CAMERA_DIRECTORY);
-                // WHY: Only a registry that holds a camera was edited. An empty
-                // folder is removed so the import can take its place.
-                match std::fs::remove_dir(&registry) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(_) if registry.is_dir() => return Ok(()),
-                    Err(error) => return Err(error.into()),
-                }
-                // INVARIANT: Stage every camera, then publish the registry with one
-                // rename, so an interrupted import leaves no partial registry.
-                let staging = tempfile::Builder::new()
-                    .prefix(".cameras-importing-")
-                    .tempdir_in(directory)?;
-                for imported in cameras {
-                    let folder = staging.path().join(imported.id.as_str());
-                    std::fs::create_dir_all(&folder)?;
-                    let file = File::create_new(folder.join("1.json"))?;
-                    serde_json::to_writer_pretty(&file, imported)?;
-                    file.sync_all()?;
-                    File::open(&folder)?.sync_all()?;
-                }
-                std::fs::rename(staging.keep(), &registry)?;
-                File::open(directory)?.sync_all()?;
-                Ok(())
-            }
-            Self::Postgres(database) => {
-                let _: Vec<CameraRevision> = database.camera_query(
-                    "SELECT rua_configuration.import_cameras($1, $2)",
-                    vec![CameraArgument::Json(serde_json::to_value(cameras)?)],
-                )?;
-                Ok(())
-            }
-        }
-    }
 }
 
+mod controllers;
 mod robots;
 
 const CAMERA_DIRECTORY: &str = "cameras";
@@ -498,9 +522,35 @@ fn lock_group(directory: &Path, group: &str) -> Result<GroupLock> {
     Ok(GroupLock(lock))
 }
 
-fn write_revision(directory: &Path, group: &str, revision: &ConfigurationRevision) -> Result<()> {
+fn read_baseline(directory: &Path, group: &str) -> Result<Option<GroupConfiguration>> {
+    #[derive(serde::Deserialize)]
+    struct LocalBaseline {
+        provisioning: Option<GroupConfiguration>,
+    }
+    let stored: LocalBaseline = crate::tools::read_json(&file(directory, group))?;
+    Ok(stored.provisioning)
+}
+
+fn write_revision(
+    directory: &Path,
+    group: &str,
+    revision: &ConfigurationRevision,
+    provisioning: Option<&GroupConfiguration>,
+) -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct LocalRevision<'a> {
+        #[serde(flatten)]
+        revision: &'a ConfigurationRevision,
+        provisioning: Option<&'a GroupConfiguration>,
+    }
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer_pretty(&mut staged, revision)?;
+    serde_json::to_writer_pretty(
+        &mut staged,
+        &LocalRevision {
+            revision,
+            provisioning,
+        },
+    )?;
     staged.as_file().sync_all()?;
     staged.persist(file(directory, group))?;
     File::open(directory)?.sync_all()?;
@@ -678,29 +728,6 @@ mod tests {
     }
 
     #[test]
-    fn deployed_cameras_import_once_and_never_over_an_edited_registry() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let store = Store::Local(directory.path().to_owned());
-        let imported = |id: &str, name: &str| -> Result<CameraRevision> {
-            Ok(CameraRevision {
-                id: CameraId::try_from(id.to_owned()).map_err(anyhow::Error::msg)?,
-                revision: 1,
-                camera: serde_json::from_value(serde_json::json!({"name": name}))?,
-            })
-        };
-        let first = imported("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "overview")?;
-        let second = imported("8f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "side")?;
-        // WHY: A start with no shared cameras must not keep later ones from importing.
-        store.import_cameras(&[])?;
-        std::fs::create_dir(directory.path().join(CAMERA_DIRECTORY))?;
-        store.import_cameras(&[second.clone(), first.clone()])?;
-        assert_eq!(store.list_cameras()?.len(), 2);
-        store.import_cameras(&[imported("9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", "third")?])?;
-        assert_eq!(store.list_cameras()?, vec![first, second]);
-        Ok(())
-    }
-
-    #[test]
     fn camera_revisions_refuse_stale_writes_and_stay_readable_after_restart() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::Local(directory.path().to_owned());
@@ -735,12 +762,36 @@ mod tests {
     }
 
     #[test]
+    fn provisioning_additions_preserve_operator_exclusions_across_restarts() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let original = serde_json::from_value(serde_json::json!({
+            "arms":{"left":{}, "right":{}}, "cameras":{"old":{}}
+        }))?;
+        let first = store.load_or_initialize("pair", &original)?;
+        let selected = serde_json::from_value(serde_json::json!({"arms":{"left":{}}}))?;
+        store.commit("pair", first.revision, &selected, None)?;
+        let expanded: GroupConfiguration = serde_json::from_value(serde_json::json!({
+            "arms":{"left":{}, "right":{}, "extra":{}}, "cameras":{"old":{}, "new":{}}
+        }))?;
+        let next = store.load_or_initialize("pair", &expanded)?;
+        assert_eq!(
+            next.configuration,
+            serde_json::from_value(serde_json::json!({
+                "arms":{"left":{}, "extra":{}}, "cameras":{"new":{}}
+            }))?
+        );
+        assert_eq!(store.load_or_initialize("pair", &expanded)?, next);
+        Ok(())
+    }
+
+    #[test]
     fn stale_write_does_not_undo_a_commit_after_restart() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::Local(directory.path().to_owned());
         let original: GroupConfiguration =
             serde_json::from_value(serde_json::json!({"arms":{"left":{}}}))?;
-        let first = store.load_or_initialize("pair", original.clone())?;
+        let first = store.load_or_initialize("pair", &original)?;
         store.verify("pair", first.revision, None)?;
         let mut changed = original.clone();
         changed.parked = true;
@@ -752,7 +803,7 @@ mod tests {
         );
         assert!(store.verify("pair", first.revision, None).is_err());
         let restarted = Store::Local(directory.path().to_owned());
-        let restored = restarted.load_or_initialize("pair", original.clone())?;
+        let restored = restarted.load_or_initialize("pair", &original)?;
         assert_eq!(restored.verified_configuration, Some(original));
         assert_eq!(restored.configuration, changed);
         assert_eq!(restored.revision, second.revision);

@@ -119,6 +119,9 @@ export function createRuaApi(apiUrl: string, options: RuaApiOptions = {}) {
     getServerVersion: () => run(api.getServerVersion()),
     // WHY: Operator routes need the server's management token, or an operator
     // sign-in that hosted RUA exchanges for it.
+    listControllers: () => run(api.listControllers()),
+    getController: (controllerId: string) =>
+      run(api.getController(controllerId)),
     listRegisteredCameras: () => run(api.listRegisteredCameras()),
     getRegisteredCamera: (cameraId: string) =>
       run(api.getRegisteredCamera(cameraId)),

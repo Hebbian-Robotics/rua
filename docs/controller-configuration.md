@@ -15,50 +15,33 @@ Build the server and client from the same revision.
 cargo build --locked -p hebbian-rua-server -p hebbian-rua
 ```
 
-Save this example as `server.json`. It uses two stand-ins with illustrative
-mounts and requires no physical arms. For hardware, use your registered
-profiles, calibrations and measured mounts.
+Save `{}` as `server.json`. The server accepts `files_directory` for relative
+file references and `media_room_namespace` for media isolation. The controller
+store holds the hardware and deployment settings.
+
+Save this example as `pair.json`. It uses two stand-ins with illustrative
+mounts. For a registered arm use `{"source":"registered","serial":"ADAPTER_SERIAL"}`
+and configure the appropriate deployment mode.
 
 ```json
 {
+  "deployment": {"mode": "stand_in"},
   "arms": {
     "left": {
+      "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
       "profile_arm": "arm",
       "base_pose": {"position_meters": [0, 0.2, 0], "yaw_radians": 0}
     },
     "right": {
+      "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
       "profile_arm": "arm",
       "base_pose": {"position_meters": [0, -0.2, 0], "yaw_radians": 0}
     }
-  },
-  "controllers": {
-    "pair": {"arms": ["left", "right"], "deployment": {"mode": "stand_in"}}
   }
 }
 ```
-
-```sh
-target/debug/hebbian-rua-server check-setup --config server.json
-target/debug/hebbian-rua-server schema --group-configuration
-```
-
-The first command uses startup's profile, assignment, model, mount and
-frequency checks. It prints each provisioned group's initial configuration
-and the checks still needed on a live system. It uses temporary scratch space
-without creating the server's working files, opening devices, binding a
-listener or issuing pairing credentials. The second command prints the
-[JSON Schema](../schemas/group-configuration.schema.json) for an editable
-group. It is distinct from the [server setup](controller.md#configuring-the-server)
-that defines the permitted hardware, network and credentials.
-
-For a local registered SO-101, set the deployment mode to `hardware` and use
-`"so101_serial"` on the arm entry in place of `profile` and `profile_arm`.
-Supply `so101_config_directory` if your arm registry lives outside its usual
-location. The controller resolves the adapter at startup for each selected
-arm. Check the physical arm and adapter pairing before applying a change.
-An adapter serial alone cannot establish which arm it is plugged into.
 
 ## Enable local configuration management
 
@@ -80,8 +63,20 @@ Keep the operator directory private and reuse the same stored token on
 restart. See [media prerequisites](cameras.md#rua-configuration) for the
 companion and camera setup. When managing several controllers in one server,
 configure [independent API groups](controller.md#serving-independent-controllers-from-one-process).
-The first start initializes each group. Later starts load its approved
-revision from the directory, even if the original setup lists more arms.
+From another terminal with the same management token, create the pair
+and inspect its runtime status.
+
+```sh
+rua operator controllers apply pair pair.json
+rua operator controllers list
+rua operator controllers show pair
+```
+
+To update the pair, edit the provisioning JSON and run
+`rua operator controllers apply pair pair.json --expected-revision 1`,
+substituting the revision you read. To drain and retire a controller, use
+`rua operator controllers retire pair --expected-revision 2` with its current
+revision. Retired controller IDs stay reserved.
 
 ## Plan and apply a change
 
@@ -208,11 +203,15 @@ a database write returns HTTP 403.
 
 ### Database contract
 
-Provide these functions in the `rua_configuration` schema. All return a
+Provide these functions in the `rua_configuration` schema. Group operations return a
 JSONB [configuration revision](../contracts/src/server/configuration.rs).
 
 | Function | Arguments, in order |
 | --- | --- |
+| `list_controllers` | namespace text |
+| `read_controller` | namespace text, controller text |
+| `commit_controller` | namespace text, controller text, expected revision bigint, provisioning jsonb, `p_proof` text |
+| `retire_controller` | namespace text, controller text, expected revision bigint, `p_proof` text |
 | `read_group` | namespace text, group text |
 | `commit_group` | namespace text, group text, expected revision bigint, target jsonb, `p_proof` text |
 | `verify_group` | namespace text, group text, expected revision bigint, `p_proof` text |
@@ -221,6 +220,14 @@ JSONB [configuration revision](../contracts/src/server/configuration.rs).
 | `read_camera_revision` | namespace text, camera ID text, revision bigint |
 | `commit_camera` | namespace text, camera ID text, expected revision bigint, camera jsonb, `p_proof` text |
 | `import_cameras` | namespace text, camera revisions jsonb |
+
+Controller reads and writes return a [provisioning revision](../contracts/src/server/controller_provisioning.rs)
+with `controller`, `revision`, `provisioning` and optional `retired_unix_millis`.
+An unknown controller reads as null. Creation expects revision zero.
+Retirement keeps the final provisioning and permanently reserves the ID.
+Return the generation and controller array together from `list_controllers`.
+Increment the namespace generation in the same transaction as each change.
+An identical write leaves both counters unchanged.
 
 The camera functions return a JSONB [camera revision](../contracts/src/server/camera_registry.rs),
 or an array of them for `list_cameras`. `read_camera` returns null for an
