@@ -62,13 +62,24 @@ enum Requester {
 
 impl Requester {
     // INVARIANT: Revoking the credential that requested a link also revokes the link.
-    async fn current_actor(&self, state: &Workspaces) -> Result<Actor, Response> {
-        match self {
-            Self::LocalOperator => Ok(Actor::Local),
-            Self::Remote { provider, token } => provider
-                .revalidate_api_credential(token, state)
-                .await?
-                .ok_or_else(link_expired),
+    // Repeated downloads share the identity lookup limits of signed-in requests.
+    async fn current_actor(
+        &self,
+        state: &Workspaces,
+        peer: SocketAddr,
+        headers: &HeaderMap,
+    ) -> Result<Actor, Response> {
+        let Self::Remote { provider, token } = self else {
+            return Ok(Actor::Local);
+        };
+        match provider
+            .identify_api_credential(peer, headers, token, Some(state))
+            .await
+        {
+            Ok(Some(actor)) => Ok(actor),
+            Ok(None) => Err(link_expired()),
+            Err(refusal) if refusal.status() == StatusCode::UNAUTHORIZED => Err(link_expired()),
+            Err(refusal) => Err(refusal),
         }
     }
 }
@@ -301,7 +312,10 @@ async fn download(
         )
     })?;
     // INVARIANT: Losing access to the robot also revokes links created before that.
-    let actor = grant.requester.current_actor(&state).await?;
+    let actor = grant
+        .requester
+        .current_actor(&state, peer, request.headers())
+        .await?;
     let (group, workspace_id) = authorized_robot(&state, &actor, grant.robot_id).await?;
     if workspace_id != grant.workspace_id {
         return Err(recording_not_found());

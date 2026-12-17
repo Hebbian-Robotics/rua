@@ -479,7 +479,7 @@ pub(super) fn request_bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Provider {
-    async fn identify_api_credential(
+    pub(super) async fn identify_api_credential(
         &self,
         peer: SocketAddr,
         headers: &HeaderMap,
