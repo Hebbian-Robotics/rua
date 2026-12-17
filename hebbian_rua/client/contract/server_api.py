@@ -2059,7 +2059,7 @@ class ServerCapabilities(BaseModel):
     ]
     recording_required: Annotated[
         bool, Field(description="Whether every session must be recorded.")
-    ]
+    ] = False
     remote_cameras: Annotated[
         bool, Field(description="Whether the remote camera service is enabled.")
     ]

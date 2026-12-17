@@ -145,6 +145,7 @@ pub struct ServerCapabilities {
     /// Whether the server is configured to capture new recordings.
     pub recording: bool,
     /// Whether every session must be recorded.
+    #[serde(default)]
     pub recording_required: bool,
 }
 

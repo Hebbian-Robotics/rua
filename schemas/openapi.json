@@ -7806,6 +7806,7 @@
             "type": "boolean"
           },
           "recording_required": {
+            "default": false,
             "description": "Whether every session must be recorded.",
             "type": "boolean"
           },
@@ -7816,8 +7817,7 @@
         },
         "required": [
           "remote_cameras",
-          "recording",
-          "recording_required"
+          "recording"
         ],
         "type": "object"
       },

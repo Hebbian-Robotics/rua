@@ -41,6 +41,10 @@ pub(crate) async fn check(
         .map(|name| SnapshotName::try_from(name.to_owned()))
         .transpose()?;
     let client = Client::builder()
+        .default_headers(header::HeaderMap::from_iter([(
+            header::HeaderName::from_static("x-rua-client-version"),
+            header::HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+        )]))
         .timeout(REQUEST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()?;

@@ -41,7 +41,6 @@ test("robot clients use the robot URL and the API reads the version at its root"
   const capabilities = {
     remote_cameras: false,
     recording: true,
-    recording_required: false,
   };
   const version = { version: "1.2.3", commit: null, binary_commit: null };
   const apiUrl = "http://server:8792";
@@ -68,9 +67,10 @@ test("robot clients use the robot URL and the API reads the version at its root"
   const live = await connectRobot(apiUrl, { robot: "bench" });
   try {
     for (const client of [createRuaHttpClient({ serverUrl: robotUrl }), live])
-      await expect(client.getServerCapabilities()).resolves.toEqual(
-        capabilities,
-      );
+      await expect(client.getServerCapabilities()).resolves.toEqual({
+        ...capabilities,
+        recording_required: false,
+      });
     await expect(createRuaApi(apiUrl).getServerVersion()).resolves.toEqual(
       version,
     );

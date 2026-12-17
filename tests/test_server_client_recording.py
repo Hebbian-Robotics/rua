@@ -118,6 +118,21 @@ def test_server_can_start_without_ffmpeg(
             assert access["server_url"] == LIVEKIT_CREDENTIALS["LIVEKIT_URL"]
 
 
+def test_server_status_with_minimum_client_version(
+    server_binary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RUA_MIN_CLIENT_VERSION", "0.1.0")
+    monkeypatch.delenv("RUA_ROBOT", raising=False)
+    with server_process(server_binary) as process:
+        result = subprocess.run(
+            [server_binary, "status", "--api-url", process.http_server()],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_required_recording_and_minimum_client_version(
     server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
