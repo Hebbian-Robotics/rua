@@ -376,7 +376,7 @@ export function WorkspaceApp({
           <ArmControl
             stopControl={stopControl}
             stopFeedback={stopFeedback}
-            connectedToRobot={robotSession.connectedToRobot}
+            robotSession={robotSession}
             serverState={connected ? serverState : null}
             armName={armName}
             onSelectArm={selectArm}
@@ -636,7 +636,8 @@ export function WorkspaceApp({
                 </p>
               ) : !robotSession.connectedToRobot ? (
                 <p className="manual-unavailable">
-                  Connect to the robot in the sidebar to use manual controls.
+                  Select Connect &amp; Enable in the sidebar to use manual
+                  controls.
                 </p>
               ) : (
                 <ManualControl

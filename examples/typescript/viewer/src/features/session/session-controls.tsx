@@ -78,29 +78,10 @@ export function SessionControls({
   return (
     <section className="grid gap-2" aria-label="Robot session">
       <div className="flex flex-wrap gap-2">
-        {connectedToRobot ? (
-          <Button
-            variant="outline"
-            disabled={changeDisabled}
-            onClick={() => change.mutate("disconnect")}
-          >
-            Disconnect
-          </Button>
-        ) : (
-          <Button
-            id="connect-robot"
-            disabled={changeDisabled || isEnding}
-            onClick={() => change.mutate("connect")}
-          >
-            {change.isPending && change.variables === "connect"
-              ? "Connecting…"
-              : "Connect"}
-          </Button>
-        )}
         {clients.length > (connectedToRobot ? 1 : 0) && (
           <ConfirmationDialog
             trigger={
-              <Button variant="outline" disabled={change.isPending}>
+              <Button variant="outline" disabled={changeDisabled}>
                 End for everyone…
               </Button>
             }
@@ -116,7 +97,7 @@ export function SessionControls({
           ? "The session is ending. Wait for the running job to finish."
           : clients.length > 0
             ? `Connected: ${clients.join(", ")}`
-            : "Connect to enable arms and move the robot."}
+            : "Connect & Enable to start a session."}
       </p>
       {recordingPolicy === "required" && <p>Recording required by server.</p>}
       {change.error && (

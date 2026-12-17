@@ -468,6 +468,9 @@ fn account_memberships(
         }
         | Actor::ApiToken {
             issuer, subject, ..
+        }
+        | Actor::ConnectedApp {
+            issuer, subject, ..
         } => (issuer, subject),
         Actor::Local | Actor::Account { operator: true, .. } => return Ok(BTreeMap::new()),
     };
@@ -563,7 +566,7 @@ async fn create_workspace(
     actor: Actor,
     input: CreateWorkspaceRequest,
 ) -> Response {
-    if !state.catalog.can_create(&actor) {
+    if matches!(actor, Actor::ConnectedApp { .. }) || !state.catalog.can_create(&actor) {
         return participant_error(
             StatusCode::FORBIDDEN,
             "Your account cannot create a workspace",

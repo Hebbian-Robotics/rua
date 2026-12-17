@@ -66,10 +66,7 @@ class ObservationChanged extends Error {
 
 type ToolCompletion = "returned" | "incomplete";
 type ToolInterruption =
-  | "none"
-  | "faulted"
-  | "interrupted"
-  | "faulted_and_interrupted";
+  "none" | "faulted" | "interrupted" | "faulted_and_interrupted";
 
 function toolInterruption(
   faulted: boolean,
