@@ -117,10 +117,7 @@ export function SessionControls({
 }
 
 export type RecordingPolicy =
-  | "required"
-  | "optional"
-  | "unavailable"
-  | "unknown";
+  "required" | "optional" | "unavailable" | "unknown";
 
 export function useRecordingPolicy(client: RuaClient): RecordingPolicy {
   const { data } = useQuery({
