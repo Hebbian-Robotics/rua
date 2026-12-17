@@ -226,10 +226,10 @@ impl GroupManager {
     }
 
     fn camera_channel(&self, revision: &CameraRevision) -> (String, SharedRecordingNotice) {
-        // SAFETY: Reusing a name must never restore access to a previous publisher token.
+        // INVARIANT: Reusing a name must never restore access to a previous publisher token.
         let key = match revision.camera.publisher {
             Some(CameraPublisher::Standalone) => {
-                // Viewer-only changes keep the room. Stop at the first assignment
+                // INVARIANT: Viewer-only changes keep the room. Stop at the first assignment
                 // boundary, even when an older assignment used the same name.
                 let mut assignment = revision.revision;
                 while assignment > 1 {
@@ -237,7 +237,7 @@ impl GroupManager {
                         .store
                         .read_camera_revision(&revision.id, assignment - 1)
                     else {
-                        // Fail closed with an isolated room if history is unavailable.
+                        // WHY: Fail closed with an isolated room if history is unavailable.
                         break;
                     };
                     if previous.camera.publisher != revision.camera.publisher
