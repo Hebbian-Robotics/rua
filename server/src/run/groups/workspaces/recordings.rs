@@ -277,16 +277,18 @@ async fn download(
     if workspace_id != grant.workspace_id {
         return Err(recording_not_found());
     }
-    let capacity = match &grant.actor {
-        Actor::Local => Vec::new(),
-        actor @ (Actor::Account { .. } | Actor::ApiToken { .. }) => {
-            state.download_sessions.reserve(actor).ok_or_else(|| {
+    let capacity = if matches!(grant.actor, Actor::Local) {
+        Vec::new()
+    } else {
+        state
+            .download_sessions
+            .reserve(&grant.actor)
+            .ok_or_else(|| {
                 participant_error(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many downloads are running. Try again when one finishes",
                 )
             })?
-        }
     };
     *request.uri_mut() = format!("/recordings/{}/recording.mcap", grant.recording)
         .parse()
