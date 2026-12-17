@@ -112,7 +112,7 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
     let workspace_id = add_workspace_member(&client, &base).await?;
     verify_account_token_api(&client, &base, &workspace_id, &fixture, expiration).await?;
     verify_revoked_control_token_cancels_job(&client, &base).await?;
-    verify_mcp_robot_control(&client, &base).await?;
+    verify_mcp_robot_control(&client, &base, &workspace_id).await?;
     server.kill().await?;
     Ok(())
 }
@@ -390,7 +390,11 @@ async fn verify_revocation_during_mcp_wait(
     Ok(())
 }
 
-async fn verify_mcp_robot_control(client: &Client, base: &str) -> anyhow::Result<()> {
+async fn verify_mcp_robot_control(
+    client: &Client,
+    base: &str,
+    workspace_id: &str,
+) -> anyhow::Result<()> {
     let robot = robot_url(client, base, "teammate-cli").await?;
     let robot_id = robot.rsplit('/').next().unwrap();
     let call = async |name: &str, arguments: serde_json::Value| -> anyhow::Result<(bool, String)> {
@@ -458,6 +462,18 @@ async fn verify_mcp_robot_control(client: &Client, base: &str) -> anyhow::Result
     assert!(cancelled, "{detail}");
     let (completed, _) = call("get_job", job).await?;
     assert!(!completed, "A cancelled job must not look finished");
+
+    // WHY: One slow move ends while the call waits, after the member is removed.
+    let slow_move = gripper_job(connection, &[0.9], 12.0);
+    let remove_member = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        set_workspace_member(client, base, workspace_id, "remove").await
+    };
+    let (waited, removed) = tokio::join!(call("run_job", slow_move), remove_member);
+    removed?;
+    let (shown, detail) = waited?;
+    assert!(!shown && detail.contains("could not be read"), "{detail}");
+    set_workspace_member(client, base, workspace_id, "admin").await?;
 
     let (disconnected, detail) = call(
         "disconnect_robot",

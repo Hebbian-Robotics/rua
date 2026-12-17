@@ -71,6 +71,7 @@ struct RobotToolServer {
 // WHY: The model reads this text when a tool returns no result.
 struct ToolRefusal(String);
 
+#[derive(Clone)]
 struct Caller {
     actor: Actor,
     peer: SocketAddr,
@@ -262,6 +263,23 @@ impl RobotToolServer {
         }
     }
 
+    // INVARIANT: A member removed during a wait keeps a valid credential, so the
+    // robot's access is checked again as well.
+    async fn confirm_access_after_wait(
+        &self,
+        caller: &Caller,
+        robot_id: Uuid,
+    ) -> Result<(), ToolRefusal> {
+        let caller = self.reauthorized(caller.clone()).await?;
+        match live::authorized_robot(&self.state, &caller.actor, robot_id).await {
+            Ok(_) => Ok(()),
+            Err(response) => Err(response_body(response)
+                .await
+                .err()
+                .unwrap_or_else(|| ToolRefusal("The robot is unavailable".into()))),
+        }
+    }
+
     async fn observe_robot(
         &self,
         mut caller: Caller,
@@ -343,9 +361,9 @@ impl RobotToolServer {
                     .await
             }
             McpTool::PreviewPose => self.preview_pose(&caller, arguments).await,
-            McpTool::RunJob => self.run_job(caller, arguments).await,
-            McpTool::RehomeArm => self.rehome(caller, parse_arguments(arguments)?).await,
-            McpTool::GetJob => self.get_job(caller, parse_arguments(arguments)?).await,
+            McpTool::RunJob => self.run_job(&caller, arguments).await,
+            McpTool::RehomeArm => self.rehome(&caller, parse_arguments(arguments)?).await,
+            McpTool::GetJob => self.get_job(&caller, parse_arguments(arguments)?).await,
             McpTool::CancelJob => self.cancel_job(&caller, parse_arguments(arguments)?).await,
         }
     }

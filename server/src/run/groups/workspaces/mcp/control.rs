@@ -165,6 +165,7 @@ impl RobotToolServer {
                     self.robot_request(caller, RobotCall::post(robot_id, &path, &instance)?)
                         .await?,
                 )?;
+                self.confirm_access_after_wait(caller, robot_id).await?;
                 completion.map_or_else(
                     || {
                         Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -244,7 +245,7 @@ impl RobotToolServer {
 
     pub(super) async fn run_job(
         &self,
-        caller: Caller,
+        caller: &Caller,
         arguments: Option<Map<String, Value>>,
     ) -> Result<CallToolResult, ToolRefusal> {
         let mut arguments = normalized(arguments)?.unwrap_or_default();
@@ -261,7 +262,7 @@ impl RobotToolServer {
 
     pub(super) async fn rehome(
         &self,
-        caller: Caller,
+        caller: &Caller,
         arguments: McpConnectedArmArguments,
     ) -> Result<CallToolResult, ToolRefusal> {
         let target = McpJobTarget {
@@ -277,13 +278,13 @@ impl RobotToolServer {
 
     async fn submit_job(
         &self,
-        caller: Caller,
+        caller: &Caller,
         target: &McpJobTarget,
         purpose: String,
         job: Job,
     ) -> Result<CallToolResult, ToolRefusal> {
         let robot_id = parse_robot_id(&target.robot_id)?;
-        let instance = self.server_instance(&caller, robot_id).await?;
+        let instance = self.server_instance(caller, robot_id).await?;
         let request = SubmitJobRunRequest {
             request_id: Uuid::new_v4().to_string(),
             server_instance_id: instance.id,
@@ -302,7 +303,7 @@ impl RobotToolServer {
         };
         let submission =
             RobotCall::post(robot_id, "/job-runs", &request)?.through(&target.connection_id)?;
-        let job_run_id: String = parse_answer(self.robot_request(&caller, submission).await?)?;
+        let job_run_id: String = parse_answer(self.robot_request(caller, submission).await?)?;
         // WHY: The job is already running, so a failure to read it must still
         // return the id that checks or cancels it.
         self.job_progress(caller, robot_id, parse_job_run_id(&job_run_id)?)
@@ -316,21 +317,21 @@ impl RobotToolServer {
 
     async fn job_progress(
         &self,
-        caller: Caller,
+        caller: &Caller,
         robot_id: Uuid,
         job_run_id: Uuid,
     ) -> Result<CallToolResult, ToolRefusal> {
         let path = format!("/job-runs/{job_run_id}/completion");
         let finished: Option<JobRun> = parse_answer(
-            self.robot_request(&caller, RobotCall::get(robot_id, &path)?)
+            self.robot_request(caller, RobotCall::get(robot_id, &path)?)
                 .await?,
         )?;
-        let caller = self.reauthorized(caller).await?;
+        self.confirm_access_after_wait(caller, robot_id).await?;
         let job = match finished {
             Some(job) => job,
             None => parse_answer(
                 self.robot_request(
-                    &caller,
+                    caller,
                     RobotCall::get(robot_id, &format!("/job-runs/{job_run_id}"))?,
                 )
                 .await?,
@@ -341,7 +342,7 @@ impl RobotToolServer {
 
     pub(super) async fn get_job(
         &self,
-        caller: Caller,
+        caller: &Caller,
         arguments: McpJobRunArguments,
     ) -> Result<CallToolResult, ToolRefusal> {
         let robot_id = parse_robot_id(&arguments.robot_id)?;
