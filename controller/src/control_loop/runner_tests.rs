@@ -517,7 +517,9 @@ fn only_bus_loss_while_disabled_is_idle_for_replacement() {
     let link = test_link(&config);
     let mut runner = runner(&mut plant, &config, &link);
     runner.bus_lost(&anyhow::anyhow!("no answer"), Now::current());
-    runner.publish(&at([0.0, 0.0]), 0.01, false);
+    let mut powering_off = at([0.0, 0.0]);
+    powering_off.fault = Some("low voltage".into());
+    runner.publish(&powering_off, 0.01, false);
     let sample = link
         .handle()
         .wait_for_fresh_sample(Duration::from_secs(1))
