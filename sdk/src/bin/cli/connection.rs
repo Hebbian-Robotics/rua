@@ -36,12 +36,15 @@ struct ConnectionFiles {
     lock: PathBuf,
 }
 
+fn hash_connection_identity_for_file_name(robot_url: &str, name: Option<&ClientName>) -> String {
+    let key = json!([robot_url, name]).to_string();
+    hex::encode(Sha256::digest(key))
+}
+
 impl ConnectionFiles {
     fn locate(robot_url: &str, name: Option<&ClientName>) -> Result<Self, Error> {
         let directory = hosted_session::configuration_directory()?.join("connections");
-        // WHY: A robot URL and a name together can be longer than a file name may be.
-        let key = json!([robot_url, name]).to_string();
-        let file_name = hex::encode(Sha256::digest(key));
+        let file_name = hash_connection_identity_for_file_name(robot_url, name);
         Ok(Self {
             saved: directory.join(format!("{file_name}.json")),
             lock: directory.join(format!("{file_name}.lock")),

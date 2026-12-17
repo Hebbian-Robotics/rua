@@ -12,6 +12,11 @@ import {
 import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
 import { Card } from "@/components/ui/card.js";
+import {
+  browserStorageIfAvailable,
+  readBrowserStorageItemIfAvailable,
+  writeBrowserStorageItemIfAvailable,
+} from "@/lib/browser-storage.js";
 import { agentApi } from "../agent-api.js";
 import { errorMessage } from "../errors.js";
 import { AgentControl } from "../features/agent/agent-control.js";
@@ -173,13 +178,11 @@ export function WorkspaceApp({
     };
   }, []);
   const [controlMode, setControlMode] = useState<ControlMode>(() => {
-    try {
-      return sessionStorage.getItem(CONTROL_MODE_KEY) === "manual"
-        ? "manual"
-        : "agent";
-    } catch {
-      return "agent";
-    }
+    const storage = browserStorageIfAvailable("sessionStorage");
+    return storage !== null &&
+      readBrowserStorageItemIfAvailable(storage, CONTROL_MODE_KEY) === "manual"
+      ? "manual"
+      : "agent";
   });
   const [selectedArm, setSelectedArm] = useState("");
   const [telemetryOpen, setTelemetryOpen] = useState(false);
@@ -296,11 +299,9 @@ export function WorkspaceApp({
 
   function rememberControlMode(value: ControlMode): void {
     setControlMode(value);
-    try {
-      sessionStorage.setItem(CONTROL_MODE_KEY, value);
-    } catch {
-      // WHY: The selected mode remains usable when browser storage is unavailable.
-    }
+    const storage = browserStorageIfAvailable("sessionStorage");
+    if (storage !== null)
+      writeBrowserStorageItemIfAvailable(storage, CONTROL_MODE_KEY, value);
   }
 
   async function startRun(request: RunRequest): Promise<boolean> {

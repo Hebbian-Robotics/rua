@@ -44,8 +44,6 @@ fn write_durably(folder: &Path, target: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// WHY: Decides a provisioning write without touching storage, so the rule is
-// the same for every store and can be tested directly.
 pub(super) fn next_revision(
     controller: &Identifier,
     current: Option<&ControllerProvisioningRevision>,

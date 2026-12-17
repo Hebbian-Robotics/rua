@@ -3363,12 +3363,15 @@ class AgentHistoryEvent(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    event: (
+    event: Annotated[
         AgentHistoryPayload1
         | AgentHistoryPayload2
         | AgentHistoryPayload3
-        | AgentHistoryPayload4
-    )
+        | AgentHistoryPayload4,
+        Field(
+            description="Stored task starts can carry a `record` choice from before sessions owned\nrecording, so unknown fields are ignored."
+        ),
+    ]
     event_id: str
     occurred_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     task_id: str

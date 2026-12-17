@@ -20,7 +20,7 @@ export function tracingEnabled(enabled = true) {
   );
 }
 
-async function reportTiming(
+async function reportTimingBestEffort(
   send: typeof fetch,
   url: URL,
   authorization: string | null,
@@ -46,7 +46,7 @@ async function reportTiming(
     });
     await response.body?.cancel();
   } catch {
-    // INVARIANT: Timing reports must never retry or change the operation's result.
+    return;
   } finally {
     outstandingReports--;
   }
@@ -99,7 +99,7 @@ export function tracedFetch(
         endpoint.pathname = `${url.pathname.slice(0, versionIndex)}/v1/client-timings`;
         endpoint.search = "";
         endpoint.hash = "";
-        void reportTiming(
+        void reportTimingBestEffort(
           send,
           endpoint,
           headers.get("authorization"),

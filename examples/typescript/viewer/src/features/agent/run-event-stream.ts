@@ -41,6 +41,17 @@ export function applyRunEvent(
     .exhaustive();
 }
 
+function parseRunEventIfWellFormed(data: string): RunEvent | null {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const event = runEventSchema.safeParse(payload);
+  return event.success ? event.data : null;
+}
+
 export function openRunEventStream(
   url: string,
   onEvent: (event: RunEvent) => void,
@@ -79,16 +90,10 @@ export function openRunEventStream(
     "message",
     (message) => {
       resetIdleDeadline();
-      let payload: unknown;
-      try {
-        payload = JSON.parse(message.data);
-      } catch {
-        return;
-      }
-      const event = runEventSchema.safeParse(payload);
-      if (!event.success) return;
-      onEvent(event.data);
-      if (event.data.type === "phase" && event.data.phase.state === "ended")
+      const event = parseRunEventIfWellFormed(message.data);
+      if (event === null) return;
+      onEvent(event);
+      if (event.type === "phase" && event.phase.state === "ended")
         closeStream();
     },
     options,

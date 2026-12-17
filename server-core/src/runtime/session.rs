@@ -120,8 +120,7 @@ struct LiveStreams {
 
 #[derive(Default)]
 struct SessionState {
-    // INVARIANT: Set when the robot is shut down. No session starts afterwards.
-    retired: bool,
+    closed_to_new_sessions: bool,
     latest: Option<SessionRecord>,
     // INVARIANT: Why the latest session was ended for its workspace. A new session clears it.
     access_refusal: Option<String>,
@@ -161,6 +160,15 @@ impl SessionState {
         }
         true
     }
+}
+
+fn active_record_if_expected<'a>(
+    state: &'a mut SessionState,
+    expected: Option<&SessionId>,
+) -> Option<&'a mut SessionRecord> {
+    state
+        .active()
+        .filter(|record| expected.is_none_or(|expected| *expected == record.id))
 }
 
 fn new_uuid<Identifier: TryFrom<String, Error = String>>() -> Result<Identifier, String> {
@@ -276,7 +284,7 @@ impl RobotSessions {
             };
             let session = RobotSession::from(&record);
             let published = self.state.send_if_modified(|state| {
-                if state.retired {
+                if state.closed_to_new_sessions {
                     return false;
                 }
                 state.latest = Some(record);
@@ -336,13 +344,9 @@ impl RobotSessions {
         self.state.send_if_modified(|state| state.disconnect(id));
     }
 
-    // INVARIANT: A different expected session is left alone.
     pub fn end_for_everyone(&self, expected: Option<&SessionId>, reason: SessionEndReason) {
         self.state.send_if_modified(|state| {
-            let Some(record) = state
-                .active()
-                .filter(|record| expected.is_none_or(|expected| *expected == record.id))
-            else {
+            let Some(record) = active_record_if_expected(state, expected) else {
                 return false;
             };
             record.begin_end(reason);
@@ -351,10 +355,9 @@ impl RobotSessions {
         });
     }
 
-    // INVARIANT: A different expected session is left alone.
     pub fn end_without_access(&self, expected: &SessionId, refusal: String) {
         self.state.send_if_modified(|state| {
-            let Some(record) = state.active().filter(|record| record.id == *expected) else {
+            let Some(record) = active_record_if_expected(state, Some(expected)) else {
                 return false;
             };
             record.begin_end(SessionEndReason::Requested);
@@ -366,7 +369,8 @@ impl RobotSessions {
 
     pub fn retire(&self) {
         self.end_for_everyone(None, SessionEndReason::ServerShutdown);
-        self.state.send_modify(|state| state.retired = true);
+        self.state
+            .send_modify(|state| state.closed_to_new_sessions = true);
     }
 
     pub async fn wait_for_ending(&self) -> Option<SessionRecord> {

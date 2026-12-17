@@ -22,6 +22,16 @@ const SERVER_INSTANCE = "11111111-1111-4111-8111-111111111111";
 
 const CONNECTION_ID = "33333333-3333-4333-8333-333333333333";
 
+function closeEventStreamBestEffort(
+  stream: ReadableStreamDefaultController<Uint8Array> | null,
+): void {
+  try {
+    stream?.close();
+  } catch {
+    return;
+  }
+}
+
 function scriptedSession(record: boolean): RobotSessionSchemaType {
   return {
     id: "22222222-2222-4222-8222-222222222222",
@@ -147,11 +157,7 @@ export class ScriptedServer {
       init?.signal?.addEventListener(
         "abort",
         () => {
-          try {
-            this.stream?.close();
-          } catch {
-            /* WHY: already closed */
-          }
+          closeEventStreamBestEffort(this.stream);
           this.stream = null;
         },
         { once: true },

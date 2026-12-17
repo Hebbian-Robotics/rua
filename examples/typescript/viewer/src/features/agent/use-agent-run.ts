@@ -1,6 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import {
+  browserStorageIfAvailable,
+  readBrowserStorageItemIfAvailable,
+} from "@/lib/browser-storage.js";
+import {
   isRunActive,
   type Provider,
   type Run,
@@ -64,11 +68,13 @@ export function useAgentRun(baseUrl: string) {
       )
     )
       return undefined;
-    try {
-      return localStorage.getItem(`rua.viewer.keys.${provider}`) ?? undefined;
-    } catch {
-      return undefined;
-    }
+    const storage = browserStorageIfAvailable("localStorage");
+    return storage === null
+      ? undefined
+      : (readBrowserStorageItemIfAvailable(
+          storage,
+          `rua.viewer.keys.${provider}`,
+        ) ?? undefined);
   }
   function saveKey(provider: Provider, value: string) {
     const name = `rua.viewer.keys.${provider}`;

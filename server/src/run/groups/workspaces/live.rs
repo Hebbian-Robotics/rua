@@ -62,7 +62,6 @@ enum RobotRequestKind {
     JobSubmission,
     CameraPublishing,
     CameraPreview,
-    // WHY: Some POSTs only read: observation and history queries.
     ReadOnlyQuery,
     Ordinary,
 }

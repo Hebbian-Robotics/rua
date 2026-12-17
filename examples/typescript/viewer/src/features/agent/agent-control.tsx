@@ -18,6 +18,11 @@ import {
 } from "@/components/ui/native-select.js";
 import { Tooltip } from "@/components/ui/tooltip.js";
 import {
+  browserStorageIfAvailable,
+  readBrowserStorageItemIfAvailable,
+  writeBrowserStorageItemIfAvailable,
+} from "@/lib/browser-storage.js";
+import {
   DEFAULT_INFERENCE_MODE,
   DEFAULT_OPENAI_MODEL,
   DEFAULT_REASONING_EFFORT,
@@ -97,11 +102,11 @@ export function AgentControl({
   onViewRunDetails?: () => void;
 }) {
   const [task, setTask] = useState(() => {
-    try {
-      return localStorage.getItem("hebbian-agent-task:v1") ?? "";
-    } catch {
-      return "";
-    }
+    const storage = browserStorageIfAvailable("localStorage");
+    return storage === null
+      ? ""
+      : (readBrowserStorageItemIfAvailable(storage, "hebbian-agent-task:v1") ??
+          "");
   });
   const sendBlockerNotice = useRef<HTMLParagraphElement>(null);
   const lastCompositionEnd = useRef<number | null>(null);
@@ -139,10 +144,10 @@ export function AgentControl({
       ? DEFAULT_REASONING_EFFORT
       : preferredReasoning;
   const inferenceModes = inferenceModeOptions(currentProvider?.provider);
-  // WHY: A mode the current provider lacks, such as ultrafast after leaving OpenAI, falls back to standard.
-  const inferenceMode = inferenceModes.some(
+  const preferredInferenceModeIsSupported = inferenceModes.some(
     ({ value }) => value === preferredInferenceMode,
-  )
+  );
+  const inferenceMode = preferredInferenceModeIsSupported
     ? preferredInferenceMode
     : DEFAULT_INFERENCE_MODE;
   const [selectedRunArms, setSelectedRunArms] = useState<string[] | null>(null);
@@ -418,10 +423,13 @@ export function AgentControl({
                 onChange={(event) => {
                   const taskDraft = event.currentTarget.value;
                   setTask(taskDraft);
-                  try {
-                    localStorage.setItem("hebbian-agent-task:v1", taskDraft);
-                  } catch {
-                    // WHY: Keep editing usable when storage is blocked or full.
+                  const storage = browserStorageIfAvailable("localStorage");
+                  if (storage !== null) {
+                    writeBrowserStorageItemIfAvailable(
+                      storage,
+                      "hebbian-agent-task:v1",
+                      taskDraft,
+                    );
                   }
                 }}
                 submitMode="enter"

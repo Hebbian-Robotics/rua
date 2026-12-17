@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import {
-  readViewerPreferences,
-  writeViewerPreferences,
+  readViewerPreferencesOrDefault,
+  writeViewerPreferencesIfAvailable,
 } from "../src/features/settings/preferences.js";
 
 function storage(
@@ -17,7 +17,7 @@ function storage(
 }
 
 test("viewer preferences follow the system theme and hide commanded joints by default", () => {
-  expect(readViewerPreferences(storage())).toEqual({
+  expect(readViewerPreferencesOrDefault(storage())).toEqual({
     version: 1,
     motionLimits: {},
     theme: "system",
@@ -37,7 +37,7 @@ test("viewer preferences follow the system theme and hide commanded joints by de
 test("saved preferences are shared and invalid or missing values get safe defaults", () => {
   const preferencesStorage = storage();
   const preferences = {
-    ...readViewerPreferences(preferencesStorage),
+    ...readViewerPreferencesOrDefault(preferencesStorage),
     showTargetJoints: false,
     agentRunOptions: {
       reasoning: "low" as const,
@@ -57,13 +57,15 @@ test("saved preferences are shared and invalid or missing values get safe defaul
       max_joint_jerk: 40,
     },
   };
-  writeViewerPreferences(preferencesStorage, preferences);
-  expect(readViewerPreferences(preferencesStorage)).toEqual(preferences);
+  writeViewerPreferencesIfAvailable(preferencesStorage, preferences);
+  expect(readViewerPreferencesOrDefault(preferencesStorage)).toEqual(
+    preferences,
+  );
   const invalidStorage = storage({
     "hebbian-viewer-preferences":
       '{"version":1,"showTargetJoints":"yes","showCommandedJoints":"yes"}',
   });
-  expect(readViewerPreferences(invalidStorage)).toMatchObject({
+  expect(readViewerPreferencesOrDefault(invalidStorage)).toMatchObject({
     theme: "system",
     showTargetJoints: true,
     showCommandedJoints: false,
@@ -86,10 +88,14 @@ test("unavailable or corrupt storage does not prevent opening the viewer", () =>
       throw new Error("blocked");
     },
   };
-  const preferences = readViewerPreferences(unavailable);
+  const preferences = readViewerPreferencesOrDefault(unavailable);
   expect(preferences.showTargetJoints).toBe(true);
-  expect(() => writeViewerPreferences(unavailable, preferences)).not.toThrow();
+  expect(() =>
+    writeViewerPreferencesIfAvailable(unavailable, preferences),
+  ).not.toThrow();
   expect(
-    readViewerPreferences(storage({ "hebbian-viewer-preferences": "{" })).theme,
+    readViewerPreferencesOrDefault(
+      storage({ "hebbian-viewer-preferences": "{" }),
+    ).theme,
   ).toBe("system");
 });

@@ -48,8 +48,10 @@ export default defineConfig(({ command, mode }) => {
       target: "es2023",
       chunkSizeWarningLimit: 1500,
       rollupOptions: {
-        // WHY: This app has no React server components, so all modules are client-side.
-        onwarn(warning, warn) {
+        onwarn: function ignoreUseClientDirectiveInClientOnlyApplication(
+          warning,
+          warn,
+        ) {
           if (
             warning.code === "MODULE_LEVEL_DIRECTIVE" &&
             warning.message.includes('"use client"')

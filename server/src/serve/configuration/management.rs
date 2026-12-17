@@ -105,7 +105,7 @@ fn configuration_for_arms(arms: &[ConfiguredArm]) -> GroupConfiguration {
 
 struct ProvisionedGroup {
     deployment: ApiDeployment,
-    registered: Option<super::arms::RegisteredArms>,
+    hardware_registered_arms: Option<super::arms::RegisteredArmBuilder>,
     initial: ConfigurationRevision,
 }
 
@@ -360,7 +360,7 @@ impl GroupManager {
                 format!("Arm {name} is not provisioned here. Name its adapter serial.")
             })?;
             let registered = provisioned
-                .registered
+                .hardware_registered_arms
                 .as_ref()
                 .context("Registered arms need a hardware or remote controller")?;
             arms.push(registered.build(name, serial, binding.base_pose, directory)?);
@@ -412,7 +412,7 @@ impl ControllerSource for GroupManager {
         let template = self.provisioner.template(
             controller,
             provisioning,
-            &super::ArmSource::Provisioned(&provisioning.arms),
+            &super::ArmDefinitionSource::Provisioned(&provisioning.arms),
         )?;
         let media = &template.deployment.media;
         let baseline = defaults(
@@ -424,7 +424,7 @@ impl ControllerSource for GroupManager {
             controller.to_owned(),
             ProvisionedGroup {
                 deployment: template.deployment,
-                registered: template.registered,
+                hardware_registered_arms: template.hardware_registered_arms,
                 initial: initial.clone(),
             },
         );

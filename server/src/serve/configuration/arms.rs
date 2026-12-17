@@ -10,9 +10,7 @@ use crate::controller_setup::ConfiguredArm;
 use crate::serve::write_arm_config;
 use crate::so101::SelectionArguments;
 
-// WHY: One arm as the profile resolver reads it: from a robot profile, from
-// the arm registry by serial, or from the discovered USB arm.
-pub(super) struct ArmConfiguration {
+pub(super) struct ArmResolutionInput {
     pub(super) profile: String,
     pub(super) profile_arm: String,
     pub(super) so101_serial: Option<String>,
@@ -23,15 +21,14 @@ pub(super) struct ArmConfiguration {
 
 pub(super) struct ArmProfiles<'a> {
     pub(super) profile_directory: &'a Path,
-    // WHY: A profile named by a .toml path is a file beside the server's own.
-    pub(super) files_directory: &'a Path,
+    pub(super) relative_profile_base_directory: &'a Path,
     pub(super) discovered: Option<&'a RobotProfile>,
 }
 
 impl ArmProfiles<'_> {
     fn load<'a>(
         &'a self,
-        arm: &ArmConfiguration,
+        arm: &ArmResolutionInput,
     ) -> anyhow::Result<std::borrow::Cow<'a, RobotProfile>> {
         if arm.profile == "auto" {
             return self
@@ -51,7 +48,7 @@ impl ArmProfiles<'_> {
                         .all(|part| matches!(part, std::path::Component::Normal(_))),
                 "A profile file must be inside the server's files directory"
             );
-            self.files_directory
+            self.relative_profile_base_directory
                 .join(reference)
                 .to_string_lossy()
                 .into_owned()
@@ -64,7 +61,6 @@ impl ArmProfiles<'_> {
     }
 }
 
-// WHY: What drives an arm's joints decides its joint limits and backend.
 #[derive(Clone)]
 pub(super) enum ArmPlant {
     Hardware,
@@ -100,15 +96,14 @@ pub(super) struct SimulatorTimeouts {
 
 // WHY: An arm named only by its adapter serial is built from the arm registry,
 // so installing a different physical arm needs no server.json entry.
-pub(super) struct RegisteredArms {
+pub(super) struct RegisteredArmBuilder {
     pub(super) profile_directory: PathBuf,
     pub(super) trace_directory: PathBuf,
-    // WHY: None uses the server's configured SO-101 registry checkout.
-    pub(super) registry_directory: Option<PathBuf>,
+    pub(super) registry_directory_override: Option<PathBuf>,
     pub(super) plant: ArmPlant,
 }
 
-impl RegisteredArms {
+impl RegisteredArmBuilder {
     pub(super) fn build(
         &self,
         name: &str,
@@ -116,17 +111,17 @@ impl RegisteredArms {
         base_pose: Option<BasePose>,
         work_directory: &Path,
     ) -> anyhow::Result<ConfiguredArm> {
-        let arm = ArmConfiguration {
+        let arm = ArmResolutionInput {
             profile: String::new(),
             profile_arm: String::new(),
             so101_serial: Some(serial.to_string()),
             base_pose,
             mirror_so101_serial: None,
-            so101_config_directory: self.registry_directory.clone(),
+            so101_config_directory: self.registry_directory_override.clone(),
         };
         let profiles = ArmProfiles {
             profile_directory: &self.profile_directory,
-            files_directory: &self.profile_directory,
+            relative_profile_base_directory: &self.profile_directory,
             discovered: None,
         };
         configured_arm(
@@ -143,7 +138,7 @@ impl RegisteredArms {
 
 pub(super) fn configured_arm(
     name: &str,
-    arm: &ArmConfiguration,
+    arm: &ArmResolutionInput,
     plant: &ArmPlant,
     profiles: &ArmProfiles<'_>,
     work_directory: &Path,

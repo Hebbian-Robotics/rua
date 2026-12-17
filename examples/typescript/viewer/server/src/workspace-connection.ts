@@ -52,7 +52,7 @@ export async function workspaceViewerConnection(
   if (!loopback && !credential) credential = login();
   let robots: RobotSchemaType[];
   try {
-    robots = await discoverWhenReachable(
+    robots = await discoverWhenLocalApiReachable(
       apiUrl,
       loopback,
       credential,
@@ -76,8 +76,7 @@ export async function workspaceViewerConnection(
   };
 }
 
-// WHY: A local API may still be starting, as under `pnpm dev`: wait for it.
-async function discoverWhenReachable(
+async function discoverWhenLocalApiReachable(
   apiUrl: string,
   loopback: boolean,
   credential: (() => Promise<string>) | undefined,
@@ -96,7 +95,6 @@ async function discoverWhenReachable(
   }
 }
 
-// WHY: Distinguishes no answer from the API from an answer refusing the request.
 class ApiUnreachableError extends Error {}
 
 async function discoverRobots(

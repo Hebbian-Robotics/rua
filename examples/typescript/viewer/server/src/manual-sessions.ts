@@ -124,12 +124,14 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
         lastHeartbeat: Date.now(),
       };
       sessions.set(id, session);
-      // WHY: Coalesce snapshots when the tab reads more slowly than the server produces them.
-      const pending = new Map<ViewerEvent["kind"], ViewerEvent>();
+      const latestPendingEventByKind = new Map<
+        ViewerEvent["kind"],
+        ViewerEvent
+      >();
       let wake = () => {};
       let closed = false;
       function publish(event: ViewerEvent) {
-        pending.set(event.kind, event);
+        latestPendingEventByKind.set(event.kind, event);
         wake();
       }
       function close() {
@@ -166,12 +168,12 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
         publish({ kind: "session", id });
         connection.start();
         while (!closed) {
-          if (!pending.size)
+          if (!latestPendingEventByKind.size)
             await new Promise<void>((resolve) => {
               wake = resolve;
             });
-          const batch = [...pending.values()];
-          pending.clear();
+          const batch = [...latestPendingEventByKind.values()];
+          latestPendingEventByKind.clear();
           for (const event of batch)
             await stream.writeSSE({ data: JSON.stringify(event) });
         }

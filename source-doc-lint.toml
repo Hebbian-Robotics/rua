@@ -15,6 +15,10 @@ exclude = ["**/target/**", "**/node_modules/**", "**/.venv/**"]
 
 [classification]
 labels = ["WHY", "INVARIANT", "CONSTRAINT", "TODO", "SAFETY", "ROBOT-SAFETY"]
+extra_directives = [
+    '^//\s*@vitest-environment\b',
+    '^///\s*<reference\b',
+]
 exclude = [
     "typings/**",
     "examples/python/**",

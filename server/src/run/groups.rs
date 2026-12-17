@@ -712,8 +712,7 @@ impl Group {
         &self.provisioned.id
     }
 
-    // WHY: Retiring now would interrupt a maintenance hold, a session or a recording.
-    fn begin_retirement(&self) -> bool {
+    fn begin_retirement_if_idle(&self) -> bool {
         let Ok(current) = self.current.try_write() else {
             return false;
         };
@@ -920,7 +919,6 @@ pub(super) struct Fleet {
 #[derive(Clone)]
 struct Member {
     group: Arc<Group>,
-    // INVARIANT: Serves /v1/controllers/{id} with the controller's membership check.
     routes: Router,
 }
 
@@ -1016,15 +1014,12 @@ pub(super) struct MountOptions {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Retirement {
+pub(super) enum RetirementOutcome {
     Retired,
-    // WHY: Maintenance or a recording is in progress. Retire it once that ends.
-    Deferred,
+    DeferredUntilIdle,
 }
 
-// WHY: Holds what starting a controller needs, so the fleet can start one
-// while the server runs exactly as it starts one at boot.
-pub(super) struct Controllers {
+pub(super) struct ControllerLifecycleManager {
     pub(super) fleet: Arc<Fleet>,
     runtime: Handle,
     address: SocketAddr,
@@ -1035,7 +1030,7 @@ pub(super) struct Controllers {
     adoption: workspaces::Adoption,
 }
 
-impl Controllers {
+impl ControllerLifecycleManager {
     pub(super) fn start(
         &self,
         deployment: ApiDeployment,
@@ -1111,16 +1106,16 @@ impl Controllers {
 
     // ROBOT-SAFETY: A retiring controller stops admitting work, then finishes
     // stopping its arms, and only then leaves the fleet and its routes.
-    pub(super) fn retire(&self, controller_id: &str) -> Retirement {
+    pub(super) fn retire(&self, controller_id: &str) -> RetirementOutcome {
         let Some(group) = self.fleet.group(controller_id) else {
-            return Retirement::Retired;
+            return RetirementOutcome::Retired;
         };
-        if !group.begin_retirement() {
-            return Retirement::Deferred;
+        if !group.begin_retirement_if_idle() {
+            return RetirementOutcome::DeferredUntilIdle;
         }
         group.shutdown();
         self.fleet.remove(controller_id);
-        Retirement::Retired
+        RetirementOutcome::Retired
     }
 
     pub(super) fn shutdown(&self) {
@@ -1156,7 +1151,7 @@ pub(super) fn mount(
     capabilities: &web::MediaCapabilities,
     management: Option<&Arc<dyn Management>>,
     options: MountOptions,
-) -> Result<(Router, Arc<Controllers>)> {
+) -> Result<(Router, Arc<ControllerLifecycleManager>)> {
     let MountOptions {
         require_controller_membership,
         workspace_catalog,
@@ -1166,7 +1161,7 @@ pub(super) fn mount(
     let access = workspaces::Access::from_environment(address, workspace_identity)?;
     let workspace_stores = workspaces::configured_catalog(runtime, &access, workspace_catalog)?;
     let fleet = Arc::new(Fleet::default());
-    let controllers = Arc::new(Controllers {
+    let controllers = Arc::new(ControllerLifecycleManager {
         fleet: Arc::clone(&fleet),
         runtime: runtime.clone(),
         address,

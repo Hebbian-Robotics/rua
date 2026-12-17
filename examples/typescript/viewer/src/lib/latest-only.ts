@@ -35,8 +35,7 @@ export function createLatestOnly<Value>(
         void drain().then(completeDrain);
       }
     },
-    // CONSTRAINT: Clearing drops pending work but cannot recall a request already on the wire.
-    cancel(): void {
+    cancelPending(): void {
       waiting = null;
     },
 

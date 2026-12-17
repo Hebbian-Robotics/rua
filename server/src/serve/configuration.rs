@@ -19,7 +19,7 @@ use hebbian_rua_server::web::{MediaCapabilities, WebSettings};
 use serde::Deserialize;
 
 use self::arms::SimulatorTimeouts;
-use self::provisioner::{ArmSource, Provisioner};
+use self::provisioner::{ArmDefinitionSource, Provisioner};
 use self::store::Store;
 use super::{WorkDirectory, apply_camera_overrides, clear_simulator_arms};
 use crate::commands::ServeArguments;
@@ -119,8 +119,8 @@ impl ControllerSource for LocalControllers {
         provisioning: &ControllerProvisioning,
     ) -> anyhow::Result<Admission> {
         let arms = match &self.records {
-            LocalRecords::Store(_) => ArmSource::Provisioned(&provisioning.arms),
-            LocalRecords::Discovered { profile, .. } => ArmSource::Discovered(profile),
+            LocalRecords::Store(_) => ArmDefinitionSource::Provisioned(&provisioning.arms),
+            LocalRecords::Discovered { profile, .. } => ArmDefinitionSource::Discovered(profile),
         };
         let template = self.provisioner.template(controller, provisioning, &arms)?;
         Ok(Admission {
@@ -217,7 +217,7 @@ pub(crate) fn check_setup(
         }
         let name = record.controller.as_str();
         let provisioning = &record.provisioning;
-        let arms = provisioner.preview(name, provisioning)?;
+        let arms = provisioner.preview_arms_without_claiming_resources(name, provisioning)?;
         let target = management::defaults(
             &arms,
             provisioning

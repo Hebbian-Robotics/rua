@@ -8,7 +8,7 @@ use hebbian_contracts::{
 };
 
 use super::ControllerSource;
-use super::groups::{Controllers, Retirement};
+use super::groups::{ControllerLifecycleManager, RetirementOutcome};
 
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -63,19 +63,30 @@ impl FleetStatus {
 // to one controller never stops, restarts or renames another.
 pub(super) struct Reconciler {
     source: Arc<dyn ControllerSource>,
-    controllers: Arc<Controllers>,
+    controllers: Arc<ControllerLifecycleManager>,
     status: Arc<FleetStatus>,
     generation: Option<u64>,
     running: BTreeMap<String, ControllerProvisioning>,
-    // WHY: A removed or changed controller drains first. None retires it; Some
-    // starts the new provisioning once the old one has stopped.
-    draining: BTreeMap<String, Option<ControllerProvisioning>>,
+    draining: BTreeMap<String, ControllerDrainPlan>,
+}
+
+enum ControllerDrainPlan {
+    Retire,
+    ReplaceWith(Box<ControllerProvisioning>),
+}
+
+impl ControllerDrainPlan {
+    fn for_desired(desired: Option<&ControllerProvisioning>) -> Self {
+        desired.cloned().map_or(Self::Retire, |provisioning| {
+            Self::ReplaceWith(Box::new(provisioning))
+        })
+    }
 }
 
 impl Reconciler {
     pub(super) fn new(
         source: Arc<dyn ControllerSource>,
-        controllers: Arc<Controllers>,
+        controllers: Arc<ControllerLifecycleManager>,
         status: Arc<FleetStatus>,
     ) -> Self {
         Self {
@@ -112,11 +123,12 @@ impl Reconciler {
             // INVARIANT: Only a different provisioning replaces a controller; a
             // new revision with the same content leaves it running.
             if desired.get(controller) != Some(provisioning) {
-                self.draining.insert(controller.clone(), None);
+                self.draining
+                    .insert(controller.clone(), ControllerDrainPlan::Retire);
             }
         }
         for (controller, target) in &mut self.draining {
-            target.clone_from(&desired.get(controller).cloned());
+            *target = ControllerDrainPlan::for_desired(desired.get(controller));
         }
         self.drain();
         for (controller, provisioning) in desired {
@@ -131,7 +143,7 @@ impl Reconciler {
         let draining = std::mem::take(&mut self.draining);
         for (controller, target) in draining {
             if self.running.contains_key(&controller) {
-                if self.controllers.retire(&controller) == Retirement::Deferred {
+                if self.controllers.retire(&controller) == RetirementOutcome::DeferredUntilIdle {
                     self.status.set(&controller, ControllerRunState::Draining);
                     self.draining.insert(controller, target);
                     continue;
@@ -141,8 +153,12 @@ impl Reconciler {
                 tracing::info!(controller, "Retired controller");
             }
             match target {
-                Some(provisioning) => self.start(&controller, provisioning),
-                None => self.status.set(&controller, ControllerRunState::Retired),
+                ControllerDrainPlan::ReplaceWith(provisioning) => {
+                    self.start(&controller, *provisioning);
+                }
+                ControllerDrainPlan::Retire => {
+                    self.status.set(&controller, ControllerRunState::Retired);
+                }
             }
         }
     }

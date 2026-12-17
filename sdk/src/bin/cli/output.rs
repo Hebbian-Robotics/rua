@@ -44,34 +44,50 @@ pub fn print_compactable(value: Value, raw: bool) -> String {
         return value.to_string();
     }
 
-    // WHY: Job IDs let CLI callers inspect or continue a run. Keep them at
-    // the top level while compacting the nested robot records.
-    let run_identity = value
-        .get("job_run_id")
-        .map(|id| ("job_run_id", id.clone()))
-        .or_else(|| {
-            value.get("requested_steps")?;
-            value.get("steps")?;
-            value.get("id").map(|id| ("id", id.clone()))
-        });
-    let error_job_run_id = value.pointer("/error/job_run_id").cloned();
+    let run_identity = JobRunIdentity::extract(&value);
     let mut output = concise_response_with(
         value,
         ConciseOptions {
             keep_server_context: true,
         },
     );
-    if let Some((key, identity)) = run_identity
-        && let Some(fields) = output.as_object_mut()
-    {
-        fields.insert(key.to_owned(), identity);
-    }
-    if let Some(identity) = error_job_run_id
-        && let Some(error) = output.get_mut("error").and_then(Value::as_object_mut)
-    {
-        error.insert("job_run_id".to_owned(), identity);
-    }
+    run_identity.restore_in_compact_output(&mut output);
     output.to_string()
+}
+
+struct JobRunIdentity {
+    top_level: Option<(&'static str, Value)>,
+    nested_error: Option<Value>,
+}
+
+impl JobRunIdentity {
+    fn extract(original: &Value) -> Self {
+        let top_level = original
+            .get("job_run_id")
+            .map(|id| ("job_run_id", id.clone()))
+            .or_else(|| {
+                original.get("requested_steps")?;
+                original.get("steps")?;
+                original.get("id").map(|id| ("id", id.clone()))
+            });
+        Self {
+            top_level,
+            nested_error: original.pointer("/error/job_run_id").cloned(),
+        }
+    }
+
+    fn restore_in_compact_output(self, output: &mut Value) {
+        if let Some((key, identity)) = self.top_level
+            && let Some(fields) = output.as_object_mut()
+        {
+            fields.insert(key.to_owned(), identity);
+        }
+        if let Some(identity) = self.nested_error
+            && let Some(error) = output.get_mut("error").and_then(Value::as_object_mut)
+        {
+            error.insert("job_run_id".to_owned(), identity);
+        }
+    }
 }
 
 impl Failure {
