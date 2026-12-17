@@ -6,16 +6,22 @@
 
 #![warn(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
+mod api;
 mod authentication;
 pub mod configuration;
 mod connection;
 mod error;
 mod history_tool;
 pub mod hosted;
+mod interactive;
 mod job_images;
 mod response_format;
+mod robot_location;
 mod robot_tools;
+pub use interactive::InteractiveJob;
 mod server;
+mod session;
+pub mod telemetry;
 mod transport;
 mod units;
 
@@ -24,8 +30,9 @@ pub use hebbian_contracts::{
     ArmCommand, CompiledJob, ExecutionTrace, Job, JobContinuation, JobRun, JobStep, RobotState,
 };
 
+pub use api::{RobotSelector, RuaApi};
 pub use connection::RunUpdate;
-pub use error::{Error, Result};
+pub use error::{Error, Result, http_detail};
 pub use history_tool::{HistoryTool, HistoryToolDefinition};
 pub use job_images::{JobImage, JobImageBoundary, JobImageHistory};
 pub use response_format::{

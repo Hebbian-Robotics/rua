@@ -22,16 +22,6 @@ export const manualJobs = {
       demonstrationLabel: demonstrationLabel.trim() || undefined,
     });
   },
-  rehome(arm: string, signal: AbortSignal) {
-    return serverConnection.sendCommand(
-      arm,
-      { kind: "rehome" },
-      {
-        signal,
-        demonstrationLabel: demonstrationLabel.trim() || undefined,
-      },
-    );
-  },
 };
 
 export function armControl(arm: string) {

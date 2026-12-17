@@ -3,14 +3,10 @@ import { Effect, Schedule, Semaphore } from "effect";
 import type { HttpClient } from "effect/http";
 import type { z } from "zod";
 import {
-  type AgentHistoryEventReceiptSchemaType,
   type AgentHistoryEventSchemaType,
   type AgentHistoryPageSchemaType,
-  type ArmDescriptorSchemaType,
-  type ArmStateSchemaType,
   type CompilationOutcomeSchemaType,
   type CompiledJobSchemaType,
-  type ControllerDescriptorSchemaType,
   commandSubmissionRequestSchema,
   compiledJobSchema,
   type ExecutionTraceSchemaType,
@@ -19,6 +15,7 @@ import {
   type JobCameraHistorySchemaType,
   type JobOperatorSchemaType,
   type JobTraceContextSchemaType,
+  jobInputSchema,
   jobSchema,
   type ObservationAnswerSchemaType,
   type ObservationRequestSchemaType,
@@ -26,18 +23,23 @@ import {
   type PosePreviewBatchResponseSchemaType,
   posePreviewBatchRequestSchema,
   type RecordingStatusSchemaType,
-  type RobotAliasSchemaType,
   type RobotDescriptionSchemaType,
   runSpansRequestSchema,
   type ServerCapabilitiesSchemaType,
-  type ServerVersionSchemaType,
   submitJobRunRequestSchema,
-  type WorkspaceArmAssignmentsSchemaType,
-  type WorkspaceMembershipsSchemaType,
-  type WorkspaceRobotSchemaType,
 } from "./generated/api-schemas.js";
 import { armPowerCommands } from "./generated/arm-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
+import {
+  createInteractiveJob,
+  type InteractiveJob,
+  type InteractiveJobOptions,
+  type InteractiveRequest,
+} from "./interactive-job.js";
+import {
+  createRobotConnection,
+  type RobotConnection,
+} from "./robot-session.js";
 import { attempt, startBackground } from "./sdk-effect.js";
 import { RuaTimeoutError } from "./server-errors.js";
 import { createServerLifecycle, type LiveServer } from "./server-lifecycle.js";
@@ -50,13 +52,15 @@ import type {
   TraceContext,
   TraceSpan,
 } from "./server-types.js";
+import { tracingEnabled } from "./telemetry.js";
 
 export type JobTraceContext = JobTraceContextSchemaType;
 
 function jobTraceContext(
+  enabled: boolean,
   explicit?: JobTraceContext,
 ): JobTraceContext | undefined {
-  if (explicit?.trace != null) return explicit;
+  if (!enabled || explicit?.trace != null) return explicit;
   const active = trace.getSpanContext(context.active());
   if (!active || !isSpanContextValid(active)) return explicit;
   const flags = active.traceFlags.toString(16).padStart(2, "0");
@@ -72,6 +76,8 @@ function jobTraceContext(
 const TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS = 5_000;
 /** How long a request, or an awaited state, waits before it is given up on. */
 const REPLY_TIMEOUT_MILLISECONDS = 30_000;
+/** Disabling an arm answers only after the arm returns home. */
+const RETURN_HOME_TIMEOUT_MILLISECONDS = 5 * 60_000;
 
 interface JobRequests {
   /** Start an ordered job and return its durable job handle. */
@@ -124,6 +130,7 @@ export interface RuaClientOptions {
   readonly runAfter?: number;
   /** Send this token as a bearer credential to the configured RUA server origin. */
   readonly bearerToken?: BearerToken;
+  readonly telemetry?: boolean;
 }
 
 /** How a command is sent and what is waited for. */
@@ -149,16 +156,16 @@ export interface JobRunHandle {
   cancel(): Promise<void>;
 }
 
-export interface RuaClient extends JobRequests, LiveServer {
+export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
   /** The server HTTP base URL captured when the connection was created. */
   baseUrl?(): string;
+  startInteractiveJob(
+    options: InteractiveJobOptions,
+  ): InteractiveJob & Omit<JobRunHandle, "id">;
+  dispatchInteractive(request: InteractiveRequest): Promise<string>;
   getServerCapabilities(): Promise<ServerCapabilitiesSchemaType>;
-  getServerVersion(): Promise<ServerVersionSchemaType>;
   recordingEnabled(): Promise<boolean>;
-  startRecording(): Promise<string>;
-  ensureRecording(): Promise<string>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
-  stopRecording(name?: string): Promise<void>;
   /**
    * Immediate controls for one arm: `enable`, `disable`,
    * `clear_fault`, `approve_recovery` and `stop`. They run to their outcome
@@ -184,17 +191,6 @@ export interface RuaClient extends JobRequests, LiveServer {
   inspectCompiledJob(compilationId: string): Promise<CompiledJobSchemaType>;
   inspectRun(jobRunId: string): Promise<JobRun>;
   describeRobot(): Promise<RobotDescriptionSchemaType>;
-  listWorkspaces(): Promise<WorkspaceMembershipsSchemaType>;
-  listArmAssignments(): Promise<WorkspaceArmAssignmentsSchemaType>;
-  listWorkspaceRobots(workspaceId: string): Promise<WorkspaceRobotSchemaType[]>;
-  setRobotAlias(
-    workspaceId: string,
-    robotId: string,
-    alias: string,
-  ): Promise<RobotAliasSchemaType>;
-  listArms(): Promise<ArmDescriptorSchemaType[]>;
-  listControllers(): Promise<ControllerDescriptorSchemaType[]>;
-  getArmState(armId: string): Promise<ArmStateSchemaType>;
   inspectExecutionTrace(runId: string): Promise<ExecutionTraceSchemaType>;
   getJobCameraHistory?(
     executionId: string,
@@ -208,9 +204,8 @@ export interface RuaClient extends JobRequests, LiveServer {
   cancelJobRun(jobRunId: string): Promise<void>;
   /** Report a model-loop event to the viewer's live run. */
   recordRunEvent(event: unknown): void;
-  recordAgentHistoryEvent(
-    event: AgentHistoryEventSchemaType,
-  ): Promise<AgentHistoryEventReceiptSchemaType>;
+  /** Save a harness event under its task and the active session. */
+  recordAgentHistoryEvent(event: AgentHistoryEventSchemaType): Promise<void>;
   readTaskHistoryEvents(
     taskId: string,
     after?: string,
@@ -235,19 +230,36 @@ export function newOperationId(): string {
   return `${hexadecimal.slice(0, 8)}-${hexadecimal.slice(8, 12)}-${hexadecimal.slice(12, 16)}-${hexadecimal.slice(16, 20)}-${hexadecimal.slice(20)}`;
 }
 
+/**
+ * A client for one robot, at its robot URL (`{api}/v1/robots/{robot_id}`).
+ * Use `connectRobot` or `createRuaApi(...).openRobot` to address a robot by API URL.
+ */
 export function createRuaClient(
   serverUrl: string | (() => string),
   options: RuaClientOptions = {},
 ): RuaClient {
   const serverAddress = typeof serverUrl === "string" ? serverUrl : serverUrl();
   const api = createServerEffectApi(serverAddress);
-  const { provide: provideServerHttpClient, run: runServerEffect } =
-    createServerTransport(serverAddress, options.bearerToken);
-  const { live, requestSignal, waitForStateEvent } = createServerLifecycle(
+  const transport = createServerTransport(
     serverAddress,
-    provideServerHttpClient,
-    options.runAfter,
+    options.bearerToken,
+    options.telemetry,
+    () => connectionId(),
   );
+  const { provide: provideServerHttpClient, run: runServerEffect } = transport;
+  const { live, requestSignal, waitForStateEvent, connectedInstance } =
+    createServerLifecycle(
+      serverAddress,
+      provideServerHttpClient,
+      options.runAfter,
+    );
+  const { connectionId, ...robotConnection } = createRobotConnection(
+    serverAddress,
+    api,
+    transport,
+    requestSignal,
+  );
+  const automaticTracing = tracingEnabled(options.telemetry);
   const telemetry = Semaphore.makeUnsafe(1);
 
   function reportTelemetry(
@@ -272,7 +284,8 @@ export function createRuaClient(
   ): Promise<CommandAnswer> {
     return runServerEffect(
       Effect.gen(function* () {
-        const { id: server_instance_id } = yield* api.getServerInstance();
+        const server_instance_id =
+          connectedInstance() ?? (yield* api.getServerInstance()).id;
         const operation_id = operationId ?? newOperationId();
         const submission = yield* attempt(() =>
           commandSubmissionRequestSchema.parse({
@@ -286,6 +299,9 @@ export function createRuaClient(
         );
         const answer = yield* retryOperationEffect(
           api.submitCommandHttp(submission),
+          command.kind === "disable" && !command.immediately
+            ? RETURN_HOME_TIMEOUT_MILLISECONDS
+            : REPLY_TIMEOUT_MILLISECONDS,
         );
         if (answer.status === "refused" || !awaitCompletion) return answer;
         const result = yield* waitForCompletion(
@@ -298,16 +314,22 @@ export function createRuaClient(
     );
   }
 
+  /**
+   * Repeat a request until it is answered. Each attempt names the same operation,
+   * so a later attempt follows the work that an earlier one started.
+   */
   function retryOperationEffect<Result, Requirements>(
     request: Effect.Effect<Result, unknown, Requirements>,
+    timeLimitMilliseconds = REPLY_TIMEOUT_MILLISECONDS,
   ): Effect.Effect<Result, unknown, Requirements> {
     return request.pipe(
       Effect.retry({
         schedule: Schedule.spaced(100),
-        while: (error) => error instanceof TypeError,
+        while: (error) =>
+          error instanceof TypeError || error instanceof RuaTimeoutError,
       }),
       Effect.timeoutOrElse({
-        duration: REPLY_TIMEOUT_MILLISECONDS,
+        duration: timeLimitMilliseconds,
         orElse: () =>
           Effect.fail(new RuaTimeoutError("Server request timed out")),
       }),
@@ -383,7 +405,8 @@ export function createRuaClient(
       const cancel = () =>
         runServerEffect(api.cancelJobRunHttp(request_id), requestSignal());
       onSubmission?.(cancel);
-      const { id: server_instance_id } = yield* api.getServerInstance();
+      const server_instance_id =
+        connectedInstance() ?? (yield* api.getServerInstance()).id;
       const submission = yield* attempt(() =>
         api.submitJobRunHttp(
           submitJobRunRequestSchema.parse({
@@ -454,7 +477,7 @@ export function createRuaClient(
           ? [...options.requiredCameras]
           : undefined,
         purpose,
-        trace_context: jobTraceContext(options?.traceContext),
+        trace_context: jobTraceContext(automaticTracing, options?.traceContext),
         ...(captureCameras?.length
           ? { capture_cameras: [...captureCameras] }
           : {}),
@@ -498,7 +521,7 @@ export function createRuaClient(
             required_cameras: requiredCameras
               ? [...requiredCameras]
               : undefined,
-            trace_context: jobTraceContext(traceContext),
+            trace_context: jobTraceContext(automaticTracing, traceContext),
             purpose,
             expected_revisions: expectedRevisions,
           },
@@ -526,7 +549,10 @@ export function createRuaClient(
             required_cameras: options?.requiredCameras
               ? [...options.requiredCameras]
               : undefined,
-            trace_context: jobTraceContext(options?.traceContext),
+            trace_context: jobTraceContext(
+              automaticTracing,
+              options?.traceContext,
+            ),
             purpose,
             capture_cameras: options?.captureCameras
               ? [...options.captureCameras]
@@ -544,24 +570,59 @@ export function createRuaClient(
       Effect.flatMap(api.previewPoses),
     );
 
+  async function dispatchInteractive(
+    request: InteractiveRequest,
+  ): Promise<string> {
+    if (request.kind === "start") {
+      const run = await runServerEffect(
+        submitJob({
+          program: {
+            kind: "interactive",
+            arm: request.arm,
+            max_joint_speed: request.max_joint_speed,
+          },
+          expected_revisions: { [request.arm]: request.expected_revision },
+          purpose: "Interactive control",
+        }),
+        requestSignal(),
+      );
+      return run.id;
+    }
+    const { id, input } = request;
+    await runServerEffect(
+      api.sendJobInputHttp(id, jobInputSchema.parse(input)),
+      requestSignal(),
+    );
+    if (input.kind === "finish") {
+      const result = await waitForJobRun(id, api.waitJobRunCompletion(id));
+      if (result.phase.state !== "completed")
+        throw new Error(`Interactive job ended: ${result.phase.state}`);
+    }
+    return id;
+  }
+
   const connection: RuaClient = {
+    dispatchInteractive,
+    startInteractiveJob(options) {
+      const job = createInteractiveJob(dispatchInteractive, options);
+      return {
+        ...job,
+        status: async () => connection.inspectRun(await job.id),
+        wait: async (options) =>
+          connection.waitForJobRun(await job.id, options),
+        cancel: async () => connection.cancelJobRun(await job.id),
+      };
+    },
     ...jobRequests,
     baseUrl,
     ...live,
+    ...robotConnection,
     getServerCapabilities: () =>
       runServerEffect(api.getServerCapabilities(), requestSignal()),
-    getServerVersion: () =>
-      runServerEffect(api.getServerVersion(), requestSignal()),
     recordingEnabled: () =>
       runServerEffect(api.getRecordingEnabled(), requestSignal()),
-    startRecording: () =>
-      runServerEffect(api.startRecording(), requestSignal()),
-    ensureRecording: () =>
-      runServerEffect(api.ensureRecording(), requestSignal()),
     recordingStatus: () =>
       runServerEffect(api.recordingStatus(), requestSignal()),
-    stopRecording: (name) =>
-      runServerEffect(api.stopRecording(name), requestSignal()),
     arm: (arm, options = {}) => armPowerCommands(sendAs(arm, options)),
     captureObservation: (selection, signal) =>
       runServerEffect(
@@ -594,22 +655,6 @@ export function createRuaClient(
     inspectCompiledJob: (id) =>
       runServerEffect(api.inspectCompiledJob(id), requestSignal()),
     describeRobot: () => runServerEffect(api.describeRobot(), requestSignal()),
-    listWorkspaces: () =>
-      runServerEffect(api.listWorkspaces(), requestSignal()),
-    listArmAssignments: () =>
-      runServerEffect(api.listArmAssignments(), requestSignal()),
-    listWorkspaceRobots: (workspaceId) =>
-      runServerEffect(api.listWorkspaceRobots(workspaceId), requestSignal()),
-    setRobotAlias: (workspaceId, robotId, alias) =>
-      runServerEffect(
-        api.setRobotAlias(workspaceId, robotId, { alias }),
-        requestSignal(),
-      ),
-    listArms: () => runServerEffect(api.listArms(), requestSignal()),
-    listControllers: () =>
-      runServerEffect(api.listControllers(), requestSignal()),
-    getArmState: (armId) =>
-      runServerEffect(api.getArmState(armId), requestSignal()),
     inspectExecutionTrace: (runId) =>
       runServerEffect(api.inspectExecutionTrace(runId), requestSignal()),
     previewPoses: (body, signal) =>

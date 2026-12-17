@@ -61,12 +61,17 @@ function snapshotProblem(
 }
 
 export function createRuaHttpClient(
-  options: { serverUrl?: string; bearerToken?: string } = {},
+  options: {
+    serverUrl?: string;
+    bearerToken?: string;
+    telemetry?: boolean;
+  } = {},
 ) {
   const serverUrl = options.serverUrl ?? DEFAULT_RUA_URL;
   const { run: runServerEffect } = createServerTransport(
     serverUrl,
     options.bearerToken,
+    options.telemetry,
   );
   const api = createServerEffectApi(serverUrl);
   function cameraProblem(name: string) {
@@ -114,8 +119,6 @@ export function createRuaHttpClient(
   return {
     /** Optional features configured on this server or controller. */
     getServerCapabilities: () => runServerEffect(api.getServerCapabilities()),
-    /** The running server's package version and source commit. */
-    getServerVersion: () => runServerEffect(api.getServerVersion()),
     /** Names of the cameras streaming now. */
     cameraNames(): Promise<string[]> {
       return runServerEffect(

@@ -4,6 +4,9 @@ WITH agent_events AS NOT MATERIALIZED (
 job_events AS NOT MATERIALIZED (
     SELECT * FROM rua_history.job_events WHERE api_group = $1
 ),
+job_submissions AS NOT MATERIALIZED (
+    SELECT * FROM rua_history.job_submissions WHERE api_group = $1
+),
 candidates AS (
     SELECT task_id, max(sequence) AS last_sequence
     FROM agent_events
@@ -38,6 +41,25 @@ WHERE ($2 IS NULL OR EXISTS (
           WHERE submitted.kind = 'submitted'
             AND ( submitted.payload #>> '{trace_context,task_id}' ) = candidates.task_id
             AND ( submitted.payload #>> '{operator,holder}' ) = $6
+      ))
+  AND ($8::text IS NULL OR EXISTS (
+          SELECT 1 FROM agent_events on_robot
+          WHERE on_robot.task_id = candidates.task_id AND on_robot.robot_id = $8
+      ) OR EXISTS (
+          SELECT 1 FROM job_submissions jobs JOIN job_events submitted
+              ON submitted.run_id = jobs.run_id AND submitted.kind = 'submitted'
+          WHERE jobs.robot_id = $8
+            AND ( submitted.payload #>> '{trace_context,task_id}' ) = candidates.task_id
+      ))
+  AND ($9::uuid[] IS NULL OR EXISTS (
+          SELECT 1 FROM agent_events in_session
+          WHERE in_session.task_id = candidates.task_id AND in_session.session_id = ANY ($9)
+      ))
+  AND (($10::bigint IS NULL AND $11::bigint IS NULL) OR EXISTS (
+          SELECT 1 FROM agent_events in_range
+          WHERE in_range.task_id = candidates.task_id
+            AND ($10::bigint IS NULL OR in_range.received_unix_nano >= $10)
+            AND ($11::bigint IS NULL OR in_range.received_unix_nano < $11)
       ))
 ORDER BY last_sequence DESC
 LIMIT $7

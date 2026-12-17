@@ -3,7 +3,7 @@
 Use `rua` to read robot state, fetch camera images and send commands
 to a running RUA server. The command is built on the RUA Rust SDK.
 Coding agents can chain these commands in the shell. Each invocation runs one command.
-HTTP requests such as `rua debug record status` need no event stream. Commands print JSON to stdout, with plain-text
+Commands print JSON to stdout, with plain-text
 output for the phone invite URL.
 
 For a server you manage, see [controller configuration](../docs/controller-configuration.md)
@@ -79,9 +79,15 @@ to host your own robot. On Windows, use [WSL2](../docs/windows-wsl.md) to run th
 ```sh
 rua --help
 rua state
+rua connect
 rua enable arm
 echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
 ```
+
+[Connect](../docs/sessions.md) before you enable an arm or run a job. Every shell
+and agent on the computer shares the connection. `rua disable ARM` returns the
+arm home before turning off its motors. `--immediately` turns them off where the
+arm is, so support it first.
 
 ## Account API tokens
 
@@ -103,32 +109,29 @@ current workspace permissions.
 These examples use `arm`, the name assigned by native SO-101 setup. Run
 `rua state` to discover the names served by a custom profile.
 
-`--server` (default `http://127.0.0.1:8792`) is the server URL, including for
-camera requests. Set
-`HEBBIAN_RUA_SERVER_URL` to change the default server URL. For an authenticated
-endpoint, use its HTTPS URL and set `RUA_API_TOKEN` in the environment.
-For hosted robot selection, use `--robot`. To override the cloud API origin,
-set `RUA_API_URL`.
+`--api-url` (env `RUA_API_URL`) is the RUA API URL, including for camera
+requests. Without it, the CLI uses the API saved by `rua select`, then the
+API of the signed-in account (`RUA_API_TOKEN` or `rua auth login`), then the
+local server at `http://127.0.0.1:8792`. The local server needs no sign-in.
+A token is only sent over HTTPS or to a loopback address.
 
-With a production Rua Cloud account token in `RUA_API_TOKEN`, account commands
-use Rua Cloud by default. For other tokens, set `--api-url` or `RUA_API_URL`
-to the instance that issued the token.
+One API serves many robots. `--robot` (env `RUA_ROBOT`) chooses one by its ID,
+your alias for it or its location. With exactly one robot available, it is
+used automatically. `rua select ROBOT` saves the API and robot for later
+commands. `rua select --clear` forgets it.
 
 To choose an assigned robot, [sign in](../docs/cloud-quickstart.md#connect-with-the-cli)
-and inspect the robots your workspace can access. Use the workspace name or
-UUID for discovery, then pass the robot ID to operation commands.
+and list the robots you can use:
 
 ```sh
-rua workspaces list
-rua arms robots --workspace Lab
-rua arms alias --workspace Lab --robot ROBOT_ID picker
-rua state --robot ROBOT_ID
+rua arms robots
+rua arms alias --robot ROBOT_ID picker
+rua select picker
+rua state
 ```
 
-`--robot` accepts a UUID, an alias or the current location label. Use the UUID
-for a stable selection across workspaces. To narrow an alias or location
-lookup to one workspace, add `--workspace` to the operation command. When connecting
-from another machine, see [remote sign-in](../docs/cloud-quickstart.md#sign-in-from-a-remote-machine).
+Use the robot ID for a stable selection. When connecting from another
+machine, see [remote sign-in](../docs/cloud-quickstart.md#sign-in-from-a-remote-machine).
 
 The CLI emits the concise model view with millimetres and degrees. Use
 `--raw` for full server output in native units. Gripper opening runs from
@@ -146,6 +149,9 @@ fields `position_mm`, `joints_degrees`, and
 ## Commands
 
 ```text
+rua connect
+rua disconnect
+rua session  status | list
 rua state
 rua describe
 rua observation
@@ -161,7 +167,7 @@ rua camera  list | snapshot
 rua debug
   operation
   compilation  compile | inspect | import | run
-  record  start | stop [NAME] | status
+  recording
   traces  list | pull
 rua auth
   login
@@ -169,7 +175,8 @@ rua auth
   logout
   keys  list | create | revoke
 rua workspaces  list | create | assign-arm | invite | set-member | remove-member
-rua arms  list | controllers | robots | alias
+rua arms  list | robots | alias
+rua select [ROBOT] | --clear
 rua help [COMMAND]...
 ```
 
@@ -291,7 +298,8 @@ cargo test --locked -p hebbian-rua-server --test sdk cli::
 
 ### Distributed tracing
 
-To send background traces, set `OTEL_EXPORTER_OTLP_ENDPOINT` to an
+The CLI automatically shares [request timings](../docs/reference.md#client-request-timing)
+with the connected server when it requests them. To additionally send local spans, set `OTEL_EXPORTER_OTLP_ENDPOINT` to an
 OTLP/HTTP collector you operate or trust. For a complete traces URL, use
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. The CLI has no default collector and
 exports without changing command output. Set `OTEL_SDK_DISABLED=true` or

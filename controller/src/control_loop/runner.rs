@@ -914,6 +914,7 @@ impl<P: Plant> Runner<'_, P> {
         if let Some(trace) = &self.trace {
             let mut record = trace.checkout();
             record.cycle = self.cycle_number;
+            record.captured_unix_nano = now.unix_nano;
             record.timings = self.timings;
             record.seconds = cycle_began;
             record.integration_step_seconds = interval;

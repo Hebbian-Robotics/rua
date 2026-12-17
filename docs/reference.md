@@ -32,16 +32,14 @@ configuration on a running server.
 ### Diagnose a CLI connection
 
 ```sh
-rua doctor --server http://127.0.0.1:8792
-rua doctor --server http://127.0.0.1:8792 --api-url "$RUA_API_URL"
-rua capabilities --server http://127.0.0.1:8792
+rua doctor
+rua doctor --api-url "$RUA_API_URL"
+rua capabilities --robot ROBOT
 ```
 
-`rua doctor` fetches server build metadata and prints separate JSON results
-for the server, hosted account and arm assignments. Set `--api-url` or
-`RUA_API_URL` to include the hosted checks. That origin can be different from
-`--server`. A successful arm lookup can return an empty list. The command exits
-with code 1 if any requested check fails.
+`rua doctor` prints JSON with the `api_url` it used, the server's build
+metadata and the robots you can use. A successful robot lookup can return an
+empty list. The command exits with code 1 if any check fails.
 
 `rua capabilities` reports whether remote cameras and new recordings are
 enabled on the selected server or controller. Use the result to decide which
@@ -55,7 +53,9 @@ cargo run --locked -p hebbian-rua-server -- status --camera wrist
 ```
 
 The check requires advancing arm feedback even with torque off. Pass
-`--server URL` for another address. Failed checks exit nonzero.
+`--api-url URL` (or set `RUA_API_URL`) for another API, and `--robot ROBOT`
+(or `RUA_ROBOT`) when it serves more than one robot. Run it on the server's
+host: it sends no token. Failed checks exit nonzero.
 
 - `--camera NAME` also requests a fresh JPEG. The gateway forwards
   `X-Captured-At-Unix-Ns` (capture time in Unix nanoseconds) when present.
@@ -64,6 +64,17 @@ The check requires advancing arm feedback even with torque off. Pass
   Add `--require-livekit-video` to require published video.
 
 ### HTTP and event access
+
+Robot routes in this guide are relative to `/v1/robots/{robot_id}`. For
+example, `GET /events` means `GET /v1/robots/{robot_id}/events`. List robots
+with `GET /v1/robots`. `/health` and `/version` stay at the server root. A
+removed path returns HTTP 410 with an update message.
+
+```sh
+curl http://127.0.0.1:8792/v1/robots
+ROBOT=ROBOT_ID_FROM_THE_LIST
+curl "http://127.0.0.1:8792/v1/robots/$ROBOT/state"
+```
 
 `GET /events` carries state and run telemetry on one SSE stream with idle
 keepalives. The SDKs [resume each independently](../server-core/src/server_api/http.rs).
@@ -216,7 +227,8 @@ acceptance, an identical retry reports the recorded interruption with HTTP
 409. Inspect the trace for that ID to confirm that dispatch never began
 before submitting again with a fresh ID.
 
-Every job starts in `preparing`. The server commits a `dispatch_intent` checkpoint
+[Interactive jobs](control-model.md#batch-and-interactive-jobs) enter `running`
+without a compilation. Batch jobs start in `preparing`. The server commits a `dispatch_intent` checkpoint
 before handing the step to the controller, and a `running` checkpoint when
 it records the controller receipts. After restart, `dispatch_not_started`
 identifies a step that remained in preparation. A step that crossed the
@@ -225,6 +237,28 @@ feedback when planning the next run.
 Cancellation progresses through `canceling` to `canceled` when the controller
 confirms the stop. An unconfirmed stop retains the arm receipts and reports an
 uncertain outcome.
+
+## Client request timing
+
+The CLI and the Rust, Python and TypeScript SDKs propagate W3C trace context
+by default. A server exporting sampled traces can request a timing for a
+successful API call by returning `X-RUA-Timing-Parent`. The client posts
+`elapsed_ms` to `/v1/client-timings` on the same API origin with the original
+authentication and the server span as parent. A deployment mounted under
+`/lab` receives reports at `/lab/v1/client-timings`. Only versioned API calls
+report timings. Reports run in the background with at most four in flight and no
+application retries. Short-lived clients can exit before delivery.
+
+Compare `rua.client.elapsed_ms` on the report span with its parent request
+duration. Timing starts after credential resolution and ends when the
+response headers arrive. It excludes downloading the body, rendering,
+and real-time media. Treat the
+number as client-reported. A timeout before headers cannot report this way.
+
+Set `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` before creating
+clients to opt out. TypeScript clients also accept `{ telemetry: false }` in
+the browser or Node. Explicit job metadata and the server's own tracing
+are independent of this setting.
 
 ## Job trace export
 

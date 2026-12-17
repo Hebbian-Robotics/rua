@@ -8,12 +8,12 @@ use super::types::{
 };
 use crate::corner_path::ValidatedPlan;
 use crate::motion_values::JointSpeed;
-use hebbian_contracts::JawAngle;
 use hebbian_contracts::{
     Achieved, ArmMode, Command, CommandCompletion, CommandOutcome, CommandPhase, CommandPose,
     CommandRecord, ControlAction, CornerPlan, GripperResult, KnownCommandOutcome, LoggedEvent,
     NotStartedOutcome, PoseOrientation, RecordedCommand, RejectionReason, Segment,
 };
+use hebbian_contracts::{JawAngle, LiveTarget};
 use hebbian_robot_geometry::orientation::{
     from_xyzw, orientation_summary, pose_orientation_quaternion,
 };
@@ -282,31 +282,32 @@ impl ArmCore {
                 };
                 self.submit_move(&label, plan, joint_speed, short, None, now)
             }
-            Command::StreamJoints {
-                positions,
-                gripper_angle,
+            Command::StartLiveMotion {
+                target,
                 joint_speed,
-                stream_command_id,
             } => {
-                // INVARIANT: The loop owns the core exclusively: validate both targets before
-                // mutation, so a refusal cannot leave half the request applied.
-                let gripper = gripper_angle
-                    .map(|angle| self.check_gripper_target(angle, joint_speed))
-                    .transpose()?;
-                let record =
-                    self.submit_stream_joints(positions, joint_speed, stream_command_id, now)?;
-                if let Some(target) = gripper {
-                    self.apply_gripper(target, Some(record.command_id.clone()), now);
+                let (goal, gripper) = self.live_target(target, joint_speed)?;
+                if let Some(refused) = self.mode_rejection() {
+                    return Err(refused);
                 }
+                let record = self.new_record(goal.label(), goal.recorded(), now);
+                self.enqueue(
+                    &record,
+                    ArmTask::Stream {
+                        command_id: record.command_id.clone(),
+                    },
+                    false,
+                );
+                self.install_live_target(&record, goal, gripper, 0, now);
                 Ok(record)
             }
-            Command::StreamPose {
-                position,
-                quaternion,
-                stream_command_id,
-            } => self.submit_stream_pose(position, quaternion, stream_command_id, now),
-            Command::FinishStream { stream_command_id } => {
-                let id = stream_command_id.as_str();
+            Command::UpdateLiveMotion {
+                command_id,
+                sequence,
+                target,
+            } => self.update_live_motion(&command_id, sequence, target, now),
+            Command::FinishLiveMotion { command_id } => {
+                let id = command_id.as_str();
                 let stream = self
                     .stream
                     .as_mut()
@@ -752,128 +753,127 @@ impl ArmCore {
         record
     }
 
-    pub(super) fn submit_stream_joints(
-        &mut self,
-        positions: Vec<f64>,
+    fn live_target(
+        &self,
+        target: LiveTarget,
         joint_speed: Option<JointSpeed>,
-        stream_command_id: Option<hebbian_contracts::CommandId>,
-        now: Now,
-    ) -> Result<CommandRecord, Rejection> {
-        let positions = crate::joint_limits::JointTarget::parse(
-            positions,
-            self.limits.joint_bounds.lower().len(),
-            self.limits.joint_bounds.lower(),
-            self.limits.joint_bounds.upper(),
-        )
-        .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))?;
-        let requested_speed = JointSpeed::for_request(
-            joint_speed,
-            self.limits.default_joint_speed,
-            self.limits.max_joint_speed,
-        )
-        .map_err(|invalid| rejection(RejectionReason::InvalidTarget, invalid.to_string()))?;
-        let speed = stream_command_id
-            .as_ref()
-            .and_then(|id| {
-                self.stream
-                    .as_ref()
-                    .filter(|stream| &stream.command_id == id)
-            })
-            .and_then(|stream| stream.goal.joint_speed())
-            .unwrap_or(requested_speed);
-        self.submit_stream(
-            StreamGoal::Joints {
+    ) -> Result<(StreamGoal, Option<GripperTarget>), Rejection> {
+        match target {
+            LiveTarget::Joints {
                 positions,
-                joint_speed: speed,
-            },
-            stream_command_id,
-            now,
-        )
-    }
-
-    pub(super) fn submit_stream_pose(
-        &mut self,
-        position: [f64; 3],
-        quaternion: [f64; 4],
-        stream_command_id: Option<hebbian_contracts::CommandId>,
-        now: Now,
-    ) -> Result<CommandRecord, Rejection> {
-        if self.limits.pose_goals.is_none() {
-            return Err(rejection(
-                RejectionReason::InvalidTarget,
-                "This controller has no policy loaded, so it cannot take a pose goal",
-            ));
-        }
-        let target =
-            hebbian_robot_geometry::kinematics::stream_pose_from_xyzw(position, quaternion)
+                gripper_angle,
+            } => {
+                let positions = crate::joint_limits::JointTarget::parse(
+                    positions,
+                    self.limits.joint_bounds.lower().len(),
+                    self.limits.joint_bounds.lower(),
+                    self.limits.joint_bounds.upper(),
+                )
                 .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))?;
-        self.submit_stream(StreamGoal::Pose(target), stream_command_id, now)
+                let speed = JointSpeed::for_request(
+                    joint_speed,
+                    self.limits.default_joint_speed,
+                    self.limits.max_joint_speed,
+                )
+                .map_err(|invalid| {
+                    rejection(RejectionReason::InvalidTarget, invalid.to_string())
+                })?;
+                let gripper = gripper_angle
+                    .map(|angle| self.check_gripper_target(angle, joint_speed))
+                    .transpose()?;
+                Ok((
+                    StreamGoal::Joints {
+                        positions,
+                        joint_speed: speed,
+                    },
+                    gripper,
+                ))
+            }
+            LiveTarget::LearnedPose {
+                position,
+                quaternion,
+            } => {
+                if self.limits.pose_goals.is_none() || joint_speed.is_some() {
+                    return Err(rejection(
+                        RejectionReason::InvalidTarget,
+                        "A learned pose requires a loaded policy and no joint speed override",
+                    ));
+                }
+                let target =
+                    hebbian_robot_geometry::kinematics::stream_pose_from_xyzw(position, quaternion)
+                        .map_err(|error| {
+                            rejection(RejectionReason::InvalidTarget, error.to_string())
+                        })?;
+                Ok((StreamGoal::Pose(target), None))
+            }
+        }
     }
 
-    pub(super) fn submit_stream(
+    fn update_live_motion(
         &mut self,
-        goal: StreamGoal,
-        stream_command_id: Option<hebbian_contracts::CommandId>,
+        command_id: &hebbian_contracts::CommandId,
+        sequence: u64,
+        target: LiveTarget,
         now: Now,
     ) -> Result<CommandRecord, Rejection> {
-        if let Some(id) = stream_command_id {
-            return self.update_stream(&id, goal, now);
-        }
-        if let Some(refused) = self.mode_rejection() {
-            return Err(refused);
-        }
-        let record = self.new_record(goal.label(), goal.recorded(), now);
-        self.stream = Some(HeldStreamGoal {
-            command_id: record.command_id.clone(),
-            goal,
-            last_goal_at: now.instant,
-            finish_requested: false,
-        });
-        let job = ArmTask::Stream {
-            command_id: record.command_id.clone(),
-        };
-        self.enqueue(&record, job, false);
-        Ok(record)
-    }
-
-    pub(super) fn update_stream(
-        &mut self,
-        id: &str,
-        goal: StreamGoal,
-        now: Now,
-    ) -> Result<CommandRecord, Rejection> {
-        let running = self
-            .stream
-            .as_mut()
-            .filter(|stream| stream.command_id.as_str() == id && !stream.finish_requested);
-        let Some(stream) = running else {
-            let ended = self.records.get(id);
-            let outcome = ended.and_then(CommandRecord::outcome).map_or_else(
-                || "unknown".to_owned(),
-                |outcome| format!("{outcome:?}").to_lowercase(),
-            );
-            let detail = ended
-                .and_then(CommandRecord::detail)
-                .map_or_default(|detail| format!(": {detail}"));
+        let id = command_id.as_str();
+        let Some(stream) = self.stream.as_ref().filter(|stream| {
+            &stream.command_id == command_id
+                && !stream.finish_requested
+                && !self.stream_timed_out(id, now.instant)
+        }) else {
+            let outcome = self
+                .records
+                .get(id)
+                .and_then(CommandRecord::outcome)
+                .map_or_else(
+                    || "inactive".to_owned(),
+                    |outcome| format!("{outcome:?}").to_lowercase(),
+                );
             return Err(rejection(
                 RejectionReason::StreamEnded,
-                format!(
-                    "Stream {id} ended ({outcome}{detail}); send a goal without a stream id to start another"
-                ),
+                format!("Live motion {id} ended ({outcome})"),
             ));
         };
+        if sequence <= stream.sequence {
+            return Err(rejection(
+                RejectionReason::InvalidTarget,
+                "Live target sequence must increase",
+            ));
+        }
+        // INVARIANT: Check both targets before advancing the sequence or refreshing the deadline.
+        let (goal, gripper) = self.live_target(target, stream.goal.joint_speed())?;
         if std::mem::discriminant(&stream.goal) != std::mem::discriminant(&goal) {
             return Err(rejection(
                 RejectionReason::InvalidTarget,
-                "A stream cannot change between joint and pose goals",
+                "A live motion cannot change target type",
             ));
         }
         let mut record = self.records[id].clone();
         record.command = goal.recorded();
-        stream.goal = goal;
-        stream.last_goal_at = now.instant;
         self.store(record.clone());
+        self.install_live_target(&record, goal, gripper, sequence, now);
         Ok(record)
+    }
+
+    fn install_live_target(
+        &mut self,
+        record: &CommandRecord,
+        goal: StreamGoal,
+        gripper: Option<GripperTarget>,
+        sequence: u64,
+        now: Now,
+    ) {
+        self.stream = Some(HeldStreamGoal {
+            command_id: record.command_id.clone(),
+            goal,
+            sequence,
+            last_goal_at: now.instant,
+            finish_requested: false,
+        });
+        if let Some(target) = gripper {
+            self.apply_gripper(target, Some(record.command_id.clone()), now);
+        }
     }
 
     pub(crate) fn check_gripper_target(

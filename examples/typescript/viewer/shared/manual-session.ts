@@ -1,4 +1,5 @@
 import {
+  jobInputSchema,
   jobRunSchema,
   liveRunSchema,
   previewPoseSchema,
@@ -17,7 +18,26 @@ const demonstrationLabel = z
   .max(DEMONSTRATION_LABEL_LIMIT)
   .optional();
 export const manualRequest = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("interactive"),
+    input: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("start"),
+        arm,
+        expected_revision: z.int().nonnegative(),
+        max_joint_speed: z.number().positive().nullish(),
+      }),
+      z.object({
+        kind: z.literal("input"),
+        id: operationId,
+        input: jobInputSchema,
+      }),
+    ]),
+  }),
   z.object({ kind: z.literal("heartbeat") }),
+  z.object({ kind: z.literal("connect"), record: z.boolean() }),
+  z.object({ kind: z.literal("disconnect") }),
+  z.object({ kind: z.literal("disconnect_everyone") }),
   z.object({ kind: z.literal("cancel"), operationId }),
   z.object({
     kind: z.literal("send"),
@@ -35,6 +55,7 @@ export const manualRequest = z.discriminatedUnion("kind", [
     action: z.enum([
       "enable",
       "disable",
+      "disableImmediately",
       "clearFault",
       "approveRecovery",
       "stop",
@@ -52,6 +73,10 @@ export const viewerEvent = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("session"), id: z.uuid() }),
   z.object({ kind: z.literal("heartbeat") }),
   z.object({ kind: z.literal("connected"), connected: z.boolean() }),
+  z.object({
+    kind: z.literal("robot_connection"),
+    connectedToRobot: z.boolean(),
+  }),
   z.object({ kind: z.literal("state"), state: robotStateSchema }),
   z.object({ kind: z.literal("run"), run: liveRunSchema }),
   z.object({

@@ -89,7 +89,7 @@ impl MediaPlan {
         if livekit {
             arguments.extend(["--room".to_owned(), self.room.clone()]);
             for (name, camera) in &self.shared_cameras {
-                if camera.can_publish {
+                if camera.role.publishes() {
                     arguments.extend([
                         "--publish-room".to_owned(),
                         format!("{}={}", name.as_str(), camera.room),
@@ -209,6 +209,7 @@ fn write_subscriptions(directory: &Path, plan: &MediaPlan) -> anyhow::Result<()>
     let rooms: std::collections::BTreeSet<_> = plan
         .shared_cameras
         .values()
+        .filter(|camera| camera.role.watches())
         .map(|camera| camera.room.as_str())
         .collect();
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
@@ -353,7 +354,7 @@ mod tests {
         let name = hebbian_contracts::CameraName::try_from("overview")?;
         let camera = hebbian_rua_server::web::SharedCameraRoom {
             room: "shared-overview".into(),
-            can_publish: false,
+            role: hebbian_rua_server::web::SharedCameraRole::Watch,
             recording_notice: hebbian_rua_server::recording::SharedRecordingNotice::default(),
         };
         plan.shared_cameras.insert(name.clone(), camera);
@@ -368,7 +369,7 @@ mod tests {
         plan.shared_cameras
             .get_mut(&name)
             .expect("existing overview")
-            .can_publish = true;
+            .role = hebbian_rua_server::web::SharedCameraRole::PublishAndWatch;
         assert!(!previous.same_service(&plan, true));
         plan.shared_cameras.remove(&name);
         write_subscriptions(directory.path(), &plan)?;

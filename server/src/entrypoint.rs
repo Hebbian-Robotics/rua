@@ -1,11 +1,23 @@
+use std::sync::Arc;
+
 use anyhow::Context;
 use clap::Parser;
 
 use crate::commands::{Arguments, Command};
-use crate::workspace_catalog::WorkspaceCatalogFactory;
+use crate::workspace_catalog::{WorkspaceCatalogFactory, WorkspaceIdentityFactory};
 use crate::{commands, companion, media, run, serve, so101, status, telemetry, tools};
 
-pub fn run_server_cli(workspace_catalog: Option<WorkspaceCatalogFactory>) -> anyhow::Result<()> {
+pub type RecordingArchiveFactory =
+    Arc<dyn Fn(&str) -> anyhow::Result<recordings::RecordingArchive> + Send + Sync>;
+
+#[derive(Default)]
+pub struct ServerExtensions {
+    pub workspace_catalog: Option<WorkspaceCatalogFactory>,
+    pub workspace_identity: Option<WorkspaceIdentityFactory>,
+    pub recording_archive: Option<RecordingArchiveFactory>,
+}
+
+pub fn run_server_cli(extensions: ServerExtensions) -> anyhow::Result<()> {
     // WHY: Tonic needs a default when AWS-LC and ring are both enabled.
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -13,13 +25,10 @@ pub fn run_server_cli(workspace_catalog: Option<WorkspaceCatalogFactory>) -> any
     let _ = dotenvy::dotenv();
     let command = Arguments::parse().command;
     let _telemetry = telemetry::initialize(matches!(command, Command::Serve { .. }))?;
-    run_command(command, workspace_catalog)
+    run_command(command, extensions)
 }
 
-fn run_command(
-    command: Command,
-    workspace_catalog: Option<WorkspaceCatalogFactory>,
-) -> anyhow::Result<()> {
+fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result<()> {
     match command {
         Command::Client { arguments } => companion::run_client("rua client", &arguments),
         Command::Configuration { arguments } => {
@@ -35,9 +44,7 @@ fn run_command(
             companion::run_camera_publisher(&arguments)
         }
         Command::So101 { arguments } => companion::run_so101(&arguments),
-        Command::Serve { arguments, web } => {
-            serve::serve(*arguments, web.settings(), workspace_catalog)
-        }
+        Command::Serve { arguments, web } => serve::serve(*arguments, &web.settings(), extensions),
         Command::Controller(arguments) => run::run_controller(arguments),
         Command::MotorRuntime {
             directory,
@@ -67,14 +74,16 @@ fn run_command(
             so101_config_directory,
         } => so101::print_discovered(so101_config_directory.as_deref()),
         Command::Status {
-            server,
+            api_url,
+            robot,
             camera,
             require_livekit_video,
         } => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(status::check(
-                &server,
+                &api_url,
+                robot.as_deref(),
                 camera.as_deref(),
                 require_livekit_video,
             )),

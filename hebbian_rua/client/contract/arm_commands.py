@@ -55,10 +55,16 @@ class ArmPowerCommands:
             ApproveRecoveryControl(), expected_revision=expected_revision
         )
 
-    async def disable(self, *, expected_revision: int | None = None) -> "CommandResult":
-        """Turn torque off where the arm is; an unsupported arm will fall."""
+    async def disable(
+        self, *, immediately: bool = False, expected_revision: int | None = None
+    ) -> "CommandResult":
+        """Stop, return to the rest pose, then turn torque off. If the arm cannot
+        reach its rest pose, it stays powered and the command is refused.
+
+        `immediately`: Turn torque off where the arm is. An unsupported arm will fall.
+        """
         return await self._run_command(
-            DisableControl(), expected_revision=expected_revision
+            DisableControl(immediately=immediately), expected_revision=expected_revision
         )
 
     async def stop(self, *, expected_revision: int | None = None) -> "CommandResult":

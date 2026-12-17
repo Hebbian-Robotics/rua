@@ -45,6 +45,7 @@ def test_cancelling_python_agent_task_stops_its_running_job(
         async with (
             asyncio.timeout(10),
             RuaClient(url) as client,
+            client.session(record=False),
             aclosing(client.job_run_updates()) as updates,
         ):
 
@@ -99,7 +100,7 @@ def test_python_agent_records_a_task_with_an_unknown_arm(
     task = "hold the workspace pose"
 
     async def exercise(url: str) -> None:
-        async with RuaClient(url) as client:
+        async with RuaClient(url) as client, client.session(record=False):
             with pytest.raises(LookupError, match="no arm unknown"):
                 await run_task(
                     client,
@@ -155,7 +156,7 @@ def test_agent_cli_validates_model_selection_and_credentials(
             "LIVEKIT_URL": "",
             "LIVEKIT_API_KEY": "",
             "LIVEKIT_API_SECRET": "",
-            "HEBBIAN_RUA_SERVER_URL": "http://127.0.0.1:1",
+            "RUA_API_URL": "http://127.0.0.1:1",
         },
         capture_output=True,
         text=True,
@@ -175,6 +176,7 @@ def test_finish_reports_completion_and_rejects_combined_robot_actions(
         async def exercise() -> None:
             async with (
                 RuaClient(server.server) as client,
+                client.session(record=False),
             ):
                 robot = AgentRobotTools(client, ARM)
                 before = await client.arm(ARM).state()

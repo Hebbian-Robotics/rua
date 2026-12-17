@@ -11,6 +11,7 @@ mod management;
 #[path = "../controller_process/tls.rs"]
 mod tls;
 
+use super::controller_records;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -62,6 +63,16 @@ fn write_simulated_config(root: &Path, directory: &Path) -> PathBuf {
     config_path
 }
 
+async fn connect_client(client: &hebbian_rua::RuaClient) -> anyhow::Result<()> {
+    client
+        .connect_to_robot(&hebbian_contracts::ConnectRequest {
+            client: "test".to_owned().try_into().map_err(anyhow::Error::msg)?,
+            record: false,
+        })
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow::Result<()> {
     use reqwest::StatusCode;
@@ -73,32 +84,30 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
         .build()?;
     for managed in [false, true] {
         let directory = tempfile::tempdir()?;
-        let mut configuration = json!({"arms": {}, "controllers": {}});
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
         command
             .current_dir(directory.path())
             .env_clear()
             .env("HOME", directory.path())
+            .env(
+                "HEBBIAN_PROFILE_DIRECTORY",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../robots"),
+            )
             .args([
                 "serve",
-                "--config",
-                "server.json",
+                "--configuration-directory",
+                "configurations",
                 "--http-address",
                 "127.0.0.1:0",
+                "--local-only-no-remote-cameras",
             ])
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         if managed {
-            configuration["api_groups"] = json!({});
             command
                 .env("RUA_MANAGEMENT_TOKEN", uuid::Uuid::new_v4().to_string())
-                .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true")
-                .args(["--configuration-directory", "configurations"]);
+                .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
         }
-        std::fs::write(
-            directory.path().join("server.json"),
-            serde_json::to_vec(&configuration)?,
-        )?;
         let mut server = command.spawn()?;
         let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
         let root = tls::wait_for_http_address(&mut output).await?;
@@ -108,25 +117,17 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
             .await?
             .error_for_status()?;
         assert_eq!(health.json::<Value>().await?, json!({"status":"ok"}));
-        for resource in ["controllers", "arms"] {
-            let response = client.get(format!("{root}/v1/{resource}")).send().await?;
-            if managed {
-                assert_eq!(response.status(), StatusCode::NOT_FOUND);
-            } else {
-                assert_eq!(
-                    response.error_for_status()?.json::<Value>().await?,
-                    json!([])
-                );
-            }
+        let robots = client.get(format!("{root}/v1/robots")).send().await?;
+        assert_eq!(robots.error_for_status()?.json::<Value>().await?, json!([]));
+        for removed in ["v1/controllers", "v1/arms"] {
+            let response = client.get(format!("{root}/{removed}")).send().await?;
+            assert_eq!(response.status(), StatusCode::GONE, "{removed}");
         }
-        assert_eq!(
-            client
-                .get(format!("{root}/v1/controllers/main/state"))
-                .send()
-                .await?
-                .status(),
-            StatusCode::NOT_FOUND
-        );
+        let unknown = client
+            .get(format!("{root}/v1/controllers/main/state"))
+            .send()
+            .await?;
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
         server.kill().await?;
     }
     Ok(())
@@ -140,13 +141,11 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
 
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let directory = tempfile::tempdir()?;
-    let config = directory.path().join("server.json");
-    std::fs::write(
+    let config = directory.path().join("configuration");
+    controller_records::write(
         &config,
-        serde_json::to_vec(&json!({
-            "arms": {"left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
-            "controllers": {"main": {"arms": ["left"], "deployment": {"mode": "stand_in"}}}
-        }))?,
+        &json!({"main": {"deployment": {"mode": "stand_in"},
+            "arms": {"left": controller_records::simulated_arm(None)}}}),
     )?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -162,24 +161,30 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
         let mut output = BufReader::new(server.stderr.take().unwrap()).lines();
         let root = tls::wait_for_http_address(&mut output).await?;
         let workspaces_url = format!("{root}/v1/workspaces");
-        let assignments_url = format!("{root}/v1/arm-assignments");
-        let workspaces: Value = client
-            .get(&workspaces_url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let assigned: Value = client
-            .get(&assignments_url)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let read = |url: String| {
+            let client = &client;
+            async move {
+                client
+                    .get(url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Value>()
+                    .await
+            }
+        };
+        let workspaces = read(workspaces_url.clone()).await?;
+        let home = workspace
+            .clone()
+            .unwrap_or_else(|| workspaces["workspaces"][0]["workspace"]["id"].clone());
+        let home_id = home.as_str().unwrap_or_default();
+        let assigned = read(format!("{workspaces_url}/{home_id}/arms")).await?;
         assert_eq!(assigned["arms"][0]["id"], "left");
+        assert_eq!(assigned["arms"][0]["workspace_id"], home);
+        let robots = read(format!("{root}/v1/robots")).await?;
+        assert_eq!(robots[0]["workspace_id"], home);
+        assert_eq!(assigned["arms"][0]["robot_id"], robots[0]["id"]);
         if let Some(expected) = &workspace {
-            assert_eq!(&assigned["arms"][0]["workspace_id"], expected);
             assert!(
                 workspaces["workspaces"]
                     .as_array()
@@ -192,10 +197,6 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
             );
         } else {
             assert_eq!(workspaces["workspaces"][0]["workspace"]["name"], "Default");
-            assert_eq!(
-                assigned["arms"][0]["workspace_id"],
-                workspaces["workspaces"][0]["workspace"]["id"]
-            );
             let response = client
                 .post(&workspaces_url)
                 .header("Origin", "https://elsewhere.example")
@@ -240,19 +241,16 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
 
     let directory = tempfile::tempdir()?;
     let issuer = workspace_test_identity().await?;
-    let config = directory.path().join("server.json");
+    let config = directory.path().join("configuration");
     let identity_config = directory.path().join("oidc.json");
-    std::fs::write(
+    let arm = |offset: f64| {
+        json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+            "base_pose": {"position_meters": [0.0, offset, 0.0], "yaw_radians": 0.0}})
+    };
+    controller_records::write(
         &config,
-        serde_json::to_vec(&json!({
-            "arms": {
-                "left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
-                    "base_pose": {"position_meters": [0.0, 0.2, 0.0], "yaw_radians": 0.0}},
-                "right": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
-                    "base_pose": {"position_meters": [0.0, -0.2, 0.0], "yaw_radians": 0.0}}
-            },
-            "controllers": {"main": {"arms": ["left", "right"], "deployment": {"mode": "stand_in"}}}
-        }))?,
+        &json!({"main": {"deployment": {"mode": "stand_in"},
+            "arms": {"left": arm(0.2), "right": arm(-0.2)}}}),
     )?;
     std::fs::write(
         &identity_config,
@@ -310,7 +308,8 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
                 .send()
                 .await?
                 .status(),
-            StatusCode::NOT_FOUND
+            StatusCode::GONE,
+            "{path}"
         );
     }
     verify_shared_membership(&client, &root).await?;
@@ -365,7 +364,6 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
     use serde_json::{Value, json};
 
     let workspaces = format!("{root}/v1/workspaces");
-    let assignments = format!("{root}/v1/arm-assignments");
     let catalog: Value = client
         .get(&workspaces)
         .bearer_auth("operator")
@@ -379,15 +377,9 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
         .unwrap();
     let right_members = assign_right_arm_to_new_workspace(client, &workspaces).await?;
     let members = format!("{workspaces}/{default}/members");
-    let get_arms = || client.get(&assignments).bearer_auth("teammate").send();
-    assert_eq!(
-        get_arms()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?,
-        json!({"arms":[]})
-    );
+    let default_arms = format!("{workspaces}/{default}/arms");
+    let get_arms = || client.get(&default_arms).bearer_auth("teammate").send();
+    assert_eq!(get_arms().await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         client
             .post(&members)
@@ -448,14 +440,7 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
     verify_shared_discovery(client, root, &["left", "right"], true).await?;
     set_test_membership(client, &right_members, "remove").await?;
     set_test_membership(client, &members, "remove").await?;
-    assert_eq!(
-        get_arms()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?,
-        json!({"arms":[]})
-    );
+    assert_eq!(get_arms().await?.status(), StatusCode::NOT_FOUND);
     verify_shared_discovery(client, root, &[], false).await?;
     Ok(())
 }
@@ -500,6 +485,8 @@ async fn assign_right_arm_to_new_workspace(
     Ok(format!("{workspaces}/{workspace}/members"))
 }
 
+// INVARIANT: The teammate sees the arms of their workspaces, and the robot only
+// once all of its arms are in one workspace they belong to.
 async fn verify_shared_discovery(
     client: &reqwest::Client,
     root: &str,
@@ -507,56 +494,45 @@ async fn verify_shared_discovery(
     coordinated: bool,
 ) -> anyhow::Result<()> {
     use reqwest::StatusCode;
-    use serde_json::{Value, json};
-    let controllers = if coordinated {
-        json!([{"id":"main","arm_ids":["left","right"]}])
-    } else {
-        json!([])
-    };
-    let arms: Vec<_> = visible_arms
-        .iter()
-        .map(|id| json!({"id":id,"controller_id":"main"}))
-        .collect();
-    for (path, expected) in [("/v1/controllers", controllers), ("/v1/arms", json!(arms))] {
-        let response = client
+    use serde_json::Value;
+    let teammate = |path: String| {
+        client
             .get(format!("{root}{path}"))
             .header("x-rua-client-ip", "192.0.2.2")
             .bearer_auth("teammate")
             .send()
+    };
+    let memberships: Value = teammate("/v1/workspaces".into())
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut arms = Vec::new();
+    for membership in memberships["workspaces"].as_array().into_iter().flatten() {
+        let workspace = membership["workspace"]["id"].as_str().unwrap_or_default();
+        let listed: Value = teammate(format!("/v1/workspaces/{workspace}/arms"))
             .await?
             .error_for_status()?
-            .json::<Value>()
+            .json()
             .await?;
-        assert_eq!(response, expected);
-    }
-    let controller = client
-        .get(format!("{root}/v1/controllers/main/state"))
-        .header("x-rua-client-ip", "192.0.2.2")
-        .bearer_auth("teammate")
-        .send()
-        .await?;
-    assert_eq!(
-        controller.status(),
-        if coordinated {
-            StatusCode::OK
-        } else {
-            StatusCode::NOT_FOUND
+        for arm in listed["arms"].as_array().into_iter().flatten() {
+            arms.push(arm["id"].as_str().unwrap_or_default().to_owned());
         }
-    );
-    for arm in ["left", "right"] {
-        let feedback = client
-            .get(format!("{root}/v1/arms/{arm}/state"))
-            .header("x-rua-client-ip", "192.0.2.2")
-            .bearer_auth("teammate")
-            .send()
-            .await?;
-        let expected = if visible_arms.contains(&arm) {
-            StatusCode::OK
-        } else {
-            StatusCode::NOT_FOUND
-        };
-        assert_eq!(feedback.status(), expected);
     }
+    arms.sort();
+    assert_eq!(arms, visible_arms);
+    let robots: Vec<hebbian_contracts::Robot> = teammate("/v1/robots".into())
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(robots.len(), usize::from(coordinated), "{robots:?}");
+    if let Some(robot) = robots.first() {
+        let state = teammate(format!("/v1/robots/{}/state", robot.id)).await?;
+        assert_eq!(state.status(), StatusCode::OK);
+    }
+    let unknown = teammate(format!("/v1/robots/{}/state", uuid::Uuid::new_v4())).await?;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     Ok(())
 }
 
@@ -593,32 +569,27 @@ async fn workspace_test_identity() -> anyhow::Result<String> {
 fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let directory = tempfile::tempdir()?;
-    let source = directory.path().join("server.json");
+    let source = directory.path().join("configuration");
     let arm = |offset: f64| {
         serde_json::json!({
-            "profile":"so101-sim-only-no-real-arm", "profile_arm":"arm",
+            "source":"profile", "profile":"so101-sim-only-no-real-arm", "profile_arm":"arm",
             "base_pose":{"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}
         })
     };
-    let setup = serde_json::json!({
-        "arms":{"left":arm(0.2),"right":arm(-0.2)},
-        "controllers":{"pair":{
-            "arms":["left","right"],
-            "deployment":{
-                "mode":"remote","address":"127.0.0.1:8793",
-                "credential_env":"RUA_CHECK_SETUP_UNSET_CREDENTIAL",
-                "pairing_code_file":"pairing", "tls_certificate":"unused.pem", "tls_key":"unused.key"
-            }
-        }},
-        "api_groups":{"pair":{"media_address":"127.0.0.1:8871","usb_cameras":{"wrist":"/dev/not-attached"}}}
-    });
-    std::fs::write(&source, serde_json::to_vec(&setup)?)?;
+    controller_records::write(
+        &source,
+        &serde_json::json!({"pair":{
+            "arms":{"left":arm(0.2),"right":arm(-0.2)},
+            "deployment":{"mode":"stand_in"},
+            "media_address":"127.0.0.1:8871","usb_cameras":{"wrist":"/dev/not-attached"}
+        }}),
+    )?;
     let check = Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
         .current_dir(directory.path())
         .env_remove("RUA_CHECK_SETUP_UNSET_CREDENTIAL")
         .args(["check-setup", "--profile-directory"])
         .arg(root.join("robots"))
-        .arg("--config")
+        .arg("--configuration-directory")
         .arg(&source)
         .args([
             "--work-directory",
@@ -921,10 +892,9 @@ fn incompatible_simulator_arms_fail_before_opening_plant_sockets() {
 }
 
 #[tokio::test]
-async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
+async fn losing_one_robots_controller_leaves_the_other_robot_in_control()
 -> Result<(), Box<dyn std::error::Error>> {
-    use hebbian_contracts::PreviewPose;
-    use hebbian_rua::RuaClient;
+    use hebbian_rua::{RuaApi, RuaClient};
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -946,74 +916,57 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
             while output.next_line().await.is_ok_and(|line| line.is_some()) {}
         });
         let simulator = run_grouped_test_simulator(&work_directory).await?;
-        let http = reqwest::Client::new();
-        let statuses = || async {
-            http.get(format!("{address}/controllers"))
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<serde_json::Value>()
-                .await
-        };
-        loop {
-            let current = statuses().await?;
-            if current["stand_in"]["phase"] == "online"
-                && current["simulation"]["phase"] == "online"
-            {
-                break;
+        let api = RuaApi::open(&address, None)?;
+        let robot_serving = |arm: &'static str| {
+            let api = &api;
+            async move {
+                loop {
+                    let robots = api.list_robots().await?;
+                    assert_eq!(robots.len(), 2, "each controller is one robot: {robots:?}");
+                    if let Some(robot) = robots.into_iter().find(|robot| {
+                        robot
+                            .arms
+                            .iter()
+                            .any(|entry| entry.name == arm && entry.feedback_fresh)
+                    }) {
+                        return Ok::<_, Box<dyn std::error::Error>>(robot);
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let client = RuaClient::connect(&address).await?;
-        verify_shared_runtime_discovery(&client).await?;
-        verify_grouped_server_job(&client, &http, &address).await?;
-        let state = client.get_state().await?;
-        let right = state
-            .arms
-            .iter()
-            .find(|arm| arm.arm == "right")
-            .ok_or("missing right arm")?;
-        let pose = PreviewPose {
-            position: right
-                .tool
-                .as_ref()
-                .ok_or("missing right tool pose")?
-                .position,
-            orientation: None,
-            max_joint_speed: None,
-            max_joint_acceleration: None,
-            max_joint_jerk: None,
         };
-        let preview = client
-            .preview_pose_candidates("right", vec![(None, pose.clone())])
-            .await?;
-        assert!(matches!(
-            preview[0].answer,
-            hebbian_contracts::PreviewAnswer::Projected { .. }
-        ));
-        let missing = http
-            .get(format!("{address}/controllers/missing"))
-            .send()
-            .await?;
-        assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
-        let error: serde_json::Value = missing.json().await?;
-        assert_eq!(error["detail"], "Unknown controller group");
+        let stand_in = robot_serving("left").await?;
+        let simulation = robot_serving("right").await?;
+        assert_ne!(stand_in.id, simulation.id);
+        let stand_in = RuaClient::open_robot(&api, &stand_in.id, None)?;
+        let simulation = RuaClient::open_robot(&api, &simulation.id, None)?;
+        stand_in.wait_until_connected().await?;
+        simulation.wait_until_connected().await?;
+
+        let http = reqwest::Client::new();
+        verify_robot_boundaries(&http, &address, &stand_in).await?;
+        connect_client(&stand_in).await?;
+        connect_client(&simulation).await?;
+        stand_in.enable("left").await?;
+        simulation.enable("right").await?;
+        let (left_run, right_run) = tokio::try_join!(
+            run_gripper_job(&stand_in, "left"),
+            run_gripper_job(&simulation, "right")
+        )?;
+        assert_eq!(left_run.phase, hebbian_contracts::JobRunPhase::Completed);
+        assert_eq!(right_run.phase, hebbian_contracts::JobRunPhase::Completed);
+        stand_in.disable("left").await?;
+
+        let pose = verify_current_pose_projects(&simulation, "right").await?;
+        simulation.disable("right").await?;
         simulator.abort();
         let _ = simulator.await;
-        loop {
-            let current = statuses().await?;
-            assert_eq!(current["stand_in"]["phase"], "online");
-            if current["simulation"]["phase"] == "unavailable" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        client.enable("left").await?;
-        assert!(client.enable("right").await.is_err());
-        verify_preview_refuses_disconnected_arm(&client, "right", pose).await?;
+        verify_preview_refuses_disconnected_arm(&simulation, "right", pose).await?;
+        stand_in.enable("left").await?;
+        assert!(simulation.enable("right").await.is_err());
         Ok::<(), Box<dyn std::error::Error>>(())
     };
-    let result = tokio::time::timeout(Duration::from_secs(15), exercise).await;
+    let result = tokio::time::timeout(Duration::from_secs(30), exercise).await;
     if let Some(pid) = server.id() {
         let _ = nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(i32::try_from(pid)?),
@@ -1023,6 +976,72 @@ async fn losing_one_controller_group_preserves_motion_authority_for_the_other()
     let status = tokio::time::timeout(Duration::from_secs(8), server.wait()).await??;
     result??;
     assert!(status.success(), "server exited with {status}");
+    Ok(())
+}
+
+async fn verify_current_pose_projects(
+    robot: &hebbian_rua::RuaClient,
+    arm: &str,
+) -> Result<hebbian_contracts::PreviewPose, Box<dyn std::error::Error>> {
+    let state = robot.get_state().await?;
+    let current = state
+        .arms
+        .iter()
+        .find(|entry| entry.arm == arm)
+        .ok_or("missing arm")?;
+    let pose = hebbian_contracts::PreviewPose {
+        position: current.tool.as_ref().ok_or("missing tool pose")?.position,
+        orientation: None,
+        max_joint_speed: None,
+        max_joint_acceleration: None,
+        max_joint_jerk: None,
+    };
+    let preview = robot
+        .preview_pose_candidates(arm, vec![(None, pose.clone())])
+        .await?;
+    assert!(matches!(
+        preview[0].answer,
+        hebbian_contracts::PreviewAnswer::Projected { .. }
+    ));
+    Ok(pose)
+}
+
+async fn verify_robot_boundaries(
+    http: &reqwest::Client,
+    address: &str,
+    stand_in: &hebbian_rua::RuaClient,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_contracts::{ArmCommand, Job, JobStep};
+
+    let other_robots_arm = Job {
+        steps: vec![JobStep::single(
+            "right",
+            ArmCommand::Gripper {
+                gripper_opening: 0.5,
+                max_joint_speed: None,
+            },
+        )],
+    };
+    assert!(
+        stand_in
+            .start_job(other_robots_arm, "Move another robot's arm".into())
+            .await
+            .is_err(),
+        "a robot accepted a job for an arm it does not have"
+    );
+    let missing = http
+        .get(format!(
+            "{address}/v1/robots/{}/state",
+            uuid::Uuid::new_v4()
+        ))
+        .send()
+        .await?;
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+    for removed in ["/controllers", "/state", "/v1/arms"] {
+        let response = http.get(format!("{address}{removed}")).send().await?;
+        assert_eq!(response.status(), reqwest::StatusCode::GONE, "{removed}");
+        assert!(response.text().await?.contains("/v1/robots/{robot_id}"));
+    }
     Ok(())
 }
 
@@ -1055,215 +1074,77 @@ async fn verify_preview_refuses_disconnected_arm(
     Ok(())
 }
 
-async fn verify_shared_runtime_discovery(client: &hebbian_rua::RuaClient) -> anyhow::Result<()> {
-    let workspace = client.list_workspaces().await?.workspaces.remove(0);
-    let robots = client
-        .list_workspace_robots(&workspace.workspace.id)
-        .await?;
-    assert_eq!(robots.len(), 2);
-    assert!(robots.iter().all(|robot| robot.shared_runtime));
-    Ok(())
-}
-
-async fn verify_grouped_server_job(
-    client: &hebbian_rua::RuaClient,
-    http: &reqwest::Client,
-    address: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use hebbian_contracts::{ArmCommand, Job, JobRunPhase, JobStep};
-
-    client.enable("left").await?;
-    client.enable("right").await?;
-    let state = client.get_state().await?;
-    let job = Job {
-        steps: ["left", "right"]
-            .into_iter()
-            .map(|arm| {
-                JobStep::single(
-                    arm,
-                    ArmCommand::Gripper {
-                        gripper_opening: 0.5,
-                        max_joint_speed: None,
-                    },
-                )
-            })
-            .collect(),
-    };
-    let expected_revisions = state
-        .arms
-        .into_iter()
-        .map(|arm| (arm.arm, arm.revision))
-        .collect();
-    let mut invalid_job = job.clone();
-    let right_action = invalid_job.steps[1].arms["right"].clone();
-    invalid_job.steps[1]
-        .arms
-        .insert("left".into(), right_action);
-    let diagnostics = compile_job_diagnostics(http, address, &invalid_job).await?;
-    let cross_controller = diagnostics
-        .iter()
-        .find(|diagnostic| {
-            diagnostic
-                .detail
-                .contains("must use arms on one controller")
-        })
-        .ok_or("expected a cross-controller diagnostic")?;
-    assert_eq!(cross_controller.step, Some(1));
-    assert_eq!(cross_controller.arm.as_deref(), Some("right"));
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic
-            .detail
-            .contains("Moving a jaw requires its own step")
-    }));
-
-    let request_id = uuid::Uuid::new_v4();
-    let error = client
-        .start_job_execution_with(
-            invalid_job,
-            "Reject a cross-controller step".into(),
-            hebbian_rua::JobSubmissionOptions {
-                operation_id: Some(request_id),
-                ..Default::default()
-            },
-        )
-        .await
-        .err()
-        .ok_or("cross-controller job unexpectedly started")?;
-    assert!(
-        error
-            .to_string()
-            .contains("must use arms on one controller")
-    );
-
-    let trace = client
-        .inspect_execution_trace(&request_id.to_string())
-        .await?;
-    assert!(trace.run.is_none(), "invalid job acquired a run: {trace:?}");
-    assert!(trace.compilation.is_none() && trace.rejection.is_some());
-
-    verify_oversized_job_rejection(http, address, &job).await?;
-
-    let run = client
-        .start_job_execution_with(
-            job,
-            "Verify sequential steps on separate controllers".into(),
-            hebbian_rua::JobSubmissionOptions {
-                expected_revisions,
-                ..Default::default()
-            },
-        )
-        .await?
-        .wait()
-        .await?;
-    assert_eq!(run.phase, JobRunPhase::Completed);
-    assert_eq!(run.steps[0][0].arm, "left");
-    assert_eq!(run.steps[1][0].arm, "right");
-    client.disable("left").await?;
-    Ok(())
-}
-
-async fn verify_oversized_job_rejection(
-    http: &reqwest::Client,
-    address: &str,
-    job: &hebbian_contracts::Job,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut oversized_job = job.clone();
-    oversized_job
-        .steps
-        .resize(1025, oversized_job.steps[0].clone());
-    let right_action = job.steps[1].arms["right"].clone();
-    oversized_job.steps[1024]
-        .arms
-        .insert("right".into(), right_action);
-    let diagnostics = compile_job_diagnostics(http, address, &oversized_job).await?;
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.step.is_none()
-            && diagnostic.arm.is_none()
-            && diagnostic.detail == "A job may contain at most 1024 steps"
-    }));
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.step == Some(1024)
-            && diagnostic
-                .detail
-                .contains("must use arms on one controller")
-    }));
-    Ok(())
-}
-
-async fn compile_job_diagnostics(
-    http: &reqwest::Client,
-    address: &str,
-    job: &hebbian_contracts::Job,
-) -> Result<Vec<hebbian_contracts::CompilationDiagnostic>, Box<dyn std::error::Error>> {
-    use hebbian_contracts::CompilationOutcome;
-
-    let outcome = http
-        .post(format!("{address}/jobs/compile"))
-        .json(job)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<CompilationOutcome>()
-        .await?;
-    let CompilationOutcome::Rejected { diagnostics } = outcome else {
-        return Err("the compiler accepted an invalid job".into());
-    };
-    Ok(diagnostics)
+fn free_loopback_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
 }
 
 fn launch_grouped_server(
     root: &Path,
     directory: &Path,
 ) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
-    let server_config = directory.join("server.json");
+    let configuration = directory.join("configuration");
     std::fs::write(
         directory.join("right.toml"),
         "extends = \"so101-sim-only-no-real-arm\"\n[control]\nfrequency_hertz = 25\n",
     )?;
     std::fs::write(
-        &server_config,
-        serde_json::to_vec(&serde_json::json!({
-            "arms": {
-                "left": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"},
-                "right": {"profile": "right.toml", "profile_arm": "arm"}
-            },
-            "controllers": {
-                "stand_in": {"arms": ["left"], "deployment": {"mode": "stand_in"}},
-                "simulation": {"arms": ["right"], "deployment": {"mode": "simulator"}}
-            }
-        }))?,
+        directory.join("server.json"),
+        serde_json::to_vec(&serde_json::json!({}))?,
     )?;
-    launch_server(root, directory, &server_config)
-}
-
-fn launch_server(
-    root: &Path,
-    directory: &Path,
-    server_config: &Path,
-) -> Result<tokio::process::Child, Box<dyn std::error::Error>> {
-    Ok(server_command(root, directory, server_config).spawn()?)
+    controller_records::write(
+        &configuration,
+        &serde_json::json!({
+            "stand_in": {"deployment": {"mode": "stand_in"},
+                "arms": {"left": controller_records::simulated_arm(None)},
+                "media_address": format!("127.0.0.1:{}", free_loopback_port()?)},
+            "simulation": {"deployment": {"mode": "simulator"},
+                "arms": {"right": {"source": "profile", "profile": "right.toml", "profile_arm": "arm"}},
+                "media_address": format!("127.0.0.1:{}", free_loopback_port()?)}
+        }),
+    )?;
+    Ok(server_command(root, directory, &configuration)
+        .arg("--config")
+        .arg(directory.join("server.json"))
+        .spawn()?)
 }
 
 pub(super) fn server_command(
     root: &Path,
     directory: &Path,
-    server_config: &Path,
+    configuration_directory: &Path,
+) -> tokio::process::Command {
+    let mut server = server_command_with_media(root, directory, configuration_directory);
+    server.arg("--local-only-no-remote-cameras");
+    server
+}
+
+pub(super) fn server_command_with_media(
+    root: &Path,
+    directory: &Path,
+    configuration_directory: &Path,
 ) -> tokio::process::Command {
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
     server
         .current_dir(root)
         .args(["serve", "--profile-directory"])
         .arg(root.join("robots"))
-        .arg("--config")
-        .arg(server_config)
+        .arg("--configuration-directory")
+        .arg(configuration_directory)
         .arg("--work-directory")
         .arg(directory.join("work"))
         .arg("--trace-directory")
         .arg(directory.join("traces"))
         .arg("--recordings-directory")
         .arg(directory.join("recordings"))
+        // WHY: Servers on one machine share the workspace catalog by default, and
+        // parallel tests reuse controller names.
+        .env(
+            "RUA_WORKSPACE_DATABASE",
+            directory.join("workspaces.sqlite3"),
+        )
         .args([
-            "--local-only-no-remote-cameras",
             "--http-address",
             "127.0.0.1:0",
             "--media-address",
@@ -1375,8 +1256,11 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let temporary = tempfile::tempdir()?;
-    let example = root.join("examples/observation_only/server.json");
-    let mut server = launch_server(root, temporary.path(), &example)?;
+    let example = root.join("examples/observation_only");
+    let mut server = server_command(root, temporary.path(), &example.join("configuration"))
+        .arg("--config")
+        .arg(example.join("server.json"))
+        .spawn()?;
     let mut output = BufReader::new(server.stderr.take().ok_or("no stderr")?).lines();
     let exercise = async {
         let address = loop {
@@ -1414,6 +1298,7 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
         };
         assert_eq!(initial.mode, ArmMode::Disabled);
         assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
+        connect_client(&client).await?;
         let refusal = client.enable("arm").await.unwrap_err();
         assert!(
             refusal.to_string().contains("observation-only"),
@@ -1440,29 +1325,15 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
 }
 
 #[tokio::test]
-async fn workspace_robots_keep_independent_reservations_and_stable_addresses() -> anyhow::Result<()>
-{
+async fn robots_keep_independent_reservations_and_stable_ids() -> anyhow::Result<()> {
     use hebbian_contracts::{
         ArmMode, JobRunPhase, RobotReadiness, RobotReservation, SetRobotAliasRequest,
     };
-    use hebbian_rua::{ConnectOptions, RuaClient};
+    use hebbian_rua::{ConnectOptions, RuaApi, RuaClient};
     let directory = tempfile::tempdir()?;
     let (mut server, origin) = start_robot_lab(&directory).await?;
-    let connect = |server: String| {
-        RuaClient::open(ConnectOptions {
-            server,
-            ..Default::default()
-        })
-    };
-    let directory_client = connect(origin.clone())?;
-    let workspace_id = directory_client
-        .list_workspaces()
-        .await?
-        .workspaces
-        .remove(0)
-        .workspace
-        .id;
-    let discover = || directory_client.list_workspace_robots(&workspace_id);
+    let api = RuaApi::open(&origin, None)?;
+    let discover = || api.list_robots();
     let robots = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let robots = discover().await?;
@@ -1480,29 +1351,33 @@ async fn workspace_robots_keep_independent_reservations_and_stable_addresses() -
     let pair = robots.iter().find(|robot| robot.arms.len() == 2).unwrap();
     let single = robots.iter().find(|robot| robot.arms.len() == 1).unwrap();
     assert_ne!(pair.id, single.id);
-    assert_eq!(pair.controller_id, "pair");
     assert!(pair.arms.iter().all(|arm| {
         arm.capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.has_gripper)
     }));
-    directory_client
-        .set_robot_alias(
-            &workspace_id,
-            &pair.id,
-            &SetRobotAliasRequest {
-                alias: "bench".into(),
-            },
-        )
-        .await?;
-    let pair_client = connect(format!("{origin}/v1/controllers/{}", pair.controller_id))?;
-    let solo_client = connect(format!("{origin}/v1/controllers/{}", single.controller_id))?;
+    api.set_robot_alias(
+        &pair.id,
+        &SetRobotAliasRequest {
+            alias: "bench".into(),
+        },
+    )
+    .await?;
+    let pair_client =
+        RuaClient::connect_through(&api, ConnectOptions::robot(&origin, "bench")).await?;
+    let solo_client = RuaClient::open_robot(&api, &single.id, None)?;
+    connect_client(&pair_client).await?;
+    connect_client(&solo_client).await?;
     pair_client.enable("left").await?;
     pair_client.enable("right").await?;
     solo_client.enable("single").await?;
     let ready = discover().await?;
     assert_eq!(ready[0].alias.as_deref(), Some("bench"));
     assert_eq!(ready[0].id, pair.id);
+    assert_eq!(
+        api.get_robot(&pair.id).await?.alias.as_deref(),
+        Some("bench")
+    );
     assert!(
         ready
             .iter()
@@ -1535,21 +1410,19 @@ async fn start_robot_lab(
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let configuration = directory.path().join("server.json");
+    let configuration = directory.path().join("configuration");
     let simulated = |offset: f64| {
-        json!({"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+        json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
     };
-    std::fs::write(
+    controller_records::write(
         &configuration,
-        serde_json::to_vec(&json!({
-            "arms":{"left":simulated(0.2),"right":simulated(-0.2),"single":simulated(0.0)},
-            "controllers":{
-                "pair":{"arms":["left","right"],"deployment":{"mode":"stand_in"}},
-                "solo":{"arms":["single"],"deployment":{"mode":"stand_in"}}
-            },
-            "api_groups":{"pair":{"media_address":"127.0.0.1:8781"},"solo":{"media_address":"127.0.0.1:8782"}}
-        }))?,
+        &json!({
+            "pair":{"arms":{"left":simulated(0.2),"right":simulated(-0.2)},"deployment":{"mode":"stand_in"},
+                "media_address":format!("127.0.0.1:{}", free_loopback_port()?)},
+            "solo":{"arms":{"single":simulated(0.0)},"deployment":{"mode":"stand_in"},
+                "media_address":format!("127.0.0.1:{}", free_loopback_port()?)}
+        }),
     )?;
     let mut server = server_command(&checkout, directory.path(), &configuration)
         .env(

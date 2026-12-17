@@ -57,7 +57,7 @@ test("a task with no arm name uses the server's sole arm", async () => {
     runAgent(
       {
         ...commandLine.config,
-        serverUrl: commandLine.server,
+        serverUrl: config.serverUrl,
         apiKey: config.apiKey,
       },
       {

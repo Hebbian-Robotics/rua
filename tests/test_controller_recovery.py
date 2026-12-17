@@ -25,6 +25,7 @@ from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
     ARM,
     MUJOCO_PROFILE,
+    robot_url,
     server_process,
     wait_until_server_live,
     write_server_config,
@@ -51,7 +52,7 @@ def test_server_termination_waits_for_clean_controller_exit(
         wait_until_server_live(server)
 
         async def enable() -> None:
-            async with RuaClient(server) as client:
+            async with RuaClient(server) as client, client.session(record=False):
                 assert (await client.arm(ARM).enable()).completed
 
         asyncio.run(enable())
@@ -75,13 +76,18 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
         server = running_server.http_server()
         wait_until_server_live(server)
         child = wait_for_value(lambda: controller_pid(running_server.process.pid))
-        with httpx2.Client(base_url=server, timeout=3) as client:
+        with httpx2.Client(base_url=robot_url(server), timeout=3) as client:
             request = {
                 "request_id": str(uuid4()),
                 "server_instance_id": client.get("/instance").json()["id"],
                 "program": {"kind": "compiled", "compilation_id": str(uuid4())},
                 "purpose": "Check shutdown admission",
             }
+            connected = client.post(
+                "/session/connect", json={"client": "Shutdown check", "record": False}
+            )
+            assert connected.status_code == 200, connected.text
+            client.headers["x-rua-connection"] = connected.json()["connection_id"]
             original = client.post("/job-runs", json=request)
             assert original.status_code == 404, original.text
 
@@ -98,7 +104,7 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
                 assert new_submission.status_code == 503, new_submission.text
                 replayed = client.post("/job-runs", json=request)
                 assert (replayed.status_code, replayed.text) == (404, original.text)
-                assert client.get("/health").status_code == 200
+                assert httpx2.get(f"{server}/health", timeout=3).status_code == 200
             finally:
                 os.kill(child, signal.SIGCONT)
         assert running_server.process.wait(timeout=10) == 0
@@ -117,7 +123,7 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
         ) as first_server:
             server = first_server.http_server()
             wait_until_server_live(server)
-            config_path = work_directory / f"{ARM}.json"
+            config_path = work_directory / "controllers" / "main" / f"{ARM}.json"
             original_config = config_path.read_bytes()
             second = subprocess.run(
                 [
@@ -125,6 +131,8 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
                     "serve",
                     "--local-only-no-remote-cameras",
                     "--config",
+                    str(tmp_path / "server.json"),
+                    "--configuration-directory",
                     str(
                         write_server_config(
                             tmp_path / "server.json", MUJOCO_PROFILE, "stand_in"
@@ -170,9 +178,10 @@ def test_server_reconnects_disabled_using_its_running_binary(
         )
         configuration_path = Path(arm_argument.split("=", 1)[1])
         configuration = configuration_path.read_bytes()
+        robot = robot_url(server)
 
         async def exercise() -> None:
-            async with RuaClient(server) as client:
+            async with RuaClient(server) as client, client.session(record=False):
                 assert (await client.arm(ARM).enable()).completed
                 target = list((await client.arm(ARM).state()).measured_joints)
                 target[0] += 0.3
@@ -202,14 +211,14 @@ def test_server_reconnects_disabled_using_its_running_binary(
 
                 async def unavailable() -> bool:
                     return (
-                        httpx2.get(f"{server}/controllers/main").json()["phase"]
+                        httpx2.get(f"{robot}/controller").json()["phase"]
                         == "unavailable"
                     )
 
                 await wait_until_async(unavailable, timeout=10)
                 assert (
                     httpx2.post(
-                        f"{server}/controllers/main/reconnect",
+                        f"{robot}/controller/reconnect",
                         json={"supported": False},
                     ).status_code
                     == 400
@@ -218,14 +227,14 @@ def test_server_reconnects_disabled_using_its_running_binary(
                 try:
                     assert (
                         httpx2.post(
-                            f"{server}/controllers/main/reconnect",
+                            f"{robot}/controller/reconnect",
                             json={"supported": True},
                         ).status_code
                         == 200
                     )
 
                     async def startup_failed() -> bool:
-                        status = httpx2.get(f"{server}/controllers/main").json()
+                        status = httpx2.get(f"{robot}/controller").json()
                         return (
                             status["phase"] == "unavailable"
                             and "startup" in status["reason"]
@@ -237,17 +246,14 @@ def test_server_reconnects_disabled_using_its_running_binary(
                     configuration_path.write_bytes(configuration)
                 assert (
                     httpx2.post(
-                        f"{server}/controllers/main/reconnect",
+                        f"{robot}/controller/reconnect",
                         json={"supported": True},
                     ).status_code
                     == 200
                 )
 
                 async def online() -> bool:
-                    return (
-                        httpx2.get(f"{server}/controllers/main").json()["phase"]
-                        == "online"
-                    )
+                    return httpx2.get(f"{robot}/controller").json()["phase"] == "online"
 
                 await wait_until_async(online, timeout=15)
 
@@ -258,7 +264,7 @@ def test_server_reconnects_disabled_using_its_running_binary(
                 await asyncio.sleep(0.2)
                 assert (await client.arm(ARM).state()).mode == ArmMode.disabled
 
-            async with RuaClient(server) as operator:
+            async with RuaClient(server) as operator, operator.session(record=False):
                 assert (await operator.arm(ARM).enable()).completed
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=45))
@@ -273,7 +279,7 @@ def test_short_delay_recovers_but_a_stalled_controller_is_stopped(
         wait_until_server_live(server)
         process_id = wait_for_value(lambda: controller_pid(running_server.process.pid))
 
-        with httpx2.Client(base_url=server) as client:
+        with httpx2.Client(base_url=robot_url(server)) as client:
             try:
                 os.kill(process_id, signal.SIGSTOP)
                 time.sleep(0.1)
@@ -287,12 +293,12 @@ def test_short_delay_recovers_but_a_stalled_controller_is_stopped(
 
                 wait_until(fresh_state, timeout=5)
                 assert controller_pid(running_server.process.pid) == process_id
-                assert client.get("/controllers/main").json()["phase"] == "online"
+                assert client.get("/controller").json()["phase"] == "online"
 
                 os.kill(process_id, signal.SIGSTOP)
 
                 def controller_stopped() -> bool:
-                    status = client.get("/controllers/main").json()
+                    status = client.get("/controller").json()
                     return (
                         status["phase"] == "unavailable"
                         and status["guard_released"]
@@ -301,7 +307,7 @@ def test_short_delay_recovers_but_a_stalled_controller_is_stopped(
 
                 wait_until(controller_stopped, timeout=10)
                 assert running_server.process.poll() is None
-                assert client.get("/health").status_code == 200
+                assert httpx2.get(f"{server}/health", timeout=3).status_code == 200
             finally:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(process_id, signal.SIGCONT)

@@ -48,6 +48,9 @@ pub(crate) struct ConfiguredArm {
     pub name: hebbian_rua_server::profile::ArmName,
     pub config: ControllerConfig,
     pub config_path: PathBuf,
+    // INVARIANT: The arm's identity: the serial of its USB controller board,
+    // when the arm is selected by serial.
+    pub adapter_serial: Option<hebbian_contracts::AdapterSerial>,
 }
 
 pub(crate) fn load_arms(arms: &[(String, PathBuf)]) -> anyhow::Result<Vec<ConfiguredArm>> {
@@ -57,6 +60,7 @@ pub(crate) fn load_arms(arms: &[(String, PathBuf)]) -> anyhow::Result<Vec<Config
                 name: name.parse()?,
                 config: load_config(path).with_context(|| format!("Arm {name}"))?,
                 config_path: path.clone(),
+                adapter_serial: None,
             })
         })
         .collect()

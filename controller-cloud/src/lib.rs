@@ -454,7 +454,8 @@ pub async fn connect_controller(
     arms: Vec<String>,
     configuration_id: uuid::Uuid,
 ) -> anyhow::Result<GrpcConnection<ServerFrame, ControllerFrame>> {
-    let stream = attach_controller(endpoint, credential, instance, arms, configuration_id).await?;
+    let stream =
+        attach_controller(endpoint, credential, instance, arms, configuration_id, None).await?;
     Ok(GrpcConnection::new(
         stream.incoming,
         stream.outgoing,
@@ -474,6 +475,7 @@ pub async fn attach_controller(
     instance: ControllerInstanceId,
     arms: Vec<String>,
     configuration_id: uuid::Uuid,
+    board_serial: Option<String>,
 ) -> anyhow::Result<ControllerStream> {
     let endpoint = endpoint
         .connect_timeout(HANDSHAKE_TIMEOUT)
@@ -489,6 +491,7 @@ pub async fn attach_controller(
                 instance_id: instance.0.to_vec(),
                 arms,
                 configuration_id: configuration_id.as_bytes().to_vec(),
+                board_serial,
             })),
         })
         .await?;

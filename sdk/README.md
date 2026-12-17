@@ -33,10 +33,12 @@ HTTPS uses the platform certificate verifier. If a private CA issues the
 server or proxy certificate, trust that CA on the machine running the SDK.
 
 ```rust
-use hebbian_rua::{ConnectOptions, RuaClient};
-use hebbian_rua::contracts::{ArmCommand, Job, JobRunPhase, JobStep, MoveGoal};
+use hebbian_rua::RuaClient;
+use hebbian_rua::contracts::{ArmCommand, ConnectRequest, Job, JobRunPhase, JobStep, MoveGoal};
 
-let client = RuaClient::open(ConnectOptions::default())?;
+let client = RuaClient::connect("http://127.0.0.1:8792").await?;
+let request = ConnectRequest { client: "Joint check".parse()?, record: true };
+client.connect_to_robot(&request).await?;
 client.enable("arm").await?;
 let step = JobStep::single("arm", ArmCommand::Move {
     goal: MoveGoal::Joints { joints: vec![0.3, -0.4, 0.6, 0.1, 0.0] },
@@ -51,6 +53,8 @@ let run = client.run_job(Job { steps: vec![step] }, "Check joint motion".into())
 assert_eq!(run.phase, JobRunPhase::Completed);
 let state = client.state().await?;
 println!("{:?}", state.arms[0].measured_joints);
+client.disable("arm").await?;
+client.disconnect_from_robot().await?;
 ```
 
 For explicit compilation, call `client.compile_job(&source).await?`.
@@ -69,13 +73,18 @@ after reconnecting. Supply `JobSubmissionOptions::operation_id` to retry a
 submission with the same ID after losing its response.
 
 - `RuaClient` provides immediate controls such as `enable`, `disable`, `stop`
-  and `approve_recovery`. Submit motion as jobs with `run_job` or
+  and `approve_recovery`. `disable` returns the arm home first, and
+  `disable_immediately` turns off its motors where it is. Submit motion as jobs with `run_job` or
   `start_job_execution`. Group arms in one step when they should move together.
   The job's `phase` reports the overall outcome and `steps` contains each arm's records.
-- `RuaClient::open(options)?` creates an HTTP client. A live state read,
-  subscription or `wait_until_connected().await?` starts one event reader
-  shared across clones. `RuaClient::connect(url).await?` waits for that reader
-  immediately. It reconnects using the server cursor. `close_event_stream()`
+- `RuaClient::connect(api_url).await?` connects to the API's only robot and
+  waits for its event reader. Use
+  `RuaClient::connect_with(ConnectOptions::robot(api_url, robot)).await?` to
+  choose a robot by ID, alias or location. To list robots first, open
+  `RuaApi::open(api_url, token)?` and pass a robot ID to
+  `RuaClient::open_robot(&api, robot_id, None)?`, which starts no requests. A
+  live state read, subscription or `wait_until_connected().await?` starts one
+  event reader shared across clones. It reconnects using the server cursor. `close_event_stream()`
   ends live reads for every clone and leaves HTTP requests available.
 - Requests use HTTP.
   Each command submission has an operation ID that the server uses to avoid
@@ -97,12 +106,12 @@ submission with the same ID after losing its response.
 - `job_run_updates()` is a `watch` receiver fed by the server's updates (the newest
   value, including the snapshot after a reconnect). `cancel_job_run` waits for
   the HTTP response.
-- `let name = client.ensure_recording().await?` starts or joins a recording.
-  `client.stop_recording(Some(&name)).await?` waits for that recording to
-  finish locally. Pass `None` to stop whichever recording is active.
-  Dropping a client leaves manual recordings running.
+- `connect_to_robot` starts or joins a [session](../docs/sessions.md), which
+  records by default. Clones share the connection, which lasts until
+  `disconnect_from_robot` or the last clone is dropped. `use_connection` sends
+  commands through a connection that another process keeps open.
 - `camera_names`, `camera_jpeg`,
-  `start_recording`, `stop_recording`, `phone_invite`, `list_traces` and
+  `recording_status`, `phone_invite`, `list_traces` and
   `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
 
 Run `cargo test --locked -p hebbian-rua` for SDK unit and event-stream tests.
@@ -116,11 +125,11 @@ coding-agent help with this SDK. It comes with the
 
 ## Connect through an authenticated gateway
 
-For RUA Cloud, get the controller URL and token from the
+For RUA Cloud, get the API URL, robot and token from the
 [Cloud Quickstart](../docs/cloud-quickstart.md#run-a-terminal-agent).
 
-Pass the token to `RuaClient::open_with_token` and use the gateway's HTTPS URL. The SDK
-sends the token with HTTP and event-stream requests to the server origin,
+Pass the token to `RuaClient::connect_with_token` and use the API's HTTPS URL. The SDK
+sends the token only over HTTPS or loopback HTTP, with HTTP and event-stream requests to the API origin,
 including reconnects. Requests carrying the token reject redirects.
 
 ```rust,no_run
@@ -128,13 +137,11 @@ including reconnects. Requests carrying the token reject redirects.
 use hebbian_rua::{ConnectOptions, RuaClient};
 
 let token = std::env::var("RUA_API_TOKEN")?;
-let client = RuaClient::open_with_token(
-    ConnectOptions {
-        server: "https://rua.example.com".into(),
-        ..ConnectOptions::default()
-    },
+let (client, _run_updates) = RuaClient::connect_with_token(
+    ConnectOptions::robot("https://rua.example.com", "picker"),
     Some(&token),
-)?;
+)
+.await?;
 let state = client.state().await?;
 # Ok(())
 # }

@@ -1,124 +1,210 @@
-//! Verify the read-only CLI discovery commands against a local HTTP server.
+//! Verify API and robot selection in the CLI against a local HTTP server.
 
 #![cfg(feature = "cli")]
 
+use std::path::Path;
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::extract::Path as RoutePath;
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Json, Router, routing::get};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-async fn protected_version(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
-    if headers
+const PICKER: &str = "d2000000-0000-4000-8000-000000000001";
+const SORTER: &str = "d2000000-0000-4000-8000-000000000002";
+const WORKSPACE: &str = "d1000000-0000-4000-8000-000000000001";
+
+fn signed_in(headers: &HeaderMap) -> Result<(), StatusCode> {
+    headers
         .get("authorization")
         .is_some_and(|header| header == "Bearer test-session")
-    {
-        Ok(Json(json!({"version": "1.2.3", "commit": null})))
+        .then_some(())
+        .ok_or(StatusCode::UNAUTHORIZED)
+}
+
+fn robot(id: &str, alias: Option<&str>, location: Option<&str>) -> Value {
+    json!({
+        "id": id, "workspace_id": WORKSPACE, "alias": alias, "location_name": location,
+        "arms": [], "cameras": null, "readiness": "offline", "reservation": "unknown",
+        "can_control": true
+    })
+}
+
+/// An API with two robots: `picker` by alias and `rack-b` by location. Each
+/// robot's capabilities say which robot answered.
+async fn start_api() -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+    let robots = json!([
+        robot(PICKER, Some("picker"), None),
+        robot(SORTER, None, Some("rack-b"))
+    ]);
+    let listed = robots.clone();
+    let app = Router::new()
+        .route(
+            "/version",
+            get(|headers: HeaderMap| async move {
+                signed_in(&headers)?;
+                Ok::<_, StatusCode>(Json(json!({"version": "1.2.3", "commit": null})))
+            }),
+        )
+        .route(
+            "/v1/workspaces",
+            get(|headers: HeaderMap| async move {
+                signed_in(&headers)?;
+                Ok::<_, StatusCode>(Json(json!({"workspaces": [
+                    {"workspace": {"id": WORKSPACE, "name": "Lab"}, "role": "member"}
+                ]})))
+            }),
+        )
+        .route(
+            "/v1/robots",
+            get(move |headers: HeaderMap| async move {
+                signed_in(&headers)?;
+                Ok::<_, StatusCode>(Json(listed))
+            }),
+        )
+        .route(
+            "/v1/robots/{robot}",
+            get(
+                move |headers: HeaderMap, RoutePath(id): RoutePath<String>| async move {
+                    signed_in(&headers)?;
+                    robots
+                        .as_array()
+                        .and_then(|robots| robots.iter().find(|robot| robot["id"] == id.as_str()))
+                        .cloned()
+                        .map(Json)
+                        .ok_or(StatusCode::NOT_FOUND)
+                },
+            ),
+        )
+        .route(
+            "/v1/robots/{robot}/capabilities",
+            get(
+                |headers: HeaderMap, RoutePath(id): RoutePath<String>| async move {
+                    signed_in(&headers)?;
+                    Ok::<_, StatusCode>(Json(
+                        json!({"remote_cameras": id == PICKER, "recording": id == SORTER}),
+                    ))
+                },
+            ),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((origin, server))
+}
+
+/// Run the CLI with its own configuration directory and no inherited selection.
+async fn rua(
+    configuration: &Path,
+    arguments: &[&str],
+    environment: &[(&str, &str)],
+) -> Result<Output, Box<dyn std::error::Error>> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rua"));
+    command
+        .args(arguments)
+        .env("XDG_CONFIG_HOME", configuration)
+        .env_remove("RUA_API_URL")
+        .env_remove("RUA_ROBOT")
+        .env_remove("RUA_API_TOKEN")
+        .envs(environment.iter().copied());
+    Ok(tokio::task::spawn_blocking(move || command.output()).await??)
+}
+
+fn json_output(output: &Output) -> Result<Value, Box<dyn std::error::Error>> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// Which robot answered `rua capabilities`.
+fn answered_by(capabilities: &Value) -> &'static str {
+    if capabilities["remote_cameras"] == true {
+        PICKER
     } else {
-        Err(StatusCode::UNAUTHORIZED)
+        SORTER
     }
 }
 
 #[tokio::test]
-async fn cli_reports_server_metadata_and_hosted_access() -> Result<(), Box<dyn std::error::Error>> {
-    let app = Router::new()
-        .route("/version", get(protected_version))
-        .route(
-            "/capabilities",
-            get(|| async { Json(json!({"remote_cameras": true, "recording": false})) }),
-        )
-        .route(
-            "/v1/arm-assignments",
-            get(|headers: HeaderMap| async move {
-                if headers
-                    .get("authorization")
-                    .is_some_and(|header| header == "Bearer test-session")
-                {
-                    Ok(Json(json!({"arms": []})))
-                } else {
-                    Err(StatusCode::UNAUTHORIZED)
-                }
-            }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
-
-    let run_doctor = |token: &'static str| {
+async fn doctor_and_version_report_the_api_and_the_selected_robot()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (origin, server) = start_api().await?;
+    let configuration = tempfile::tempdir()?;
+    let doctor = |token: &'static str| {
         let origin = origin.clone();
-        tokio::task::spawn_blocking(move || {
-            Command::new(env!("CARGO_BIN_EXE_rua"))
-                .args(["doctor", "--server", &origin, "--api-url", &origin])
-                .env("RUA_API_TOKEN", token)
-                .output()
-        })
+        let configuration = configuration.path().to_owned();
+        async move {
+            rua(
+                &configuration,
+                &["doctor", "--api-url", &origin, "--robot", "picker"],
+                &[("RUA_API_TOKEN", token)],
+            )
+            .await
+        }
     };
 
-    let Output { status, stdout, .. } = run_doctor("test-session").await??;
-    assert!(status.success());
-    let report: Value = serde_json::from_slice(&stdout)?;
-    assert_eq!(report["server"]["status"], "ok");
+    let report = json_output(&doctor("test-session").await?)?;
     assert_eq!(report["server"]["version"]["version"], "1.2.3");
-    assert_eq!(report["account"]["status"], "authenticated");
-    assert_eq!(report["arms"], json!({"status": "ok", "assigned": []}));
+    assert_eq!(
+        report["robots"]["selected"],
+        json!({"status": "ok", "id": PICKER})
+    );
 
-    let Output { status, stdout, .. } = run_doctor("rejected-session").await??;
-    assert_eq!(status.code(), Some(1));
-    let report: Value = serde_json::from_slice(&stdout)?;
+    let rejected = doctor("rejected-session").await?;
+    assert_eq!(rejected.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&rejected.stdout)?;
     assert_eq!(
         report["server"],
         json!({"status": "http_error", "http_status": 401})
     );
     assert_eq!(
-        report["account"],
+        report["robots"],
         json!({"status": "rejected", "http_status": 401})
     );
-    assert_eq!(report["arms"]["status"], "skipped");
 
-    for (arguments, expected) in [
-        (
-            vec!["version", "--server-only", "--json"],
-            json!({"version": "1.2.3", "commit": null, "binary_commit": null}),
-        ),
-        (
-            vec!["capabilities"],
-            json!({"remote_cameras": true, "recording": false}),
-        ),
-    ] {
-        let origin = origin.clone();
-        let output = tokio::task::spawn_blocking(move || {
-            Command::new(env!("CARGO_BIN_EXE_rua"))
-                .args(arguments)
-                .args(["--server", &origin])
-                .env("RUA_API_TOKEN", "test-session")
-                .output()
-        })
-        .await??;
-        assert!(output.status.success());
-        assert_eq!(serde_json::from_slice::<Value>(&output.stdout)?, expected);
-    }
-
+    let version = rua(
+        configuration.path(),
+        &["version", "--server-only", "--json", "--api-url", &origin],
+        &[("RUA_API_TOKEN", "test-session")],
+    )
+    .await?;
+    assert_eq!(
+        json_output(&version)?,
+        json!({"version": "1.2.3", "commit": null, "binary_commit": null})
+    );
     server.abort();
     Ok(())
 }
 
+// CONSTRAINT: Saved sign-ins are private files, which this test creates with Unix permissions.
+#[cfg(unix)]
 #[tokio::test]
-async fn version_uses_saved_sign_in_for_a_scoped_server() -> Result<(), Box<dyn std::error::Error>>
-{
-    let app = Router::new().route("/v1/controllers/main/version", get(protected_version));
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
-
-    let config = tempfile::tempdir()?;
-    let session_directory = config.path().join("rua");
+async fn version_uses_the_saved_sign_in_for_the_api() -> Result<(), Box<dyn std::error::Error>> {
+    let (origin, server) = start_api().await?;
+    let configuration = tempfile::tempdir()?;
+    let session_directory = configuration.path().join("rua");
     std::fs::create_dir(&session_directory)?;
-    let expires_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 3600;
-    let session = tempfile::NamedTempFile::new_in(&session_directory)?;
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 3600;
+    // CONSTRAINT: The CLI refuses a sign-in file other users can read.
+    let session = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(session_directory.join("cloud-session.json"))?
+    };
     serde_json::to_writer(
-        session.as_file(),
+        session,
         &json!({
             "api_origin": origin,
             "auth_origin": origin,
@@ -128,173 +214,84 @@ async fn version_uses_saved_sign_in_for_a_scoped_server() -> Result<(), Box<dyn 
             "expires_at": expires_at,
         }),
     )?;
-    session.persist(session_directory.join("cloud-session.json"))?;
-    let controller_url = format!("{origin}/v1/controllers/main");
-    let output = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_rua"))
-            .args([
-                "version",
-                "--server-only",
-                "--json",
-                "--server",
-                &controller_url,
-            ])
-            .env_remove("RUA_API_TOKEN")
-            .env("XDG_CONFIG_HOME", config.path())
-            .output()
-    })
-    .await??;
-    assert!(output.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&output.stdout)?["version"],
-        "1.2.3"
-    );
-
+    let output = rua(
+        configuration.path(),
+        &["version", "--server-only", "--json", "--api-url", &origin],
+        &[],
+    )
+    .await?;
+    assert_eq!(json_output(&output)?["version"], "1.2.3");
     server.abort();
     Ok(())
 }
 
 #[tokio::test]
-async fn robot_selection_routes_to_the_controller() -> Result<(), Box<dyn std::error::Error>> {
-    let workspace = "d1000000-0000-4000-8000-000000000001";
-    let robot = "d2000000-0000-4000-8000-000000000001";
-    let location = "d2000000-0000-4000-8000-000000000099";
-    let app = Router::new()
-        .route(
-            "/v1/workspaces",
-            get(move |headers: HeaderMap| async move {
-                if headers.get("authorization").is_some_and(|value| value == "Bearer test-session") {
-                    Ok(Json(json!({"workspaces":[{"workspace":{"id":workspace,"name":"Lab"},"role":"member"}]})))
-                } else {
-                    Err(StatusCode::UNAUTHORIZED)
-                }
-            }),
+async fn a_robot_is_chosen_by_flag_then_environment_then_saved_choice()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (origin, server) = start_api().await?;
+    let configuration = tempfile::tempdir()?;
+    let token = ("RUA_API_TOKEN", "test-session");
+    let api = ("RUA_API_URL", origin.as_str());
+    for (selection, expected) in [(PICKER, PICKER), ("picker", PICKER), ("rack-b", SORTER)] {
+        let output = rua(
+            configuration.path(),
+            &["capabilities", "--robot", selection],
+            &[token, api],
         )
-        .route(
-            "/v1/workspaces/{workspace}/robots",
-            get(move |headers: HeaderMap| async move {
-                if headers
-                    .get("authorization")
-                    .is_some_and(|value| value == "Bearer test-session")
-                {
-                    Ok(Json(
-                        json!([{"id": robot, "controller_id": "main", "shared_runtime": false, "alias": location, "location_name": "picker", "workspace_id":workspace, "arms":[], "readiness":"offline", "reservation":"unknown","can_control":true}]),
-                    ))
-                } else {
-                    Err(StatusCode::UNAUTHORIZED)
-                }
-            }),
-        )
-        .route(
-            "/v1/controllers/main/capabilities",
-            get(|headers: HeaderMap| async move {
-                if headers
-                    .get("authorization")
-                    .is_some_and(|value| value == "Bearer test-session")
-                {
-                    Ok(Json(json!({"remote_cameras": true, "recording": false})))
-                } else {
-                    Err(StatusCode::UNAUTHORIZED)
-                }
-            }),
-        );
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let list_origin = origin.clone();
-    let listing = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_rua"))
-            .args(["workspaces", "list", "--api-url", &list_origin])
-            .env("RUA_API_TOKEN", "test-session")
-            .output()
-    })
-    .await??;
-    assert!(
-        listing.status.success(),
-        "{}",
-        String::from_utf8_lossy(&listing.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&listing.stdout)?["workspaces"][0]["workspace"]["name"],
-        "Lab"
-    );
-    for arguments in [
-        vec!["capabilities", "--robot", robot],
-        vec!["capabilities", "--robot", location],
-        vec!["capabilities", "--robot", "picker"],
-        vec!["capabilities", "--workspace", "lab", "--robot", "picker"],
-    ] {
-        let origin = origin.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            Command::new(env!("CARGO_BIN_EXE_rua"))
-                .args(arguments)
-                .env("HEBBIAN_RUA_SERVER_URL", "http://127.0.0.1:1")
-                .env("RUA_API_URL", origin)
-                .env("RUA_API_TOKEN", "test-session")
-                .output()
-        })
-        .await??;
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&result.stdout)?["remote_cameras"],
-            true
-        );
+        .await?;
+        assert_eq!(answered_by(&json_output(&output)?), expected, "{selection}");
     }
+
+    let ambiguous = rua(configuration.path(), &["capabilities"], &[token, api]).await?;
+    assert_eq!(ambiguous.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&ambiguous.stderr).contains("robot_selection"));
+
+    let selected = rua(configuration.path(), &["select", "rack-b"], &[token, api]).await?;
+    assert_eq!(json_output(&selected)?["robot"]["id"], SORTER);
+    // INVARIANT: The saved choice belongs to its API; the URL is saved with it.
+    let saved = rua(configuration.path(), &["capabilities"], &[token]).await?;
+    assert_eq!(answered_by(&json_output(&saved)?), SORTER);
+    let environment = rua(
+        configuration.path(),
+        &["capabilities"],
+        &[token, ("RUA_ROBOT", "picker")],
+    )
+    .await?;
+    assert_eq!(answered_by(&json_output(&environment)?), PICKER);
+    let flag = rua(
+        configuration.path(),
+        &["capabilities", "--robot", PICKER],
+        &[token, ("RUA_ROBOT", "rack-b")],
+    )
+    .await?;
+    assert_eq!(answered_by(&json_output(&flag)?), PICKER);
+
+    let cleared = rua(configuration.path(), &["select", "--clear"], &[token, api]).await?;
+    assert_eq!(json_output(&cleared)?["robot"], Value::Null);
+    let after_clear = rua(configuration.path(), &["capabilities"], &[token, api]).await?;
+    assert_eq!(after_clear.status.code(), Some(2));
     server.abort();
     Ok(())
 }
 
-#[test]
-fn local_version_does_not_resolve_selected_robot() -> Result<(), Box<dyn std::error::Error>> {
-    let output = Command::new(env!("CARGO_BIN_EXE_rua"))
-        .args([
-            "version",
-            "--workspace",
-            "d1000000-0000-4000-8000-000000000001",
-            "--robot",
-            "picker",
-            "--json",
-        ])
-        .env_remove("RUA_API_TOKEN")
-        .env("RUA_API_URL", "https://unreachable.invalid")
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(serde_json::from_slice::<Value>(&output.stdout)?.is_object());
+#[tokio::test]
+async fn the_local_version_does_not_need_the_robot() -> Result<(), Box<dyn std::error::Error>> {
+    let configuration = tempfile::tempdir()?;
+    let output = rua(
+        configuration.path(),
+        &["version", "--robot", "picker", "--json"],
+        &[("RUA_API_URL", "https://unreachable.invalid")],
+    )
+    .await?;
+    assert!(json_output(&output)?.is_object());
     Ok(())
 }
 
-#[test]
-fn robot_selection_rejects_flags_before_the_command_and_direct_server_overrides()
--> Result<(), Box<dyn std::error::Error>> {
-    for (arguments, expected_error) in [
-        (
-            vec!["--robot", "picker", "state"],
-            "put the command before its options",
-        ),
-        (
-            vec![
-                "state",
-                "--robot",
-                "picker",
-                "--server",
-                "https://prod.example",
-            ],
-            "cannot be used with",
-        ),
-    ] {
-        let result = Command::new(env!("CARGO_BIN_EXE_rua"))
-            .args(arguments)
-            .output()?;
-        assert_eq!(result.status.code(), Some(2));
-        assert!(String::from_utf8_lossy(&result.stderr).contains(expected_error));
-    }
+#[tokio::test]
+async fn options_before_the_command_are_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let configuration = tempfile::tempdir()?;
+    let output = rua(configuration.path(), &["--robot", "picker", "state"], &[]).await?;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("put the command before its options"));
     Ok(())
 }

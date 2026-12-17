@@ -1,0 +1,396 @@
+use anyhow::{Context, Result};
+use hebbian_contracts::{
+    RobotSession, SessionEndReason, SessionMatches, SessionPhase, SessionQuery, UnixNanos,
+};
+use rusqlite::{Connection, params};
+
+use super::{HistoryStorage, JobHistory, postgres};
+use crate::runtime::SessionRecord;
+
+pub(super) const SESSION_LIMIT: usize = 100;
+
+pub(super) fn create_tables(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sessions (
+             session_id TEXT PRIMARY KEY NOT NULL,
+             started_unix_nano INTEGER NOT NULL,
+             confirmed_unix_nano INTEGER NOT NULL,
+             ended_unix_nano INTEGER,
+             session TEXT NOT NULL CHECK (json_valid(session)),
+             -- The account behind each of the session's clients, in the same order.
+             accounts TEXT NOT NULL CHECK (json_valid(accounts))
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS sessions_by_start ON sessions(started_unix_nano);",
+    )?;
+    Ok(())
+}
+
+pub(super) fn ended_at(phase: &SessionPhase) -> Option<(UnixNanos, SessionEndReason)> {
+    match phase {
+        SessionPhase::Active | SessionPhase::Ending { .. } => None,
+        SessionPhase::Ended {
+            reason,
+            ended_unix_nano,
+        } => Some((*ended_unix_nano, *reason)),
+    }
+}
+
+// INVARIANT: The session counts only up to the last time the server confirmed it.
+pub(super) fn interrupt(session: &mut RobotSession, confirmed: UnixNanos) {
+    for client in &mut session.clients {
+        client
+            .disconnected_unix_nano
+            .get_or_insert(UnixNanos(confirmed.0.max(client.connected_unix_nano.0)));
+    }
+    session.phase = SessionPhase::Ended {
+        reason: SessionEndReason::ServerInterrupted,
+        ended_unix_nano: confirmed,
+    };
+}
+
+impl JobHistory {
+    pub async fn save_session(&self, record: SessionRecord) -> Result<()> {
+        let confirmed = UnixNanos::now();
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            postgres::with_deadline(history.save_session(&record, confirmed)).await?;
+        } else {
+            self.access(move |connection| {
+                let session = RobotSession::from(&record);
+                let accounts: Vec<_> = record
+                    .connections
+                    .iter()
+                    .map(|connection| connection.identity.account.as_ref())
+                    .collect();
+                connection.execute(
+                    "INSERT INTO sessions
+                     (session_id, started_unix_nano, confirmed_unix_nano, ended_unix_nano, session, accounts)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(session_id) DO UPDATE SET
+                         confirmed_unix_nano = excluded.confirmed_unix_nano,
+                         ended_unix_nano = excluded.ended_unix_nano,
+                         session = excluded.session,
+                         accounts = excluded.accounts",
+                    params![
+                        session.id.as_str(),
+                        i64::try_from(session.started_unix_nano.0)?,
+                        i64::try_from(confirmed.0)?,
+                        ended_at(&session.phase)
+                            .map(|(at, _)| i64::try_from(at.0))
+                            .transpose()?,
+                        serde_json::to_string(&session)?,
+                        serde_json::to_string(&accounts)?,
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        }
+        self.changes.send_replace(());
+        Ok(())
+    }
+
+    // INVARIANT: Call before this process starts a session.
+    pub async fn close_interrupted_sessions(&self) -> Result<()> {
+        if let HistoryStorage::Postgres(history) = &self.storage {
+            return postgres::with_deadline(history.close_interrupted_sessions()).await;
+        }
+        self.access(|connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let open = transaction
+                .prepare(
+                    "SELECT session, confirmed_unix_nano FROM sessions
+                     WHERE ended_unix_nano IS NULL",
+                )?
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (session, confirmed) in open {
+                let mut session: RobotSession =
+                    serde_json::from_str(&session).context("Invalid saved session")?;
+                interrupt(&mut session, UnixNanos(confirmed.try_into()?));
+                transaction.execute(
+                    "UPDATE sessions SET ended_unix_nano = ?2, session = ?3 WHERE session_id = ?1",
+                    params![
+                        session.id.as_str(),
+                        confirmed,
+                        serde_json::to_string(&session)?
+                    ],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn search_sessions(
+        &self,
+        query: SessionQuery,
+        workspace_id: Option<String>,
+    ) -> Result<SessionMatches> {
+        let mut sessions = if let HistoryStorage::Postgres(history) = &self.storage {
+            postgres::with_deadline(history.search_sessions(&query, workspace_id.as_deref()))
+                .await?
+        } else {
+            self.access(move |connection| {
+                connection
+                    .prepare(
+                        "SELECT session FROM sessions
+                         WHERE (?1 IS NULL OR ended_unix_nano IS NULL OR ended_unix_nano >= ?1)
+                           AND (?2 IS NULL OR started_unix_nano < ?2)
+                           AND (?4 IS NULL OR session ->> '$.workspace_id' = ?4)
+                         ORDER BY started_unix_nano DESC LIMIT ?3",
+                    )?
+                    .query_map(
+                        params![
+                            signed(query.from_unix_nano)?,
+                            signed(query.until_unix_nano)?,
+                            i64::try_from(SESSION_LIMIT + 1)?,
+                            workspace_id
+                        ],
+                        |row| row.get::<_, String>(0),
+                    )?
+                    .map(|session| serde_json::from_str(&session?).context("Invalid saved session"))
+                    .collect::<Result<Vec<RobotSession>>>()
+            })
+            .await?
+        };
+        let truncated = sessions.len() > SESSION_LIMIT;
+        sessions.truncate(SESSION_LIMIT);
+        Ok(SessionMatches {
+            sessions,
+            truncated,
+        })
+    }
+}
+
+pub(super) fn signed(time: Option<UnixNanos>) -> Result<Option<i64>> {
+    Ok(time.map(|time| i64::try_from(time.0)).transpose()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::history::{HistorySources, test_submission};
+    use crate::runtime::submissions::OperationId;
+    use crate::runtime::{ClientAccount, ClientConnection, ClientIdentity, SessionOrigin};
+    use hebbian_contracts::{HistoryQuery, JobProgram, SessionId};
+    use std::sync::{Arc, Mutex};
+
+    fn session(id: u8, started: u64, phase: SessionPhase) -> SessionRecord {
+        SessionRecord {
+            id: format!("00000000-0000-4000-8000-0000000000{id:02}")
+                .try_into()
+                .unwrap(),
+            origin: SessionOrigin::default(),
+            started_at: UnixNanos(started),
+            recording: None,
+            connections: vec![ClientConnection {
+                id: format!("10000000-0000-4000-8000-0000000000{id:02}")
+                    .try_into()
+                    .unwrap(),
+                identity: ClientIdentity {
+                    client: "viewer".to_owned().try_into().unwrap(),
+                    account: None,
+                },
+                connected_at: UnixNanos(started),
+                disconnected_at: None,
+            }],
+            phase,
+        }
+    }
+
+    type OpenHistory<'a> = &'a dyn Fn(HistorySources) -> Result<JobHistory>;
+
+    async fn check_interrupted_sessions(open: OpenHistory<'_>) -> Result<()> {
+        let before = UnixNanos::now();
+        open(HistorySources::none())?
+            .save_session(session(1, before.0, SessionPhase::Active))
+            .await?;
+        let after = UnixNanos::now();
+        let restarted = open(HistorySources::none())?;
+        restarted.close_interrupted_sessions().await?;
+        let matches = restarted
+            .search_sessions(SessionQuery::default(), None)
+            .await?;
+        let (ended, reason) = ended_at(&matches.sessions[0].phase).context("Still open")?;
+        assert_eq!(reason, SessionEndReason::ServerInterrupted);
+        assert!((before.0..=after.0).contains(&ended.0));
+        assert_eq!(
+            matches.sessions[0].clients[0].disconnected_unix_nano,
+            Some(ended)
+        );
+        Ok(())
+    }
+
+    async fn check_time_range(open: OpenHistory<'_>) -> Result<()> {
+        let history = open(HistorySources::none())?;
+        let ended = |at| SessionPhase::Ended {
+            reason: SessionEndReason::Requested,
+            ended_unix_nano: UnixNanos(at),
+        };
+        for record in [
+            session(1, 10, ended(20)),
+            session(2, 30, ended(60)),
+            session(3, 70, ended(80)),
+        ] {
+            history.save_session(record).await?;
+        }
+        let matches = history
+            .search_sessions(
+                SessionQuery {
+                    from_unix_nano: Some(UnixNanos(40)),
+                    until_unix_nano: Some(UnixNanos(50)),
+                },
+                None,
+            )
+            .await?;
+        let started: Vec<_> = matches
+            .sessions
+            .iter()
+            .map(|session| session.started_unix_nano.0)
+            .collect();
+        assert_eq!(started, [30]);
+        Ok(())
+    }
+
+    async fn check_session_filters(open: OpenHistory<'_>) -> Result<()> {
+        let server = uuid::Uuid::new_v4().to_string();
+        let open_session: Arc<Mutex<Option<SessionId>>> = Arc::default();
+        let current = Arc::clone(&open_session);
+        let history = open(HistorySources {
+            current_session: Arc::new(move || current.lock().unwrap().clone()),
+            ..HistorySources::none()
+        })?;
+        let first = session(1, 1, SessionPhase::Active).id;
+        let second = session(2, 2, SessionPhase::Active).id;
+        for tag in [None, Some(first.clone()), Some(second.clone())] {
+            *open_session.lock().unwrap() = tag;
+            let submission = test_submission(JobProgram::Compiled {
+                compilation_id: "compiled".into(),
+                continuation: None,
+            });
+            let id = OperationId::try_from(uuid::Uuid::new_v4().to_string().as_str())
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            assert!(history.reserve(id, server.clone(), submission).await?);
+        }
+        for (session_ids, expected) in [
+            (None, 3),
+            (Some(vec![first.clone()]), 1),
+            (Some(vec![first, second]), 2),
+            (Some(vec![]), 0),
+        ] {
+            let matches = history
+                .search(
+                    HistoryQuery {
+                        session_ids: session_ids.clone(),
+                        ..HistoryQuery::default()
+                    },
+                    server.clone(),
+                )
+                .await?;
+            assert_eq!(matches.jobs.len(), expected, "{session_ids:?}");
+        }
+        let future = history
+            .search(
+                HistoryQuery {
+                    from_unix_nano: Some(UnixNanos(UnixNanos::now().0 + 1)),
+                    ..HistoryQuery::default()
+                },
+                server.clone(),
+            )
+            .await?;
+        assert!(future.jobs.is_empty());
+        Ok(())
+    }
+
+    async fn check_workspaces_are_separate(open: OpenHistory<'_>) -> Result<()> {
+        let history = open(HistorySources::none())?;
+        for (id, workspace) in [(1, "before-the-move"), (2, "after-the-move")] {
+            let mut record = session(
+                id,
+                u64::from(id),
+                SessionPhase::Ended {
+                    reason: SessionEndReason::Requested,
+                    ended_unix_nano: UnixNanos(10),
+                },
+            );
+            record.origin.workspace_id = Some(workspace.into());
+            history.save_session(record).await?;
+        }
+        let matches = history
+            .search_sessions(SessionQuery::default(), Some("after-the-move".into()))
+            .await?;
+        let workspaces: Vec<_> = matches
+            .sessions
+            .iter()
+            .map(|session| session.workspace_id.as_deref())
+            .collect();
+        assert_eq!(workspaces, [Some("after-the-move")]);
+        Ok(())
+    }
+
+    async fn check_with_sqlite(check: impl AsyncFn(OpenHistory<'_>) -> Result<()>) -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite3");
+        check(&|sources| JobHistory::open(&path, sources)).await
+    }
+
+    #[tokio::test]
+    async fn a_session_left_open_by_a_crash_ends_when_it_was_last_confirmed() -> Result<()> {
+        check_with_sqlite(check_interrupted_sessions).await
+    }
+
+    #[tokio::test]
+    async fn a_time_range_selects_the_sessions_open_during_it() -> Result<()> {
+        check_with_sqlite(check_time_range).await
+    }
+
+    #[tokio::test]
+    async fn runs_can_be_searched_in_one_session_several_or_all() -> Result<()> {
+        check_with_sqlite(check_session_filters).await
+    }
+
+    #[tokio::test]
+    async fn a_workspace_sees_only_its_own_sessions() -> Result<()> {
+        check_with_sqlite(check_workspaces_are_separate).await
+    }
+
+    #[tokio::test]
+    async fn local_history_keeps_who_connected() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite3");
+        let mut record = session(1, 1, SessionPhase::Active);
+        record.connections[0].identity.account = Some(ClientAccount {
+            issuer: "https://accounts.example".into(),
+            subject: "operator".into(),
+        });
+        JobHistory::open(&path, HistorySources::none())?
+            .save_session(record)
+            .await?;
+        let subject: String = Connection::open(&path)?.query_row(
+            "SELECT accounts ->> '$[0].subject' FROM sessions",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(subject, "operator");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    async fn postgres_sessions_behave_like_local_sessions() -> Result<()> {
+        async fn check_with_postgres(
+            check: impl AsyncFn(OpenHistory<'_>) -> Result<()>,
+        ) -> Result<()> {
+            let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+            let group: Arc<str> = Arc::from(uuid::Uuid::new_v4().to_string());
+            check(&|sources| JobHistory::open_postgres(&url, Arc::clone(&group), sources)).await
+        }
+        check_with_postgres(check_interrupted_sessions).await?;
+        check_with_postgres(check_time_range).await?;
+        check_with_postgres(check_workspaces_are_separate).await?;
+        check_with_postgres(check_session_filters).await
+    }
+}

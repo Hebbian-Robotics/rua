@@ -1,7 +1,7 @@
 mod robots;
 
-use crate::workspace_catalog::WorkspaceCatalog;
-use anyhow::Result;
+use crate::workspace_catalog::{RobotAccess, WorkspaceCatalog};
+use anyhow::{Context, Result};
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -11,6 +11,7 @@ use hebbian_contracts::{
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 use super::{
@@ -19,8 +20,10 @@ use super::{
     run_database_operation, use_database, visible_workspaces,
 };
 
+const ROBOT_ACCESS_DEADLINE: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
-pub(super) struct Catalog(Backend);
+pub(in crate::run::groups) struct Catalog(Backend);
 
 #[derive(Clone)]
 enum Backend {
@@ -33,8 +36,51 @@ impl Catalog {
         Self(Backend::BuiltIn(database))
     }
 
-    pub(super) fn external(catalog: Arc<dyn WorkspaceCatalog>) -> Self {
+    // WHY: A local catalog gave each controller a robot ID before robots were
+    // recorded. The first record adopts it, so aliases and bookmarks survive.
+    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<String>> {
+        let Backend::BuiltIn(database) = &self.0 else {
+            return Ok(None);
+        };
+        let Some(path) = database.path.as_deref().filter(|path| path.exists()) else {
+            return Ok(None);
+        };
+        let connection = super::open_database(path)?;
+        let has_table = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_robots')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !has_table {
+            return Ok(None);
+        }
+        Ok(connection
+            .query_row(
+                "SELECT id FROM workspace_robots WHERE controller_id = ?1",
+                [controller],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(in crate::run::groups) fn external(catalog: Arc<dyn WorkspaceCatalog>) -> Self {
         Self(Backend::External(catalog))
+    }
+
+    pub(in crate::run::groups) async fn robot_access(
+        &self,
+        workspace: &str,
+    ) -> Result<RobotAccess> {
+        match &self.0 {
+            // WHY: A catalog that never answers would hold up every later connection
+            // and stop the checks on an open session.
+            Backend::External(catalog) => {
+                tokio::time::timeout(ROBOT_ACCESS_DEADLINE, catalog.robot_access(workspace))
+                    .await
+                    .context("The workspace catalog took too long to answer")?
+            }
+            Backend::BuiltIn(_) => Ok(RobotAccess::Allowed),
+        }
     }
 
     pub(super) fn can_create(&self, actor: &Actor) -> bool {
@@ -48,7 +94,6 @@ impl Catalog {
         &self,
         actor: Actor,
         controllers: &[ControllerDescriptor],
-        robot_workspace: Option<Uuid>,
     ) -> Result<CatalogView> {
         let database = match &self.0 {
             Backend::External(catalog) => return catalog.view(&actor, controllers).await,
@@ -56,14 +101,9 @@ impl Catalog {
         };
         let controllers = controllers.to_vec();
         run_database_operation(database, move |database| {
-            let workspace = robot_workspace.map(|id| id.to_string());
-            let behavior = if workspace.is_some() {
-                TransactionBehavior::Immediate
-            } else {
-                TransactionBehavior::Deferred
-            };
-            let transaction = Transaction::new_unchecked(database, behavior)?;
-            let view = local_view(&transaction, &actor, &controllers, workspace.as_deref())?;
+            robots::ensure_identities(database, &controllers)?;
+            let transaction = Transaction::new_unchecked(database, TransactionBehavior::Deferred)?;
+            let view = local_view(&transaction, &actor, &controllers)?;
             transaction.commit()?;
             Ok(view)
         })
@@ -198,19 +238,14 @@ fn local_view(
     database: &rusqlite::Connection,
     actor: &Actor,
     controllers: &[ControllerDescriptor],
-    robot_workspace: Option<&str>,
 ) -> Result<CatalogView> {
     let workspaces = visible_workspaces(database, actor)?;
-    let arms = read_assignments(database, controllers)?
+    let arms: Vec<CatalogArm> = read_assignments(database, controllers)?
         .into_iter()
         .filter(|arm| {
             workspaces
                 .iter()
                 .any(|membership| membership.workspace.id == arm.workspace_id)
-        })
-        .map(|assignment| CatalogArm {
-            server_arm: assignment.id.clone(),
-            assignment,
         })
         .collect();
     let mut view = CatalogView {
@@ -218,8 +253,6 @@ fn local_view(
         arms,
         robots: Vec::new(),
     };
-    if let Some(workspace) = robot_workspace {
-        view.robots = robots::read_identities(database, actor, controllers, &view, workspace)?;
-    }
+    view.robots = robots::read_identities(database, actor, controllers, &view)?;
     Ok(view)
 }

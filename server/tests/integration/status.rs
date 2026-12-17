@@ -9,11 +9,14 @@ use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_controller::plant::NoPhysicsStandIn;
-use hebbian_rua_core::server_api::HttpServer;
+use hebbian_rua_core::runtime::JobRuntime;
+use hebbian_rua_core::server_api::{HttpListener, HttpScope};
 use hebbian_rua_server::media_status::MediaStatus;
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use hebbian_rua_server::web::{self, MediaCapabilities, WebSettings};
 use server_access::Credentials;
+
+const ROBOT_ID: &str = "9b0c7c8e-6f1a-4c55-9d2e-3f6b1a2c4d5e";
 
 #[test]
 fn status_requires_published_video_only_when_requested() -> Result<(), Box<dyn std::error::Error>> {
@@ -63,44 +66,65 @@ fn check_status(
     video_published: bool,
     message: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let server = HttpServer::start(
-        "127.0.0.1:0",
-        Vec::new(),
-        Arc::new(LiveRunStore::default()),
-        Arc::default(),
-        |runtime, address| {
-            let (router, _) = web::mount(
-                runtime,
-                address,
-                WebSettings {
-                    local_cameras_only: !capabilities.remote_cameras(),
-                    camera_publish_issuer:
-                        hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
-                    recordings_directory: std::env::temp_dir(),
-                    recording_archive: None,
-                    enable_recording: false,
-                    media_address: None,
-                    disable_camera_forwarding: true,
-                    media_executable: companion.into(),
-                    room: None,
-                    shared_cameras: std::collections::BTreeMap::new(),
-                    phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
-                    media_status: MediaStatus::default(),
-                },
-                capabilities,
-                || true,
-            );
-            Ok(router)
-        },
-    )?;
+    let (listener, job_runtime) = HttpListener::start("127.0.0.1:0", |runtime, address| {
+        let job_runtime = JobRuntime::new(runtime, Arc::default());
+        let scope = HttpScope::new(
+            Arc::clone(&job_runtime),
+            Vec::new(),
+            Arc::new(LiveRunStore::default()),
+        );
+        let (web_routes, _) = web::mount(
+            runtime,
+            address,
+            WebSettings {
+                local_cameras_only: !capabilities.remote_cameras(),
+                camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuer::AllowLocal,
+                recordings_directory: std::env::temp_dir(),
+                recording_archive: None,
+                enable_recording: false,
+                media_address: None,
+                disable_camera_forwarding: true,
+                media_executable: companion.into(),
+                room: None,
+                shared_cameras: std::collections::BTreeMap::new(),
+                phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
+                media_status: MediaStatus::default(),
+            },
+            capabilities,
+            || true,
+        );
+        // CONSTRAINT: A server serves each robot under /v1/robots/{id} beside the
+        // list that status reads to find it.
+        let listing = serde_json::json!([{
+            "id": ROBOT_ID,
+            "workspace_id": "ws-1",
+            "alias": null,
+            "location_name": null,
+            "arms": [],
+            "cameras": null,
+            "readiness": "ready",
+            "reservation": "available",
+            "can_control": true,
+        }]);
+        Ok((
+            axum::Router::new()
+                .route(
+                    "/v1/robots",
+                    axum::routing::get(move || async move { axum::Json(listing) }),
+                )
+                .nest(
+                    &format!("/v1/robots/{ROBOT_ID}"),
+                    scope.routes().merge(web_routes),
+                ),
+            job_runtime,
+        ))
+    })?;
     let config = ControllerConfig::parse(include_str!(
         "../../../server-core/tests/support/two_joint_config.json"
     ))?;
     let authority = Arc::new(MotionAuthority::new());
     let (link, endpoint) = Link::new(&config, Arc::clone(&authority))?;
-    server
-        .job_runtime()
-        .attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
+    job_runtime.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
     let shutdown = Arc::new(AtomicBool::new(false));
     let controller_shutdown = shutdown.clone();
     let controller = std::thread::spawn(move || {
@@ -113,18 +137,20 @@ fn check_status(
         );
     });
 
-    let server_address = format!("http://{}", server.local_address());
+    let server_address = format!("http://{}", listener.local_address());
     for require_video in [false, true] {
         let mut status = std::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
         status
-            .args(["status", "--server", &server_address])
+            .args(["status", "--api-url", &server_address])
+            .env_remove("RUA_ROBOT")
+            .env_remove("RUA_API_TOKEN")
             .env("HEBBIAN_MEDIA", companion)
             .env("TEST_VIDEO_PUBLISHED", video_published.to_string());
         if require_video {
             status.arg("--require-livekit-video");
         }
         let output = status.output()?;
-        let stdout = String::from_utf8(output.stdout)?;
+        let stdout = String::from_utf8(output.stdout)? + &String::from_utf8(output.stderr)?;
         assert_eq!(
             output.status.success(),
             !require_video || video_published,

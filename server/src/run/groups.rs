@@ -1,20 +1,24 @@
+mod sessions;
 mod workspaces;
 
-use crate::workspace_catalog::{WorkspaceCatalogFactory, participant_error};
+use crate::workspace_catalog::{
+    WorkspaceCatalogFactory, WorkspaceIdentityFactory, participant_error,
+};
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::Router;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
-use hebbian_contracts::{ArmDescriptor, ConfigurationRevision, ControllerDescriptor};
-use hebbian_rua_core::runtime::{self, AssignmentCheck, JobRuntime};
+use hebbian_contracts::{CameraName, ConfigurationRevision, ControllerDescriptor, SessionDevice};
+use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
 use hebbian_rua_core::server_api::health_routes;
 use hebbian_rua_server::web;
 use tokio::runtime::Handle;
@@ -22,18 +26,37 @@ use tokio::sync::{RwLock, RwLockWriteGuard, watch};
 use tower::ServiceExt;
 
 use super::{ApiDeployment, ControllerActivation, Management, RunningApi, management};
-use crate::media::MediaSupervisor;
+use crate::media::{MediaPlan, MediaSupervisor};
 
 pub(super) struct Group {
-    provisioned: Vec<ControllerDescriptor>,
+    provisioned: ControllerDescriptor,
+    membership: crate::web::Membership,
+    robot: std::sync::Mutex<Option<hebbian_contracts::RobotRecord>>,
+    recording: std::sync::Mutex<RobotRecording>,
+    cameras_deferred: AtomicBool,
+    reported_board: Option<tokio::sync::watch::Receiver<Option<hebbian_contracts::BoardSerial>>>,
     pub(super) current: RwLock<Option<Installed>>,
     pub(super) maintenance: Arc<management::Maintenance>,
+    pub(super) sessions: hebbian_rua_core::runtime::RobotSessions,
     pub(super) shutdown_requested: Arc<AtomicBool>,
     pub(super) runtime: Handle,
     source: Option<(Arc<dyn Management>, String)>,
     draining: tokio::sync::watch::Sender<()>,
     telemetry: web::TelemetrySource,
     capabilities: web::MediaCapabilities,
+    recording_archive: Option<crate::RecordingArchiveFactory>,
+}
+
+struct RobotRecording {
+    installed: Option<hebbian_contracts::Composition>,
+    adopt: Option<hebbian_contracts::RobotId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CameraRefresh {
+    Applied,
+    NotRunning,
+    Deferred,
 }
 
 pub(super) struct Installed {
@@ -42,6 +65,7 @@ pub(super) struct Installed {
     pub(super) mounted: web::Mounted,
     pub(super) job_runtime: Arc<JobRuntime>,
     pub(super) authority: Arc<Authority>,
+    sessions: sessions::SessionService,
     media: Option<MediaSupervisor>,
     routes: Router,
 }
@@ -119,8 +143,19 @@ fn earlier_observations_cannot_restore_a_superseded_assignment() {
 }
 
 impl Installed {
+    pub(super) fn can_retain_controller(
+        &self,
+        previous: &ConfigurationRevision,
+        target: &hebbian_contracts::GroupConfiguration,
+    ) -> bool {
+        self.authority.current()
+            && management::installed_matches(self, previous)
+            && previous.configuration.same_controller(target)
+    }
+
     pub(super) fn observe_assignment(&self, matches: bool) {
         if self.authority.observe(matches) {
+            self.sessions.end_reassigned();
             self.job_runtime.invalidate_assignment();
             self.mounted.recording.close_admission();
             self.mounted.recording.mark_controller_interruption();
@@ -162,12 +197,28 @@ impl Installed {
                 }),
             }
         });
-        let api = RunningApi::start(deployment, parked, activation.as_ref())?;
+        let api = RunningApi::start(
+            deployment,
+            parked,
+            activation.as_ref(),
+            group.recording_archive.as_ref(),
+        )?;
+        let robot_of = Arc::downgrade(group);
         let (routes, mounted, job_runtime) = api.mount(
             &group.runtime,
             group.telemetry.clone(),
             group.capabilities.clone(),
             activation.as_ref().map(|active| &active.check),
+            Arc::new(move || {
+                robot_of
+                    .upgrade()
+                    .and_then(|group| group.current_robot())
+                    .map(|robot| robot.id)
+            }),
+            Arc::new({
+                let sessions = group.sessions.clone();
+                move || sessions.open_session_id()
+            }),
         )?;
         if let Some(activation) = activation {
             let check = activation.check;
@@ -196,12 +247,15 @@ impl Installed {
                     .ok_or("Waiting for the assigned controller to connect")
             }));
         }
+        let sessions = group.attach_sessions(&api, &job_runtime, &mounted);
+        let routes = routes.merge(sessions.clone().routes());
         let mut installed = Self {
             revision,
             api,
             mounted,
             job_runtime,
             authority,
+            sessions,
             media: retained.map(|(media, _)| media),
             routes,
         };
@@ -241,9 +295,13 @@ impl Installed {
         replacing_until_shutdown: Option<&AtomicBool>,
     ) -> Result<()> {
         self.authority.observe(false);
+        self.mounted.revoke_shared_camera_grants();
         self.job_runtime.retire();
         let retired = self.api.controllers.join(replacing_until_shutdown);
-        runtime.block_on(self.mounted.recording.shutdown());
+        runtime.block_on(async {
+            self.mounted.recording.shutdown().await;
+            self.sessions.close_retired_session().await;
+        });
         self.stop_media(runtime);
         retired
     }
@@ -251,17 +309,141 @@ impl Installed {
 
 const ASSIGNMENT_UNAVAILABLE: &str = "Waiting for the current controller configuration";
 
+fn composed_devices(composition: hebbian_contracts::Composition) -> Vec<SessionDevice> {
+    let arms = composition
+        .arms
+        .into_iter()
+        .map(|(name, arm)| SessionDevice::Arm {
+            name,
+            adapter_serial: arm.adapter_serial,
+        });
+    let cameras = composition
+        .cameras
+        .into_iter()
+        .map(|(name, camera)| SessionDevice::Camera {
+            name,
+            camera_id: camera.camera,
+        });
+    arms.chain(cameras).collect()
+}
+
 impl Group {
-    fn provisioned_controller(&self) -> Option<ControllerDescriptor> {
-        let [controller] = self.provisioned.as_slice() else {
-            return None;
+    fn attach_sessions(
+        self: &Arc<Self>,
+        api: &RunningApi,
+        job_runtime: &Arc<JobRuntime>,
+        mounted: &web::Mounted,
+    ) -> sessions::SessionService {
+        job_runtime.require_session(self.sessions.clone());
+        let service = sessions::SessionService::new(self, job_runtime, &mounted.recording);
+        let availability: Vec<_> = api
+            .controllers
+            .supervisors
+            .values()
+            .map(hebbian_rua_server::controller_supervisor::ControllerSupervisor::availability_reader)
+            .collect();
+        job_runtime.spawn_until_retired(
+            service
+                .clone()
+                .watch_controller(move || availability.iter().all(|available| available())),
+        );
+        job_runtime.spawn_until_retired(service.clone().close_ended_sessions());
+        job_runtime.spawn_until_retired(service.clone().store_sessions());
+        job_runtime.spawn_until_retired(service.clone().watch_workspace_access());
+        service
+    }
+
+    // INVARIANT: Configuration and camera changes wait for the session to end,
+    // so what a session starts with is what it uses throughout.
+    async fn session_origin(&self) -> hebbian_rua_core::runtime::SessionOrigin {
+        let robot = self.current_robot();
+        let robot_id = robot.as_ref().map(|robot| robot.id.clone());
+        let devices = match robot.and_then(|robot| robot.composition) {
+            Some(composition) => composed_devices(composition),
+            None => self.unrecorded_devices().await,
         };
-        let mut controller = controller.clone();
-        if let Some((management, id)) = &self.source {
-            controller.arm_ids = management.provisioned_arms(id);
-            controller.arm_ids.sort_unstable();
+        hebbian_rua_core::runtime::SessionOrigin {
+            robot_id,
+            workspace_id: None,
+            devices,
         }
-        Some(controller)
+    }
+
+    // WHY: A server without a configuration store never records a composition.
+    async fn unrecorded_devices(&self) -> Vec<SessionDevice> {
+        let arms = self
+            .provisioned
+            .arm_ids
+            .iter()
+            .map(|name| SessionDevice::Arm {
+                name: name.clone(),
+                adapter_serial: None,
+            });
+        let current = self.current.read().await;
+        let cameras: std::collections::BTreeSet<CameraName> = current
+            .iter()
+            .flat_map(|installed| {
+                let media = &installed.api.media;
+                media
+                    .cameras
+                    .keys()
+                    .chain(media.usb_cameras.keys())
+                    .filter_map(|name| CameraName::try_from(name.clone()).ok())
+                    .chain(media.shared_cameras.keys().cloned())
+            })
+            .collect();
+        arms.chain(cameras.into_iter().map(|name| SessionDevice::Camera {
+            name,
+            camera_id: None,
+        }))
+        .collect()
+    }
+
+    pub(super) fn same_media_service(&self, current: &MediaPlan, target: &MediaPlan) -> bool {
+        current.same_service(target, self.capabilities.remote_cameras())
+    }
+
+    // INVARIANT: Media and recorder processes were started with the arm
+    // membership they must send. A change to it restarts them, so they never
+    // present a stale list.
+    pub(super) fn keeps_media(
+        &self,
+        current: &Installed,
+        target_media: &MediaPlan,
+        target: &hebbian_contracts::GroupConfiguration,
+    ) -> bool {
+        let membership = |configuration: Option<&hebbian_contracts::GroupConfiguration>| {
+            self.provisioned
+                .arm_ids
+                .iter()
+                .chain(
+                    configuration
+                        .into_iter()
+                        .flat_map(|configuration| configuration.arms.keys()),
+                )
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        membership(
+            current
+                .revision
+                .as_ref()
+                .map(|revision| &revision.configuration),
+        ) == membership(Some(target))
+            && self.same_media_service(&current.api.media, target_media)
+    }
+
+    fn provisioned_controller(&self) -> ControllerDescriptor {
+        let mut controller = self.provisioned.clone();
+        controller.arm_ids = self
+            .membership
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect();
+        controller.robot_id = self.current_robot().map(|robot| robot.id.to_string());
+        controller
     }
 
     // INVARIANT: A store lookup can outlive a replacement or a camera-only edit.
@@ -339,6 +521,96 @@ impl Group {
     // after the desired revision has been durably committed.
     pub(super) fn install(
         self: &Arc<Self>,
+        current: RwLockWriteGuard<'_, Option<Installed>>,
+        deployment: ApiDeployment,
+        previous: &ConfigurationRevision,
+        target: ConfigurationRevision,
+    ) -> Result<()> {
+        let composition = deployment.composition.clone();
+        self.install_deployment(current, deployment, previous, target)?;
+        self.record_robot(composition);
+        Ok(())
+    }
+
+    // WHY: The robot is recorded after it runs, so a failed install never mints
+    // one. A failed record leaves the controller running; the next install
+    // records the robot again.
+    // INVARIANT: Installs and board reports record under one lock, always from
+    // the latest installed composition, so neither restores an older setup.
+    fn record_robot(&self, installed: Option<hebbian_contracts::Composition>) {
+        let mut recording = self
+            .recording
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if installed.is_some() {
+            recording.installed = installed;
+        }
+        let (Some((store, id)), Some(mut composition)) =
+            (&self.source, recording.installed.clone())
+        else {
+            return;
+        };
+        // INVARIANT: A remote controller's host is the board it last reported,
+        // whatever the installed composition named, so different hardware is
+        // always a different robot.
+        if let Some(serial) = self
+            .reported_board
+            .as_ref()
+            .and_then(|reported| reported.borrow().clone())
+        {
+            composition.host = hebbian_contracts::HostIdentity::Board { serial };
+        }
+        match store.record_robot(id, &composition, recording.adopt.as_ref()) {
+            Ok(robot) => {
+                // INVARIANT: The catalog's ID is offered until a record exists,
+                // even if the controller starts parked.
+                recording.adopt = None;
+                *self
+                    .robot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(robot);
+            }
+            Err(error) => tracing::warn!(group = id, %error, "Could not record the robot"),
+        }
+    }
+
+    // WHY: Every group shares one configuration store, so any group can resolve
+    // a robot that its controller once ran.
+    pub(super) fn read_robot(
+        &self,
+        id: &hebbian_contracts::RobotId,
+    ) -> anyhow::Result<Option<hebbian_contracts::RobotRecord>> {
+        self.source
+            .as_ref()
+            .map_or(Ok(None), |(store, _)| store.read_robot(id))
+    }
+
+    // INVARIANT: A remote controller names its board when it attaches. A board other
+    // than the recorded host is a different robot.
+    fn follow_reported_board(self: &Arc<Self>) {
+        let Some(mut reported) = self.reported_board.clone() else {
+            return;
+        };
+        let group = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            while reported.changed().await.is_ok() {
+                let Some(group) = group.upgrade() else {
+                    return;
+                };
+                let _ = tokio::task::spawn_blocking(move || group.record_robot(None)).await;
+            }
+        });
+    }
+
+    pub(super) fn current_robot(&self) -> Option<hebbian_contracts::RobotRecord> {
+        self.robot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn install_deployment(
+        self: &Arc<Self>,
         mut current: RwLockWriteGuard<'_, Option<Installed>>,
         deployment: ApiDeployment,
         previous: &ConfigurationRevision,
@@ -347,21 +619,10 @@ impl Group {
         let mut retained = None;
         if let Some(mut old) = current.take() {
             let keep_media = !target.configuration.parked
-                && old
-                    .api
-                    .media
-                    .same_service(&deployment.media, self.capabilities.remote_cameras());
+                && self.keeps_media(&old, &deployment.media, &target.configuration);
             // INVARIANT: A missed transition can restore identical bindings at a
             // later revision. Only an uninterrupted camera edit can keep a session.
-            if old.authority.current()
-                && old.revision.as_ref().is_some_and(|prior| {
-                    prior.revision == previous.revision
-                        && prior.configuration == previous.configuration
-                        && previous
-                            .configuration
-                            .same_controller(&target.configuration)
-                })
-            {
+            if old.can_retain_controller(previous, &target.configuration) {
                 if !keep_media
                     || old.media.as_ref().is_some_and(|media| {
                         media
@@ -374,6 +635,8 @@ impl Group {
                 {
                     old.stop_media(&self.runtime);
                 }
+                old.mounted
+                    .replace_shared_camera_grants(deployment.web.shared_cameras);
                 old.api.media = deployment.media;
                 old.revision = Some(target);
                 old.ensure_media(self);
@@ -401,8 +664,79 @@ impl Group {
         Ok(())
     }
 
+    // WHY: Camera relationships live outside the group's own revision. Rebuilding
+    // the current revision picks them up through the camera-only install path.
+    // ROBOT-SAFETY: Apply only when that path keeps the controller attached, no
+    // maintenance is reserved and no session is open. A change saved during a
+    // session is applied when it ends, and any other at the next install.
+    pub(super) fn refresh_cameras(self: &Arc<Self>) -> Result<CameraRefresh> {
+        let Some((store, id)) = &self.source else {
+            return Ok(CameraRefresh::NotRunning);
+        };
+        let current = self.current.blocking_write();
+        let Some(installed) = current.as_ref() else {
+            return Ok(CameraRefresh::NotRunning);
+        };
+        let Some(revision) = installed.revision.clone() else {
+            return Ok(CameraRefresh::NotRunning);
+        };
+        if !installed.can_retain_controller(&revision, &revision.configuration) {
+            return Ok(CameraRefresh::Deferred);
+        }
+        if self.maintenance.remaining().is_some() {
+            return Ok(CameraRefresh::Deferred);
+        }
+        if !self.sessions.is_closed() {
+            self.cameras_deferred.store(true, Ordering::Release);
+            return Ok(CameraRefresh::Deferred);
+        }
+        let candidate = store.build(id, &revision.configuration, revision.revision)?;
+        if !self.keeps_media(installed, &candidate.media, &revision.configuration)
+            && !installed.mounted.recording.ready_for_maintenance()
+        {
+            return Ok(CameraRefresh::Deferred);
+        }
+        self.install(current, candidate, &revision, revision.clone())?;
+        Ok(CameraRefresh::Applied)
+    }
+
+    pub(super) fn apply_deferred_cameras(self: &Arc<Self>) {
+        if self.cameras_deferred.swap(false, Ordering::AcqRel)
+            && let Err(error) = self.refresh_cameras()
+        {
+            tracing::warn!(group = self.id(), %error, "Could not apply a camera change after the session");
+        }
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.provisioned.id
+    }
+
+    // WHY: Retiring now would interrupt a maintenance hold, a session or a recording.
+    fn begin_retirement(&self) -> bool {
+        let Ok(current) = self.current.try_write() else {
+            return false;
+        };
+        if self.maintenance.remaining().is_some()
+            || !self.sessions.is_closed()
+            || current
+                .as_ref()
+                .is_some_and(|active| !active.mounted.recording.ready_for_maintenance())
+        {
+            return false;
+        }
+        self.close_admission(current.as_ref());
+        true
+    }
+
     pub(super) fn begin_shutdown(&self) {
-        if let Some(active) = self.current.blocking_read().as_ref() {
+        self.close_admission(self.current.blocking_read().as_ref());
+    }
+
+    fn close_admission(&self, active: Option<&Installed>) {
+        self.shutdown_requested.store(true, Ordering::Release);
+        self.sessions.retire();
+        if let Some(active) = active {
             active
                 .api
                 .controllers
@@ -440,10 +774,6 @@ impl Group {
             .route("/state", get(service_request))
             .route("/instance", get(service_request))
             .route("/controllers/{group}", get(service_request))
-            .route(
-                "/controllers/{group}/deployment-readiness",
-                get(service_request),
-            )
             .route("/history/tasks/{id}/events/{after}", get(service_request))
             .route("/recordings", get(service_request))
             .route("/recordings/{*path}", get(service_request))
@@ -451,6 +781,7 @@ impl Group {
             .with_state(Arc::clone(self))
     }
 
+    // INVARIANT: These routes serve the fleet and this server's own processes, never robot users.
     fn internal_routes(self: &Arc<Self>, credential: Arc<str>) -> Router {
         let telemetry = Router::new()
             .route("/events", get(service_request))
@@ -460,7 +791,8 @@ impl Group {
             ));
         Router::new()
             .nest("/internal/telemetry", telemetry)
-            .route("/controllers/{group}/pairing-code", post(service_request))
+            // WHY: The runtime authenticates the pairing issuer's own bearer credential.
+            .route("/pairing-code", post(issue_pairing_code))
             .with_state(Arc::clone(self))
     }
 
@@ -471,20 +803,47 @@ impl Group {
     }
 }
 
+fn reset_request_scope(request: &mut Request, peer: SocketAddr) {
+    // INVARIANT: The scoped router re-extracts its own parameters. Trace context
+    // is transport metadata and remains valid across internal HTTP dispatch.
+    let trace = request
+        .extensions_mut()
+        .remove::<hebbian_rua_core::server_api::RequestTraceContext>();
+    request.extensions_mut().clear();
+    request.extensions_mut().insert(ConnectInfo(peer));
+    if let Some(trace) = trace {
+        request.extensions_mut().insert(trace);
+    }
+}
+
+#[cfg(test)]
+mod trace_dispatch_tests;
+
 async fn service_request(
     State(group): State<Arc<Group>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
 ) -> Response {
-    // INVARIANT: Re-extract parameters in the scoped router. Pairing still requires its own issuer.
-    request.extensions_mut().clear();
-    request.extensions_mut().insert(ConnectInfo(peer));
+    reset_request_scope(&mut request, peer);
     if request.uri().path() == "/media/camera-publish-token" {
         request
             .extensions_mut()
             .insert(web::AuthorizedCameraPublisher);
     }
     dispatch(State(group), request).await
+}
+
+async fn issue_pairing_code(
+    State(group): State<Arc<Group>>,
+    connection: ConnectInfo<SocketAddr>,
+    mut request: Request,
+) -> Response {
+    let path = format!("/controllers/{}/pairing-code", group.provisioned.id);
+    let Ok(uri) = path.parse() else {
+        return participant_error(StatusCode::NOT_FOUND, "Controller unavailable");
+    };
+    *request.uri_mut() = uri;
+    service_request(State(group), connection, request).await
 }
 
 fn maintenance() -> Response {
@@ -551,302 +910,327 @@ fn tagged_response(mut response: Response, revision: Option<u64>) -> Response {
     response
 }
 
+// WHY: Controllers join and leave while the server runs. Every route that
+// serves a controller looks it up here per request, never in a startup list.
+#[derive(Default)]
+pub(super) struct Fleet {
+    members: std::sync::RwLock<BTreeMap<String, Member>>,
+}
+
 #[derive(Clone)]
-struct Directory(Vec<Arc<Group>>);
+struct Member {
+    group: Arc<Group>,
+    // INVARIANT: Serves /v1/controllers/{id} with the controller's membership check.
+    routes: Router,
+}
+
+impl Fleet {
+    fn members(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, Member>> {
+        self.members
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn groups(&self) -> Vec<Arc<Group>> {
+        self.members()
+            .values()
+            .map(|member| Arc::clone(&member.group))
+            .collect()
+    }
+
+    pub(super) fn group(&self, controller_id: &str) -> Option<Arc<Group>> {
+        self.members()
+            .get(controller_id)
+            .map(|member| Arc::clone(&member.group))
+    }
+
+    pub(super) fn contains(&self, controller_id: &str) -> bool {
+        self.members().contains_key(controller_id)
+    }
+
+    fn routes(&self, controller_id: &str) -> Option<Router> {
+        self.members()
+            .get(controller_id)
+            .map(|member| member.routes.clone())
+    }
+
+    fn insert(&self, member: Member) {
+        self.members
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(member.group.id().to_owned(), member);
+    }
+
+    fn remove(&self, controller_id: &str) {
+        self.members
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(controller_id);
+    }
+}
+
+#[derive(Clone)]
+struct Directory(Arc<Fleet>);
 
 impl Directory {
-    fn routes(self) -> Router {
-        Router::new()
-            .route("/v1/controllers", get(list_controllers))
-            .route("/v1/arms", get(list_arms))
-            .route("/v1/arms/{arm_id}/state", get(arm_state))
-            .with_state(self)
+    fn any_group(&self) -> Option<Arc<Group>> {
+        self.0.groups().into_iter().next()
     }
 
-    fn render(
-        &self,
-        headers: &HeaderMap,
-        render: impl FnOnce(Vec<ControllerDescriptor>) -> Response,
-    ) -> Response {
-        let Some((controllers, revision)) = self.topology() else {
-            return maintenance();
-        };
-        if !expected_revision_matches(headers, revision) {
-            return participant_error(StatusCode::CONFLICT, "Controller revision changed");
-        }
-        tagged_response(render(controllers), revision)
-    }
-
-    fn workspace_controller(
-        &self,
-        controller_id: &str,
-    ) -> Result<Option<(Arc<Group>, ControllerDescriptor)>, Response> {
-        let Some(group) = self.scoped_group(controller_id) else {
-            return Ok(None);
-        };
-        let controller = group.provisioned_controller().ok_or_else(maintenance)?;
-        Ok(Some((Arc::clone(group), controller)))
-    }
-
-    fn scoped_group(&self, controller_id: &str) -> Option<&Arc<Group>> {
-        self.0.iter().find(|group| {
-            matches!(group.provisioned.as_slice(), [controller] if controller.id == controller_id)
-        })
+    fn group(&self, controller_id: &str) -> Option<Arc<Group>> {
+        self.0.group(controller_id)
     }
 
     // INVARIANT: Keep assignments visible during a controller handoff. Never
     // infer a smaller authorization set from whichever arms are online.
     fn workspace_topology(&self) -> Vec<ControllerDescriptor> {
         self.0
+            .groups()
             .iter()
-            .flat_map(|group| {
-                group
-                    .provisioned_controller()
-                    .map_or_else(|| group.provisioned.clone(), |controller| vec![controller])
-            })
+            .map(|group| group.provisioned_controller())
             .collect()
     }
-
-    fn topology(&self) -> Option<(Vec<ControllerDescriptor>, Option<u64>)> {
-        let mut controllers = Vec::new();
-        let mut revision = None;
-        for group in &self.0 {
-            let current = group.current.try_read().ok()?;
-            let active = current.as_ref()?;
-            if self.0.len() == 1 {
-                revision = active.revision.as_ref().map(|applied| applied.revision);
-            }
-            controllers.extend_from_slice(&active.api.topology);
-        }
-        Some((controllers, revision))
-    }
-}
-
-async fn list_controllers(State(directory): State<Directory>, headers: HeaderMap) -> Response {
-    directory.render(&headers, |controllers| Json(controllers).into_response())
-}
-
-async fn list_arms(State(directory): State<Directory>, headers: HeaderMap) -> Response {
-    directory.render(&headers, |controllers| {
-        Json(
-            controllers
-                .into_iter()
-                .flat_map(|controller| {
-                    controller.arm_ids.into_iter().map(move |id| ArmDescriptor {
-                        id,
-                        controller_id: controller.id.clone(),
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response()
-    })
-}
-
-async fn arm_state(
-    State(directory): State<Directory>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    scoped_arm_state(directory, &id, &id, &headers).await
-}
-
-async fn scoped_arm_state(
-    directory: Directory,
-    server_arm: &str,
-    public_arm: &str,
-    headers: &HeaderMap,
-) -> Response {
-    let mut unavailable = false;
-    for group in directory.0 {
-        let Ok(current) = group.current.try_read() else {
-            unavailable = true;
-            continue;
-        };
-        let Some(active) = current.as_ref() else {
-            unavailable = true;
-            continue;
-        };
-        let Some(link) = active.api.controllers.links.get(server_arm) else {
-            continue;
-        };
-        let revision = active.revision.as_ref().map(|applied| applied.revision);
-        if !expected_revision_matches(headers, revision) {
-            return participant_error(StatusCode::CONFLICT, "Controller revision changed");
-        }
-        let handle = link.handle();
-        drop(current);
-        let state = runtime::arm_state(public_arm, &handle).await;
-        return tagged_response(Json(state).into_response(), revision);
-    }
-    if unavailable {
-        return maintenance();
-    }
-    participant_error(StatusCode::NOT_FOUND, "Arm unavailable")
 }
 
 fn controller_scope(
     deployment: &ApiDeployment,
     management: Option<&Arc<dyn Management>>,
-) -> Option<(String, web::ControllerScope)> {
-    match deployment.groups.as_slice() {
-        [controller] => {
-            let id = &controller.name;
-            let arms = management.map_or_else(
-                || {
-                    controller
-                        .arms
-                        .iter()
-                        .map(|arm| arm.name.as_str().to_owned())
-                        .collect()
-                },
-                |store| store.provisioned_arms(id).into_iter().collect(),
-            );
-            Some((id.clone(), web::ControllerScope::new(id, Arc::new(arms))))
+) -> web::ControllerScope {
+    let controller = &deployment.group;
+    let mut arms: std::collections::BTreeSet<String> = controller
+        .arms
+        .iter()
+        .map(|arm| arm.name.as_str().to_owned())
+        .collect();
+    if let Some(store) = management {
+        arms.extend(store.provisioned_arms(&controller.name));
+    }
+    web::ControllerScope::new(&controller.name, arms)
+}
+
+pub(super) struct MountOptions {
+    pub(super) require_controller_membership: bool,
+    pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
+    pub(super) workspace_identity: Option<WorkspaceIdentityFactory>,
+    pub(super) recording_archive: Option<crate::RecordingArchiveFactory>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Retirement {
+    Retired,
+    // WHY: Maintenance or a recording is in progress. Retire it once that ends.
+    Deferred,
+}
+
+// WHY: Holds what starting a controller needs, so the fleet can start one
+// while the server runs exactly as it starts one at boot.
+pub(super) struct Controllers {
+    pub(super) fleet: Arc<Fleet>,
+    runtime: Handle,
+    address: SocketAddr,
+    capabilities: web::MediaCapabilities,
+    management: Option<Arc<dyn Management>>,
+    require_controller_membership: bool,
+    recording_archive: Option<crate::RecordingArchiveFactory>,
+    adoption: workspaces::Adoption,
+}
+
+impl Controllers {
+    pub(super) fn start(
+        &self,
+        deployment: ApiDeployment,
+        revision: Option<ConfigurationRevision>,
+    ) -> Result<()> {
+        let id = deployment.group.name.clone();
+        anyhow::ensure!(
+            !self.fleet.contains(&id),
+            "Controller {id} is already running"
+        );
+        let scope = controller_scope(&deployment, self.management.as_ref());
+        let mut telemetry = web::TelemetrySource::new(self.address, Some(scope.clone()));
+        let recorder_credential = telemetry.restrict_to_recorder();
+        let group = Arc::new(Group {
+            membership: Arc::clone(scope.membership()),
+            provisioned: ControllerDescriptor {
+                id: id.clone(),
+                arm_ids: deployment
+                    .group
+                    .arms
+                    .iter()
+                    .map(|arm| arm.name.as_str().to_owned())
+                    .collect(),
+                robot_id: None,
+            },
+            robot: std::sync::Mutex::default(),
+            recording: std::sync::Mutex::new(RobotRecording {
+                installed: None,
+                adopt: self.adoption.existing_robot_id(&id)?,
+            }),
+            cameras_deferred: AtomicBool::new(false),
+            reported_board: match &deployment.group.deployment {
+                super::ControllerDeployment::Remote(remote) => {
+                    Some(remote.reported_board.subscribe())
+                }
+                super::ControllerDeployment::Local(_) => None,
+            },
+            current: RwLock::new(None),
+            maintenance: Arc::default(),
+            sessions: hebbian_rua_core::runtime::RobotSessions::default(),
+            shutdown_requested: Arc::default(),
+            runtime: self.runtime.clone(),
+            source: self.management.clone().map(|store| (store, id.clone())),
+            draining: tokio::sync::watch::Sender::new(()),
+            telemetry,
+            capabilities: self.capabilities.clone(),
+            recording_archive: self.recording_archive.clone(),
+        });
+        let composition = deployment.composition.clone();
+        let pending = Installed::start(&group, deployment, revision, None)?;
+        let mut operator_routes = group.internal_routes(recorder_credential);
+        if let Some(store) = &self.management {
+            operator_routes =
+                operator_routes.merge(management::routes(&group, &id, store, scope.membership())?);
         }
-        _ => None,
+        // INVARIANT: /v1/controllers serves only the fleet and this server's own
+        // processes. Robot users reach a controller through /v1/robots after
+        // workspace authorization.
+        let routes = scope
+            .nest(
+                Router::new(),
+                operator_routes,
+                self.require_controller_membership,
+            )
+            .fallback(removed_route);
+        pending.publish(group.current.blocking_write());
+        group.record_robot(composition);
+        group.follow_reported_board();
+        group.watch_assignment();
+        self.fleet.insert(Member { group, routes });
+        Ok(())
+    }
+
+    // ROBOT-SAFETY: A retiring controller stops admitting work, then finishes
+    // stopping its arms, and only then leaves the fleet and its routes.
+    pub(super) fn retire(&self, controller_id: &str) -> Retirement {
+        let Some(group) = self.fleet.group(controller_id) else {
+            return Retirement::Retired;
+        };
+        if !group.begin_retirement() {
+            return Retirement::Deferred;
+        }
+        group.shutdown();
+        self.fleet.remove(controller_id);
+        Retirement::Retired
+    }
+
+    pub(super) fn shutdown(&self) {
+        let groups = self.fleet.groups();
+        for group in &groups {
+            group.begin_shutdown();
+        }
+        for group in groups {
+            group.shutdown();
+            self.fleet.remove(group.id());
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct MountOptions {
-    pub(super) require_gateway_membership: bool,
-    pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
+async fn dispatch_controller(
+    State(fleet): State<Arc<Fleet>>,
+    axum::extract::Path(parameters): axum::extract::Path<BTreeMap<String, String>>,
+    request: Request,
+) -> Response {
+    let controller_id = parameters.get("controller_id").map_or("", String::as_str);
+    let Some(routes) = fleet.routes(controller_id) else {
+        return participant_error(StatusCode::NOT_FOUND, "No such controller on this server");
+    };
+    match routes.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
 }
 
 pub(super) fn mount(
-    deployments: Vec<ApiDeployment>,
     runtime: &Handle,
     address: SocketAddr,
     capabilities: &web::MediaCapabilities,
     management: Option<&Arc<dyn Management>>,
-    shutdown_requested: &Arc<AtomicBool>,
     options: MountOptions,
-) -> Result<(Router, Vec<Arc<Group>>)> {
+) -> Result<(Router, Arc<Controllers>)> {
     let MountOptions {
-        require_gateway_membership,
+        require_controller_membership,
         workspace_catalog,
+        workspace_identity,
+        recording_archive,
     } = options;
-    let identity = workspaces::WorkspaceIdentityProvider::from_environment(address)?;
-    anyhow::ensure!(
-        identity.is_none()
-            || deployments
-                .iter()
-                .all(|deployment| deployment.groups.len() == 1),
-        "Shared Workspaces requires an api_groups entry for each controller when serving multiple controllers"
+    let access = workspaces::Access::from_environment(address, workspace_identity)?;
+    let workspace_stores = workspaces::configured_catalog(runtime, &access, workspace_catalog)?;
+    let fleet = Arc::new(Fleet::default());
+    let controllers = Arc::new(Controllers {
+        fleet: Arc::clone(&fleet),
+        runtime: runtime.clone(),
+        address,
+        capabilities: capabilities.clone(),
+        management: management.cloned(),
+        require_controller_membership,
+        recording_archive,
+        adoption: workspace_stores.adoption(),
+    });
+    let listener = health_routes().merge(
+        Router::new()
+            .route(
+                "/v1/controllers/{controller_id}",
+                axum::routing::any(dispatch_controller),
+            )
+            .route(
+                "/v1/controllers/{controller_id}/{*rest}",
+                axum::routing::any(dispatch_controller),
+            )
+            .with_state(Arc::clone(&fleet)),
     );
-    let workspace_stores =
-        workspaces::configured_catalog(runtime, identity.as_ref(), workspace_catalog)?;
-    let mut listener = health_routes();
-    let mut groups = Vec::new();
-    for deployment in deployments {
-        let controller = controller_scope(&deployment, management);
-        let scoped_only = deployment.storage_scope.is_some() || require_gateway_membership;
-        anyhow::ensure!(
-            !scoped_only || controller.is_some(),
-            "Controller-scoped access requires one controller per API group"
-        );
-        let id = controller.as_ref().map(|(id, _)| id.clone());
-        let mut telemetry =
-            web::TelemetrySource::new(address, controller.as_ref().map(|(_, scope)| scope.clone()));
-        let recorder_credential = identity.as_ref().map(|_| telemetry.restrict_to_recorder());
-        let group = Arc::new(Group {
-            provisioned: deployment
-                .groups
-                .iter()
-                .map(|controller| ControllerDescriptor {
-                    id: controller.name.clone(),
-                    arm_ids: controller
-                        .arms
-                        .iter()
-                        .map(|arm| arm.name.as_str().to_owned())
-                        .collect(),
-                })
-                .collect(),
-            current: RwLock::new(None),
-            maintenance: Arc::default(),
-            shutdown_requested: Arc::clone(shutdown_requested),
-            runtime: runtime.clone(),
-            source: management.cloned().zip(id.clone()),
-            draining: tokio::sync::watch::Sender::new(()),
-            telemetry,
-            capabilities: capabilities.clone(),
-        });
-        let revision = management
-            .map(|store| {
-                store.initial(
-                    id.as_deref()
-                        .context("Management requires isolated controllers")?,
-                )
-            })
-            .transpose()?;
-        let pending = Installed::start(&group, deployment, revision, None)?;
-        let participant_routes = group.routes();
-        if let Some((id, scope)) = controller {
-            let mut routes = if let Some(credential) = recorder_credential {
-                group.internal_routes(credential)
-            } else {
-                participant_routes
-                    .clone()
-                    .merge(Directory(vec![group.clone()]).routes())
-            };
-            if let Some(store) = management {
-                routes = routes.merge(management::routes(&group, &id, store, scope.provisioned())?);
-            }
-            // INVARIANT: Shared mode retains the protected fleet management routes.
-            // Participant traffic can only reach the explicit workspace routes.
-            if identity.is_none() {
-                listener = scope.nest(listener, routes, require_gateway_membership);
-            } else {
-                listener = scope.nest_management(listener, routes, require_gateway_membership);
-            }
+    let camera_journal = match &access {
+        workspaces::Access::SharedIdentity(_) => {
+            recover_shared_camera_journal(runtime, capabilities, workspace_stores.viewer_grants())?
         }
-        if identity.is_none() && !scoped_only {
-            listener = listener.fallback_service(participant_routes);
-        }
-        pending.publish(group.current.blocking_write());
-        group.watch_assignment();
-        groups.push(group);
-    }
-    if let Some(identity) = identity {
-        // INVARIANT: Shared identity only exposes explicitly authorized runtime routes.
-        listener = listener.merge(workspaces::authenticated_routes(
-            Directory(groups.clone()),
-            identity,
+        workspaces::Access::LocalOperator { .. } => None,
+    };
+    let listener = match management {
+        Some(store) => listener
+            .merge(management::cameras::routes(store, Arc::clone(&fleet))?)
+            .merge(management::robots::routes(store, Arc::clone(&fleet))?),
+        None => listener,
+    };
+    let listener = listener
+        .merge(workspaces::routes(
+            Directory(fleet),
+            access,
             workspace_stores,
-            recover_shared_camera_journal(runtime, capabilities)?,
-        ));
-    } else if !require_gateway_membership {
-        listener = mount_local_routes(
-            listener,
-            Directory(groups.clone()),
-            address,
-            workspace_stores,
-        );
-    }
-    let listener = listener.layer(axum::middleware::from_fn(crate::telemetry::trace_request));
-    Ok((listener, groups))
+            camera_journal,
+        ))
+        .fallback(removed_route)
+        .layer(axum::middleware::from_fn(crate::telemetry::trace_request));
+    Ok((listener, controllers))
 }
 
-fn mount_local_routes(
-    mut listener: Router,
-    directory: Directory,
-    address: SocketAddr,
-    workspace_stores: workspaces::WorkspaceStores,
-) -> Router {
-    if address.ip().to_canonical().is_loopback() {
-        listener = listener.merge(workspaces::routes(
-            directory.clone(),
-            address,
-            workspace_stores,
-        ));
-    }
-    listener.merge(directory.routes())
+const REMOVED_ROUTE_MESSAGE: &str = "This RUA API path does not exist. Robot operations are \
+served under /v1/robots/{robot_id}. Update your RUA CLI, SDK or app to the latest version.";
+
+async fn removed_route() -> Response {
+    (
+        StatusCode::GONE,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-8",
+        )],
+        REMOVED_ROUTE_MESSAGE,
+    )
+        .into_response()
 }
 
 fn recover_shared_camera_journal(
     runtime: &Handle,
     capabilities: &web::MediaCapabilities,
+    stored: Option<Arc<dyn hebbian_rua_server::workspace_catalog::ViewerGrantJournal>>,
 ) -> Result<Option<Arc<web::SharedCameraJournal>>> {
     let web::MediaCapabilities::LiveKit { credentials, .. } = capabilities else {
         return Ok(None);
@@ -854,7 +1238,32 @@ fn recover_shared_camera_journal(
     if !credentials.supports_viewer_revocation() {
         return Ok(None);
     }
-    let path = workspaces::database_path()
-        .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
-    web::SharedCameraJournal::recover(runtime, &path, credentials.clone()).map(Some)
+    let grants = if let Some(grants) = stored {
+        // WHY: Earlier servers kept viewer grants in the local workspace
+        // database. Moving them lets recovery revoke viewers connected before
+        // the server moved to an external catalog.
+        if let Some(path) = workspaces::database_path().filter(|path| path.exists()) {
+            let local = web::LocalViewerGrants::open(&path)?;
+            runtime.block_on(async {
+                use hebbian_rua_server::workspace_catalog::ViewerGrantJournal as _;
+                for (identity, rooms) in local.pending().await? {
+                    grants.record(identity.clone(), rooms).await?;
+                    local.finish(identity).await?;
+                }
+                anyhow::Ok(())
+            })?;
+        }
+        grants
+    } else {
+        let path = workspaces::database_path()
+            .context("Set RUA_WORKSPACE_DATABASE for shared camera recovery")?;
+        Arc::new(web::LocalViewerGrants::open(&path)?)
+    };
+    runtime
+        .block_on(web::SharedCameraJournal::recover(
+            runtime,
+            grants,
+            credentials.clone(),
+        ))
+        .map(Some)
 }

@@ -23,34 +23,28 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let fixtures = root.join("server/tests/fixtures");
     let certificate = fixtures.join("controller-loopback-test-cert.pem");
-    // WHY: This public test key is only used for a localhost certificate.
-    let key = fixtures.join("controller-loopback-test-key.pem");
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
-    let configuration = directory.join("server.json");
+    let configuration = directory.join("configuration");
     let listening_address = {
         let reservation = TcpListener::bind(("127.0.0.1", 0)).await?;
         reservation.local_addr()?
     };
     let credential = Uuid::new_v4().to_string();
-    std::fs::write(
-        &configuration,
-        serde_json::to_vec(&serde_json::json!({
-            "arms": {"arm": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
-            "controllers": {"main": {"arms": ["arm"], "deployment": {
-                "mode": "remote",
-                "address": listening_address,
-                "credential_env": "RUA_CONTROLLER_CREDENTIAL",
-                "tls_certificate": certificate,
-                "tls_key": key
-            }}}
-        }))?,
-    )?;
+    let settings = write_remote_record(directory, &fixtures, &configuration, listening_address)?;
     let mut server = server_command(&root, directory, &configuration)
+        .arg("--config")
+        .arg(&settings)
         .env("RUA_CONTROLLER_CREDENTIAL", &credential)
         .spawn()?;
     let mut server_output = BufReader::new(server.stderr.take().unwrap()).lines();
-    let http_address = wait_for_http_address(&mut server_output).await?;
+    let api = wait_for_http_address(&mut server_output).await?;
+    let robots: Vec<hebbian_contracts::Robot> = reqwest::get(format!("{api}/v1/robots"))
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let http_address = format!("{api}/v1/robots/{}", robots[0].id);
     let _drain_output = tokio::spawn(async move {
         while server_output
             .next_line()
@@ -166,8 +160,18 @@ async fn enable_simulated_arm(http: &reqwest::Client, http_address: &str) -> any
         .error_for_status()?
         .json()
         .await?;
+    let connected: serde_json::Value = http
+        .post(format!("{http_address}/session/connect"))
+        .json(&serde_json::json!({"client": "test", "record": false}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let connection = connected["connection_id"].as_str().unwrap_or_default();
     let answer: serde_json::Value = http
         .post(format!("{http_address}/commands"))
+        .header("x-rua-connection", connection)
         .json(&serde_json::json!({
             "operation_id": Uuid::new_v4(),
             "server_instance_id": instance["id"],
@@ -314,4 +318,31 @@ fn server_hello_group(hello: &[u8]) -> Option<NamedGroup> {
         extensions = extensions.get(4 + length..)?;
     }
     None
+}
+
+fn write_remote_record(
+    directory: &Path,
+    fixtures: &Path,
+    configuration: &Path,
+    listening_address: SocketAddr,
+) -> anyhow::Result<std::path::PathBuf> {
+    let settings = directory.join("server.json");
+    std::fs::write(
+        &settings,
+        serde_json::to_vec(&serde_json::json!({"files_directory": fixtures}))?,
+    )?;
+    crate::controller_records::write(
+        configuration,
+        &serde_json::json!({"main": {
+            "arms": {"arm": crate::controller_records::simulated_arm(None)},
+            "deployment": {
+                "mode": "remote",
+                "address": listening_address,
+                "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+                "tls_certificate": "controller-loopback-test-cert.pem",
+                "tls_key": "controller-loopback-test-key.pem"
+            }
+        }}),
+    )?;
+    Ok(settings)
 }

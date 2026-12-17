@@ -13,9 +13,11 @@ use uuid::Uuid;
 use super::{
     AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryJobMatch,
     HistoryMatches, HistoryQuery, HistoryTaskMatch, JobEvent, JobRecordingReference, JobRun,
-    JobSubmissionRecord, OperatorRole, UnixNanos, event_payload, resolve_interrupted_phase,
-    resolve_interrupted_run, resolve_interrupted_submission,
+    JobSubmissionRecord, OperatorRole, RobotId, SessionId, UnixNanos, event_payload,
+    resolve_interrupted_phase, resolve_interrupted_run, resolve_interrupted_submission,
 };
+
+mod sessions;
 
 #[derive(Clone)]
 pub(super) struct PostgresHistory {
@@ -32,6 +34,8 @@ type JobSearchRow = (
     Option<String>,
     i64,
     Uuid,
+    Option<String>,
+    Option<Uuid>,
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +65,7 @@ impl PostgresHistory {
         &self,
         id: &str,
         instance: &str,
+        (robot, session): (Option<&RobotId>, Option<&SessionId>),
         submission: JobSubmissionRecord,
         attempt_id: Uuid,
         state: ReservationState,
@@ -69,13 +74,15 @@ impl PostgresHistory {
         let mut transaction = self.pool.begin().await?;
         let inserted = query(
             "INSERT INTO rua_history.job_submissions
-             (api_group, run_id, server_instance_id, submitted_unix_nano)
-             VALUES ($1, $2, $3, $4) ON CONFLICT (api_group, run_id) DO NOTHING",
+             (api_group, run_id, server_instance_id, submitted_unix_nano, robot_id, session_id)
+             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (api_group, run_id) DO NOTHING",
         )
         .bind(self.group.as_ref())
         .bind(id)
         .bind(instance)
         .bind(now()?)
+        .bind(robot.map(RobotId::as_str))
+        .bind(session_uuid(session)?)
         .execute(&mut *transaction)
         .await?
         .rows_affected()
@@ -171,6 +178,8 @@ impl PostgresHistory {
     pub(super) async fn append_agent_event(
         &self,
         event: AgentHistoryEvent,
+        robot: Option<&RobotId>,
+        session: Option<&SessionId>,
     ) -> Result<AgentEventReceipt> {
         let mut transaction = self.pool.begin().await?;
         // INVARIANT: Serialize same-task inserts so a later cursor cannot skip an earlier uncommitted row.
@@ -181,14 +190,16 @@ impl PostgresHistory {
             .await?;
         let payload = serde_json::to_value(&event)?;
         let inserted = query(
-            "INSERT INTO rua_history.agent_events (api_group, event_id, task_id, received_unix_nano, payload)
-             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (api_group, event_id) DO NOTHING",
+            "INSERT INTO rua_history.agent_events (api_group, event_id, task_id, received_unix_nano, payload, robot_id, session_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (api_group, event_id) DO NOTHING",
         )
         .bind(self.group.as_ref())
         .bind(&event.event_id)
         .bind(&event.task_id)
         .bind(now()?)
         .bind(&payload)
+        .bind(robot.map(RobotId::as_str))
+        .bind(session_uuid(session)?)
         .execute(&mut *transaction)
         .await?
         .rows_affected() == 1;
@@ -356,6 +367,57 @@ impl PostgresHistory {
         Ok(Some(trace))
     }
 
+    pub(super) async fn forget_before(
+        &self,
+        cutoff: UnixNanos,
+        current_instance: &str,
+    ) -> Result<u64> {
+        let cutoff = i64::try_from(cutoff.0)?;
+        let current_instance = Uuid::parse_str(current_instance)?;
+        let mut transaction = self.pool.begin().await?;
+        // INVARIANT: A submission is always written with its first event, so a
+        // submission left without events is one whose finished run was deleted.
+        query(
+            "DELETE FROM rua_history.job_events WHERE api_group = $1 AND run_id IN (
+                 SELECT run_id FROM rua_history.job_submissions jobs
+                 WHERE api_group = $1
+                   AND (SELECT max(received_unix_nano) FROM rua_history.job_events
+                        WHERE api_group = $1 AND run_id = jobs.run_id) < $2
+                   AND (jobs.server_instance_id <> $3
+                        OR EXISTS (SELECT 1 FROM rua_history.job_events
+                                WHERE api_group = $1 AND run_id = jobs.run_id AND kind = 'rejected')
+                        OR (SELECT payload #>> '{phase,state}' FROM rua_history.job_events
+                            WHERE api_group = $1 AND run_id = jobs.run_id AND kind = 'run_state'
+                            ORDER BY sequence DESC LIMIT 1) IN ('completed', 'canceled', 'stopped')))",
+        )
+        .bind(self.group.as_ref())
+        .bind(cutoff)
+        .bind(current_instance)
+        .execute(&mut *transaction)
+        .await?;
+        let forgotten_runs = query(
+            "DELETE FROM rua_history.job_submissions jobs
+             WHERE api_group = $1 AND submitted_unix_nano < $2
+               AND NOT EXISTS (SELECT 1 FROM rua_history.job_events
+                               WHERE api_group = $1 AND run_id = jobs.run_id)",
+        )
+        .bind(self.group.as_ref())
+        .bind(cutoff)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+        let forgotten_events = query(
+            "DELETE FROM rua_history.agent_events WHERE api_group = $1 AND received_unix_nano < $2",
+        )
+        .bind(self.group.as_ref())
+        .bind(cutoff)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+        transaction.commit().await?;
+        Ok(forgotten_runs + forgotten_events)
+    }
+
     pub(super) async fn search(
         &self,
         filters: HistoryQuery,
@@ -367,6 +429,17 @@ impl PostgresHistory {
             .text
             .as_deref()
             .filter(|text| !text.trim().is_empty());
+        let session_ids = filters
+            .session_ids
+            .as_ref()
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| Uuid::parse_str(id.as_str()))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        let from = super::sessions::signed(filters.from_unix_nano)?;
+        let until = super::sessions::signed(filters.until_unix_nano)?;
         let role = filters.operator.map(|holder| match holder {
             OperatorRole::Agent => "agent",
             OperatorRole::Manual => "manual",
@@ -384,6 +457,10 @@ impl PostgresHistory {
                 .bind(filters.failures_only)
                 .bind(role)
                 .bind(FETCH_LIMIT)
+                .bind(filters.robot_id.as_ref().map(RobotId::as_str))
+                .bind(&session_ids)
+                .bind(from)
+                .bind(until)
                 .fetch_all(&mut *transaction)
                 .await?;
         let jobs: Vec<JobSearchRow> = query_as(include_str!("../postgres_history_jobs.sql"))
@@ -395,6 +472,10 @@ impl PostgresHistory {
             .bind(role)
             .bind(FETCH_LIMIT)
             .bind(Uuid::parse_str(current_instance)?)
+            .bind(filters.robot_id.as_ref().map(RobotId::as_str))
+            .bind(&session_ids)
+            .bind(from)
+            .bind(until)
             .fetch_all(&mut *transaction)
             .await?;
         transaction.commit().await?;
@@ -434,7 +515,18 @@ pub(super) async fn with_deadline<T>(
 }
 
 fn job_match(row: JobSearchRow, current_instance: &str) -> Result<HistoryJobMatch> {
-    let (run_id, task_id, operator, demonstration_label, phase, rejection, time, instance) = row;
+    let (
+        run_id,
+        task_id,
+        operator,
+        demonstration_label,
+        phase,
+        rejection,
+        time,
+        instance,
+        robot_id,
+        session_id,
+    ) = row;
     let instance = instance.to_string();
     let phase = phase.as_deref().map(serde_json::from_str).transpose()?;
     Ok(HistoryJobMatch {
@@ -450,7 +542,19 @@ fn job_match(row: JobSearchRow, current_instance: &str) -> Result<HistoryJobMatc
         ),
         phase: phase.map(|phase| resolve_interrupted_phase(phase, &instance, current_instance)),
         submitted_unix_nano: UnixNanos(time.try_into()?),
+        robot_id: robot_id
+            .map(RobotId::try_from)
+            .transpose()
+            .map_err(anyhow::Error::msg)?,
+        session_id: session_id
+            .map(|id| SessionId::try_from(id.to_string()))
+            .transpose()
+            .map_err(anyhow::Error::msg)?,
     })
+}
+
+fn session_uuid(session: Option<&SessionId>) -> Result<Option<Uuid>> {
+    Ok(session.map(|id| Uuid::parse_str(id.as_str())).transpose()?)
 }
 
 fn now() -> Result<i64> {

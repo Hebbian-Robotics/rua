@@ -12,6 +12,7 @@ use super::history::JobEvent;
 use super::submissions::{JobReservation, OperationId, SubmissionCompletion, wait_for_outcome};
 use super::{
     ExecutionRefusal, JobCompilation, JobError, JobHistory, JobRuntime, RetainedJobArtifact,
+    SubmissionContext, WorkAuthority,
 };
 
 type SubmissionGenerations =
@@ -57,14 +58,29 @@ impl JobRuntime {
 
     pub async fn submit_authorized_job(
         self: &Arc<Self>,
+        request: SubmitJobRunRequest,
+        authorization: Option<SessionAuthorization>,
+    ) -> Result<String, JobError> {
+        self.submit_authorized_job_with_context(
+            request,
+            authorization,
+            SubmissionContext::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn submit_authorized_job_with_context(
+        self: &Arc<Self>,
         mut request: SubmitJobRunRequest,
         authorization: Option<SessionAuthorization>,
+        context: SubmissionContext,
     ) -> Result<String, JobError> {
         self.require_server_instance(&request.server_instance_id)?;
         let id = OperationId::try_from(request.request_id.as_str())?;
         request.request_id = id.canonical_string();
         match &mut request.program {
-            JobProgram::Source { .. }
+            JobProgram::Interactive { .. }
+            | JobProgram::Source { .. }
             | JobProgram::Compiled {
                 continuation: None, ..
             } => {}
@@ -83,10 +99,16 @@ impl JobRuntime {
             }
         }
 
-        let generations = self.capture_generations();
+        let generations = self.capture_generations().map(|mut generations| {
+            if let WorkAuthority::ReturnHome { arm, ticket } = &context.authority {
+                generations.insert(arm.clone(), ticket.clone());
+            }
+            generations
+        });
         let runtime = Arc::clone(self);
         let request = Arc::new(request);
         let submission = Arc::clone(&request);
+        let parent = tracing::Span::current();
         // INVARIANT: Start the worker inside the reservation decision. A caller
         // dropping its future must never leave a reservation without a worker.
         let decision = self
@@ -99,7 +121,7 @@ impl JobRuntime {
                         cancellation,
                     } => {
                         let span = tracing::info_span!(
-                            target: "rua::jobs", "job.submit", run_id = %id.canonical_string()
+                            target: "rua::jobs", parent: &parent, "job.submit", run_id = %id.canonical_string()
                         );
                         Ok(SubmissionCompletion::start(
                             outcome,
@@ -111,7 +133,7 @@ impl JobRuntime {
                                     submission,
                                     cancellation,
                                     generations,
-                                    authorization,
+                                    (authorization, context),
                                     completion,
                                 );
                                 tokio::spawn(worker.instrument(span));
@@ -150,7 +172,7 @@ async fn run_submission(
     request: Arc<SubmitJobRunRequest>,
     cancellation: tokio::sync::watch::Sender<bool>,
     generations: Result<SubmissionGenerations, JobError>,
-    authorization: Option<SessionAuthorization>,
+    (authorization, context): (Option<SessionAuthorization>, SubmissionContext),
     completion: SubmissionCompletion<String, JobError>,
 ) {
     let shared_job = authorization.is_some();
@@ -162,6 +184,7 @@ async fn run_submission(
             &request,
             work_cancellation.clone(),
             generations,
+            context,
         )
         .await;
         let job_id = result.as_ref().ok().filter(|_| shared_job).cloned();
@@ -206,7 +229,9 @@ async fn execute_recorded_submission(
     request: &SubmitJobRunRequest,
     cancellation: tokio::sync::watch::Sender<bool>,
     generations: Result<SubmissionGenerations, JobError>,
+    context: SubmissionContext,
 ) -> Result<String, JobError> {
+    let trace_context = motion_trace_context(request, context.trace.clone());
     let purpose = request.purpose.trim();
     if purpose.is_empty() {
         return Err(JobError::MissingPurpose);
@@ -247,7 +272,7 @@ async fn execute_recorded_submission(
                 purpose: purpose.to_owned(),
                 operator,
                 demonstration_label,
-                trace_context: request.trace_context.clone(),
+                trace_context: trace_context.clone(),
             },
         )
         .await
@@ -259,7 +284,32 @@ async fn execute_recorded_submission(
     }
     // WHY: A retry can still return a previous outcome while the assignment
     // is unavailable. Only a new operation needs current authority.
-    let result = match generations {
+    // INVARIANT: Check the connection once. A job accepted before its session
+    // began to end runs to completion.
+    // A client cannot connect while the robot is unavailable, so report that first.
+    let admitted = runtime
+        .ensure_assignment_ready()
+        .await
+        .map_err(JobError::Unavailable)
+        .and_then(|()| {
+            runtime
+                .ensure_connected(&context)
+                .map_err(JobError::SessionRequired)
+        })
+        .and(generations);
+    let result = match admitted {
+        Ok(generations) if matches!(request.program, JobProgram::Interactive { .. }) => {
+            runtime
+                .start_interactive(
+                    id,
+                    request,
+                    cancellation.subscribe(),
+                    history.clone(),
+                    generations,
+                    context,
+                )
+                .await
+        }
         Ok(generations) => {
             execute_submission(
                 runtime,
@@ -268,6 +318,7 @@ async fn execute_recorded_submission(
                 cancellation,
                 history.clone(),
                 generations,
+                trace_context.and_then(|context| context.trace),
             )
             .await
         }
@@ -324,12 +375,9 @@ async fn execute_submission(
     cancellation: tokio::sync::watch::Sender<bool>,
     history: JobHistory,
     generations: SubmissionGenerations,
+    trace_context: Option<hebbian_contracts::TraceContext>,
 ) -> Result<String, JobError> {
     runtime.check_accepting_jobs()?;
-    runtime
-        .ensure_assignment_ready()
-        .await
-        .map_err(JobError::Unavailable)?;
     let assignment = runtime.assigned_arms()?;
     let prepared = {
         let runtime = Arc::clone(&runtime);
@@ -382,16 +430,33 @@ async fn execute_submission(
                 expected_revisions: request.expected_revisions.clone(),
                 prior_run,
                 history,
-                trace_context: request
-                    .trace_context
-                    .clone()
-                    .and_then(|context| context.trace),
+                trace_context,
             },
             request.capture_cameras.clone(),
             request.await_first_admission,
         )
         .await?;
     Ok(operation_id.canonical_string())
+}
+
+fn motion_trace_context(
+    request: &SubmitJobRunRequest,
+    transport_trace: Option<hebbian_contracts::TraceContext>,
+) -> Option<hebbian_contracts::JobTraceContext> {
+    let Some(transport_trace) = transport_trace else {
+        return request.trace_context.clone();
+    };
+    let mut context = request
+        .trace_context
+        .clone()
+        .unwrap_or(hebbian_contracts::JobTraceContext {
+            task_id: None,
+            turn_id: None,
+            tool_call_id: None,
+            trace: None,
+        });
+    context.trace.get_or_insert(transport_trace);
+    Some(context)
 }
 
 struct PreparedJob {
@@ -401,6 +466,7 @@ struct PreparedJob {
 
 fn prepare_submission(runtime: &JobRuntime, program: JobProgram) -> Result<PreparedJob, JobError> {
     let (source, prior_job) = match program {
+        JobProgram::Interactive { .. } => return Err(JobError::IncompatibleCompilation),
         JobProgram::Source { job } => (job, None),
         JobProgram::Continue {
             prior_job_run_id,

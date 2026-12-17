@@ -15,50 +15,33 @@ Build the server and client from the same revision.
 cargo build --locked -p hebbian-rua-server -p hebbian-rua
 ```
 
-Save this example as `server.json`. It uses two stand-ins with illustrative
-mounts and requires no physical arms. For hardware, use your registered
-profiles, calibrations and measured mounts.
+Save `{}` as `server.json`. The server accepts `files_directory` for relative
+file references and `media_room_namespace` for media isolation. The controller
+store holds the hardware and deployment settings.
+
+Save this example as `pair.json`. It uses two stand-ins with illustrative
+mounts. For a registered arm use `{"source":"registered","serial":"ADAPTER_SERIAL"}`
+and configure the appropriate deployment mode.
 
 ```json
 {
+  "deployment": {"mode": "stand_in"},
   "arms": {
     "left": {
+      "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
       "profile_arm": "arm",
       "base_pose": {"position_meters": [0, 0.2, 0], "yaw_radians": 0}
     },
     "right": {
+      "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
       "profile_arm": "arm",
       "base_pose": {"position_meters": [0, -0.2, 0], "yaw_radians": 0}
     }
-  },
-  "controllers": {
-    "pair": {"arms": ["left", "right"], "deployment": {"mode": "stand_in"}}
   }
 }
 ```
-
-```sh
-target/debug/hebbian-rua-server check-setup --config server.json
-target/debug/hebbian-rua-server schema --group-configuration
-```
-
-The first command uses startup's profile, assignment, model, mount and
-frequency checks. It prints each provisioned group's initial configuration
-and the checks still needed on a live system. It uses temporary scratch space
-without creating the server's working files, opening devices, binding a
-listener or issuing pairing credentials. The second command prints the
-[JSON Schema](../schemas/group-configuration.schema.json) for an editable
-group. It is distinct from the [server setup](controller.md#configuring-the-server)
-that defines the permitted hardware, network and credentials.
-
-For a local registered SO-101, set the deployment mode to `hardware` and use
-`"so101_serial"` on the arm entry in place of `profile` and `profile_arm`.
-Supply `so101_config_directory` if your arm registry lives outside its usual
-location. The controller resolves the adapter at startup for each selected
-arm. Check the physical arm and adapter pairing before applying a change.
-An adapter serial alone cannot establish which arm it is plugged into.
 
 ## Enable local configuration management
 
@@ -80,8 +63,20 @@ Keep the operator directory private and reuse the same stored token on
 restart. See [media prerequisites](cameras.md#rua-configuration) for the
 companion and camera setup. When managing several controllers in one server,
 configure [independent API groups](controller.md#serving-independent-controllers-from-one-process).
-The first start initializes each group. Later starts load its approved
-revision from the directory, even if the original setup lists more arms.
+From another terminal with the same management token, create the pair
+and inspect its runtime status.
+
+```sh
+rua operator controllers apply pair pair.json
+rua operator controllers list
+rua operator controllers show pair
+```
+
+To update the pair, edit the provisioning JSON and run
+`rua operator controllers apply pair pair.json --expected-revision 1`,
+substituting the revision you read. To drain and retire a controller, use
+`rua operator controllers retire pair --expected-revision 2` with its current
+revision. Retired controller IDs stay reserved.
 
 ## Plan and apply a change
 
@@ -98,9 +93,16 @@ target/debug/rua configuration --group pair plan "$HOME/.config/rua-demo/left.js
 cat "$HOME/.config/rua-demo/change.json"
 ```
 
+An arm is named by its key in `arms`. To install an arm the server was not
+started with, give it a new name and its USB adapter serial, for example
+`{"arms": {"arm1": {"serial": "5B7B009587"}}}`. The server loads its profile and
+calibration from the SO-101 arm registry (`$SO101_SETUP_DIRECTORY`), so the
+adapter needs an entry there. This works for hardware and remote controllers;
+one adapter can belong to only one arm.
+
 Check the server, group, expected revision, changed fields and confirmations.
 The example uses stand-ins, so it can switch directly. For physical hardware,
-finish jobs and recordings, release control, support the arms and disable
+finish jobs, [end the session](sessions.md#how-a-session-ends), support the arms and disable
 them. With the existing bindings intact, first plan and apply a configuration
 with `parked` set to true. The controller can be waiting for feedback or the
 servo supplies can already be off. Verify that
@@ -146,7 +148,7 @@ new revision even when its controller bundle is identical to an earlier one.
 
 | Result | Next step |
 | --- | --- |
-| Busy, reserved, active recovery or finalizing recording | Resolve the reported blocker before applying. Stop and disable remain available. |
+| Open session, busy, reserved or active recovery | Resolve the reported blocker before applying. Stop and disable remain available. |
 | Stale proposal | Read the latest configuration and make a new plan. |
 | Desired and applied revisions differ | Inspect status and retry the reviewed proposal if the target still matches. |
 | Current revision differs from the last verified one | Verify the current revision once it is applied. Check controller and media status separately. |
@@ -183,7 +185,7 @@ step, including plan and apply.
 
 ```sh
 RUA_MANAGEMENT_TOKEN="$OPERATOR_SESSION" target/debug/rua configuration \
-  --server "$GATEWAY_ORIGIN" --api-prefix v1/fleet --group pair status
+  --api-url "$GATEWAY_ORIGIN" --api-prefix v1/fleet --group pair status
 ```
 
 The Rust equivalent is
@@ -201,14 +203,39 @@ a database write returns HTTP 403.
 
 ### Database contract
 
-Provide these functions in the `rua_configuration` schema. All return a
+Provide these functions in the `rua_configuration` schema. Group operations return a
 JSONB [configuration revision](../contracts/src/server/configuration.rs).
 
 | Function | Arguments, in order |
 | --- | --- |
+| `list_controllers` | namespace text |
+| `read_controller` | namespace text, controller text |
+| `commit_controller` | namespace text, controller text, expected revision bigint, provisioning jsonb, `p_proof` text |
+| `retire_controller` | namespace text, controller text, expected revision bigint, `p_proof` text |
 | `read_group` | namespace text, group text |
 | `commit_group` | namespace text, group text, expected revision bigint, target jsonb, `p_proof` text |
 | `verify_group` | namespace text, group text, expected revision bigint, `p_proof` text |
+| `list_cameras` | namespace text |
+| `read_camera` | namespace text, camera ID text |
+| `read_camera_revision` | namespace text, camera ID text, revision bigint |
+| `commit_camera` | namespace text, camera ID text, expected revision bigint, camera jsonb, `p_proof` text |
+| `import_cameras` | namespace text, camera revisions jsonb |
+
+Controller reads and writes return a [provisioning revision](../contracts/src/server/controller_provisioning.rs)
+with `controller`, `revision`, `provisioning` and optional `retired_unix_millis`.
+An unknown controller reads as null. Creation expects revision zero.
+Retirement keeps the final provisioning and permanently reserves the ID.
+Return the generation and controller array together from `list_controllers`.
+Increment the namespace generation in the same transaction as each change.
+An identical write leaves both counters unchanged.
+
+The camera functions return a JSONB [camera revision](../contracts/src/server/camera_registry.rs),
+or an array of them for `list_cameras`. `read_camera` returns null for an
+unknown camera. `commit_camera` creates the camera when the expected revision
+is 0, and otherwise advances it by one. Keep every revision readable.
+`import_cameras` writes the given first revisions only while the namespace
+has no cameras, in one transaction, and returns the registry like
+`list_cameras`.
 
 The server passes the credential by the argument name `p_proof`. Restrict
 the runtime role to its namespace and grant execution of these

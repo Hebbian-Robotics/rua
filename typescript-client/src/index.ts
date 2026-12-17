@@ -2,6 +2,12 @@ export { type AgentTask, runAgentTask } from "./agent-task.js";
 export * from "./generated/api-schemas.js";
 export { armPowerCommands } from "./generated/arm-commands.js";
 export { createHistoryTool } from "./history-tool.js";
+export {
+  createInteractiveJob,
+  type InteractiveJob,
+  type InteractiveJobOptions,
+  type InteractiveRequest,
+} from "./interactive-job.js";
 export { jobOutcome } from "./job-outcome.js";
 export type {
   ModelContent,
@@ -22,6 +28,7 @@ export {
   conciseResponse,
   modelResponse,
 } from "./response-format.js";
+export type { ConnectOptions, RobotConnection } from "./robot-session.js";
 export type {
   JobImage,
   JobImageHistory,
@@ -32,6 +39,16 @@ export type {
   ToolCallWrapper,
 } from "./robot-tool-types.js";
 export { createRobotTools, type RobotToolsOptions } from "./robot-tools.js";
+export {
+  connectRobot,
+  createRuaApi,
+  parseRobotSelection,
+  type RobotSelection,
+  RobotSelectionError,
+  type RuaApi,
+  type RuaApiOptions,
+  selectRobot,
+} from "./rua-api.js";
 export type {
   ArmCommandOptions,
   JobRunHandle,

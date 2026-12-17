@@ -1,3 +1,4 @@
+import copy
 import math
 
 import numpy as np
@@ -102,6 +103,14 @@ def compile_scene(
         "implicitfast": mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
     }[settings.integrator]
     return model
+
+
+def camera_snapshot(model: mujoco.MjModel, data: mujoco.MjData) -> mujoco.MjData:
+    # WHY: mj_step integrates joints after computing camera and geometry poses.
+    # Refresh those poses on demand without changing the plant's feedback.
+    snapshot = copy.copy(data)
+    mujoco.mj_fwdPosition(model, snapshot)
+    return snapshot
 
 
 def overview_camera(configs: dict[str, ArmConfig]) -> mujoco.MjvCamera:

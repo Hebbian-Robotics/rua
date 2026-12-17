@@ -35,6 +35,8 @@ from hebbian_rua.client.server_types import jobs_traced_with
 from tests.fixture_server import (
     ARM,
     REPOSITORY_ROOT,
+    robot_history_database,
+    robot_url,
     running_server,
     server_process,
     wait_until_server_live,
@@ -56,12 +58,12 @@ async def run_python_operation(
                 },
             }
         )
-        async with RuaClient(server_url) as client:
+        async with RuaClient(server_url) as client, client.session(record=False):
             await client.record_agent_history_event(event)
             page = await client.read_task_history_events(event.task_id)
             assert page.events == [event]
         return event.event_id
-    async with RuaClient(server_url) as client:
+    async with RuaClient(server_url) as client, client.session(record=False):
         arm = client.arm(ARM)
         if operation == "run_job":
             sequence = await arm.run_job(
@@ -105,6 +107,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
     success_status = 200
     with running_server(server_binary) as server:
         upstream_address = urlsplit(server.server)
+        robot_path = urlsplit(server.robot).path
         submissions: list[tuple[str, str]] = []
         submissions_lock = Lock()
 
@@ -113,7 +116,12 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
                 body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 headers = {
                     name: self.headers[name]
-                    for name in ("Content-Type", "Last-Event-ID", "X-RUA-Run-Cursor")
+                    for name in (
+                        "Content-Type",
+                        "Last-Event-ID",
+                        "X-RUA-Connection",
+                        "X-RUA-Run-Cursor",
+                    )
                     if name in self.headers
                 }
                 upstream = HTTPConnection(
@@ -128,7 +136,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
                     response = upstream.getresponse()
                     if (
                         self.command == "POST"
-                        and self.path == submission_path
+                        and self.path == robot_path + submission_path
                         and response.status == success_status
                     ):
                         answer_body = response.read()
@@ -189,7 +197,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
                             "tsx",
                             "--conditions=development",
                             "typescript-client/tests/simulated-command-recovery.ts",
-                            proxy_url,
+                            proxy_url + robot_path,
                             ARM,
                             operation,
                         ],
@@ -216,6 +224,8 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
     tmp_path: Path,
 ) -> None:
     recordings = tmp_path / "recordings"
+    # WHY: A restarted server on the same machine keeps its robot IDs.
+    workspace_database = tmp_path / "workspaces.sqlite3"
     turn = AgentHistoryEvent.model_validate(
         {
             "event_id": str(uuid4()),
@@ -246,10 +256,14 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
     )
 
     async def check() -> None:
-        with server_process(server_binary, recordings_directory=recordings) as original:
+        with server_process(
+            server_binary,
+            recordings_directory=recordings,
+            workspace_database=workspace_database,
+        ) as original:
             url = original.http_server()
             wait_until_server_live(url)
-            async with RuaClient(url) as client:
+            async with RuaClient(url) as client, client.session(record=False):
                 await client.record_agent_history_event(turn)
                 await client.record_agent_history_event(turn)
                 await client.arm(ARM).enable()
@@ -270,11 +284,15 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
                 with server_process(
                     server_binary,
                     recordings_directory=recordings,
+                    workspace_database=workspace_database,
                     http_address=urlsplit(url).netloc,
                 ) as replacement:
                     assert replacement.http_server() == url
                     await asyncio.to_thread(wait_until_server_live, url)
-                    async with RuaClient(url) as replacement_client:
+                    async with (
+                        RuaClient(url) as replacement_client,
+                        replacement_client.session(record=False),
+                    ):
                         assert (
                             await replacement_client.inspect_run(execution.id)
                             == completed
@@ -343,7 +361,9 @@ def test_retry_explains_a_restart_before_job_acceptance(
     async def check() -> None:
         with server_process(server_binary, recordings_directory=recordings) as original:
             await asyncio.to_thread(wait_until_server_live, original.http_server())
-            with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+            with closing(
+                sqlite3.connect(robot_history_database(recordings))
+            ) as journal:
                 journal.execute("""
                     CREATE TRIGGER fail_acceptance_checkpoint BEFORE INSERT ON job_events
                     WHEN NEW.kind IN ('run_state', 'rejected')
@@ -352,7 +372,10 @@ def test_retry_explains_a_restart_before_job_acceptance(
                     END
                 """)
                 journal.commit()
-            async with RuaClient(original.http_server()) as client:
+            async with (
+                RuaClient(original.http_server()) as client,
+                client.session(record=False),
+            ):
                 assert (await client.arm(ARM).enable()).completed
                 with pytest.raises(HttpError) as unconfirmed:
                     await client.start_job_execution(
@@ -365,7 +388,10 @@ def test_retry_explains_a_restart_before_job_acceptance(
             server_binary, recordings_directory=recordings
         ) as replacement:
             await asyncio.to_thread(wait_until_server_live, replacement.http_server())
-            async with RuaClient(replacement.http_server()) as client:
+            async with (
+                RuaClient(replacement.http_server()) as client,
+                client.session(record=False),
+            ):
                 with pytest.raises(
                     HttpError, match="restarted before the first job step"
                 ) as interrupted:
@@ -392,7 +418,9 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
         with server_process(server_binary, recordings_directory=recordings) as server:
             url = server.http_server()
             await asyncio.to_thread(wait_until_server_live, url)
-            with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+            with closing(
+                sqlite3.connect(robot_history_database(recordings))
+            ) as journal:
                 journal.execute("""
                     CREATE TRIGGER fail_dispatch_checkpoint BEFORE INSERT ON job_events
                     WHEN NEW.kind = 'run_state'
@@ -402,7 +430,7 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                     END
                 """)
                 journal.commit()
-            async with RuaClient(url) as client:
+            async with RuaClient(url) as client, client.session(record=False):
                 assert (await client.arm(ARM).enable()).completed
                 initial = await client.arm(ARM).state()
                 execution = await client.start_job_execution(
@@ -418,7 +446,7 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 ).gripper_opening == initial.gripper_opening
             server.crash()
 
-        with closing(sqlite3.connect(recordings / "history.sqlite3")) as journal:
+        with closing(sqlite3.connect(robot_history_database(recordings))) as journal:
             journal.execute("DROP TRIGGER fail_dispatch_checkpoint")
             journal.commit()
         with server_process(
@@ -426,7 +454,7 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
         ) as replacement:
             url = replacement.http_server()
             await asyncio.to_thread(wait_until_server_live, url)
-            async with RuaClient(url) as client:
+            async with RuaClient(url) as client, client.session(record=False):
                 stopped = await client.wait_for_job_run(str(request_id))
                 assert stopped.phase.state == "stopped"
                 assert stopped.phase.failure.stage == "dispatch_not_started"
@@ -478,14 +506,25 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
     }
 
     def submit(url: str, *, discard_response: bool) -> str | None:
+        robot_path = urlsplit(robot_url(url)).path
         with closing(HTTPConnection(urlsplit(url).netloc, timeout=10)) as http:
-            http.request("GET", "/instance")
+            http.request("GET", f"{robot_path}/instance")
             instance = json.loads(http.getresponse().read())["id"]
             http.request(
                 "POST",
-                "/job-runs",
-                json.dumps({**submission, "server_instance_id": instance}),
+                f"{robot_path}/session/connect",
+                json.dumps({"client": "Raw HTTP client", "record": False}),
                 {"Content-Type": "application/json"},
+            )
+            connection_id = json.loads(http.getresponse().read())["connection_id"]
+            http.request(
+                "POST",
+                f"{robot_path}/job-runs",
+                json.dumps({**submission, "server_instance_id": instance}),
+                {
+                    "Content-Type": "application/json",
+                    "X-RUA-Connection": connection_id,
+                },
             )
             response = http.getresponse()
             assert response.status == 200, response.reason
@@ -502,7 +541,7 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
         ) as original:
             url = original.http_server()
             await asyncio.to_thread(wait_until_server_live, url)
-            async with RuaClient(url) as client:
+            async with RuaClient(url) as client, client.session(record=False):
                 await enable_arms(client)
                 await asyncio.to_thread(submit, url, discard_response=True)
                 async with asyncio.timeout(5):
@@ -527,7 +566,7 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
         ) as replacement:
             assert replacement.http_server() == url
             await asyncio.to_thread(wait_until_server_live, url)
-            async with RuaClient(url) as client:
+            async with RuaClient(url) as client, client.session(record=False):
                 await enable_arms(client)
                 before = await client.state()
                 await client.cancel_job_run(request_id)
@@ -600,7 +639,7 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
     )
 
     async def exercise(url: str) -> None:
-        async with RuaClient(url) as client:
+        async with RuaClient(url) as client, client.session(record=False):
             robot = RobotTools(client, ARM)
             with jobs_traced_with(context), trace.use_span(parent):
                 [result] = await robot.execute(

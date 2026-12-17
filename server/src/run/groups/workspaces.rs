@@ -1,5 +1,6 @@
+use hebbian_contracts::RobotId;
+use hebbian_rua_server::workspace_catalog::{AccountTokenStore, ViewerGrantJournal};
 mod catalog;
-mod discovery;
 mod identity;
 mod live;
 mod robots;
@@ -9,8 +10,8 @@ mod tokens;
 use crate::workspace_catalog::{
     Actor, CatalogArm, CatalogView, RobotIdentity, WorkspaceCatalogFactory, workspace_unavailable,
 };
-use catalog::Catalog;
-pub(super) use identity::{Provider as WorkspaceIdentityProvider, routes as authenticated_routes};
+pub(super) use catalog::Catalog;
+use identity::Provider as WorkspaceIdentityProvider;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -27,8 +28,8 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
     AssignWorkspaceArmRequest, ControllerDescriptor, CreateWorkspaceRequest, MembershipChange,
-    UpdateWorkspaceMemberRequest, WorkspaceArmAssignment, WorkspaceArmAssignments,
-    WorkspaceMembership, WorkspaceMemberships, WorkspaceRole, WorkspaceSummary,
+    UpdateWorkspaceMemberRequest, WorkspaceArm, WorkspaceArms, WorkspaceMembership,
+    WorkspaceMemberships, WorkspaceRole, WorkspaceSummary,
 };
 use rusqlite::{Connection, params};
 use tokio::sync::OnceCell;
@@ -36,11 +37,43 @@ use uuid::Uuid;
 
 use super::{Directory, participant_error};
 
+pub(super) enum Access {
+    // INVARIANT: Without an identity provider, only callers on this computer may
+    // connect, and each acts as the instance operator.
+    LocalOperator { address: SocketAddr },
+    SharedIdentity(Box<WorkspaceIdentityProvider>),
+}
+
+impl Access {
+    pub(super) fn from_environment(
+        address: SocketAddr,
+        factory: Option<crate::workspace_catalog::WorkspaceIdentityFactory>,
+    ) -> Result<Self> {
+        if let Some(provider) = WorkspaceIdentityProvider::from_environment(address, factory)? {
+            return Ok(Self::SharedIdentity(Box::new(provider)));
+        }
+        anyhow::ensure!(
+            address.ip().to_canonical().is_loopback(),
+            "Without workspace identity the server accepts only this computer. Bind \
+             --http-address to a loopback address, or set RUA_WORKSPACE_OIDC_CONFIG to share it"
+        );
+        Ok(Self::LocalOperator { address })
+    }
+
+    fn identity(&self) -> Option<&WorkspaceIdentityProvider> {
+        match self {
+            Self::LocalOperator { .. } => None,
+            Self::SharedIdentity(provider) => Some(provider),
+        }
+    }
+}
+
 pub(super) fn configured_catalog(
     runtime: &tokio::runtime::Handle,
-    identity: Option<&WorkspaceIdentityProvider>,
+    access: &Access,
     factory: Option<WorkspaceCatalogFactory>,
 ) -> Result<WorkspaceStores> {
+    let identity = access.identity();
     let Some(factory) = factory else {
         // INVARIANT: A server without a catalog extension must never activate a different authorization store.
         match std::env::var("RUA_WORKSPACE_CATALOG").as_deref() {
@@ -49,12 +82,13 @@ pub(super) fn configured_catalog(
         }
         return Ok(WorkspaceStores::built_in());
     };
+    let external = factory(runtime, identity.map(WorkspaceIdentityProvider::kind))?;
+    let tokens = external.account_tokens();
+    runtime.block_on(tokens::move_local_tokens(database(), tokens.as_ref()))?;
     Ok(WorkspaceStores {
-        catalog: Catalog::external(factory(
-            runtime,
-            identity.map(WorkspaceIdentityProvider::kind),
-        )?),
-        credentials: database(),
+        tokens: external.account_tokens(),
+        viewer_grants: Some(external.viewer_grants()),
+        catalog: Catalog::external(external),
     })
 }
 
@@ -62,26 +96,51 @@ const DEFAULT_WORKSPACE: Uuid = Uuid::from_u128(0xfaef_996c_61c5_41f2_a47c_a075_
 
 pub(super) struct WorkspaceStores {
     catalog: Catalog,
-    credentials: WorkspaceDatabase,
+    tokens: Arc<dyn AccountTokenStore>,
+    // INVARIANT: None keeps viewer grants in a file beside the local database.
+    viewer_grants: Option<Arc<dyn ViewerGrantJournal>>,
 }
 
 impl WorkspaceStores {
+    pub(super) fn viewer_grants(&self) -> Option<Arc<dyn ViewerGrantJournal>> {
+        self.viewer_grants.clone()
+    }
+
+    pub(super) fn adoption(&self) -> Adoption {
+        Adoption(self.catalog.clone())
+    }
+
     fn built_in() -> Self {
-        let credentials = database();
-        let catalog = Catalog::built_in(credentials.clone());
+        let database = database();
         Self {
-            catalog,
-            credentials,
+            catalog: Catalog::built_in(database.clone()),
+            tokens: Arc::new(tokens::BuiltInAccountTokens(database)),
+            viewer_grants: None,
         }
+    }
+}
+
+// WHY: Controllers start while the server runs, after the catalog has moved
+// into the workspace routes, so each start reads its old robot ID through this.
+#[derive(Clone)]
+pub(super) struct Adoption(Catalog);
+
+impl Adoption {
+    pub(super) fn existing_robot_id(&self, controller: &str) -> Result<Option<RobotId>> {
+        self.0
+            .existing_robot_id(controller)?
+            .map(|id| RobotId::try_from(id).map_err(anyhow::Error::msg))
+            .transpose()
     }
 }
 
 #[derive(Clone)]
 struct Workspaces {
     directory: Directory,
-    database: WorkspaceDatabase,
+    tokens: Arc<dyn AccountTokenStore>,
     catalog: Catalog,
     event_sessions: Arc<session_limits::SessionLimits>,
+    connection_sessions: Arc<session_limits::SessionLimits>,
     download_sessions: Arc<session_limits::SessionLimits>,
     job_sessions: Arc<session_limits::SessionLimits>,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
@@ -89,14 +148,15 @@ struct Workspaces {
 }
 
 impl CatalogView {
+    // INVARIANT: A robot belongs to a workspace only while every one of its arms does.
     fn controller_workspace(&self, controller: &ControllerDescriptor) -> Option<&str> {
         let mut workspace = None;
         for role in &controller.arm_ids {
-            let mut matches = self.arms.iter().filter(|arm| {
-                arm.assignment.controller_id.as_deref() == Some(controller.id.as_str())
-                    && &arm.server_arm == role
-            });
-            let owner = matches.next()?.assignment.workspace_id.as_str();
+            let mut matches = self
+                .arms
+                .iter()
+                .filter(|arm| arm.controller_id == controller.id && &arm.server_arm == role);
+            let owner = matches.next()?.workspace_id.as_str();
             if matches.next().is_some() || workspace.is_some_and(|previous| previous != owner) {
                 return None;
             }
@@ -105,8 +165,9 @@ impl CatalogView {
         workspace
     }
 
-    fn includes_controller(&self, controller: &ControllerDescriptor) -> bool {
-        self.controller_workspace(controller).is_some()
+    fn robot(&self, robot_id: Uuid) -> Option<&RobotIdentity> {
+        let robot_id = robot_id.to_string();
+        self.robots.iter().find(|robot| robot.id == robot_id)
     }
 }
 
@@ -116,7 +177,7 @@ impl Workspaces {
         actor: Actor,
         controllers: &[ControllerDescriptor],
     ) -> Result<CatalogView> {
-        self.catalog.view(actor, controllers, None).await
+        self.catalog.view(actor, controllers).await
     }
 }
 
@@ -126,23 +187,28 @@ struct WorkspaceDatabase {
     initialized: Arc<OnceCell<()>>,
 }
 
-fn api_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
+// INVARIANT: Shared identity requires a signed-in account session for account and
+// workspace administration; API tokens cannot use these routes.
+fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
     Router::new()
         .merge(tokens::api_routes(token_issuer))
         .route("/v1/workspaces", post(create))
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
         .route("/v1/workspaces/{workspace_id}/arms", post(assign))
+        .layer(DefaultBodyLimit::max(4096))
 }
 
-fn inventory_routes() -> Router<Workspaces> {
+fn robot_routes(provider: Option<WorkspaceIdentityProvider>) -> Router<Workspaces> {
     Router::new()
-        .route("/v1/workspaces", get(list))
-        .route("/v1/workspaces/{workspace_id}/robots", get(robots::list))
+        .route("/v1/account", get(tokens::account_status))
         .route(
-            "/v1/workspaces/{workspace_id}/robots/{robot_id}/alias",
-            post(robots::set_alias),
+            "/v1/client-timings",
+            post(crate::telemetry::client_timing).layer(DefaultBodyLimit::max(128)),
         )
-        .route("/v1/arm-assignments", get(assignments))
+        .route("/v1/workspaces", get(list))
+        .route("/v1/workspaces/{workspace_id}/arms", get(workspace_arms))
+        .merge(robots::routes())
+        .merge(live::routes(provider))
 }
 
 fn database() -> WorkspaceDatabase {
@@ -155,9 +221,11 @@ fn database() -> WorkspaceDatabase {
 fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
     Workspaces {
         directory,
-        database: stores.credentials,
+        tokens: stores.tokens,
         catalog: stores.catalog,
         event_sessions: Arc::new(session_limits::SessionLimits::new(32, 4)),
+        // WHY: Each agent on each robot holds one for as long as it is connected.
+        connection_sessions: Arc::new(session_limits::SessionLimits::new(256, 32)),
         download_sessions: Arc::new(session_limits::SessionLimits::new(64, 12)),
         job_sessions: Arc::new(session_limits::SessionLimits::new(16, 4)),
         camera_journal: None,
@@ -165,13 +233,22 @@ fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
     }
 }
 
-pub(super) fn routes(directory: Directory, address: SocketAddr, stores: WorkspaceStores) -> Router {
-    api_routes(tokens::TokenIssuer::Instance)
-        .merge(inventory_routes())
-        .with_state(state(directory, stores))
-        .layer(DefaultBodyLimit::max(4096))
-        .layer(Extension(Actor::Local))
-        .route_layer(middleware::from_fn_with_state(address, local_operator))
+pub(super) fn routes(
+    directory: Directory,
+    access: Access,
+    stores: WorkspaceStores,
+    camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
+) -> Router {
+    let mut state = state(directory, stores);
+    state.camera_journal = camera_journal;
+    match access {
+        Access::LocalOperator { address } => account_routes(tokens::TokenIssuer::Instance)
+            .merge(robot_routes(None))
+            .with_state(state)
+            .layer(Extension(Actor::Local))
+            .route_layer(middleware::from_fn_with_state(address, local_operator)),
+        Access::SharedIdentity(provider) => identity::routes(*provider, state),
+    }
 }
 
 pub(super) fn database_path() -> Option<PathBuf> {
@@ -210,7 +287,10 @@ async fn local_operator(
                         .is_ok_and(|ip| ip.to_canonical().is_loopback()))
         });
     let Some(host) = local_host.filter(|_| peer.ip().to_canonical().is_loopback()) else {
-        return participant_error(StatusCode::FORBIDDEN, "Open Workspaces over local loopback");
+        return participant_error(
+            StatusCode::FORBIDDEN,
+            "This server accepts only local loopback callers",
+        );
     };
     if headers
         .get(header::ORIGIN)
@@ -221,7 +301,7 @@ async fn local_operator(
     {
         return participant_error(
             StatusCode::FORBIDDEN,
-            "Open Workspaces from its local address",
+            "Call this server from its own local address",
         );
     }
     let mut response = next.run(request).await;
@@ -240,7 +320,11 @@ fn initialize_database(path: &FilePath) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let mut database = open_database(path)?;
-    let transaction = database.transaction()?;
+    // CONSTRAINT: Local servers on one machine share this database. A deferred
+    // transaction that reads the schema and then writes fails at once when
+    // another server is migrating; an immediate one waits on the busy timeout.
+    let transaction =
+        database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspaces (
             id TEXT PRIMARY KEY NOT NULL,
@@ -260,6 +344,11 @@ fn initialize_database(path: &FilePath) -> Result<()> {
         CREATE TABLE IF NOT EXISTS workspace_robots (
             id TEXT PRIMARY KEY NOT NULL,
             controller_id TEXT NOT NULL UNIQUE
+        );
+        CREATE TABLE IF NOT EXISTS retired_robots (
+            id TEXT PRIMARY KEY NOT NULL,
+            controller_id TEXT NOT NULL,
+            retired_unix_millis INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS robot_aliases (
             workspace_id TEXT NOT NULL REFERENCES workspaces(id),
@@ -479,7 +568,7 @@ async fn create_workspace(
 fn read_assignments(
     database: &Connection,
     controllers: &[ControllerDescriptor],
-) -> Result<Vec<WorkspaceArmAssignment>> {
+) -> Result<Vec<CatalogArm>> {
     let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
     let assignments = statement
         .query_map([], |row| {
@@ -490,15 +579,13 @@ fn read_assignments(
     Ok(controllers
         .iter()
         .flat_map(|controller| {
-            controller
-                .arm_ids
-                .iter()
-                .map(|arm_id| WorkspaceArmAssignment {
-                    id: arm_id.clone(),
-                    name: arm_id.clone(),
-                    controller_id: Some(controller.id.clone()),
-                    workspace_id: assignments.get(arm_id).unwrap_or(&default).clone(),
-                })
+            controller.arm_ids.iter().map(|arm_id| CatalogArm {
+                id: arm_id.clone(),
+                name: arm_id.clone(),
+                controller_id: controller.id.clone(),
+                workspace_id: assignments.get(arm_id).unwrap_or(&default).clone(),
+                server_arm: arm_id.clone(),
+            })
         })
         .collect())
 }
@@ -508,18 +595,42 @@ fn catalog_failure(error: &anyhow::Error) -> Response {
     workspace_unavailable()
 }
 
-async fn assignments(
+async fn workspace_arms(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
+    Path(workspace_id): Path<Uuid>,
 ) -> Response {
     let controllers = state.directory.workspace_topology();
-    match state.catalog(actor, &controllers).await {
-        Ok(view) => Json(WorkspaceArmAssignments {
-            arms: view.arms.into_iter().map(|arm| arm.assignment).collect(),
-        })
-        .into_response(),
-        Err(error) => catalog_failure(&error),
+    let view = match state.catalog(actor, &controllers).await {
+        Ok(view) => view,
+        Err(error) => return catalog_failure(&error),
+    };
+    let workspace_id = workspace_id.to_string();
+    if !view
+        .workspaces
+        .iter()
+        .any(|membership| membership.workspace.id == workspace_id)
+    {
+        return participant_error(StatusCode::NOT_FOUND, "Workspace unavailable");
     }
+    let arms = view
+        .arms
+        .iter()
+        .filter(|arm| arm.workspace_id == workspace_id)
+        .map(|arm| WorkspaceArm {
+            id: arm.id.clone(),
+            name: arm.name.clone(),
+            workspace_id: arm.workspace_id.clone(),
+            robot_id: view
+                .robots
+                .iter()
+                .find(|robot| {
+                    robot.controller_id == arm.controller_id && robot.workspace_id == workspace_id
+                })
+                .map(|robot| robot.id.clone()),
+        })
+        .collect();
+    Json(WorkspaceArms { arms }).into_response()
 }
 
 async fn assign(

@@ -12,6 +12,7 @@ use hebbian_contracts::{
 use tokio::sync::{broadcast, watch};
 
 use crate::authentication::ServerAuthentication;
+use crate::robot_location::RobotLocation;
 
 pub(crate) type DiagnosticReporter = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -318,7 +319,7 @@ impl Drop for EventReader {
 }
 
 pub(crate) struct Shared {
-    pub(crate) url: String,
+    pub(crate) url: RobotLocation,
     pub(crate) authentication: ServerAuthentication,
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
@@ -327,7 +328,7 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub(crate) fn new(
-        url: String,
+        url: RobotLocation,
         run_after: Option<u64>,
         authentication: ServerAuthentication,
     ) -> Self {
@@ -381,6 +382,17 @@ impl Shared {
                 || watch::channel(inner.job_run.clone()).1,
                 |updates| updates.job_run.subscribe(),
             )
+        })
+    }
+
+    pub(crate) fn connected_instance(&self) -> Option<String> {
+        self.read(|inner| {
+            if !inner.is_connected() {
+                return None;
+            }
+            let (instance, sequence) = inner.event_cursor.as_deref()?.rsplit_once(':')?;
+            sequence.parse::<u64>().ok()?;
+            (!instance.is_empty()).then(|| instance.to_owned())
         })
     }
 
@@ -507,7 +519,11 @@ impl Shared {
             .configure(reqwest::Client::builder().read_timeout(EVENT_READ_TIMEOUT))
             .build()
             .map_err(|error| StreamFailure::new(StreamFailureReason::RequestPreparation, &error))?;
-        let mut url = crate::transport::endpoint(&self.url, &["events"])
+        let robot_url =
+            self.url.url().await.map_err(|error| {
+                StreamFailure::new(StreamFailureReason::RequestPreparation, &error)
+            })?;
+        let mut url = crate::transport::endpoint(robot_url, &["events"])
             .map_err(|error| StreamFailure::new(StreamFailureReason::RequestPreparation, &error))?;
         url.set_query(None);
         url.set_fragment(None);
@@ -524,7 +540,7 @@ impl Shared {
             if let Some(cursor) = &cursor {
                 request = request.header("Last-Event-ID", cursor);
             }
-            let response = tokio::time::timeout(HANDSHAKE_TIMEOUT, request.send())
+            let response = tokio::time::timeout(HANDSHAKE_TIMEOUT, crate::telemetry::send(request))
                 .await
                 .map_err(|error| StreamFailure::new(StreamFailureReason::Timeout, &error))?
                 .map_err(|error| StreamFailure::from_http_error(&error))?;

@@ -3,11 +3,14 @@
 import asyncio
 import logging
 import os
+import socket
+import sys
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 
@@ -19,9 +22,7 @@ from hebbian_rua.client.contract.arm_commands import (
 )
 from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
-    AgentHistoryEventReceipt,
     AgentHistoryPage,
-    ArmDescriptor,
     ArmRecord,
     ArmState,
     CameraListing,
@@ -29,7 +30,7 @@ from hebbian_rua.client.contract.server_api import (
     CommandRefused,
     CompilationOutcome,
     CompiledJob,
-    ControllerDescriptor,
+    ConnectRequest,
     ExecutionTrace,
     HistoryMatches,
     HistoryQuery,
@@ -43,6 +44,7 @@ from hebbian_rua.client.contract.server_api import (
     JobRun,
     JobStep,
     JobTraceContext,
+    LivePose,
     ObservationAnswer,
     ObservationRequest,
     OperationStatus,
@@ -52,17 +54,20 @@ from hebbian_rua.client.contract.server_api import (
     PosePreviewCandidate,
     RecordingStatus,
     RejectionReason,
+    Robot,
     RobotAlias,
     RobotDescription,
+    RobotSession,
     RobotState,
     RunEventRecord,
     RunMessage,
     RunResync,
     RunSpanRecord,
+    SessionMatches,
+    SessionQuery,
     TraceFile,
-    WorkspaceArmAssignments,
+    WorkspaceArms,
     WorkspaceMemberships,
-    WorkspaceRobot,
 )
 from hebbian_rua.client.contract.trace_spans import TraceSpan
 from hebbian_rua.client.server_types import (
@@ -97,9 +102,13 @@ log = logging.getLogger(__name__)
 type RunUpdate = RunEventRecord | RunSpanRecord | RunResync | RunMessage
 _run_update = TypeAdapter(RunUpdate)
 _arm_records = TypeAdapter(list[ArmRecord])
-_robot_inventory = TypeAdapter(list[WorkspaceRobot])
-_arm_inventory = TypeAdapter(list[ArmDescriptor])
-_controller_inventory = TypeAdapter(list[ControllerDescriptor])
+_robot_inventory = TypeAdapter(list[Robot])
+_latest_session: TypeAdapter[RobotSession | None] = TypeAdapter(RobotSession | None)
+
+
+def _default_client_name() -> str:
+    program = Path(sys.argv[0]).name or "python"
+    return f"{program} on {socket.gethostname()}"[:100].strip()
 
 
 def _job_trace_payload(explicit: JobTraceContext | None) -> dict[str, object] | None:
@@ -134,6 +143,37 @@ async def _command_result(result: Awaitable[object]) -> CommandResult:
     return CommandResult(CommandRecord.model_validate(record))
 
 
+@dataclass(frozen=True)
+class JobRunHandle:
+    """An accepted execution identified by a durable job ID."""
+
+    client: "RuaClient"
+    id: str
+
+    async def status(self) -> JobRun:
+        return await self.client.inspect_run(self.id)
+
+    async def wait(self) -> JobRun:
+        return await self.client.wait_for_job_run(self.id)
+
+    async def cancel(self) -> None:
+        await self.client.cancel_job_run(self.id)
+
+
+@dataclass(frozen=True)
+class InteractiveJob(JobRunHandle):
+    """Replace the tool target without waiting for the arm to arrive."""
+
+    _motion: _native.NativeInteractiveJob
+
+    async def hold(self) -> None:
+        """Brake and retain this job's arm."""
+        await self._motion.hold()
+
+    async def update(self, target: LivePose) -> None:
+        await self._motion.update(target.model_dump(mode="json"))
+
+
 class Arm(ArmPowerCommands):
     """Observations, jobs, power and stop controls for one server arm."""
 
@@ -143,6 +183,37 @@ class Arm(ArmPowerCommands):
         self._client = client
         self.name = name
         self._required_cameras = required_cameras
+
+    @asynccontextmanager
+    async def interactive_job(
+        self, *, max_joint_speed: float | None = None
+    ) -> AsyncGenerator[InteractiveJob]:
+        """Hold control during live input and release it on context exit."""
+        arm = await self.state()
+        startup = asyncio.ensure_future(
+            self._client._native.start_interactive_job(
+                self.name, arm.revision, max_joint_speed, self._required_cameras
+            )
+        )
+        try:
+            motion = await asyncio.shield(startup)
+        except asyncio.CancelledError as original:
+            try:
+                accepted = await startup
+                await accepted.finish()
+            except Exception as cleanup_error:
+                original.add_note(f"Interactive job startup cleanup: {cleanup_error}")
+            raise
+        try:
+            yield InteractiveJob(self._client, motion.id, motion)
+        except BaseException as original:
+            try:
+                await motion.finish()
+            except Exception as cleanup_error:
+                original.add_note(f"Interactive job cleanup: {cleanup_error}")
+            raise
+        else:
+            await motion.finish()
 
     async def state(self) -> ArmState:
         server = await self._client.state()
@@ -210,23 +281,6 @@ class Arm(ArmPowerCommands):
         )
 
 
-@dataclass(frozen=True)
-class JobRunHandle:
-    """An accepted execution identified by a durable job ID."""
-
-    client: "RuaClient"
-    id: str
-
-    async def status(self) -> JobRun:
-        return await self.client.inspect_run(self.id)
-
-    async def wait(self) -> JobRun:
-        return await self.client.wait_for_job_run(self.id)
-
-    async def cancel(self) -> None:
-        await self.client.cancel_job_run(self.id)
-
-
 class RuaClient:
     """Server command client whose lifetime belongs to the calling event loop."""
 
@@ -234,17 +288,23 @@ class RuaClient:
         self,
         server: str | None = None,
         *,
+        robot: str | None = None,
         run_after: int | None = None,
         bearer_token: str | None = None,
     ) -> None:
-        """Create a client. Live reads and connect() start a shared event stream.
+        """Create a client for one robot. Live reads and connect() start a shared event stream.
 
+        `server` is the RUA API URL; it defaults to `RUA_API_URL`, else the local server.
+        `robot` is the robot's ID, your alias for it, or its location; it defaults to
+        `RUA_ROBOT`, else the API's only robot. An alias is resolved once, here.
         `run_after` starts buffering `run_telemetry` after that sequence number immediately.
-        `bearer_token` authenticates requests and reconnects to the server origin.
+        `bearer_token` authenticates requests and reconnects to the API origin.
         """
         if server is None:
-            server = os.environ.get("HEBBIAN_RUA_SERVER_URL") or DEFAULT_SERVER
-        self._native = _native.NativeRuaClient(server, run_after, bearer_token)
+            server = os.environ.get("RUA_API_URL") or DEFAULT_SERVER
+        if robot is None:
+            robot = os.environ.get("RUA_ROBOT") or None
+        self._native = _native.NativeRuaClient(server, robot, run_after, bearer_token)
 
     async def __aenter__(self) -> Self:
         return self
@@ -267,42 +327,24 @@ class RuaClient:
         return RobotState.model_validate(await self._native.state())
 
     async def list_workspaces(self) -> WorkspaceMemberships:
-        """List the workspaces available at the instance origin."""
+        """List the workspaces available at the API."""
         return WorkspaceMemberships.model_validate(await self._native.list_workspaces())
 
-    async def list_arm_assignments(self) -> WorkspaceArmAssignments:
-        """List the registered arms and their workspaces."""
-        return WorkspaceArmAssignments.model_validate(
-            await self._native.list_arm_assignments()
+    async def list_robots(self) -> list[Robot]:
+        """Observe every robot you can use at the API."""
+        return _robot_inventory.validate_python(await self._native.list_robots())
+
+    async def list_workspace_arms(self, workspace_id: str) -> WorkspaceArms:
+        """List a workspace's arms and the robots that serve them."""
+        return WorkspaceArms.model_validate(
+            await self._native.list_workspace_arms(workspace_id)
         )
 
-    async def list_workspace_robots(self, workspace_id: str) -> list[WorkspaceRobot]:
-        """Observe the coordinated robots available in this workspace."""
-        return _robot_inventory.validate_python(
-            await self._native.list_workspace_robots(workspace_id)
-        )
-
-    async def set_robot_alias(
-        self, workspace_id: str, robot_id: str, alias: str
-    ) -> RobotAlias:
-        """Give a workspace robot a name personal to this session's account."""
+    async def set_robot_alias(self, robot_id: str, alias: str) -> RobotAlias:
+        """Give a robot a name personal to this account, within its workspace."""
         return RobotAlias.model_validate(
-            await self._native.set_robot_alias(workspace_id, robot_id, alias)
+            await self._native.set_robot_alias(robot_id, alias)
         )
-
-    async def list_arms(self) -> list[ArmDescriptor]:
-        """List arms and their controllers at the server API root."""
-        return _arm_inventory.validate_python(await self._native.list_arms())
-
-    async def list_controllers(self) -> list[ControllerDescriptor]:
-        """List controllers and their arm membership at the server API root."""
-        return _controller_inventory.validate_python(
-            await self._native.list_controllers()
-        )
-
-    async def get_arm_state(self, arm_id: str) -> ArmState:
-        """Read the state of one arm by its API ID."""
-        return ArmState.model_validate(await self._native.get_arm_state(arm_id))
 
     async def describe_robot(self) -> RobotDescription:
         """Report configured robot capabilities."""
@@ -387,27 +429,67 @@ class RuaClient:
             ) from error
         return CameraJpeg(jpeg, (started, time.time()), captured)
 
-    async def start_recording(self) -> str:
-        return await self._native.start_recording()
+    async def connect_to_robot(
+        self, client: str | None = None, *, record: bool = True
+    ) -> RobotSession:
+        """Connect to the robot, starting a session if none is active.
 
-    async def ensure_recording(self) -> str:
-        return await self._native.ensure_recording()
+        Enabling arms and running jobs need a connection. It stays up until
+        `disconnect_from_robot` or `close`. Sessions are recorded by default:
+        starting one fails when recording is unavailable, unless `record` is false.
+        An active session keeps the choice it started with. `client` is how you
+        appear to others; it defaults to this program and computer.
+        """
+        request = ConnectRequest(client=client or _default_client_name(), record=record)
+        return RobotSession.model_validate(
+            await self._native.connect_to_robot(request.model_dump(mode="json"))
+        )
+
+    async def disconnect_from_robot(self) -> RobotSession | None:
+        """Disconnect this client. The session ends when the last client disconnects.
+
+        A running job finishes first, and arms keep their power.
+        """
+        return _latest_session.validate_python(
+            await self._native.disconnect_from_robot()
+        )
+
+    async def disconnect_everyone(self) -> RobotSession | None:
+        """Disconnect every client and end the active session."""
+        return _latest_session.validate_python(await self._native.disconnect_everyone())
+
+    @asynccontextmanager
+    async def session(
+        self, client: str | None = None, *, record: bool = True
+    ) -> AsyncGenerator[RobotSession]:
+        """Connect for the duration of a block. See `connect_to_robot`."""
+        session = await self.connect_to_robot(client, record=record)
+        try:
+            yield session
+        finally:
+            # WHY: The server disconnects an unreachable client by itself, so a
+            # failure here must not hide how the block ended.
+            try:
+                await self.disconnect_from_robot()
+            except (ConnectionError, _native.HttpError) as error:
+                log.warning("Could not disconnect from the robot: %s", error)
+
+    async def get_session(self) -> RobotSession | None:
+        """Report the active session and its clients, else the most recent one."""
+        return _latest_session.validate_python(await self._native.get_session())
+
+    async def search_sessions(
+        self, query: SessionQuery | None = None
+    ) -> SessionMatches:
+        """List saved sessions in a time range, newest first."""
+        return SessionMatches.model_validate(
+            await self._native.search_sessions(
+                (query or SessionQuery()).model_dump(mode="json", exclude_none=True)
+            )
+        )
 
     async def recording_status(self) -> RecordingStatus:
         return RecordingStatus.model_validate(await self._native.recording_status())
-
-    async def stop_recording(self, name: str | None = None) -> None:
-        """Wait for local finalization. Omit the name to stop the active recording."""
-        await self._native.stop_recording(name)
-
-    @asynccontextmanager
-    async def recording(self) -> AsyncGenerator[str]:
-        """Start a new recording and await its finalization on exit, including on failure."""
-        name = await self.start_recording()
-        try:
-            yield name
-        finally:
-            await self.stop_recording(name)
 
     async def record_run_event(self, event: dict[str, object]) -> None:
         try:
@@ -544,13 +626,9 @@ class RuaClient:
             await self._native.inspect_execution_trace(run_id)
         )
 
-    async def record_agent_history_event(
-        self, event: AgentHistoryEvent
-    ) -> AgentHistoryEventReceipt:
-        """Persist a harness event and return its recording warning, if any."""
-        return AgentHistoryEventReceipt.model_validate(
-            await self._native.record_agent_history_event(event.model_dump(mode="json"))
-        )
+    async def record_agent_history_event(self, event: AgentHistoryEvent) -> None:
+        """Persist a harness event under its task and the active session."""
+        await self._native.record_agent_history_event(event.model_dump(mode="json"))
 
     async def read_task_history_events(
         self, task_id: str, after: str = "0"

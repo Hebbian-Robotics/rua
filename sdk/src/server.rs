@@ -1,7 +1,7 @@
 #[path = "generated/server_commands.rs"]
 mod commands;
 #[path = "http.rs"]
-mod http;
+pub(crate) mod http;
 
 pub use http::CameraJpeg;
 
@@ -18,26 +18,34 @@ use hebbian_contracts::{
 };
 use tokio::sync::{Mutex, broadcast, watch};
 
+use crate::api::{RobotSelector, RuaApi};
 use crate::authentication::ServerAuthentication;
 use crate::connection::{
     DiagnosticReporter, EVENT_STREAM_CLOSED, EventReader, HandshakeError, RunUpdate, Shared,
 };
 use crate::error::{Error, Result};
+use crate::robot_location::RobotLocation;
+use crate::session::ConnectionSlot;
 
+/// The robot ID a synchronous open needs. Aliases need an API lookup.
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8792";
 /// Default address of the direct media listener, for clients opting out of forwarding.
 pub const DEFAULT_MEDIA_SERVER: &str = "http://127.0.0.1:8781";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Disabling an arm answers only after the arm returns home.
+const RETURN_HOME_TIMEOUT: Duration = Duration::from_mins(5);
 /// How long a command's outcome is awaited across a lost connection.
 const DISCONNECT_PATIENCE: Duration = Duration::from_secs(30);
 
 /// Where to connect and what to resume.
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
-    /// The server's HTTP base URL.
+    /// The RUA API URL, such as `http://127.0.0.1:8792`.
     pub server: String,
+    /// The robot ID or your alias for it. Without one, the API must offer exactly one robot.
+    pub robot: Option<String>,
     /// Resume the run telemetry stream after this sequence number; `Some(0)`
     /// replays everything retained, `None` starts at the newest record.
     pub run_after: Option<u64>,
@@ -47,6 +55,19 @@ impl Default for ConnectOptions {
     fn default() -> Self {
         Self {
             server: DEFAULT_SERVER.to_owned(),
+            robot: None,
+            run_after: None,
+        }
+    }
+}
+
+impl ConnectOptions {
+    /// Options for one robot of the API at `server`.
+    #[must_use]
+    pub fn robot(server: &str, robot: &str) -> Self {
+        Self {
+            server: server.to_owned(),
+            robot: Some(robot.to_owned()),
             run_after: None,
         }
     }
@@ -77,9 +98,10 @@ pub struct CommandOptions {
 /// clone is dropped.
 #[derive(Clone)]
 pub struct RuaClient {
-    reader: Arc<EventReader>,
+    pub(crate) reader: Arc<EventReader>,
     http: reqwest::Client,
     tracked_jobs: Option<Arc<Mutex<BTreeSet<String>>>>,
+    pub(crate) connection: Arc<ConnectionSlot>,
 }
 
 /// Optional metadata for a source job submission.
@@ -177,6 +199,13 @@ impl JobRunHandle {
 }
 
 impl RuaClient {
+    async fn submission_instance(&self) -> Result<String> {
+        if let Some(instance) = self.reader.observations().connected_instance() {
+            return Ok(instance);
+        }
+        Ok(self.get_server_instance().await?.id)
+    }
+
     pub(crate) fn with_job_tracking(mut self) -> Self {
         self.tracked_jobs = Some(Arc::default());
         self
@@ -263,8 +292,17 @@ impl RuaClient {
         purpose: String,
         options: JobSubmissionOptions,
     ) -> Result<JobRunHandle> {
+        Box::pin(self.start_program(JobProgram::Source { job }, purpose, options)).await
+    }
+
+    pub(crate) async fn start_program(
+        &self,
+        program: JobProgram,
+        purpose: String,
+        options: JobSubmissionOptions,
+    ) -> Result<JobRunHandle> {
         let submission = SubmitJobRunRequest {
-            server_instance_id: self.get_server_instance().await?.id,
+            server_instance_id: self.submission_instance().await?,
             await_first_admission: false,
             purpose,
             trace_context: options.trace_context,
@@ -272,7 +310,7 @@ impl RuaClient {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            program: JobProgram::Source { job },
+            program,
             expected_revisions: options.expected_revisions,
             capture_cameras: options.capture_cameras,
             required_cameras: options.required_cameras,
@@ -324,7 +362,7 @@ impl RuaClient {
         purpose: String,
     ) -> Result<JobRunHandle> {
         let submission = SubmitJobRunRequest {
-            server_instance_id: self.get_server_instance().await?.id,
+            server_instance_id: self.submission_instance().await?,
             await_first_admission: false,
             operator: None,
             demonstration_label: None,
@@ -461,7 +499,7 @@ impl RuaClient {
             None
         };
         let submission = SubmitJobRunRequest {
-            server_instance_id: self.get_server_instance().await?.id,
+            server_instance_id: self.submission_instance().await?,
             await_first_admission: false,
             operator: None,
             demonstration_label: None,
@@ -516,22 +554,21 @@ impl RuaClient {
     pub async fn record_agent_history_event(
         &self,
         event: &hebbian_contracts::AgentHistoryEvent,
-    ) -> Result<hebbian_contracts::AgentHistoryEventReceipt> {
+    ) -> Result<()> {
         retry_operation_request(|| self.record_agent_history_event_http(event)).await
     }
 
-    /// Connect to a server at its HTTP base URL, such as `http://127.0.0.1:8792`.
+    /// Connect to the only robot of the API at `server`, such as `http://127.0.0.1:8792`.
     ///
     /// # Errors
-    /// [`Error::Connection`] when the server cannot be reached.
+    /// [`Error::Connection`] when the server cannot be reached, or
+    /// [`Error::RobotSelection`] when it does not offer exactly one robot.
     pub async fn connect(server: &str) -> Result<Self> {
         let options = ConnectOptions {
             server: server.to_owned(),
             ..ConnectOptions::default()
         };
-        let client = Self::open(options)?;
-        client.wait_until_connected().await?;
-        Ok(client)
+        Ok(Self::connect_with(options).await?.0)
     }
 
     /// Connect, also returning the run telemetry stream from the first message
@@ -545,97 +582,84 @@ impl RuaClient {
         Self::connect_with_token(options, None).await
     }
 
-    /// Connect through a gateway using an optional bearer token scoped to the server origin.
+    /// Connect with an optional bearer token scoped to the API origin. Resolves
+    /// the robot's alias, or the only robot, through the API first.
     ///
     /// # Errors
-    /// The options or token are invalid, or the server cannot be reached.
+    /// The options or token are invalid, no single robot matches, or the server cannot be reached.
     pub async fn connect_with_token(
         options: ConnectOptions,
         bearer_token: Option<&str>,
     ) -> Result<(Self, broadcast::Receiver<RunUpdate>)> {
-        let server = Self::open_with_token(options, bearer_token)?;
+        let api = RuaApi::open(&options.server, bearer_token)?;
+        let server = Self::connect_through(&api, options).await?;
         let run_updates = server.run_updates();
         server.wait_until_connected().await?;
         Ok((server, run_updates))
     }
 
-    /// Create a client whose credential provider runs before each request and stream reconnect.
+    /// Open a client for the robot `options.robot` selects, through an API client
+    /// whose credentials it shares.
     ///
     /// # Errors
-    /// The server URL is invalid or the HTTP client could not be built.
-    pub fn open_with_token_provider<F, Fut>(options: ConnectOptions, provider: F) -> Result<Self>
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<String>> + Send + 'static,
-    {
-        let url = Self::server_url(&options)?;
+    /// No single robot matches, or the API cannot be reached.
+    pub async fn connect_through(api: &RuaApi, options: ConnectOptions) -> Result<Self> {
+        let selector = RobotSelector::parse(options.robot.as_deref());
+        let robot = api.find_robot(&selector).await?;
+        Self::open_robot(api, &robot.id, options.run_after)
+    }
+
+    /// Open a client for one robot by ID, sharing the API client's credentials.
+    /// Starts no requests.
+    ///
+    /// # Errors
+    /// The robot ID cannot extend the API URL, or the HTTP client could not be built.
+    pub fn open_robot(api: &RuaApi, robot_id: &str, run_after: Option<u64>) -> Result<Self> {
         Self::open_authenticated(
-            options,
-            ServerAuthentication::refreshing(url, provider),
+            RobotLocation::known(api.robot_url(robot_id)?.as_str()),
+            run_after,
+            api.authentication().clone(),
             None,
         )
     }
 
-    /// Create an HTTP client. A live observation, subscription or explicit connection
-    /// wait starts one resumable event reader shared by all clones.
+    /// Open a client for the robot `selector` picks, sharing the API client's
+    /// credentials and sending background warnings to the caller's logger.
+    /// Starts no requests: an alias or the API's only robot is found on first use.
     ///
     /// # Errors
-    /// The server URL is invalid or the HTTP client could not be built.
-    pub fn open(options: ConnectOptions) -> Result<Self> {
-        Self::open_with_token(options, None)
-    }
-
-    /// Create a client with an optional bearer token scoped to the server origin.
-    ///
-    /// # Errors
-    /// The server URL or token is invalid or the HTTP client could not be built.
-    pub fn open_with_token(options: ConnectOptions, bearer_token: Option<&str>) -> Result<Self> {
-        let authentication = ServerAuthentication::new(&Self::server_url(&options)?, bearer_token)?;
-        Self::open_authenticated(options, authentication, None)
-    }
-
-    /// Open a connection whose background warnings go to the caller's logger.
-    ///
-    /// The reporter runs on Tokio and should return promptly.
-    ///
-    /// # Errors
-    /// The server URL or token is invalid or the HTTP client could not be built.
-    pub fn open_with_diagnostic_reporter(
-        options: ConnectOptions,
-        bearer_token: Option<&str>,
+    /// A robot ID cannot extend the API URL, or the HTTP client could not be built.
+    pub fn open_selected_robot_with_diagnostic_reporter(
+        api: &RuaApi,
+        selector: RobotSelector,
+        run_after: Option<u64>,
         reporter: impl Fn(&str) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let authentication = ServerAuthentication::new(&Self::server_url(&options)?, bearer_token)?;
-        Self::open_authenticated(options, authentication, Some(Box::new(reporter)))
-    }
-
-    fn server_url(options: &ConnectOptions) -> Result<reqwest::Url> {
-        let url = reqwest::Url::parse(&options.server)
-            .map_err(|error| Error::Connection(error.to_string()))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(Error::Connection(
-                "expected an http:// or https:// URL".into(),
-            ));
-        }
-        Ok(url)
+        Self::open_authenticated(
+            RobotLocation::selected(api, selector)?,
+            run_after,
+            api.authentication().clone(),
+            Some(Box::new(reporter)),
+        )
     }
 
     fn open_authenticated(
-        options: ConnectOptions,
+        location: RobotLocation,
+        run_after: Option<u64>,
         authentication: ServerAuthentication,
         diagnostic_reporter: Option<DiagnosticReporter>,
     ) -> Result<Self> {
-        let mut server = options.server;
-        server.truncate(server.trim_end_matches('/').len());
+        let server = location;
         let http = authentication
             .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
             .build()?;
-        let shared = Shared::new(server, options.run_after, authentication)
+        let shared = Shared::new(server, run_after, authentication)
             .with_diagnostic_reporter(diagnostic_reporter);
         Ok(Self {
             reader: Arc::new(EventReader::new(shared)),
             http,
             tracked_jobs: None,
+            connection: Arc::default(),
         })
     }
 
@@ -649,10 +673,17 @@ impl RuaClient {
     /// # Errors
     /// The event stream was closed, the initial connection failed, or the deadline elapsed.
     pub async fn wait_until_connected(&self) -> Result<()> {
+        // INVARIANT: A robot that cannot be found is a selection error, not a stream
+        // outage. Finding it shares CONNECT_TIMEOUT with the handshake, and a refused
+        // connection fails at once.
+        let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+        let found = tokio::time::timeout_at(deadline, self.reader.observations().url.url())
+            .await
+            .map_err(|_| Error::Timeout("finding the robot"))?;
+        found?;
         let stream = self.reader.start();
-        // INVARIANT: A refused connection fails at once; a slow one gets CONNECT_TIMEOUT.
-        let connected = tokio::time::timeout(
-            CONNECT_TIMEOUT,
+        let connected = tokio::time::timeout_at(
+            deadline,
             stream.wait_for(crate::connection::Inner::handshake_result),
         )
         .await
@@ -671,9 +702,12 @@ impl RuaClient {
     /// # Errors
     /// [`Error::Timeout`] when no state arrives or [`Error::Connection`] when the event stream is closed.
     pub async fn state(&self) -> Result<RobotState> {
-        tokio::time::timeout(CONNECT_TIMEOUT, self.wait_for_live_state(|_| true))
-            .await
-            .map_err(|_| Error::Timeout("the server state"))?
+        tokio::time::timeout(CONNECT_TIMEOUT, async {
+            self.reader.observations().url.url().await?;
+            self.wait_for_live_state(|_| true).await
+        })
+        .await
+        .map_err(|_| Error::Timeout("the server state"))?
     }
 
     /// Waits for a state frame that satisfies `predicate`, for example every arm
@@ -770,7 +804,7 @@ impl RuaClient {
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
-            server_instance_id: self.get_server_instance().await?.id,
+            server_instance_id: self.submission_instance().await?,
             arm: arm.to_owned(),
             command,
             expected_revision: options.expected_revisions.get(arm).copied(),
@@ -779,6 +813,14 @@ impl RuaClient {
         self.submit_and_finish_command(
             &submission.operation_id,
             &submission.server_instance_id,
+            match command {
+                ControlCommand::Disable { immediately: false } => RETURN_HOME_TIMEOUT,
+                ControlCommand::Disable { immediately: true }
+                | ControlCommand::Enable
+                | ControlCommand::ApproveRecovery
+                | ControlCommand::ClearFault
+                | ControlCommand::Stop => REPLY_TIMEOUT,
+            },
             || self.submit_command_http(&submission),
         )
         .await
@@ -790,9 +832,12 @@ impl RuaClient {
         &self,
         operation_id: &str,
         server_instance_id: &str,
+        submission_timeout: Duration,
         submit: impl Fn() -> SubmissionFuture + Send,
     ) -> Result<Vec<ArmRecord>> {
-        if let CommandAnswer::Refused { reason, detail } = retry_operation_request(submit).await? {
+        if let CommandAnswer::Refused { reason, detail } =
+            retry_operation_request_within(submission_timeout, submit).await?
+        {
             return Err(Error::Refused { reason, detail });
         }
         let instance = ServerInstance {
@@ -1125,8 +1170,20 @@ impl RuaClient {
 async fn retry_operation_request<Reply, RequestFuture: Future<Output = Result<Reply>> + Send>(
     request: impl Fn() -> RequestFuture + Send,
 ) -> Result<Reply> {
+    retry_operation_request_within(REPLY_TIMEOUT, request).await
+}
+
+/// Repeat a request until it is answered. Each attempt names the same operation,
+/// so a later attempt follows the work that an earlier one started.
+async fn retry_operation_request_within<
+    Reply,
+    RequestFuture: Future<Output = Result<Reply>> + Send,
+>(
+    time_limit: Duration,
+    request: impl Fn() -> RequestFuture + Send,
+) -> Result<Reply> {
     let retry_delay = Duration::from_millis(100);
-    let deadline = tokio::time::Instant::now() + REPLY_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + time_limit;
     let attempt = || {
         let request = request();
         async move {

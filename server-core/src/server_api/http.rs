@@ -8,7 +8,6 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Context;
 use async_compression::tokio::bufread::GzipEncoder;
-use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, Request, State};
@@ -16,6 +15,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Extension, Json};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::BufReader;
@@ -58,20 +58,6 @@ impl HttpScope {
 
     pub fn routes(&self) -> Router {
         router(Arc::clone(&self.server_state))
-    }
-
-    pub fn attach_agent_task_observer<Observation>(
-        &self,
-        observer: impl Fn(String, super::AgentTaskActivity) -> Observation + Send + Sync + 'static,
-    ) where
-        Observation: Future<Output = Option<String>> + Send + 'static,
-    {
-        let _ = self
-            .server_state
-            .agent_task_observer
-            .set(Arc::new(move |task_id, activity| {
-                Box::pin(observer(task_id, activity))
-            }));
     }
 
     pub fn attach_trace_archive(&self, archive: recordings::TraceArchive) {
@@ -245,6 +231,7 @@ async fn server_version() -> impl IntoResponse {
 
 fn router(server_state: Arc<ServerHttpState>) -> Router {
     let admission_routes = Router::new()
+        .route("/job-runs/{id}/input", post(job_input))
         .route("/commands", post(submit_command))
         .route("/pose_previews", post(preview_poses))
         .route("/jobs/compile", post(job_http::compile_job))
@@ -255,10 +242,9 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         ));
     Router::new()
         .merge(admission_routes)
-        .merge(super::history_http::routes(
-            Arc::clone(&server_state.runtime),
-            Arc::clone(&server_state.agent_task_observer),
-        ))
+        .merge(super::history_http::routes(Arc::clone(
+            &server_state.runtime,
+        )))
         .route(
             "/model/{arm}/{*asset}",
             get(super::model_assets::read_model_asset),
@@ -349,7 +335,9 @@ impl From<CommandError> for HttpFailure {
             | CommandError::AdmissionUnavailable
             | CommandError::Full
             | CommandError::LedgerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            CommandError::Conflict | CommandError::Refused(_) => StatusCode::CONFLICT,
+            CommandError::Conflict
+            | CommandError::Refused(_)
+            | CommandError::SessionRequired(_) => StatusCode::CONFLICT,
             CommandError::Expired => StatusCode::GONE,
             CommandError::NotRetained(_) => StatusCode::NOT_FOUND,
             CommandError::OutcomeLost | CommandError::CommandOutcome(_) => {
@@ -380,11 +368,32 @@ async fn wait_operation(
     ))
 }
 
+async fn job_input(
+    State(server): State<Arc<ServerHttpState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<hebbian_contracts::JobInput>,
+) -> Result<Json<String>, HttpFailure> {
+    server
+        .runtime
+        .job_input(id, input, super::submission_context(None, &headers))
+        .await
+        .map(Json)
+        .map_err(Into::into)
+}
+
 async fn submit_command(
     State(server): State<Arc<ServerHttpState>>,
+    trace: Option<Extension<super::RequestTraceContext>>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<hebbian_contracts::CommandSubmissionRequest>,
 ) -> Result<Json<hebbian_contracts::CommandAnswer>, HttpFailure> {
-    Ok(Json(server.runtime.submit_command(input).await?))
+    Ok(Json(
+        server
+            .runtime
+            .submit_command_with_context(input, super::submission_context(trace, &headers))
+            .await?,
+    ))
 }
 
 async fn preview_poses(
@@ -763,28 +772,7 @@ async fn download_trace(
     if id.starts_with("archive-")
         && let Some(archive) = server_state.trace_archive.get()
     {
-        let result = match archive.download(&id).await {
-            Ok(result) => result,
-            Err(recordings::Error::NotFound) => return StatusCode::NOT_FOUND.into_response(),
-            Err(error) => {
-                tracing::warn!(%error, "Cannot read archived controller trace");
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-        };
-        let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(
-            recordings::archive_read_stream(result),
-        ));
-        return (
-            [
-                (header::CONTENT_TYPE, "application/gzip".to_owned()),
-                (
-                    header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"{id}.jsonl.gz\""),
-                ),
-            ],
-            Body::from_stream(ReaderStream::new(compressed)),
-        )
-            .into_response();
+        return download_archived_trace(archive, &id).await;
     }
     let directories = server_state.trace_directories.clone();
     let lookup_id = id.clone();
@@ -845,6 +833,31 @@ pub fn trace_directories<'a>(directories: impl IntoIterator<Item = &'a Path>) ->
     distinct
 }
 
+pub async fn download_archived_trace(archive: &recordings::TraceArchive, id: &str) -> Response {
+    let result = match archive.download(id).await {
+        Ok(result) => result,
+        Err(recordings::Error::NotFound) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "Cannot read archived controller trace");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let compressed = GzipEncoder::new(tokio_util::io::StreamReader::new(
+        recordings::archive_read_stream(result),
+    ));
+    (
+        [
+            (header::CONTENT_TYPE, "application/gzip".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{id}.jsonl.gz\""),
+            ),
+        ],
+        Body::from_stream(ReaderStream::new(compressed)),
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod event_stream_tests {
     use super::{HttpServer, ServerHttpState, ServerMessage, stream_events};
@@ -902,7 +915,10 @@ mod event_stream_tests {
         .unwrap();
         server
             .job_runtime()
-            .attach_job_history(&directory.path().join("history.sqlite3"), || None)
+            .attach_job_history(
+                &directory.path().join("history.sqlite3"),
+                crate::runtime::HistorySources::none(),
+            )
             .unwrap();
         let base = format!("http://{}", server.local_address());
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -927,7 +943,7 @@ mod event_stream_tests {
                 "event_id": "event-1",
                 "task_id": "task-1",
                 "occurred_unix_nano": "1",
-                "event": {"kind": "task_started", "description": "Inspect the workspace", "record": false},
+                "event": {"kind": "task_started", "description": "Inspect the workspace"},
             });
             assert_eq!(
                 client

@@ -9,7 +9,7 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::get;
 use futures_util::{StreamExt, stream};
-use hebbian_rua::{ConnectOptions, Error, RuaClient};
+use hebbian_rua::{ConnectOptions, Error, RobotSelector, RuaApi, RuaClient};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -57,7 +57,19 @@ async fn open_event_stream(
     Ok((client, received))
 }
 
-async fn start_router(app: Router) -> Result<String, Box<dyn std::error::Error>> {
+/// The only robot the loopback API serves.
+const ROBOT_ID: &str = "00000000-0000-4000-8000-0000000000aa";
+
+/// Serve `robot` as the API's only robot and return the API URL.
+async fn start_router(robot: Router) -> Result<String, Box<dyn std::error::Error>> {
+    let listed = json!([{
+        "id": ROBOT_ID, "workspace_id": "lab", "alias": null, "location_name": null,
+        "arms": [], "cameras": null, "readiness": "ready", "reservation": "available",
+        "can_control": true
+    }]);
+    let app = Router::new()
+        .route("/v1/robots", get(move || async move { axum::Json(listed) }))
+        .nest(&format!("/v1/robots/{ROBOT_ID}"), robot);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -115,12 +127,8 @@ async fn bearer_authentication_stays_on_the_configured_origin() -> TestResult {
             ),
     )
     .await?;
-    let options = ConnectOptions {
-        server: gateway,
-        ..ConnectOptions::default()
-    };
-    let token = Some("test-team-token");
-    let client = RuaClient::open_with_token(options, token)?;
+    let api = RuaApi::open(&gateway, Some("test-team-token"))?;
+    let client = RuaClient::open_robot(&api, ROBOT_ID, None)?;
     assert_eq!(client.camera_jpeg("wrist").await?.jpeg, [1, 2, 3]);
     assert!(client.camera_jpeg("redirect").await.is_err());
     Ok(())
@@ -203,6 +211,67 @@ fn rotation_test_snapshot() -> Event {
 }
 
 #[tokio::test]
+async fn a_selected_robot_is_found_when_first_used_not_when_opened() -> TestResult {
+    let unreachable = RuaApi::open("http://127.0.0.1:9", None)?;
+    let offline = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &unreachable,
+        RobotSelector::Only,
+        None,
+        |_| {},
+    )?;
+    assert!(matches!(
+        offline.recording_status().await,
+        Err(Error::Connection(_))
+    ));
+
+    let app = Router::new()
+        .route(
+            "/recording/status",
+            get(|| async { axum::Json(json!({"state":"idle"})) }),
+        )
+        .route(
+            "/events",
+            get(|| async {
+                (
+                    [("x-rua-run-cursor", "server")],
+                    Sse::new(
+                        stream::iter([Ok::<_, Infallible>(rotation_test_snapshot())])
+                            .chain(stream::pending()),
+                    ),
+                )
+            }),
+        );
+    let api = RuaApi::open(&start_router(app).await?, None)?;
+    let only = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &api,
+        RobotSelector::Only,
+        None,
+        |_| {},
+    )?;
+    only.recording_status().await?;
+    only.wait_until_connected().await?;
+    let missing = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &api,
+        RobotSelector::Alias("bench".into()),
+        None,
+        |_| {},
+    )?;
+    assert!(matches!(
+        missing.recording_status().await,
+        Err(Error::RobotSelection(_))
+    ));
+    assert!(matches!(
+        missing.state().await,
+        Err(Error::RobotSelection(_))
+    ));
+    assert!(matches!(
+        missing.wait_until_connected().await,
+        Err(Error::RobotSelection(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn recording_requests_are_independent_of_the_shared_reader() -> TestResult {
     let (requests, mut received) = mpsc::unbounded_channel();
     let app = Router::new()
@@ -226,10 +295,8 @@ async fn recording_requests_are_independent_of_the_shared_reader() -> TestResult
                 }
             }),
         );
-    let client = RuaClient::open(ConnectOptions {
-        server: start_router(app).await?,
-        ..ConnectOptions::default()
-    })?;
+    let api = RuaApi::open(&start_router(app).await?, None)?;
+    let client = RuaClient::open_robot(&api, ROBOT_ID, None)?;
     let other = client.clone();
     client.recording_status().await?;
     assert!(received.is_empty());
@@ -287,5 +354,35 @@ async fn planned_rotation_resumes_the_cursor_until_the_reader_is_closed() -> Tes
         tokio::time::timeout(Duration::from_secs(1), server.state()).await?,
         Err(Error::Connection(message)) if message.contains("closed")
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn directory_request_reports_timing_on_the_same_trace() -> TestResult {
+    let (reports, mut received) = mpsc::unbounded_channel();
+    let router = Router::new()
+        .route("/lab/v1/workspaces", get(|headers: HeaderMap| async move {
+            let parent = headers["traceparent"].clone();
+            ([("x-rua-timing-parent", parent)], axum::Json(json!({"workspaces":[]})))
+        }))
+        .route("/lab/v1/client-timings", axum::routing::post(move |headers: HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| async move {
+            let _ = reports.send((headers, body));
+            StatusCode::NO_CONTENT
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let api = RuaApi::open(
+        &format!("http://{}/lab", listener.local_addr()?),
+        Some("test"),
+    )?;
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    assert!(api.list_workspaces().await?.workspaces.is_empty());
+    let (headers, body) = tokio::time::timeout(Duration::from_secs(2), received.recv())
+        .await?
+        .ok_or("no timing received")?;
+    server.abort();
+    assert_eq!(headers["authorization"], "Bearer test");
+    assert_eq!(headers["traceparent"].len(), 55);
+    assert!(body["elapsed_ms"].is_u64());
+    assert_eq!(body.as_object().map(serde_json::Map::len), Some(1));
     Ok(())
 }

@@ -50,18 +50,42 @@ fn registered_paths(source: &str, prefix: &str) -> BTreeSet<String> {
         .collect()
 }
 
+async fn only_robot_with_default_capabilities(address: SocketAddr) -> String {
+    let robots = reqwest::get(format!("http://{address}/v1/robots"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let robot_id = robots[0]["id"].as_str().unwrap().to_owned();
+    let capabilities = reqwest::get(format!(
+        "http://{address}/v1/robots/{robot_id}/capabilities"
+    ))
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    assert_eq!(
+        capabilities,
+        serde_json::json!({"remote_cameras": false, "recording": false}),
+    );
+
+    robot_id
+}
+
 #[tokio::test]
 async fn the_openapi_document_matches_the_routers() {
     let token = uuid::Uuid::new_v4().to_string();
     let scratch = tempfile::tempdir().unwrap();
-    let config = scratch.path().join("server.json");
-    std::fs::write(
-        &config,
-        serde_json::json!({
-            "arms": {"arm": {"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm"}},
-            "controllers": {"main": {"arms": ["arm"], "deployment": {"mode": "stand_in"}}},
-        })
-        .to_string(),
+    super::controller_records::write(
+        &scratch.path().join("configurations"),
+        &serde_json::json!({"main": {"deployment": {"mode": "stand_in"},
+            "arms": {"arm": super::controller_records::simulated_arm(None)}}}),
     )
     .unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
@@ -69,8 +93,6 @@ async fn the_openapi_document_matches_the_routers() {
         .arg("serve")
         .arg("--configuration-directory")
         .arg(scratch.path().join("configurations"))
-        .arg("--config")
-        .arg(config)
         .arg("--profile-directory")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"))
         .arg("--work-directory")
@@ -105,18 +127,7 @@ async fn the_openapi_document_matches_the_routers() {
     .await
     .expect("The server starts within ten seconds");
 
-    let capabilities = reqwest::get(format!("http://{address}/capabilities"))
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(
-        capabilities,
-        serde_json::json!({"remote_cameras": false, "recording": false}),
-    );
+    let robot_id = only_robot_with_default_capabilities(address).await;
 
     let document: Value = serde_json::from_str(&openapi_json(env!("CARGO_PKG_VERSION"))).unwrap();
     let mut documented = BTreeMap::new();
@@ -134,6 +145,7 @@ async fn the_openapi_document_matches_the_routers() {
     for (path, methods) in &documented {
         let filled = path
             .replace("{controller_id}", "main")
+            .replace("{robot_id}", &robot_id)
             .replace(['{', '}'], "");
         let (status, allow) = probe(address, &filled, &token);
         assert_eq!(status, 405, "{path} is documented but not routed");
@@ -154,55 +166,54 @@ async fn the_openapi_document_matches_the_routers() {
     server.kill().await.unwrap();
 }
 
+// WHY: Robot operations are routed from the schema's own table, so only the
+// account, operator and root routes can drift from the document.
+fn is_robot_operation(path: &str) -> bool {
+    path.starts_with("/v1/robots/{robot_id}/") && path != "/v1/robots/{robot_id}/alias"
+}
+
 fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<String>) {
     // CONSTRAINT: Axum exposes no path inventory. HTTP probes can check each
     // documented route, while the registration scan also catches undocumented paths.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
-    let mut registered = BTreeSet::new();
-    registered.extend(registered_paths(
-        &read("server-core/src/server_api/http.rs"),
-        "",
-    ));
-    registered.extend(registered_paths(
-        &read("server-core/src/server_api/history_http.rs"),
-        "",
-    ));
-    registered.extend(registered_paths(&read("server/src/web.rs"), ""));
-    registered.extend(registered_paths(&read("server/src/camera_proxy.rs"), ""));
-    registered.extend(registered_paths(&read("server/src/run_telemetry.rs"), ""));
-    registered.extend(registered_paths(
-        &read("server/src/controller_supervisor.rs"),
-        "",
-    ));
-    registered.extend(registered_paths(&read("server/src/recording.rs"), ""));
-    registered.extend(registered_paths(&read("recordings/src/routes.rs"), ""));
-    registered.extend(registered_paths(&read("server/src/run/groups.rs"), ""));
-    registered.extend(registered_paths(
-        &read("server/src/run/groups/workspaces.rs"),
-        "",
-    ));
-    registered.extend(
-        registered_paths(&read("server/src/run/groups/workspaces/tokens.rs"), "")
+    let mut registered: BTreeSet<String> =
+        registered_paths(&read("server-core/src/server_api/http.rs"), "")
             .into_iter()
-            .filter(|path| path.starts_with("/v1/")),
-    );
+            .filter(|path| matches!(path.as_str(), "/health" | "/version"))
+            .collect();
+    for file in [
+        "server/src/run/trace_archives.rs",
+        "server/src/run/groups/workspaces.rs",
+        "server/src/run/groups/workspaces/robots.rs",
+        "server/src/run/groups/workspaces/tokens.rs",
+        "server/src/run/management/cameras.rs",
+        "server/src/run/management/controllers.rs",
+        "server/src/run/management/robots.rs",
+    ] {
+        registered.extend(
+            registered_paths(&read(file), "")
+                .into_iter()
+                .filter(|path| path.starts_with("/v1/")),
+        );
+    }
+    let operator = "/v1/controllers/{controller_id}";
     registered.extend(registered_paths(
         &read("server/src/run/management.rs"),
-        "/v1/controllers/{controller_id}",
+        operator,
     ));
-    // CONSTRAINT: The Azure deployment preflight uses this origin-only route.
-    registered.remove("/controllers/{group}/deployment-readiness");
-    let controller_paths = registered
+    registered.extend(
+        registered_paths(&read("server/src/run/groups.rs"), operator)
+            .into_iter()
+            .filter(|path| path.ends_with("/pairing-code")),
+    );
+    let documented: BTreeSet<_> = documented_paths
         .iter()
-        .filter(|path| {
-            !path.starts_with("/v1/") && path.as_str() != "/controllers/{group}/pairing-code"
-        })
-        .map(|path| format!("/v1/controllers/{{controller_id}}{path}"))
-        .collect::<Vec<_>>();
-    registered.extend(controller_paths);
+        .filter(|path| !is_robot_operation(path))
+        .cloned()
+        .collect();
     assert_eq!(
-        &registered, documented_paths,
+        registered, documented,
         "routed paths against documented paths"
     );
 }

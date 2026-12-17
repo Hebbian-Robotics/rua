@@ -15,13 +15,18 @@ and [Rust](https://github.com/Hebbian-Robotics/rua/blob/main/sdk/README.md)
 guides have API examples for each client.
 
 The [cloud quickstart](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cloud-quickstart.md#run-a-terminal-agent)
-covers controller URLs and credentials when establishing a cloud connection.
+covers the API URL, robot selection and credentials when establishing a cloud connection.
 [Workspace discovery](https://github.com/Hebbian-Robotics/rua/blob/main/docs/write-your-own-loop.md#choose-a-robot-in-a-workspace)
 can help identify an unclear target. [Simulation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/simulation.md)
 works for tasks that can be verified without physical hardware.
 
 A read-only state call can verify arm names and feedback on a new connection.
 Arms on the same controller can share an SDK client.
+
+Enabling an arm and running jobs need a
+[session](https://github.com/Hebbian-Robotics/rua/blob/main/docs/sessions.md).
+Connect for the length of the task, disable the arms you enabled, then
+disconnect. Disabling returns the arm home unless `immediately` is set.
 
 ## Use feedback and outcomes
 

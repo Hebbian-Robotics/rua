@@ -42,19 +42,25 @@ Import `RobotTools` and `RuaClient` from `hebbian_rua`; use
 `hebbian_rua.client.llm.openai`, `.anthropic` or `.gemini` module with your model SDK.
 Start with the [read-only state check](../../examples/python/README.md#read-your-arms-state)
 or run one of the [agent examples](../../examples/python/README.md#run-an-agent).
-`RuaClient()` uses `HEBBIAN_RUA_SERVER_URL` or `http://127.0.0.1:8792` for
-server requests, including camera snapshots and observations. The SDK fetches
+`RuaClient()` uses the API at `RUA_API_URL`, else `http://127.0.0.1:8792`,
+for every request, including camera snapshots and observations. Pass
+`robot=` (or set `RUA_ROBOT`) with a robot ID, your alias for it or its
+location; with exactly one robot available it is used automatically. The
+robot is found on first use. `list_robots()`, `list_workspaces()`,
+`list_workspace_arms()` and `set_robot_alias(robot_id, alias)` help you
+choose one. The SDK fetches
 [job image history](../../docs/model-output.md#images-during-jobs)
 from the server by run ID. The examples use the default model view.
 Use the [motion unit converters](../../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
-For RUA Cloud, get the controller URL and token from the
+For RUA Cloud, get the API URL, robot and token from the
 [Cloud Quickstart](../../docs/cloud-quickstart.md#run-a-terminal-agent).
 
-For an authenticated gateway, pass its HTTPS URL and token explicitly as
-`RuaClient(server_url, bearer_token=token)`. The token applies to HTTP and
-event-stream requests to the server origin, including reconnects.
+For an authenticated API, pass its HTTPS URL and token explicitly as
+`RuaClient(api_url, robot="picker", bearer_token=token)`. The token is sent
+only over HTTPS or loopback HTTP, with HTTP and event-stream requests to the
+API origin, including reconnects.
 Authenticated requests reject redirects. A separate media origin receives
 no server token.
 
@@ -62,11 +68,19 @@ Use `async with RuaClient() as client:` to close the client on exit.
 `connect()`, live reads and telemetry subscriptions share one automatically
 reconnecting stream. Passing `run_after` starts buffering replay immediately.
 HTTP calls such as `await client.recording_status()` work independently.
-Use `async with client.recording() as name:` for a new recording scoped to
-the block, or manage a [manual recording](../../docs/recording.md#start-a-recording)
-across client sessions. Start waits for the first archived snapshot. Use
-`await client.stop_recording(name)` to wait for that file to finish. Omit the
-name to stop whichever recording is active.
+
+[Connect to the robot](../../docs/sessions.md) before enabling an arm or moving:
+
+```python
+async with RuaClient() as client, client.session():
+    arm = client.arm("arm")
+    await arm.enable()
+    ...
+    await arm.disable()  # returns home, then turns off the motors
+```
+
+The session is recorded unless you pass `record=False`. `disable` with
+`immediately=True` turns off the motors where the arm is, so support it first.
 
 The Python package contains a PyO3 extension for CPython 3.12 and later.
 Published wheels include the Rust client. Source installs build it with maturin.

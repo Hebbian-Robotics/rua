@@ -17,6 +17,7 @@ let selectedServer = serverUrl;
 const connection = createRuaClient(() => selectedServer);
 try {
   await connection.waitUntilConnected();
+  await connection.connectToRobot({ record: false });
   if (operation !== "command") {
     const gripper = { kind: "gripper" as const, gripper_opening: 1 };
     const source = { steps: [{ arms: { [arm]: gripper } }] };
@@ -28,7 +29,7 @@ try {
     let compilationId: string | undefined;
     const submissionPath = "/job-runs";
     if (operation === "compiled_sequence") {
-      const response = await fetch(new URL("/jobs/compile", serverUrl), {
+      const response = await fetch(`${serverUrl}/jobs/compile`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(source),
@@ -43,7 +44,7 @@ try {
       try {
         return await fetchFromNetwork(input, init);
       } catch (error) {
-        if (new URL(String(input)).pathname === submissionPath) {
+        if (new URL(String(input)).pathname.endsWith(submissionPath)) {
           selectedServer = "http://127.0.0.1:1";
           gripper.gripper_opening = 0;
           revisions[arm] = currentArm.revision + 1;
@@ -91,5 +92,6 @@ try {
     process.stdout.write(record.command_id);
   }
 } finally {
+  await connection.disconnectFromRobot();
   connection.close();
 }

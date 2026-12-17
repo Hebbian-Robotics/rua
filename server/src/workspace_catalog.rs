@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -5,8 +6,8 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hebbian_contracts::{
-    AccountTokenScope, AssignWorkspaceArmRequest, ControllerDescriptor,
-    UpdateWorkspaceMemberRequest, WorkspaceArmAssignment, WorkspaceMembership,
+    AccountTokenMetadata, AccountTokenScope, AssignWorkspaceArmRequest, ControllerDescriptor,
+    UpdateWorkspaceMemberRequest, WorkspaceMembership,
 };
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -40,6 +41,7 @@ impl Actor {
     }
 }
 
+// INVARIANT: `robots` covers every visible workspace.
 #[derive(Default)]
 pub struct CatalogView {
     pub workspaces: Vec<WorkspaceMembership>,
@@ -57,18 +59,62 @@ pub struct RobotIdentity {
 }
 
 pub struct CatalogArm {
-    pub assignment: WorkspaceArmAssignment,
+    pub id: String,
+    pub name: String,
+    pub workspace_id: String,
+    pub controller_id: String,
     pub server_arm: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WorkspaceIdentityKind {
     Oidc,
-    Supabase,
+    Extension,
 }
+
+pub struct IdentityVerifierConfiguration<'a> {
+    pub name: &'a str,
+    pub issuer: &'a str,
+    pub audience: &'a str,
+    pub cli_client_id: &'a str,
+    pub options: &'a serde_json::Map<String, serde_json::Value>,
+}
+
+pub struct VerifiedWorkspaceIdentity {
+    pub subject: String,
+    pub expires_at: u64,
+}
+
+pub enum WorkspaceLoginProfile {
+    OpenIdConnect,
+    OAuthAuthorizationOrigin(reqwest::Url),
+}
+
+#[async_trait]
+pub trait WorkspaceIdentityVerifier: Send + Sync {
+    fn login_profile(&self) -> WorkspaceLoginProfile;
+
+    async fn verify(
+        &self,
+        client: &reqwest::Client,
+        token: &str,
+        client_id: &str,
+        allow_account_session: bool,
+    ) -> anyhow::Result<Option<VerifiedWorkspaceIdentity>>;
+}
+
+pub type WorkspaceIdentityFactory =
+    fn(&IdentityVerifierConfiguration<'_>) -> anyhow::Result<Arc<dyn WorkspaceIdentityVerifier>>;
 
 pub type WorkspaceCatalogFactory =
     fn(&Handle, Option<WorkspaceIdentityKind>) -> anyhow::Result<Arc<dyn WorkspaceCatalog>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RobotAccess {
+    Allowed,
+    // INVARIANT: Clients show this message unchanged.
+    Refused(String),
+}
 
 #[async_trait]
 pub trait WorkspaceCatalog: Send + Sync {
@@ -103,6 +149,86 @@ pub trait WorkspaceCatalog: Send + Sync {
         workspace: Uuid,
         input: AssignWorkspaceArmRequest,
     ) -> Response;
+
+    // WHY: A deployment can limit when a workspace uses its robots. The server asks
+    // before starting a session and every minute while one is open.
+    async fn robot_access(&self, _workspace: &str) -> anyhow::Result<RobotAccess> {
+        Ok(RobotAccess::Allowed)
+    }
+
+    // INVARIANT: A deployment with its own catalog keeps account tokens and
+    // viewer grants beside it, so a replaced server keeps both.
+    fn account_tokens(&self) -> Arc<dyn AccountTokenStore>;
+
+    fn viewer_grants(&self) -> Arc<dyn ViewerGrantJournal>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenOwner {
+    pub issuer: String,
+    pub subject: String,
+}
+
+// INVARIANT: RUA generates the secret; a store keeps only its digest.
+#[derive(Clone, Debug)]
+pub struct NewAccountToken {
+    pub id: Uuid,
+    pub owner: TokenOwner,
+    pub label: String,
+    pub digest: [u8; 32],
+    pub scope: AccountTokenScope,
+    pub lifetime_seconds: i64,
+    // INVARIANT: The store refuses the token when the owner already holds this
+    // many unexpired tokens, in the same transaction as the insert.
+    pub active_limit: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenInsertion {
+    Inserted,
+    LimitReached,
+}
+
+#[async_trait]
+pub trait AccountTokenStore: Send + Sync {
+    async fn identify(
+        &self,
+        digest: [u8; 32],
+    ) -> anyhow::Result<Option<(TokenOwner, AccountTokenScope)>>;
+
+    // INVARIANT: Only unexpired tokens, soonest expiry first.
+    async fn list(&self, owner: TokenOwner) -> anyhow::Result<Vec<AccountTokenMetadata>>;
+
+    async fn insert(&self, token: NewAccountToken) -> anyhow::Result<TokenInsertion>;
+
+    // INVARIANT: Deleting a missing token succeeds.
+    async fn delete(&self, owner: TokenOwner, id: Uuid) -> anyhow::Result<()>;
+
+    // INVARIANT: Keeps the IDs and expiry of tokens a local database issued. A
+    // token already present is left unchanged.
+    async fn import(&self, tokens: Vec<IssuedAccountToken>) -> anyhow::Result<()>;
+}
+
+#[derive(Clone, Debug)]
+pub struct IssuedAccountToken {
+    pub id: Uuid,
+    pub owner: TokenOwner,
+    pub label: String,
+    pub digest: [u8; 32],
+    pub scope: AccountTokenScope,
+    // WHY: Unix epoch seconds, as account token metadata reports expiry.
+    pub expires_at: i64,
+}
+
+// WHY: Viewer grants are kept until revoked, so a restarted server can revoke
+// grants it issued before stopping.
+#[async_trait]
+pub trait ViewerGrantJournal: Send + Sync {
+    async fn pending(&self) -> anyhow::Result<Vec<(String, BTreeSet<String>)>>;
+
+    async fn record(&self, identity: String, rooms: BTreeSet<String>) -> anyhow::Result<()>;
+
+    async fn finish(&self, identity: String) -> anyhow::Result<()>;
 }
 
 #[must_use]

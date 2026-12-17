@@ -7,12 +7,9 @@ import { createRuaClient } from "hebbian-rua";
 import { createRoot } from "react-dom/client";
 import { agentApi } from "../agent-api.js";
 import { useCameraRoom } from "../features/cameras/live-cameras.js";
-import {
-  RecordingControls,
-  RecordingStatus,
-  useControlRecording,
-} from "../features/recordings/recording-controls.js";
 import { recordingNavigationLinks } from "../features/recordings/recording-navigation.js";
+import { RecordingStatus } from "../features/recordings/recording-status.js";
+import { useServerRecords } from "../features/session/session-controls.js";
 import { useViewerPreferences } from "../features/settings/use-viewer-preferences.js";
 import { WorkspaceApp } from "./workspace.js";
 
@@ -41,7 +38,7 @@ function FullViewer() {
   const viewerPreferences = useViewerPreferences();
   const { preferences } = viewerPreferences;
   const cameras = useCameraRoom();
-  const recording = useControlRecording(viewerClient);
+  const serverRecords = useServerRecords(viewerClient);
 
   return (
     <WorkspaceApp
@@ -50,14 +47,11 @@ function FullViewer() {
       navigationLinks={recordingNavigationLinks}
       statusIndicator={
         <RecordingStatus
-          recording={recording}
+          client={viewerClient}
           roomMetadata={cameras.roomMetadata}
         />
       }
-      autoRecord={recording.enabled && preferences.recordWithControl}
-      renderAdditionalControls={(run) => (
-        <RecordingControls recording={recording} run={run} />
-      )}
+      record={serverRecords && preferences.recordWithControl}
     />
   );
 }

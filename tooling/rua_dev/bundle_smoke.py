@@ -83,10 +83,11 @@ async def check_compiler(server: RuaClient, joints: list[float]) -> None:
         raise RuntimeError(
             "Imported source did not reproduce its content-addressed identity"
         )
-    handle = await server.start_compiled_job_execution(
-        imported.artifact.compilation_id, purpose="Verify job execution"
-    )
-    execution = await handle.wait()
+    async with server.session(record=False):
+        handle = await server.start_compiled_job_execution(
+            imported.artifact.compilation_id, purpose="Verify job execution"
+        )
+        execution = await handle.wait()
     if not (
         isinstance(execution.phase, JobRunStopped)
         and isinstance(execution.phase.failure, PreparationFailure)
@@ -146,18 +147,22 @@ def check_live_installation(server_binary: str) -> None:
             for name, value in os.environ.items()
             if not name.startswith(("HEBBIAN_", "LIVEKIT_"))
         }
-        config = directory / "server.json"
+        config = directory / "configuration" / "controllers" / "main.json"
+        config.parent.mkdir(parents=True)
         config.write_text(
             json.dumps(
                 {
-                    "arms": {
-                        "arm": {
-                            "profile": "so101-sim-only-no-real-arm",
-                            "profile_arm": "arm",
-                        }
-                    },
-                    "controllers": {
-                        "main": {"arms": ["arm"], "deployment": {"mode": "simulator"}}
+                    "controller": "main",
+                    "revision": 1,
+                    "provisioning": {
+                        "deployment": {"mode": "simulator"},
+                        "arms": {
+                            "arm": {
+                                "source": "profile",
+                                "profile": "so101-sim-only-no-real-arm",
+                                "profile_arm": "arm",
+                            }
+                        },
                     },
                 }
             )
@@ -168,8 +173,8 @@ def check_live_installation(server_binary: str) -> None:
                     server_binary,
                     "serve",
                     "--local-only-no-remote-cameras",
-                    "--config",
-                    str(config),
+                    "--configuration-directory",
+                    str(config.parent.parent),
                     "--work-directory",
                     temporary,
                     "--http-address",

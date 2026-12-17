@@ -19,6 +19,7 @@ from hebbian_rua.client.contract.server_api import (
     RobotState,
 )
 from hebbian_rua.client.rua_client import RuaClient
+from hebbian_rua.history_archive import DATABASE_NAME, robot_recordings
 from tests.fixture_wait import wait_until
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -31,20 +32,27 @@ STOP_SECONDS = 10.0
 def write_server_config(
     path: Path, profile: Path, mode: str, arms: tuple[str, ...] = (ARM,)
 ) -> Path:
-    profile_path = str(profile.resolve())
-    path.write_text(
-        json.dumps(
-            {
-                "arms": {
-                    arm: {"profile": profile_path, "profile_arm": arm} for arm in arms
-                },
-                "controllers": {
-                    "main": {"arms": list(arms), "deployment": {"mode": mode}}
-                },
-            }
-        )
-    )
-    return path
+    path.write_text(json.dumps({"files_directory": str(profile.resolve().parent)}))
+    directory = path.parent / "configuration"
+    controllers = directory / "controllers"
+    controllers.mkdir(parents=True, exist_ok=True)
+    record = {
+        "controller": "main",
+        "revision": 1,
+        "provisioning": {
+            "deployment": {"mode": mode},
+            "arms": {
+                arm: {
+                    "source": "profile",
+                    "profile": profile.name,
+                    "profile_arm": arm,
+                }
+                for arm in arms
+            },
+        },
+    }
+    (controllers / "main.json").write_text(json.dumps(record))
+    return directory
 
 
 def resolve_simulator_arm(
@@ -67,9 +75,14 @@ def resolve_simulator_arm(
 
 
 class ServerProcess:
-    def __init__(self, arguments: list[str], executable: Path) -> None:
+    def __init__(
+        self, arguments: list[str], executable: Path, workspace_database: Path
+    ) -> None:
+        # WHY: Keep test servers out of the developer's own workspace database.
+        # Robot IDs live there, so a restarted server must reuse it.
         self.process = subprocess.Popen(
             [str(executable), "serve", *arguments],
+            env=os.environ | {"RUA_WORKSPACE_DATABASE": str(workspace_database)},
             start_new_session=os.name == "posix",
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -124,17 +137,30 @@ class ServerProcess:
 @dataclass(frozen=True)
 class RunningServer:
     server: str
+    robot: str
 
     def get(self, path: str) -> httpx2.Response:
-        response = httpx2.get(f"{self.server}{path}", timeout=10)
+        response = httpx2.get(f"{self.robot}{path}", timeout=10)
         response.raise_for_status()
         return response
 
 
+def robot_url(server: str) -> str:
+    response = httpx2.get(f"{server}/v1/robots", timeout=10)
+    response.raise_for_status()
+    [robot] = response.json()
+    return f"{server}/v1/robots/{robot['id']}"
+
+
+def robot_history_database(recordings: Path) -> Path:
+    return robot_recordings(recordings) / DATABASE_NAME
+
+
 def wait_until_server_live(server: str, seconds: float = 30.0) -> None:
+    robot = robot_url(server)
 
     def every_arm_reported() -> bool:
-        response = httpx2.get(f"{server}/state", timeout=10)
+        response = httpx2.get(f"{robot}/state", timeout=10)
         if response.status_code != 200:
             return False
         arms = RobotState.model_validate_json(response.content).arms
@@ -158,11 +184,15 @@ def server_process(
     work_directory: Path | None = None,
     recordings_directory: Path | None = None,
     local_cameras_only: bool = True,
+    workspace_database: Path | None = None,
 ) -> Generator[ServerProcess]:
     with tempfile.TemporaryDirectory(prefix="hebbian-test-") as scratch:
+        work = work_directory if work_directory is not None else Path(scratch) / "work"
         server = ServerProcess(
             [
                 "--config",
+                str(Path(scratch) / "server.json"),
+                "--configuration-directory",
                 str(
                     write_server_config(
                         Path(scratch) / "server.json", profile, "stand_in", arms
@@ -177,11 +207,7 @@ def server_process(
                     else ()
                 ),
                 "--work-directory",
-                str(
-                    work_directory
-                    if work_directory is not None
-                    else Path(scratch) / "work"
-                ),
+                str(work),
                 "--recordings-directory",
                 str(
                     recordings_directory
@@ -191,6 +217,7 @@ def server_process(
                 *extra_arguments,
             ],
             executable,
+            workspace_database or work.parent / f"{work.name}-workspaces.sqlite3",
         )
         try:
             yield server
@@ -209,9 +236,9 @@ def running_server(
         if enabled:
 
             async def enable() -> None:
-                async with RuaClient(server) as client:
+                async with RuaClient(server) as client, client.session(record=False):
                     enabled_result = await client.arm(ARM).enable()
                     assert enabled_result.completed, enabled_result
 
             asyncio.run(enable())
-        yield RunningServer(server)
+        yield RunningServer(server, robot_url(server))

@@ -222,7 +222,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let media_status = hebbian_rua_server::media_status::MediaStatus::default();
     let settings = WebSettings {
         local_cameras_only: false,
-        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuerPolicy::AllowLocal,
+        camera_publish_issuer: hebbian_rua_server::web::CameraPublishIssuer::AllowLocal,
         recordings_directory: scratch.join("recordings"),
         recording_archive: None,
         enable_recording: true,
@@ -259,17 +259,15 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     let mounted = mounted.unwrap();
     let recording = mounted.recording.clone();
     server
-        .scope()
-        .attach_agent_task_observer(move |task_id, activity| {
-            let recording = recording.clone();
-            async move { recording.agent_task_activity(&task_id, activity).await }
-        });
-    let recording = mounted.recording.clone();
-    server
         .job_runtime()
-        .attach_job_history(&scratch.join("history.sqlite3"), move || {
-            recording.active_recording()
-        })
+        .attach_job_history(
+            &scratch.join("history.sqlite3"),
+            hebbian_rua_core::runtime::HistorySources {
+                active_recording: Arc::new(move || recording.active_recording()),
+                current_robot: Arc::new(|| None),
+                current_session: Arc::new(|| None),
+            },
+        )
         .unwrap();
     let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
     mounted.attach_arms(&arms);
@@ -348,16 +346,9 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     assert!(refusal["detail"].is_string());
 
     // WHY: The room announcement goes to an address that never answers, off the request path.
-    let (status, recording) = std::thread::scope(|scope| {
-        let ensure = || post_json(address, "/recording/ensure", &json!({}));
-        let other_caller = scope.spawn(ensure);
-        let response = ensure();
-        assert_eq!(other_caller.join().unwrap(), response);
-        response
-    });
-    assert_eq!(status, 200, "{recording}");
-    assert!(recording.is_string());
-    assert_eq!(post_json(address, "/recording/start", &json!({})).0, 409);
+    let server_runtime = tokio::runtime::Runtime::new().unwrap();
+    let recorder = mounted.recording.clone();
+    let recording = server_runtime.block_on(recorder.start_recording()).unwrap();
 
     let (status, state) = get(address, "/state");
     assert_eq!(status, 200);
@@ -398,58 +389,11 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         started.elapsed() < Duration::from_secs(5),
         "a request waited on the network"
     );
-    assert_eq!(get_json(address, "/recordings")["active"], recording);
-    assert_eq!(
-        post_json(address, "/recording/stop?name=previous", &json!({})).0,
-        200
-    );
+    assert_eq!(get_json(address, "/recordings")["active"], json!(recording));
     assert_eq!(
         get_json(address, "/recording/status"),
         json!({"state":"recording","name":recording})
     );
-    let (status, stopped) = post_json(address, "/recording/stop", &json!({}));
-    assert_eq!(status, 200, "{stopped}");
-    let status = serde_json::from_value(get_json(address, "/recording/status")).unwrap();
-    assert!(matches!(status, RecordingStatus::Finished { name, .. } if name == recording));
-
-    let post_task_event = |task_id: &str, event: Value| {
-        post_json(
-            address,
-            "/history/events",
-            &json!({
-                "event_id": uuid::Uuid::new_v4(),
-                "task_id": task_id,
-                "occurred_unix_nano": "1",
-                "event": event,
-            }),
-        )
-    };
-    let start_task = json!({"kind": "task_started", "description": "Inspect", "record": true});
-    assert_eq!(
-        post_task_event("inspection-42", start_task.clone()),
-        (200, json!({"recording_warning": null}))
-    );
-    let other_start = json!({
-        "event_id": uuid::Uuid::new_v4(),
-        "task_id": "other-inspection",
-        "occurred_unix_nano": "1",
-        "event": start_task,
-    });
-    let (status, receipt) = post_json(address, "/history/events", &other_start);
-    assert_eq!(status, 200);
-    assert!(receipt["recording_warning"].is_string(), "{receipt}");
-    assert_eq!(
-        post_json(address, "/history/events", &other_start),
-        (status, receipt)
-    );
-    let recording = get_json(address, "/recordings")["active"].clone();
-    assert!(recording.is_string());
-    let finished_task = json!({"kind": "task_finished", "outcome": "abandoned"});
-    assert_eq!(
-        post_task_event("other-inspection", finished_task.clone()).0,
-        200
-    );
-    assert_eq!(get_json(address, "/recordings")["active"], recording);
     let request_id = uuid::Uuid::new_v4();
     let instance = get_json(address, "/instance");
     let (status, accepted) = post_json(
@@ -480,12 +424,12 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     assert_eq!(run["phase"]["state"], "stopped", "{run}");
     let refused = submit_command(address, &json!({"kind":"enable"}), None);
     assert_eq!(refused["status"], "refused", "{refused}");
-    assert_eq!(get_json(address, "/recordings")["active"], recording);
+    assert_eq!(get_json(address, "/recordings")["active"], json!(recording));
     bus_down.store(false, Ordering::Relaxed);
     wait_for_arm(address, no_interlocks);
     assert_eq!(releases.load(Ordering::Relaxed), 0);
     assert_eq!(recovery_enables.load(Ordering::Relaxed), 0);
-    assert_eq!(get_json(address, "/recordings")["active"], recording);
+    assert_eq!(get_json(address, "/recordings")["active"], json!(recording));
 
     bus_down.store(true, Ordering::Relaxed);
     wait_for_arm(address, |arm| has_interlock(arm, "arm_disconnected"));
@@ -511,22 +455,12 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     plant_failed.store(true, Ordering::Relaxed);
     wait_for_arm(address, |arm| arm["mode"] == "faulted");
     plant_failed.store(false, Ordering::Relaxed);
-    assert_eq!(get_json(address, "/recordings")["active"], recording);
-    assert_eq!(
-        post_task_event(
-            "inspection-42",
-            json!({"kind": "task_finished", "outcome": "abandoned"})
-        )
-        .0,
-        200
-    );
-    assert_eq!(get_json(address, "/recording/status")["state"], "finished");
-    assert_eq!(
-        post_task_event("next-inspection", start_task),
-        (200, json!({"recording_warning": null}))
-    );
-    assert_eq!(post_task_event("next-inspection", finished_task).0, 200);
-    assert_eq!(get_json(address, "/recording/status")["state"], "finished");
+    assert_eq!(get_json(address, "/recordings")["active"], json!(recording));
+    server_runtime
+        .block_on(recorder.finish_recording(&recording))
+        .unwrap();
+    let status = serde_json::from_value(get_json(address, "/recording/status")).unwrap();
+    assert!(matches!(status, RecordingStatus::Finished { name, .. } if name == recording));
     server.close();
     shutdown_requested.store(true, Ordering::Relaxed);
     loop_thread.join().unwrap();

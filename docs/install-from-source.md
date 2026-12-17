@@ -69,6 +69,10 @@ arm, use the [MuJoCo startup commands](simulation.md#1-run-the-server-with-a-sim
 | LiveKit without recording | LiveKit credentials | `--no-recording` |
 | Local snapshots only | Media companion only | `--local-only-no-remote-cameras` |
 
+Clients record their [session](sessions.md#record-the-session) by default. With either
+option that turns recording off, connect with `--no-record` in the CLI and
+examples or `record=False` in Python.
+
 ### Start with a registered arm
 
 The following command builds the server and discovers a registered SO-101.
@@ -101,9 +105,9 @@ A signed-in workspace administrator can change access with
 account ID issued by the identity provider. Instances supporting email
 invitations also accept `rua workspaces invite <workspace> <email>`.
 
-API clients can use `GET /v1/workspaces`, `GET /v1/arm-assignments`,
-`POST /v1/workspaces` with a JSON `name`, and
-`POST /v1/workspaces/{workspace_id}/arms` with a JSON `arm_id`.
+API clients can use `GET /v1/workspaces`, `GET /v1/robots`,
+`GET /v1/workspaces/{workspace_id}/arms`, `POST /v1/workspaces` with a JSON
+`name`, and `POST /v1/workspaces/{workspace_id}/arms` with a JSON `arm_id`.
 
 The database lives at `~/.local/share/rua/workspaces.sqlite3` by default.
 Rua honors `XDG_DATA_HOME` and accepts `RUA_WORKSPACE_DATABASE` for a specific
@@ -171,26 +175,27 @@ Tokens can have read-only or control access. Copy the token when it is created a
 days. They follow your current workspace memberships and cannot manage
 workspaces, membership, or other credentials.
 
-For multiple controllers, define an `api_groups` entry for each controller.
-Separate API groups keep controller-wide access scoped to the correct arms.
+For multiple controllers, give each `controllers` entry its own loopback
+`media_address`. Each controller is a separate robot, so access stays scoped to
+its arms.
 
-### Use Supabase Auth for shared Workspaces
+### Integrate a workspace identity provider
 
-Set `"verifier": "supabase"` in the shared identity configuration. Use the
-project's Auth issuer, ending in `/auth/v1`, and the `authenticated` audience.
-The shared server verifies OAuth access tokens through the project's OAuth
-UserInfo endpoint. The Supabase user's UUID is the workspace subject.
-For an onboarding site using Supabase Auth directly, set
-`supabase_publishable_key` in the identity configuration. The server verifies
-first-party sessions at the project's Auth user endpoint. OAuth tokens still
-require the configured client ID. Use the project's publishable key here.
-Never supply a service role key.
+RUA's built-in provider uses OAuth token introspection. Server integrators
+can supply a verifier through `ServerExtensions::workspace_identity`.
+Set `verifier` in the shared identity configuration to the name understood
+by the extension. The extension defines its provider-specific options and
+verifies account credentials. RUA applies the workspace access policy to
+the verified identity.
 
 The server uses the built-in SQLite catalog. Keep `RUA_WORKSPACE_DATABASE`
 on persistent storage for workspace assignments and account API tokens.
 Server integrators can supply a Rust catalog implementation through
 `hebbian_rua_server::workspace_catalog::WorkspaceCatalog` and the
-`run_server_cli` entry point.
+`run_server_cli` entry point. A catalog implementation also supplies the
+account token store and the viewer grant journal. On its first start with an
+external catalog, the server moves its unexpired local API tokens into that
+store and deletes them locally.
 
 Shared mode serves workspace inventory, membership, arm feedback, and
 controller commands and events. Controller-wide access requires permission to

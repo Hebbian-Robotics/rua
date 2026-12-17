@@ -4,10 +4,11 @@ use std::time::Duration;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
+use axum::routing::{get, put};
+use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    ArmMode, ControllerStatus, MAX_LIVE_FEEDBACK_AGE, RobotReadiness, RobotReservation,
-    SetRobotAliasRequest, WorkspaceRobot, WorkspaceRobotArm,
+    ArmMode, ControllerStatus, MAX_LIVE_FEEDBACK_AGE, Robot, RobotArm, RobotReadiness,
+    RobotReservation, SetRobotAliasRequest,
 };
 use hebbian_rua_core::runtime::JobRuntime;
 use tokio::task::JoinSet;
@@ -19,59 +20,106 @@ use super::{Actor, Workspaces, catalog_failure, participant_error};
 // WHY: A stalled media source must not prevent selection of a different robot.
 const OBSERVATION_BUDGET: Duration = Duration::from_millis(350);
 
-pub(super) async fn list(
+pub(super) fn routes() -> Router<Workspaces> {
+    Router::new()
+        .route("/v1/robots", get(list))
+        .route("/v1/robots/{robot_id}", get(read))
+        .route("/v1/robots/{robot_id}/alias", put(set_alias))
+}
+
+async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor>) -> Response {
+    match observe_robots(&state, actor, None).await {
+        Ok(robots) => Json(robots).into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn read(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
-    Path(workspace_id): Path<Uuid>,
+    Path(robot_id): Path<Uuid>,
 ) -> Response {
+    let actor_for_retired = actor.clone();
+    match observe_robots(&state, actor, Some(robot_id)).await {
+        Ok(mut robots) => match robots.pop() {
+            Some(robot) => Json(robot).into_response(),
+            None => retired_robot(&state, &actor_for_retired, robot_id).await,
+        },
+        Err(response) => response,
+    }
+}
+
+// INVARIANT: A robot whose setup changed answers 410 with its record and no
+// successor, to anyone who can reach its controller. Moving on to the new robot
+// is a deliberate choice.
+pub(super) async fn retired_robot(state: &Workspaces, actor: &Actor, robot_id: Uuid) -> Response {
+    let Ok(id) = hebbian_contracts::RobotId::try_from(robot_id.to_string()) else {
+        return robot_unavailable();
+    };
+    let controllers = state.directory.workspace_topology();
+    let Some(group) = state.directory.any_group() else {
+        return robot_unavailable();
+    };
+    let record = match tokio::task::spawn_blocking(move || group.read_robot(&id)).await {
+        Ok(Ok(Some(record))) if record.retired_unix_millis.is_some() => record,
+        Ok(Ok(_)) => return robot_unavailable(),
+        _ => {
+            return participant_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Robot records are unavailable",
+            );
+        }
+    };
+    let Ok(view) = state.catalog(actor.clone(), &controllers).await else {
+        return participant_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Robot records are unavailable",
+        );
+    };
+    let reachable = controllers
+        .iter()
+        .find(|controller| controller.id == record.controller)
+        .is_some_and(|controller| view.controller_workspace(controller).is_some());
+    if !reachable {
+        return robot_unavailable();
+    }
+    (StatusCode::GONE, Json(record)).into_response()
+}
+
+pub(super) fn robot_unavailable() -> Response {
+    participant_error(StatusCode::NOT_FOUND, "Robot unavailable")
+}
+
+async fn observe_robots(
+    state: &Workspaces,
+    actor: Actor,
+    only: Option<Uuid>,
+) -> Result<Vec<Robot>, Response> {
     let controllers = state.directory.workspace_topology();
     let can_control = actor.can_control();
-    let view = match state
-        .catalog
-        .view(actor, &controllers, Some(workspace_id))
+    let view = state
+        .catalog(actor, &controllers)
         .await
-    {
-        Ok(view) => view,
-        Err(error) => return catalog_failure(&error),
-    };
-    let workspace = workspace_id.to_string();
-    if !view
-        .workspaces
-        .iter()
-        .any(|member| member.workspace.id == workspace)
-    {
-        return participant_error(StatusCode::NOT_FOUND, "Workspace unavailable");
-    }
+        .map_err(|error| catalog_failure(&error))?;
+    let only = only.map(|id| id.to_string());
     let mut observations = JoinSet::new();
-    for controller in controllers {
-        if view.controller_workspace(&controller) != Some(&workspace) {
+    for identity in &view.robots {
+        if only.as_ref().is_some_and(|id| *id != identity.id) {
             continue;
         }
-        let Some(identity) = view
-            .robots
-            .iter()
-            .find(|robot| robot.controller_id == controller.id && robot.workspace_id == workspace)
-        else {
-            continue;
-        };
-        let Some(group) = state.directory.0.iter().find(|group| {
-            group
-                .provisioned
-                .iter()
-                .any(|item| item.id == controller.id)
-        }) else {
+        let Some(group) = state.directory.group(&identity.controller_id) else {
             continue;
         };
         let arms = view
             .arms
             .iter()
             .filter(|arm| {
-                arm.assignment.controller_id.as_ref() == Some(&controller.id)
-                    && arm.assignment.workspace_id == workspace
+                arm.controller_id == identity.controller_id
+                    && arm.workspace_id == identity.workspace_id
             })
-            .map(|arm| WorkspaceRobotArm {
-                id: arm.assignment.id.clone(),
-                name: arm.assignment.name.clone(),
+            .map(|arm| RobotArm {
+                id: arm.id.clone(),
+                name: arm.name.clone(),
                 role: arm.server_arm.clone(),
                 mode: None,
                 feedback_age_ms: None,
@@ -79,33 +127,39 @@ pub(super) async fn list(
                 capabilities: None,
             })
             .collect();
-        let robot = WorkspaceRobot {
+        let robot = Robot {
             id: identity.id.clone(),
-            controller_id: controller.id,
-            shared_runtime: group.provisioned.len() > 1,
             alias: identity.alias.clone(),
             location_name: identity.location_name.clone(),
-            workspace_id: workspace.clone(),
+            workspace_id: identity.workspace_id.clone(),
             arms,
             can_control,
             cameras: None,
             readiness: RobotReadiness::Offline,
             reservation: RobotReservation::Unknown,
         };
-        observations.spawn(observe(Arc::clone(group), robot));
+        observations.spawn(observe(group, robot));
     }
     let mut robots = Vec::new();
     while let Some(observation) = observations.join_next().await {
-        match observation {
-            Ok(robot) => robots.push(robot),
-            Err(error) => return catalog_failure(&error.into()),
-        }
+        robots.push(observation.map_err(|error| catalog_failure(&error.into()))?);
     }
-    robots.sort_unstable_by(|left, right| left.controller_id.cmp(&right.controller_id));
-    Json(robots).into_response()
+    // WHY: Robots the caller has named come first, by name.
+    robots.sort_unstable_by(|left, right| {
+        let order = |robot: &Robot| {
+            (
+                robot.workspace_id.clone(),
+                robot.alias.is_none(),
+                robot.alias.clone(),
+                robot.id.clone(),
+            )
+        };
+        order(left).cmp(&order(right))
+    });
+    Ok(robots)
 }
 
-async fn observe(group: Arc<Group>, mut robot: WorkspaceRobot) -> WorkspaceRobot {
+async fn observe(group: Arc<Group>, mut robot: Robot) -> Robot {
     // INVARIANT: Copy the current assignment before waiting for feedback or media.
     // Discovery must not hold a read lock that prevents a deployment.
     let (runtime, online, authority) = {
@@ -119,7 +173,7 @@ async fn observe(group: Arc<Group>, mut robot: WorkspaceRobot) -> WorkspaceRobot
         let controllers = &installed.api.controllers;
         let online = controllers
             .supervisors
-            .get(&robot.controller_id)
+            .get(&group.provisioned.id)
             .is_some_and(|supervisor| {
                 matches!(
                     supervisor.status(),
@@ -171,7 +225,7 @@ struct Feedback {
     busy: bool,
 }
 
-async fn observe_arms(runtime: &JobRuntime, arms: &mut [WorkspaceRobotArm]) -> Feedback {
+async fn observe_arms(runtime: &JobRuntime, arms: &mut [RobotArm]) -> Feedback {
     let mut feedback = Feedback::default();
     let Some(links) = runtime.arms() else {
         return feedback;
@@ -219,10 +273,10 @@ async fn observe_arms(runtime: &JobRuntime, arms: &mut [WorkspaceRobotArm]) -> F
     feedback
 }
 
-pub(super) async fn set_alias(
+async fn set_alias(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
-    Path((workspace, robot)): Path<(Uuid, Uuid)>,
+    Path(robot_id): Path<Uuid>,
     Json(input): Json<SetRobotAliasRequest>,
 ) -> Response {
     if !actor.can_control() {
@@ -245,14 +299,19 @@ pub(super) async fn set_alias(
             "Use 1–64 lowercase letters, digits, underscores or dashes, starting with a letter or digit",
         );
     }
+    let controllers = state.directory.workspace_topology();
+    let workspace = match state.catalog(actor.clone(), &controllers).await {
+        Ok(view) => match view.robot(robot_id) {
+            Some(robot) => robot.workspace_id.clone(),
+            None => return robot_unavailable(),
+        },
+        Err(error) => return catalog_failure(&error),
+    };
+    let Ok(workspace) = Uuid::parse_str(&workspace) else {
+        return robot_unavailable();
+    };
     state
         .catalog
-        .set_alias(
-            actor,
-            state.directory.workspace_topology(),
-            workspace,
-            robot,
-            alias,
-        )
+        .set_alias(actor, controllers, workspace, robot_id, alias)
         .await
 }

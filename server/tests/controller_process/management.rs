@@ -2,7 +2,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use hebbian_contracts::{ArmMode, ConfigurationStatus, ControllerStatus, RobotState};
+use hebbian_contracts::{
+    ArmMode, ConfigurationStatus, ConnectionId, ControllerStatus, RobotSession, RobotState,
+    SessionConnection, SessionEndReason, SessionPhase,
+};
 use hebbian_rua::configuration::{ConfigurationClient, Confirmations};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
@@ -12,7 +15,7 @@ use tokio::process::Child;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use super::{server_command, tls::wait_for_http_address};
+use super::{server_command, server_command_with_media, tls::wait_for_http_address};
 
 const CONFIRMED: Confirmations = Confirmations {
     layout: true,
@@ -23,15 +26,87 @@ const STARTUP: Duration = Duration::from_secs(15);
 struct Server {
     _child: Child,
     root: String,
-    media_address: std::net::SocketAddr,
+    // WHY: Any change to the setup is a new robot, so the path follows the
+    // controller's current robot each time it is ready.
+    robot: std::sync::Mutex<String>,
+    connection: std::sync::Mutex<Option<ConnectionId>>,
     token: String,
     http: Client,
     group: ConfigurationClient,
 }
 
+// WHY: The robot's arms identify it: `pair` has `left` and `right`, `bench` has `spare`.
+async fn robot_paths(root: &str) -> Result<std::collections::BTreeMap<String, String>> {
+    let http = Client::new();
+    timeout(STARTUP, async {
+        loop {
+            let robots: Vec<hebbian_contracts::Robot> = http
+                .get(format!("{root}/v1/robots"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let controller = |robot: &hebbian_contracts::Robot| {
+                if robot.arms.iter().any(|arm| arm.name == "spare") {
+                    "bench"
+                } else {
+                    "pair"
+                }
+            };
+            if robots.len() == 2 {
+                return Ok::<_, anyhow::Error>(
+                    robots
+                        .iter()
+                        .map(|robot| {
+                            (
+                                controller(robot).to_owned(),
+                                format!("{root}/v1/robots/{}", robot.id),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .context("Waiting for the robot catalog")?
+}
+
 fn stand_in(offset: f64) -> Value {
-    json!({"profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+    json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
+}
+
+// WHY: Registers the camera bench publishes and pair watches, as an operator
+// would before starting the server. A port bench's saved configuration already
+// names makes it a USB camera.
+fn register_shared_camera(authority: &Path) -> Result<()> {
+    let port = std::fs::read(authority.join("bench.json"))
+        .ok()
+        .and_then(|saved| serde_json::from_slice::<Value>(&saved).ok())
+        .and_then(|saved| {
+            saved["configuration"]["cameras"]["overview"]["port"]
+                .as_str()
+                .map(str::to_owned)
+        });
+    let publisher = match port {
+        Some(port) => json!({"kind": "usb", "controller": "bench", "port": port}),
+        None => json!({"kind": "external", "controller": "bench"}),
+    };
+    let id = "f5c48248-c300-5b3b-bcdf-dffe6565de99";
+    let folder = authority.join("cameras").join(id);
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(
+        folder.join("1.json"),
+        serde_json::to_vec(&json!({
+            "id": id,
+            "revision": 1,
+            "camera": {"name": "overview", "publisher": publisher, "robots": ["bench", "pair"]}
+        }))?,
+    )?;
+    Ok(())
 }
 
 impl Server {
@@ -45,36 +120,67 @@ impl Server {
         remote: Option<(std::net::SocketAddr, &str)>,
         require_membership: bool,
     ) -> Result<Self> {
+        Self::configured_with_camera_catalog(
+            directory,
+            authority,
+            remote,
+            require_membership,
+            false,
+            None,
+        )
+        .await
+    }
+
+    async fn configured_with_camera_catalog(
+        directory: &Path,
+        authority: &Path,
+        remote: Option<(std::net::SocketAddr, &str)>,
+        require_membership: bool,
+        shared_camera: bool,
+        reserved_media_address: Option<std::net::SocketAddr>,
+    ) -> Result<Self> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let path = directory.join("server.json");
         let media = TcpListener::bind("127.0.0.1:0").await?;
         let other_media = TcpListener::bind("127.0.0.1:0").await?;
-        let mut configuration = json!({
-            "arms":{"left":stand_in(0.2), "right":stand_in(-0.2), "spare":stand_in(0.0)},
-            "controllers":{
-                "pair": {"arms":["left","right"], "deployment":{"mode":"stand_in"}},
-                "bench": {"arms":["spare"], "deployment":{"mode":"stand_in"}},
-            },
-            "api_groups": {
-                "pair": {"media_address":media.local_addr()?},
-                "bench": {"media_address":other_media.local_addr()?}
-            }
+        let media_address = reserved_media_address.unwrap_or(media.local_addr()?);
+        let mut controllers = json!({
+            "pair": {"arms":{"left":stand_in(0.2), "right":stand_in(-0.2)},
+                "deployment":{"mode":"stand_in"},
+                "media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
+            "bench": {"arms":{"spare":stand_in(0.0)}, "deployment":{"mode":"stand_in"},
+                "media_address":other_media.local_addr()?},
         });
-        let mut command = server_command(&root, directory, &path);
+        let settings = directory.join("server.json");
+        std::fs::write(&settings, b"{}")?;
+        let mut command = if shared_camera {
+            register_shared_camera(authority)?;
+            let mut command = server_command_with_media(&root, directory, authority);
+            command
+                .arg("--no-recording")
+                .env("LIVEKIT_URL", "http://127.0.0.1:1")
+                .env("LIVEKIT_API_KEY", "fixture-key")
+                .env("LIVEKIT_API_SECRET", "fixture-secret");
+            command
+        } else {
+            server_command(&root, directory, authority)
+        };
         if let Some((address, credential)) = remote {
             let fixtures = root.join("server/tests/fixtures");
-            configuration["controllers"]["pair"]["deployment"] = json!({
+            std::fs::write(
+                &settings,
+                serde_json::to_vec(&json!({"files_directory": fixtures}))?,
+            )?;
+            controllers["pair"]["deployment"] = json!({
                 "mode":"remote", "address":address, "credential_env":"RUA_CONTROLLER_CREDENTIAL",
-                "tls_certificate":fixtures.join("controller-loopback-test-cert.pem"),
-                "tls_key":fixtures.join("controller-loopback-test-key.pem")
+                "tls_certificate":"controller-loopback-test-cert.pem",
+                "tls_key":"controller-loopback-test-key.pem"
             });
             command.env("RUA_CONTROLLER_CREDENTIAL", credential);
         }
-        std::fs::write(path, serde_json::to_vec(&configuration)?)?;
+        crate::controller_records::write(authority, &controllers)?;
+        command.arg("--config").arg(&settings);
         let token = Uuid::new_v4().to_string();
         let mut child = command
-            .arg("--configuration-directory")
-            .arg(authority)
             .env("RUA_MANAGEMENT_TOKEN", &token)
             .env(
                 "RUA_REQUIRE_CONTROLLER_MEMBERSHIP",
@@ -92,29 +198,139 @@ impl Server {
                 }
             }
         });
+        let pair_robot = robot_paths(&root)
+            .await?
+            .remove("pair")
+            .context("Missing the pair robot")?;
         Ok(Self {
             _child: child,
-            media_address: media.local_addr()?,
+            robot: std::sync::Mutex::new(pair_robot),
             token: token.clone(),
             group: ConfigurationClient::new(&root, "pair", &token)?,
+            connection: std::sync::Mutex::default(),
             root,
             http: Client::builder().timeout(STARTUP).build()?,
         })
     }
 
-    fn url(&self, suffix: &str) -> String {
-        format!("{}/v1/controllers/pair/{suffix}", self.root)
+    async fn connect(&self) -> Result<SessionConnection> {
+        self.connect_to(&self.robot()).await
     }
 
-    async fn get(&self, suffix: &str) -> Result<Value> {
-        Ok(self
+    async fn connect_to(&self, robot: &str) -> Result<SessionConnection> {
+        let connected: SessionConnection = self
             .http
-            .get(self.url(suffix))
+            .post(format!("{robot}/session/connect"))
+            .json(&json!({"client":"test", "record":false}))
             .send()
             .await?
             .error_for_status()?
             .json()
-            .await?)
+            .await?;
+        let live = format!(
+            "{robot}/session/connections/{}/live",
+            connected.connection_id
+        );
+        let http = self.http.clone();
+        tokio::spawn(async move {
+            while let Ok(mut stream) = http.get(&live).send().await
+                && stream.status().is_success()
+            {
+                while let Ok(Some(_)) = stream.chunk().await {}
+            }
+        });
+        *self
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(connected.connection_id.clone());
+        Ok(connected)
+    }
+
+    async fn end_session(&self) -> Result<RobotSession> {
+        let robot = self.robot();
+        let session: RobotSession = self
+            .http
+            .get(format!("{robot}/session"))
+            .send()
+            .await?
+            .json()
+            .await?;
+        self.http
+            .post(format!("{robot}/session/end"))
+            .json(&json!({"session_id":session.id}))
+            .send()
+            .await?
+            .error_for_status()?;
+        self.closed_session().await
+    }
+
+    async fn closed_session(&self) -> Result<RobotSession> {
+        timeout(STARTUP, async {
+            loop {
+                let session: RobotSession = self
+                    .http
+                    .get(self.url("session"))
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                if matches!(session.phase, SessionPhase::Ended { .. }) {
+                    return Ok(session);
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?
+    }
+
+    fn post_work(&self, url: String) -> reqwest::RequestBuilder {
+        let request = self.http.post(url);
+        match &*self
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(id) => request.header("x-rua-connection", id.as_str()),
+            None => request,
+        }
+    }
+
+    fn robot(&self) -> String {
+        self.robot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn follow_robot(&self) -> Result<()> {
+        if let Some(robot) = robot_paths(&self.root).await?.remove("pair") {
+            *self
+                .robot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = robot;
+        }
+        Ok(())
+    }
+
+    fn url(&self, suffix: &str) -> String {
+        format!("{}/{suffix}", self.robot())
+    }
+
+    fn operator_url(&self, suffix: &str) -> String {
+        format!("{}/v1/controllers/pair/{suffix}", self.root)
+    }
+
+    // WHY: A changed setup is a new robot. A client that gets 410 lists the
+    // robots again and continues with the controller's current one.
+    async fn get(&self, suffix: &str) -> Result<Value> {
+        let mut response = self.http.get(self.url(suffix)).send().await?;
+        if response.status() == StatusCode::GONE {
+            self.follow_robot().await?;
+            response = self.http.get(self.url(suffix)).send().await?;
+        }
+        Ok(response.error_for_status()?.json().await?)
     }
 
     async fn stream(&self, suffix: &str) -> Result<Response> {
@@ -147,6 +363,7 @@ impl Server {
                             })
                     })
                 {
+                    self.follow_robot().await?;
                     return Ok(status);
                 }
                 sleep(Duration::from_millis(30)).await;
@@ -168,18 +385,17 @@ impl Server {
         operation_id: Uuid,
     ) -> Result<Response> {
         Ok(self
-            .http
-            .post(self.url("commands"))
+            .post_work(self.url("commands"))
             .json(&json!({
                 "operation_id":operation_id, "server_instance_id":instance["id"],
-                "arm":"left", "command":{"kind":command},
+                "arm":"left", "command":command_body(command),
             }))
             .send()
             .await?)
     }
 
     fn rehome(&self, instance: &Value, cameras: &[&str]) -> reqwest::RequestBuilder {
-        self.http.post(self.url("job-runs")).json(&json!({
+        self.post_work(self.url("job-runs")).json(&json!({
             "request_id":Uuid::new_v4(),
             "server_instance_id":instance["id"],
             "purpose":"Rehome the simulated left arm",
@@ -214,39 +430,37 @@ impl Server {
 }
 
 async fn assert_single_arm_discovery(server: &Server) -> Result<()> {
-    let listing = server
+    let state = server
         .http
-        .get(server.url("v1/controllers"))
-        .header("x-rua-expected-controller-arms", r#"["left","right"]"#)
+        .get(server.url("state"))
         .send()
         .await?
         .error_for_status()?;
-    assert_eq!(listing.headers()["x-rua-controller-revision"], "2");
+    assert_eq!(state.headers()["x-rua-controller-revision"], "2");
+    let state: RobotState = state.json().await?;
     assert_eq!(
-        listing.json::<Value>().await?,
-        json!([{"id":"pair","arm_ids":["left"]}])
+        state
+            .arms
+            .iter()
+            .map(|arm| arm.arm.as_str())
+            .collect::<Vec<_>>(),
+        ["left"]
     );
-    for (header, value) in [
-        ("x-rua-expected-controller-arms", r#"["left"]"#),
-        ("x-rua-expected-controller-revision", "1"),
-    ] {
-        let response = server
-            .http
-            .get(server.url("state"))
-            .header(header, value)
-            .send()
-            .await?;
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-    }
-    assert_eq!(
-        server
-            .http
-            .get(server.url("v1/arms/right/state"))
-            .send()
-            .await?
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    let outdated_revision = server
+        .http
+        .get(server.url("state"))
+        .header("x-rua-expected-controller-revision", "1")
+        .send()
+        .await?;
+    assert_eq!(outdated_revision.status(), StatusCode::CONFLICT);
+    let stale_membership = server
+        .http
+        .get(server.operator_url("configuration"))
+        .bearer_auth(&server.token)
+        .header("x-rua-expected-controller-arms", r#"["left"]"#)
+        .send()
+        .await?;
+    assert_eq!(stale_membership.status(), StatusCode::CONFLICT);
     Ok(())
 }
 
@@ -256,7 +470,10 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
     let server = Server::start(temporary.path(), None).await?;
     let first = server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
-    let bench = format!("{}/v1/controllers/bench", server.root);
+    let bench = robot_paths(&server.root)
+        .await?
+        .remove("bench")
+        .context("Missing the bench robot")?;
     let bench_instance: Value = server
         .http
         .get(format!("{bench}/instance"))
@@ -366,11 +583,153 @@ async fn assert_parked(server: &Server) -> Result<()> {
         );
         assert!(response.text().await?.contains("parked"));
     }
-    assert_eq!(
-        server.get("v1/controllers").await?,
-        json!([{"id":"pair","arm_ids":[]}])
-    );
     server.get("recordings").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn camera_edits_keep_an_enabled_controller_attached() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let initial = server.ready(&["left", "right"]).await?;
+    server.connect().await?;
+    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    server.end_session().await?;
+
+    let mut target = initial.desired.configuration.clone();
+    assert!(target.cameras.remove("offline_camera").is_some());
+    let plan = server.group.plan(target).await?;
+    let applied = server.group.apply(&plan, CONFIRMED, None).await?;
+    let resumed = wait_pair(&server, ArmMode::Holding).await?;
+    assert_eq!(resumed.configuration_id, initial.configuration_id);
+    assert_eq!(resumed.applied_revision, Some(applied.revision));
+
+    let plan = server.group.plan(initial.desired.configuration).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let restored = wait_pair(&server, ArmMode::Holding).await?;
+    assert_eq!(restored.configuration_id, initial.configuration_id);
+    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let configurations = directory.path().join("configurations");
+    std::fs::create_dir(&configurations)?;
+    std::fs::write(
+        configurations.join("bench.json"),
+        serde_json::to_vec(&json!({
+            "revision": 1,
+            "verified_revision": null,
+            "verified_configuration": null,
+            "configuration": {
+                "host": "camera-host",
+                "parked": false,
+                "arms": {"spare": {}},
+                "cameras": {"overview": {"port": "usb-overview"}}
+            }
+        }))?,
+    )?;
+    let server = Server::configured_with_camera_catalog(
+        directory.path(),
+        &configurations,
+        None,
+        false,
+        true,
+        None,
+    )
+    .await?;
+    let publisher = ConfigurationClient::new(&server.root, "bench", &server.token)?;
+    assert_eq!(
+        publisher.read().await?.configuration.cameras["overview"]
+            .port
+            .as_deref(),
+        Some("usb-overview"),
+    );
+    assert_eq!(
+        server.get("media/shared-cameras").await?,
+        json!(["overview"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_controller()
+-> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let server = Server::configured_with_camera_catalog(
+        directory.path(),
+        &directory.path().join("configurations"),
+        None,
+        false,
+        true,
+        None,
+    )
+    .await?;
+    let ready = server.ready(&["left", "right"]).await?;
+    server.connect().await?;
+    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    server.end_session().await?;
+
+    let cameras = format!("{}/v1/cameras", server.root);
+    let listed: Vec<Value> = server
+        .http
+        .get(&cameras)
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let [imported] = listed.as_slice() else {
+        anyhow::bail!("Expected the shared camera to be imported: {listed:?}");
+    };
+    assert_eq!(imported["camera"]["publisher"]["controller"], "bench");
+    let camera_url = format!(
+        "{cameras}/{}",
+        imported["id"].as_str().context("Missing ID")?
+    );
+    let publish = || async {
+        Ok::<_, anyhow::Error>(
+            server
+                .http
+                .post(server.url("media/camera-publish-token"))
+                .json(&json!({"name": "overview"}))
+                .send()
+                .await?
+                .status(),
+        )
+    };
+    assert_eq!(publish().await?, reqwest::StatusCode::FORBIDDEN);
+
+    let mut unlinked = imported["camera"].clone();
+    unlinked["robots"] = json!([]);
+    let mut moved = imported["camera"].clone();
+    moved["publisher"] = json!({"kind": "external", "controller": "pair"});
+    for (revision, camera, names, pair_publishes) in [
+        (1, unlinked, json!([]), None),
+        (2, moved, json!(["overview"]), Some(true)),
+    ] {
+        server
+            .http
+            .put(&camera_url)
+            .bearer_auth(&server.token)
+            .header("If-Match", format!("\"{revision}\""))
+            .json(&camera)
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(server.get("media/shared-cameras").await?, names);
+        // WHY: Without a grant, a name falls back to the controller's own room, so
+        // only a granted camera says who may publish into the shared room.
+        if let Some(allowed) = pair_publishes {
+            assert_eq!(publish().await? != reqwest::StatusCode::FORBIDDEN, allowed);
+        }
+        let current = wait_pair(&server, ArmMode::Holding).await?;
+        assert_eq!(current.configuration_id, ready.configuration_id);
+    }
+    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
     Ok(())
 }
 
@@ -382,7 +741,12 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
     let instance = server.get("instance").await?;
     let mut target = first.desired.configuration;
     target.arms.remove("right");
-    let put = || server.http.put(server.url("configuration")).json(&target);
+    let put = || {
+        server
+            .http
+            .put(server.operator_url("configuration"))
+            .json(&target)
+    };
     assert_eq!(put().send().await?.status(), StatusCode::UNAUTHORIZED);
     for (etag, expected) in [
         (None, StatusCode::PRECONDITION_REQUIRED),
@@ -402,6 +766,7 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
             "application/problem+json"
         );
     }
+    server.connect().await?;
     server
         .control("enable", &instance)
         .await?
@@ -420,6 +785,7 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
         .await?
         .error_for_status()?;
     server.wait_mode(ArmMode::Disabled).await?;
+    server.end_session().await?;
     let held = server.group.reserve(1).await?;
     assert!(
         server
@@ -464,11 +830,133 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
 }
 
 #[tokio::test]
+async fn the_last_client_to_leave_ends_the_session() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let ready = server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    let refused = server.control("enable", &instance).await?;
+    assert!(!refused.text().await?.contains("accepted"));
+
+    let first = server.connect().await?;
+    let second = server.connect().await?;
+    assert!(first.started);
+    assert!(!second.started);
+    assert_eq!(first.session.id, second.session.id);
+    assert_eq!(first.session.devices.len(), 3);
+    server
+        .control("enable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Holding).await?;
+
+    let mut target = ready.desired.configuration;
+    target.arms.remove("right");
+    let refused = server.group.plan(target.clone()).await;
+    let refused = match refused {
+        Ok(plan) => server.group.apply(&plan, CONFIRMED, None).await.err(),
+        Err(error) => Some(error),
+    }
+    .context("A configuration change was accepted during a session")?;
+    assert!(
+        refused.to_string().contains("rua disconnect --all"),
+        "{refused}"
+    );
+
+    let disconnect = |connection: ConnectionId| {
+        server
+            .http
+            .post(server.url("session/disconnect"))
+            .json(&json!({"connection_id":connection}))
+            .send()
+    };
+    let remaining: RobotSession = disconnect(second.connection_id).await?.json().await?;
+    assert_eq!(remaining.phase, SessionPhase::Active);
+    disconnect(first.connection_id).await?.error_for_status()?;
+    let ended = server.closed_session().await?;
+    assert!(matches!(
+        ended.phase,
+        SessionPhase::Ended {
+            reason: SessionEndReason::LastClientLeft,
+            ..
+        }
+    ));
+
+    // INVARIANT: Ending a session keeps the arm's torque, and disabling needs no session.
+    server.wait_mode(ArmMode::Holding).await?;
+    let rehome = server.rehome(&instance, &[]).send().await?;
+    assert_eq!(rehome.status(), StatusCode::CONFLICT);
+    server
+        .control("disable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Disabled).await?;
+
+    let stored: Value = server
+        .http
+        .post(server.url("session/search"))
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(stored["sessions"], json!([ended]));
+    let returned_home: Value = server
+        .http
+        .post(server.url("history/search"))
+        .json(&json!({"session_ids":[ended.id]}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(returned_home["jobs"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ending_a_session_lets_its_job_finish() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    let robot = server.robot();
+    let job = start_slow_move(&server, &robot, &instance, "left").await?;
+    let session: RobotSession = serde_json::from_value(server.get("session").await?)?;
+    server
+        .http
+        .post(server.url("session/end"))
+        .json(&json!({"session_id":session.id}))
+        .send()
+        .await?
+        .error_for_status()?;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        job_phase(&server, &robot, &job).await?,
+        (StatusCode::OK, json!("running"))
+    );
+    let ending: RobotSession = serde_json::from_value(server.get("session").await?)?;
+    assert!(matches!(ending.phase, SessionPhase::Ending { .. }));
+    assert_eq!(
+        server.rehome(&instance, &[]).send().await?.status(),
+        StatusCode::CONFLICT
+    );
+    server
+        .control("stop", &instance)
+        .await?
+        .error_for_status()?;
+    server.closed_session().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let server = Server::start(temporary.path(), None).await?;
     server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
+    server.connect().await?;
     let id = Uuid::new_v4();
     let enable = || server.control_with_id("enable", &instance, id);
     let accepted = enable().await?.error_for_status()?.json::<Value>().await?;
@@ -479,6 +967,7 @@ async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Res
         .await?
         .error_for_status()?;
     server.wait_mode(ArmMode::Disabled).await?;
+    server.end_session().await?;
     let reservation = server.group.reserve(1).await?;
     assert_eq!(
         enable().await?.error_for_status()?.json::<Value>().await?,
@@ -509,16 +998,25 @@ async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Res
 #[tokio::test]
 async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
     let temporary = tempfile::tempdir()?;
-    let server = Server::start(temporary.path(), None).await?;
+    let media = TcpListener::bind("127.0.0.1:0").await?;
+    let server = Server::configured_with_camera_catalog(
+        temporary.path(),
+        &temporary.path().join("configurations"),
+        None,
+        false,
+        false,
+        Some(media.local_addr()?),
+    )
+    .await?;
     server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
+    server.connect().await?;
     server
         .control("enable", &instance)
         .await?
         .error_for_status()?;
     server.wait_mode(ArmMode::Holding).await?;
 
-    let media = TcpListener::bind(server.media_address).await?;
     let pending = std::sync::Arc::new(tokio::sync::Notify::new());
     let resume = std::sync::Arc::new(tokio::sync::Notify::new());
     let inventory = {
@@ -559,6 +1057,7 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
     let server = Server::start(temporary.path(), None).await?;
     server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
+    server.connect().await?;
     server
         .control("enable", &instance)
         .await?
@@ -573,7 +1072,8 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         server.rehome(&instance, &[]).send().await?.status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    for command in ["stop", "disable"] {
+    // WHY: Without its configuration the server cannot confirm that it may move the arm.
+    for command in ["stop", "disable_immediately"] {
         server
             .control(command, &instance)
             .await?
@@ -588,6 +1088,7 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         temporary.path().join("unavailable"),
         temporary.path().join("configurations"),
     )?;
+    server.connect().await?;
     server
         .control("enable", &instance)
         .await?
@@ -607,7 +1108,7 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
         true,
     )
     .await?;
-    let management = || server.http.get(server.url("configuration"));
+    let management = || server.http.get(server.operator_url("configuration"));
     let canonical = || management().bearer_auth(&server.token);
     let header = "x-rua-expected-controller-arms";
     let provisioned = r#"["left","right"]"#;
@@ -629,7 +1130,6 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
         canonical()
             .header(header, provisioned)
             .header(header, provisioned),
-        server.http.get(server.url("v1/controllers")),
     ] {
         assert_eq!(rejected.send().await?.status(), StatusCode::CONFLICT);
     }
@@ -666,7 +1166,8 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
                 .send()
                 .await?
                 .status(),
-            StatusCode::NOT_FOUND
+            StatusCode::GONE,
+            "{hidden}"
         );
     }
     Ok(())
@@ -764,7 +1265,10 @@ async fn a_camera_change_can_be_verified_without_live_frames() -> Result<()> {
     let instance = server.get("instance").await?;
     desired.cameras.insert(
         "wrist".try_into()?,
-        hebbian_contracts::CameraBinding { port: None },
+        hebbian_contracts::CameraBinding {
+            port: None,
+            placement: None,
+        },
     );
     let plan = server.group.plan(desired).await?;
     let committed = server.group.apply(&plan, CONFIRMED, None).await?;
@@ -773,6 +1277,7 @@ async fn a_camera_change_can_be_verified_without_live_frames() -> Result<()> {
         server.group.status().await?.desired.verified_revision,
         Some(committed.revision)
     );
+    server.follow_robot().await?;
     assert_eq!(server.get("instance").await?, instance);
     Ok(())
 }
@@ -1029,7 +1534,7 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
         }
     })
     .await??;
-    assert!(server.group.reserve(2).await.is_err());
+    server.group.reserve(2).await?;
     Ok(())
 }
 
@@ -1054,8 +1559,8 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     assert!(blocked.applied_revision.is_none());
     assert_eq!(
         server
-            .http
-            .get(server.url("commands"))
+            .post_work(server.url("commands"))
+            .json(&json!({}))
             .send()
             .await?
             .status(),
@@ -1082,15 +1587,21 @@ async fn stop_service(service: &mut Child) -> Result<()> {
     Ok(())
 }
 
+fn command_body(command: &str) -> Value {
+    match command {
+        "disable_immediately" => json!({"kind":"disable", "immediately":true}),
+        kind => json!({"kind":kind}),
+    }
+}
+
 async fn set_pair_mode(server: &Server, command: &str, mode: ArmMode) -> Result<()> {
     let instance = server.get("instance").await?;
     for arm in ["left", "right"] {
         server
-            .http
-            .post(server.url("commands"))
+            .post_work(server.url("commands"))
             .json(&json!({
                 "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
-                "arm":arm, "command":{"kind":command},
+                "arm":arm, "command":command_body(command),
             }))
             .send()
             .await?
@@ -1112,6 +1623,7 @@ async fn wait_pair(server: &Server, mode: ArmMode) -> Result<ConfigurationStatus
                         })
                 })
             {
+                server.follow_robot().await?;
                 return Ok(status);
             }
             sleep(Duration::from_millis(30)).await;
@@ -1194,6 +1706,7 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
     } = supervised_pair(temporary.path()).await?;
     let mut connection = controller.spawn()?;
     server.ready(&["left", "right"]).await?;
+    server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     let socket = temporary.path().join("motor/motor.sock");
     let configuration =
@@ -1257,7 +1770,9 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     } = supervised_pair(temporary.path()).await?;
     let mut first = controller.spawn()?;
     let initial = server.ready(&["left", "right"]).await?;
+    server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    server.end_session().await?;
     assert!(server.group.reserve(1).await.is_err());
     let receipt = || -> Result<Uuid> {
         let contents = std::fs::read_to_string(temporary.path().join("motor/motor.lock"))?;
@@ -1317,7 +1832,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         .status_for_motor_attachment(&reservation, receipt()?)
         .await?;
     assert!(motor.try_wait()?.is_none());
-    set_pair_mode(&server, "disable", ArmMode::Disabled).await?;
+    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
     let mut target = resumed.desired.configuration;
     target.arms.remove("right");
     let plan = server.group.plan(target).await?;
@@ -1334,4 +1849,573 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     stop_service(&mut motor).await?;
     stop_service(&mut second).await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn a_camera_keeps_its_id_and_history_when_its_publisher_moves() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let authority = temporary.path().join("authority");
+    let server = Server::configured(temporary.path(), &authority, None, false).await?;
+    let cameras = format!("{}/v1/cameras", server.root);
+    let operator = |request: reqwest::RequestBuilder| request.bearer_auth(&server.token);
+
+    let anonymous = server.http.get(&cameras).send().await?;
+    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let camera = json!({
+        "name": "overview",
+        "publisher": {"kind": "external", "controller": "bench"},
+        "robots": ["pair", "bench"]
+    });
+    let created: Value = operator(server.http.post(&cameras))
+        .json(&camera)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = created["id"].as_str().context("Missing camera ID")?;
+    let camera_url = format!("{cameras}/{id}");
+
+    let mut moved = camera.clone();
+    moved["publisher"] = json!({"kind": "external", "controller": "pair"});
+    let saved: Value = operator(server.http.put(&camera_url))
+        .header("If-Match", "\"1\"")
+        .json(&moved)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(saved["id"], created["id"]);
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["camera"]["publisher"]["controller"], "pair");
+
+    let stale = operator(server.http.put(&camera_url))
+        .header("If-Match", "\"1\"")
+        .json(&camera)
+        .send()
+        .await?;
+    assert_eq!(stale.status(), reqwest::StatusCode::PRECONDITION_FAILED);
+
+    let unknown = operator(server.http.post(&cameras))
+        .json(&json!({"name": "ghost", "robots": ["missing"]}))
+        .send()
+        .await?;
+    assert_eq!(unknown.status(), reqwest::StatusCode::CONFLICT);
+
+    let chosen = format!("{cameras}/7d6c3a52-2f0e-4b8c-9a51-0c7e2b9f4e11");
+    for expected_status in [
+        reqwest::StatusCode::OK,
+        reqwest::StatusCode::PRECONDITION_FAILED,
+    ] {
+        let created = operator(server.http.put(&chosen))
+            .header("If-None-Match", "*")
+            .json(&json!({"name": "side", "robots": ["pair"]}))
+            .send()
+            .await?;
+        assert_eq!(created.status(), expected_status);
+    }
+
+    let first: Value = operator(server.http.get(format!("{camera_url}/revisions/1")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(first["camera"]["publisher"]["controller"], "bench");
+    let listed: Vec<Value> = operator(server.http.get(&cameras))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&saved));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_camera_edit_waits_for_a_controller_in_maintenance() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let server = Server::configured_with_camera_catalog(
+        directory.path(),
+        &directory.path().join("configurations"),
+        None,
+        false,
+        true,
+        None,
+    )
+    .await?;
+    let ready = server.ready(&["left", "right"]).await?;
+    let _held = server.group.reserve(ready.desired.revision).await?;
+    let cameras = format!("{}/v1/cameras", server.root);
+    let listed: Vec<Value> = server
+        .http
+        .get(&cameras)
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let imported = listed.first().context("Missing the imported camera")?;
+    let mut unlinked = imported["camera"].clone();
+    unlinked["robots"] = json!([]);
+    let saved = server
+        .http
+        .put(format!(
+            "{cameras}/{}",
+            imported["id"].as_str().context("Missing ID")?
+        ))
+        .bearer_auth(&server.token)
+        .header("If-Match", "\"1\"")
+        .json(&unlinked)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(saved.headers()["x-rua-deferred-controllers"], "pair");
+    assert_eq!(
+        server.get("media/shared-cameras").await?,
+        json!(["overview"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_setup_is_a_new_robot_and_the_old_one_answers_gone() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    let initial = server.ready(&["left", "right"]).await?;
+    let first = server.robot();
+    let current_pair = || async {
+        timeout(STARTUP, async {
+            loop {
+                let robot = robot_paths(&server.root).await?.remove("pair");
+                if let Some(robot) = robot.filter(|robot| *robot != first) {
+                    return Ok::<_, anyhow::Error>(robot);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?
+    };
+
+    let mut moved = initial.desired.configuration.clone();
+    moved
+        .arms
+        .get_mut("left")
+        .context("Missing left arm")?
+        .base_pose = Some(hebbian_contracts::BasePose {
+        position_meters: [0.0, 0.35, 0.0],
+        yaw_radians: 0.0,
+    });
+    let plan = server.group.plan(moved.clone()).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let second = current_pair().await?;
+
+    let gone = server.http.get(&first).send().await?;
+    assert_eq!(gone.status(), StatusCode::GONE);
+    let record: Value = gone.json().await?;
+    assert_eq!(record["controller"], "pair");
+    assert!(record.get("successor").is_none());
+    assert_eq!(
+        server
+            .http
+            .get(format!("{first}/state"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::GONE
+    );
+
+    let plan = server.group.plan(initial.desired.configuration).await?;
+    server.group.apply(&plan, CONFIRMED, None).await?;
+    let third = timeout(STARTUP, async {
+        loop {
+            let robot = robot_paths(&server.root).await?.remove("pair");
+            if let Some(robot) = robot.filter(|robot| *robot != second) {
+                return Ok::<_, anyhow::Error>(robot);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    assert_ne!(third, first, "Undoing a change still makes a new robot");
+
+    corrections_relate_robots_that_share_no_part(&server, &first, &second, &third).await
+}
+
+#[tokio::test]
+async fn a_remote_controller_names_the_board_its_robot_already_ran_on() -> Result<()> {
+    use hebbian_rua_controller::controller_transport::ControllerInstanceId;
+    use hebbian_rua_controller_cloud::{
+        CONFIGURATION_LIMIT, attach_controller, fetch_controller_manifest,
+    };
+
+    let temporary = tempfile::tempdir()?;
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = Uuid::new_v4().to_string();
+    let server = Server::start(temporary.path(), Some((address, &credential))).await?;
+    let before = server.robot();
+    let endpoint = controller_endpoint(address)?;
+    let manifest =
+        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let _connection = attach_controller(
+        endpoint,
+        &credential,
+        ControllerInstanceId([5; 16]),
+        manifest.arms.into_iter().map(|arm| arm.name).collect(),
+        Uuid::from_slice(&manifest.configuration_id)?,
+        Some("100000003E2A9F1C".to_owned()),
+    )
+    .await?;
+    let robot_id = before.rsplit('/').next().context("Missing the robot ID")?;
+    let record = temporary
+        .path()
+        .join(format!("configurations/robots/{robot_id}.json"));
+    timeout(STARTUP, async {
+        loop {
+            let recorded: Value = serde_json::from_slice(&std::fs::read(&record)?)?;
+            if recorded["composition"]["host"]
+                == json!({"kind": "board", "serial": "100000003e2a9f1c"})
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await??;
+    server.follow_robot().await?;
+    assert_eq!(server.robot(), before, "Learning the board keeps the robot");
+    Ok(())
+}
+
+async fn corrections_relate_robots_that_share_no_part(
+    server: &Server,
+    first: &str,
+    second: &str,
+    third: &str,
+) -> Result<()> {
+    // WHY: Simulated arms report no USB controller, so these robots share no
+    // part; only a correction relates them, and a later one undoes it.
+    let id = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+    let operator = hebbian_rua::RuaApi::open(&server.root, Some(&server.token))?;
+    let related = operator.list_related_robots(&id(first), None).await?;
+    assert_eq!(related.related, Vec::new());
+    let robots = [
+        id(first).try_into().map_err(anyhow::Error::msg)?,
+        id(second).try_into().map_err(anyhow::Error::msg)?,
+    ];
+    let correction = |correction| hebbian_contracts::RobotCorrectionRequest {
+        correction,
+        author: "operator".into(),
+        reason: "same arms, remounted".into(),
+    };
+    operator
+        .record_robot_correction(&correction(hebbian_contracts::RobotCorrection::SameSetup {
+            robots: robots.clone(),
+        }))
+        .await?;
+    let corrected = operator.list_related_robots(&id(first), None).await?;
+    assert_eq!(corrected.related.len(), 1);
+    assert_eq!(corrected.related[0].record.id.as_str(), id(second));
+    assert!(corrected.related[0].corrected);
+    assert_eq!(
+        corrected.related[0]
+            .controller_robot
+            .as_ref()
+            .map(|robot| robot.as_str().to_owned()),
+        Some(id(third)),
+        "The related robot names the robot its controller runs now"
+    );
+    let raw = operator
+        .list_related_robots(&id(first), Some("true"))
+        .await?;
+    assert_eq!(raw.related, Vec::new(), "Raw relations ignore corrections");
+    operator
+        .record_robot_correction(&correction(
+            hebbian_contracts::RobotCorrection::DifferentSetup { robots },
+        ))
+        .await?;
+    let undone = operator.list_related_robots(&id(first), None).await?;
+    assert_eq!(undone.related, Vec::new(), "The later correction applies");
+    assert_eq!(operator.list_robot_corrections().await?.len(), 2);
+    Ok(())
+}
+
+async fn robot_with_arm(server: &Server, arm: &str) -> Result<Option<String>> {
+    let robots: Vec<hebbian_contracts::Robot> = server
+        .http
+        .get(format!("{}/v1/robots", server.root))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(robots
+        .into_iter()
+        .find(|robot| robot.arms.iter().any(|entry| entry.name == arm))
+        .map(|robot| format!("{}/v1/robots/{}", server.root, robot.id)))
+}
+
+// WHY: A slow move keeps a job running long enough to change the fleet around it.
+async fn start_slow_move(
+    server: &Server,
+    robot: &str,
+    instance: &Value,
+    arm: &str,
+) -> Result<String> {
+    timeout(STARTUP, async {
+        // WHY: A controller that has just started is not ready for a session yet.
+        while server.connect_to(robot).await.is_err() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    let enabled = timeout(STARTUP, async {
+        loop {
+            let response = server
+                .post_work(format!("{robot}/commands"))
+                .json(&json!({
+                    "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
+                    "arm":arm, "command":{"kind":"enable"},
+                }))
+                .send()
+                .await?;
+            if response.status().is_success() {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    });
+    enabled.await??;
+    timeout(STARTUP, async {
+        loop {
+            let state: RobotState = server
+                .http
+                .get(format!("{robot}/state"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if state
+                .arms
+                .iter()
+                .any(|entry| entry.arm == arm && entry.mode == ArmMode::Holding)
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    Ok(server
+        .post_work(format!("{robot}/job-runs"))
+        .json(&json!({
+            "request_id":Uuid::new_v4(),
+            "server_instance_id":instance["id"],
+            "purpose":"Move slowly while the fleet changes",
+            "program":{"kind":"source","job":{"steps":[{"arms":{(arm):{
+                "kind":"move", "goal":{"kind":"joints","joints":[1.0,-0.5,0.5,0.0,0.0]},
+                "max_joint_speed":0.02
+            }}}]}},
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+async fn job_phase(server: &Server, robot: &str, job: &str) -> Result<(StatusCode, Value)> {
+    let response = server
+        .http
+        .get(format!("{robot}/job-runs/{job}"))
+        .send()
+        .await?;
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or_default();
+    Ok((status, body["phase"]["state"].clone()))
+}
+
+async fn end_session_and_stop(
+    server: &Server,
+    robot: &str,
+    instance: &Value,
+    arm: &str,
+) -> Result<()> {
+    let session: RobotSession = server
+        .http
+        .get(format!("{robot}/session"))
+        .send()
+        .await?
+        .json()
+        .await?;
+    for (path, body) in [
+        ("session/end", json!({"session_id":session.id})),
+        (
+            "commands",
+            json!({
+                "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
+                "arm":arm, "command":{"kind":"stop"},
+            }),
+        ),
+    ] {
+        server
+            .http
+            .post(format!("{robot}/{path}"))
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    server.ready(&["left", "right"]).await?;
+    let pair_robot = server.robot();
+    let pair_instance = server.get("instance").await?;
+    let pair_job = start_slow_move(&server, &pair_robot, &pair_instance, "left").await?;
+
+    let (extra_record, extra_robot) = add_extra_controller(&server).await?;
+    // INVARIANT: Retiring a controller waits for its session to end, so its job and
+    // routes stay until then.
+    let extra_instance: Value = server
+        .http
+        .get(format!("{extra_robot}/instance"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let extra_job = start_slow_move(&server, &extra_robot, &extra_instance, "extra").await?;
+    timeout(STARTUP, async {
+        loop {
+            let (status, phase) = job_phase(&server, &extra_robot, &extra_job).await?;
+            assert_eq!(status, StatusCode::OK);
+            if phase == "running" {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await??;
+    let retired: hebbian_contracts::ControllerProvisioningRevision = server
+        .http
+        .delete(&extra_record)
+        .bearer_auth(&server.token)
+        .header("If-Match", "\"1\"")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(retired.retired_unix_millis.is_some());
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        job_phase(&server, &extra_robot, &extra_job).await?,
+        (StatusCode::OK, json!("running"))
+    );
+    end_session_and_stop(&server, &extra_robot, &extra_instance, "extra").await?;
+    timeout(STARTUP, async {
+        loop {
+            let (status, _) = job_phase(&server, &extra_robot, &extra_job).await?;
+            if status == StatusCode::NOT_FOUND {
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await??;
+    // WHY: The terminal phase and route removal can fall between two HTTP polls.
+    // Check the last durable outcome as soon as the route disappears.
+    let history = rusqlite::Connection::open_with_flags(
+        temporary
+            .path()
+            .join("recordings/api-groups/recordings/extra/history.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let final_phase: String = history.query_row(
+        "SELECT payload ->> '$.phase.state' FROM job_events
+         WHERE run_id = ?1 AND kind = 'run_state' ORDER BY sequence DESC LIMIT 1",
+        [&extra_job],
+        |row| row.get(0),
+    )?;
+    assert!(
+        matches!(final_phase.as_str(), "stopped" | "canceled"),
+        "Unexpected phase after retirement: {final_phase}"
+    );
+    let operator = server
+        .http
+        .get(format!(
+            "{}/v1/controllers/extra/configuration",
+            server.root
+        ))
+        .bearer_auth(&server.token)
+        .send()
+        .await?;
+    assert_eq!(operator.status(), StatusCode::NOT_FOUND);
+    assert_eq!(robot_with_arm(&server, "extra").await?, None);
+
+    // INVARIANT: The other controller kept its robot, its runtime and its job throughout.
+    assert_eq!(
+        robot_with_arm(&server, "left").await?,
+        Some(pair_robot.clone())
+    );
+    assert_eq!(server.get("instance").await?, pair_instance);
+    assert_eq!(
+        job_phase(&server, &pair_robot, &pair_job).await?,
+        (StatusCode::OK, json!("running"))
+    );
+    Ok(())
+}
+
+async fn add_extra_controller(server: &Server) -> Result<(String, String)> {
+    // INVARIANT: A controller committed to the store starts with no restart.
+    let extra_media = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let extra_record = format!("{}/v1/fleet/controllers/extra", server.root);
+    let created = server
+        .http
+        .put(&extra_record)
+        .bearer_auth(&server.token)
+        .header("If-None-Match", "*")
+        .json(&json!({
+            "deployment": {"mode": "stand_in"},
+            "arms": {"extra": stand_in(0.4)},
+            "media_address": extra_media,
+        }))
+        .send()
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(created.headers()["etag"], "\"1\"");
+    let extra_robot = timeout(STARTUP, async {
+        loop {
+            if let Some(robot) = robot_with_arm(server, "extra").await? {
+                return Ok::<_, anyhow::Error>(robot);
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await??;
+    let fleet: hebbian_contracts::ControllerFleetStatus = server
+        .http
+        .get(format!("{}/v1/fleet/controllers", server.root))
+        .bearer_auth(&server.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(fleet.controllers.iter().any(|status| {
+        status.record.controller.as_str() == "extra"
+            && status.run == hebbian_contracts::ControllerRunState::Running
+    }));
+
+    Ok((extra_record, extra_robot))
 }

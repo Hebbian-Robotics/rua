@@ -1,6 +1,1 @@
-{
-  "arms": { "arm": { "profile": "arm.toml", "profile_arm": "arm" } },
-  "controllers": {
-    "main": { "arms": ["arm"], "deployment": { "mode": "hardware" } }
-  }
-}
+{}

@@ -1,11 +1,15 @@
 mod camera_publish;
 mod commands;
 mod configuration;
+mod connection;
 mod doctor;
 mod hosted;
 mod hosted_session;
+mod interactive;
 mod oauth;
+mod operator;
 mod output;
+mod target;
 mod telemetry;
 mod update;
 mod version;
@@ -18,16 +22,17 @@ use std::process::ExitCode;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::{CommandFactory, FromArgMatches};
 use hebbian_rua::contracts::{
-    CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, ObservationAnswer, ObservationFrame,
-    ObservationRequest, PhoneInviteRequest, PosePreviewBatchResponse, PreviewPose, SnapshotName,
+    ClientName, CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, ObservationAnswer,
+    ObservationFrame, ObservationRequest, PhoneInviteRequest, PosePreviewBatchResponse,
+    PreviewPose, SessionQuery, SnapshotName, UnixNanos,
 };
-use hebbian_rua::{CommandOptions, ConnectOptions, Error, JobRunHandle, RuaClient};
+use hebbian_rua::{CommandOptions, Error, JobRunHandle, RuaClient};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use commands::{
     CameraCommand, Cli, Command, CompilationCommand, DebugCommand, JobCommand, MotionFileArgs,
-    RecordCommand, TracesCommand, duplicate_expected_revision,
+    SessionCommand, TracesCommand, duplicate_expected_revision,
 };
 use output::{Failure, json_value, print_compactable};
 
@@ -35,6 +40,7 @@ use output::{Failure, json_value, print_compactable};
 async fn main() -> ExitCode {
     let telemetry = telemetry::initialize();
     let result = run().await;
+    hebbian_rua::telemetry::flush().await;
     telemetry::flush(telemetry);
     result
 }
@@ -67,7 +73,7 @@ async fn run() -> ExitCode {
         )
     {
         eprintln!(
-            "error: put the command before its options. For example: rua state --robot ROBOT_ID"
+            "error: put the command before its options. For example: rua state --robot ROBOT"
         );
         return ExitCode::from(2);
     }
@@ -76,9 +82,11 @@ async fn run() -> ExitCode {
         .subcommand(update::command())
         .subcommand(doctor::command())
         .subcommand(configuration::Configuration::command())
+        .subcommand(operator::command())
         .subcommand(hosted::auth_command())
         .subcommand(hosted::arms_command())
         .subcommand(hosted::workspaces_command())
+        .subcommand(hosted::select_command())
         .no_binary_name(true)
         .get_matches_from(arguments);
     if let Some(updater) = matches.subcommand_matches("update") {
@@ -101,43 +109,40 @@ async fn run() -> ExitCode {
 }
 
 async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
-    if matches.value_source("server") == Some(clap::parser::ValueSource::CommandLine)
-        && matches.get_one::<String>("robot").is_some()
+    // WHY: Clearing the saved robot must work even when that file is unreadable.
+    if matches
+        .subcommand_matches("select")
+        .is_some_and(|selection| selection.get_flag("clear"))
     {
-        let failure = Failure::Usage("--server cannot be used with --robot".into());
-        eprintln!("{}", print_compactable(failure.to_json(), true));
-        return failure.exit_code();
+        return hosted::clear_selection();
     }
-    let selected_server = match select_special_command_server(matches).await {
-        Ok(server) => server,
-        Err(failure) => {
+    let target = match target::Target::resolve(
+        matches.get_one::<String>("api_url").map(String::as_str),
+        matches.get_one::<String>("robot").map(String::as_str),
+    )
+    .await
+    {
+        Ok(target) => target,
+        Err(error) => {
+            let failure = Failure::from(error);
             eprintln!("{}", print_compactable(failure.to_json(), true));
             return failure.exit_code();
         }
     };
     if let Some(version) = matches.subcommand_matches("version") {
-        let server = selected_server.as_deref().unwrap_or_else(|| {
-            matches
-                .get_one::<String>("server")
-                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
-        });
-        return version::run(version, server).await;
+        return version::run(version, &target.api_url).await;
     }
     if let Some(diagnostics) = matches.subcommand_matches("doctor") {
-        let server = selected_server.as_deref().unwrap_or_else(|| {
-            matches
-                .get_one::<String>("server")
-                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
-        });
-        return doctor::run(diagnostics, server).await;
+        return doctor::run(diagnostics, &target).await;
     }
     if let Some(configuration) = matches.subcommand_matches("configuration") {
-        let server = selected_server.as_deref().unwrap_or_else(|| {
-            matches
-                .get_one::<String>("server")
-                .map_or(hebbian_rua::DEFAULT_SERVER, String::as_str)
-        });
-        return configuration::run(configuration, server).await;
+        return configuration::run(configuration, &target.api_url).await;
+    }
+    if let Some(operator) = matches.subcommand_matches("operator") {
+        return operator::run(operator, &target.api_url).await;
+    }
+    if let Some(selection) = matches.subcommand_matches("select") {
+        return hosted::run_select(selection, &target).await;
     }
     if let Some(exit_code) = run_hosted_command(matches).await {
         return exit_code;
@@ -147,17 +152,21 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
         eprintln!("error: duplicate --expected-revision for arm {arm:?}");
         return ExitCode::from(2);
     }
+    // WHY: The compact view drops record IDs, and history searches need session IDs.
     let raw = cli.raw
         || matches!(
             cli.command,
-            Command::Debug(
-                DebugCommand::Traces(TracesCommand::List)
-                    | DebugCommand::Compilation(
-                        CompilationCommand::Compile { .. }
-                            | CompilationCommand::Inspect { .. }
-                            | CompilationCommand::Import { .. }
-                    )
-            )
+            Command::Connect(_)
+                | Command::Disconnect { .. }
+                | Command::Session(_)
+                | Command::Debug(
+                    DebugCommand::Traces(TracesCommand::List)
+                        | DebugCommand::Compilation(
+                            CompilationCommand::Compile { .. }
+                                | CompilationCommand::Inspect { .. }
+                                | CompilationCommand::Import { .. }
+                        )
+                )
         );
     let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
     match execute(cli).await {
@@ -185,33 +194,6 @@ async fn run_hosted_command(matches: &clap::ArgMatches) -> Option<ExitCode> {
     }
 }
 
-async fn select_special_command_server(
-    matches: &clap::ArgMatches,
-) -> Result<Option<String>, Failure> {
-    if matches.subcommand_name() == Some("configuration")
-        && matches.get_one::<String>("robot").is_some()
-    {
-        return Err(Failure::Usage(
-            "Configuration requires its management origin and group. Omit --robot and --workspace."
-                .into(),
-        ));
-    }
-    if !matches!(matches.subcommand_name(), Some("version" | "doctor")) {
-        return Ok(None);
-    }
-    if let Some(version) = matches.subcommand_matches("version")
-        && !version.get_flag("server-only")
-        && !version.get_flag("check-server")
-    {
-        return Ok(None);
-    }
-    let Some(robot) = matches.get_one::<String>("robot") else {
-        return Ok(None);
-    };
-    let workspace = matches.get_one::<String>("workspace").map(String::as_str);
-    hosted::resolve_robot(workspace, robot).await.map(Some)
-}
-
 fn read_bearer_token() -> Result<Option<String>, Error> {
     std::env::var_os("RUA_API_TOKEN")
         .map(|token| {
@@ -222,48 +204,22 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
         .transpose()
 }
 
-async fn execute(mut cli: Cli) -> Result<Value, Failure> {
-    if let Some(robot) = &cli.robot {
-        cli.server = hosted::resolve_robot(cli.workspace.as_deref(), robot).await?;
-    }
-    let options = ConnectOptions {
-        server: cli.server.clone(),
-        run_after: None,
-    };
-    with_server_client(options, async |server| {
-        execute_with_client(server, cli).await
+async fn execute(cli: Cli) -> Result<Value, Failure> {
+    let target = target::Target::resolve(cli.api_url.as_deref(), cli.robot.as_deref()).await?;
+    target::with_robot(&target, async |server| {
+        execute_with_client(server, &target, cli).await
     })
     .await
 }
 
-async fn with_server_client<T, E: From<Error>>(
-    options: ConnectOptions,
-    request: impl AsyncFnOnce(&RuaClient) -> Result<T, E>,
-) -> Result<T, E> {
-    let explicit_token = read_bearer_token()?;
-    if explicit_token.is_none()
-        && let Some(origin) = hosted_session::signed_in_robot_origin(&options.server).await?
-    {
-        let credentials = std::sync::Arc::new(hosted_session::RobotSession::new(origin)?);
-        let provider = std::sync::Arc::clone(&credentials);
-        let connection = RuaClient::open_with_token_provider(options, move || {
-            let provider = std::sync::Arc::clone(&provider);
-            async move { provider.bearer().await }
-        });
-        let result = match connection {
-            Ok(server) => request(&server).await,
-            Err(error) => Err(error.into()),
-        };
-        credentials.finish_refresh().await;
-        return result;
-    }
-
-    let server = RuaClient::open_with_token(options, explicit_token.as_deref())?;
-    request(&server).await
-}
-
-async fn execute_with_client(server: &RuaClient, cli: Cli) -> Result<Value, Failure> {
+async fn execute_with_client(
+    server: &RuaClient,
+    target: &target::Target,
+    cli: Cli,
+) -> Result<Value, Failure> {
     let session = Session {
+        target,
+        connection: cli.connection,
         options: CommandOptions {
             operation_id: None,
             trace_context: None,
@@ -271,16 +227,27 @@ async fn execute_with_client(server: &RuaClient, cli: Cli) -> Result<Value, Fail
             ..CommandOptions::default()
         },
     };
+    // WHY: Stopping and reading must not wait for anything else.
+    if matches!(
+        cli.command,
+        Command::Enable { .. }
+            | Command::Job(JobCommand::Run { .. })
+            | Command::Debug(DebugCommand::Compilation(CompilationCommand::Run { .. }))
+    ) {
+        connection::attach(server, session.connection.as_ref()).await?;
+    }
     dispatch(server, &session, cli.command).await
 }
 
-struct Session {
+struct Session<'a> {
+    target: &'a target::Target,
+    connection: Option<ClientName>,
     options: CommandOptions,
 }
 
 async fn dispatch(
     server: &RuaClient,
-    session: &Session,
+    session: &Session<'_>,
     command: Command,
 ) -> Result<Value, Failure> {
     let options = || session.options.clone();
@@ -300,11 +267,27 @@ async fn dispatch(
         Command::Debug(DebugCommand::Compilation(command)) => {
             compilation(server, session, command).await
         }
+        Command::Connect(arguments) => {
+            connection::connect(
+                server,
+                session.target,
+                &arguments,
+                session.connection.as_ref(),
+            )
+            .await
+        }
+        Command::Disconnect { all } => {
+            connection::disconnect(server, all, session.connection.as_ref()).await
+        }
         Command::Enable { arm } => json_value(&server.enable_with(&arm, options()).await?),
         Command::ApproveRecovery { arm } => {
             json_value(&server.approve_recovery_with(&arm, options()).await?)
         }
-        Command::Disable { arm } => json_value(&server.disable_with(&arm, options()).await?),
+        Command::Disable { arm, immediately } => json_value(&if immediately {
+            server.disable_immediately_with(&arm, options()).await?
+        } else {
+            server.disable_with(&arm, options()).await?
+        }),
         Command::Stop { arm } => json_value(&server.stop(&arm).await?),
         Command::ClearFault { arm } => json_value(&server.clear_fault_with(&arm, options()).await?),
         Command::PreviewPose { input } => {
@@ -320,7 +303,19 @@ async fn dispatch(
             json_value(&PosePreviewBatchResponse { results })
         }
         Command::Job(command) => job(server, session, command).await,
-        Command::Debug(DebugCommand::Record(command)) => record(server, command).await,
+        Command::Session(SessionCommand::Status) => json_value(&server.get_session().await?),
+        Command::Session(SessionCommand::List { last }) => {
+            let from_unix_nano = last.map(|age| UnixNanos::now().minus(age));
+            json_value(
+                &server
+                    .search_sessions(&SessionQuery {
+                        from_unix_nano,
+                        until_unix_nano: None,
+                    })
+                    .await?,
+            )
+        }
+        Command::Debug(DebugCommand::Recording) => json_value(&server.recording_status().await?),
         Command::PhoneInvite { label } => {
             json_value(&server.phone_invite(&PhoneInviteRequest { label }).await?)
         }
@@ -406,7 +401,7 @@ fn parse_camera_names(names: Vec<String>) -> Result<Vec<SnapshotName>, Failure> 
 
 async fn compilation(
     server: &RuaClient,
-    session: &Session,
+    session: &Session<'_>,
     command: CompilationCommand,
 ) -> Result<Value, Failure> {
     match command {
@@ -475,14 +470,36 @@ struct PreviewCandidateInput {
     pose: PreviewPose,
 }
 
-async fn job(server: &RuaClient, session: &Session, command: JobCommand) -> Result<Value, Failure> {
+async fn job(
+    server: &RuaClient,
+    session: &Session<'_>,
+    command: JobCommand,
+) -> Result<Value, Failure> {
     match command {
         JobCommand::Run {
-            input,
+            path,
+            input_native,
+            arm,
+            interactive: _,
+            takeover,
             camera,
             purpose,
             submission,
         } => {
+            if let Some(arm) = arm {
+                return interactive::run(
+                    server,
+                    &arm,
+                    takeover,
+                    session.options.expected_revisions.get(&arm).copied(),
+                )
+                .await;
+            }
+            let input = MotionFileArgs {
+                path: path.ok_or_else(|| Failure::Usage("Missing job file".into()))?,
+                input_native,
+            };
+            let purpose = purpose.ok_or_else(|| Failure::Usage("Missing purpose".into()))?;
             let request: Job = read_json(&input)?;
             let cameras = parse_camera_names(camera)?;
             let capture_requested = !cameras.is_empty();
@@ -562,17 +579,6 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
         | JobRunPhase::Stopping { .. }
         | JobRunPhase::Canceling { .. }
         | JobRunPhase::Completed => Ok(()),
-    }
-}
-
-async fn record(server: &RuaClient, command: RecordCommand) -> Result<Value, Failure> {
-    match command {
-        RecordCommand::Start => json_value(&json!({"name": server.start_recording().await?})),
-        RecordCommand::Stop { name } => {
-            server.stop_recording(name.as_deref()).await?;
-            json_value(&json!({"name": name, "stop_requested": true}))
-        }
-        RecordCommand::Status => json_value(&server.recording_status().await?),
     }
 }
 

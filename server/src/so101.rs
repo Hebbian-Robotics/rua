@@ -123,12 +123,12 @@ impl SelectionArguments {
 }
 
 impl SelectionArguments {
+    // WHY: The driver reads LeRobot's directory layout. Give each resolution a private
+    // snapshot so limits and motor settings use the same calibration without caching it.
     pub(crate) fn registered_remote_profile(
         &self,
         profile_directory: &Path,
-        calibration_root: &Path,
-        policy_onnx: Option<&Path>,
-    ) -> anyhow::Result<RobotProfile> {
+    ) -> anyhow::Result<(RobotProfile, tempfile::TempDir)> {
         let serial = ControllerSerial::parse(
             self.so101_serial
                 .as_deref()
@@ -143,41 +143,24 @@ impl SelectionArguments {
             },
             directory,
         };
-        let fragments: &[&str] = if policy_onnx.is_some() {
-            &["so101-policy-settings"]
-        } else {
-            &[]
-        };
-        let mut profile = load_registered_profile(&registered, profile_directory, fragments)?;
-        if let Some(onnx) = policy_onnx {
-            Self::apply_policy_onnx(&mut profile, onnx)?;
-        }
+        let profile = load_registered_profile(&registered, profile_directory, &[])?;
+        let calibration_root = tempfile::tempdir()?;
         let settings = profile
             .feetech()
             .context("Registered SO-101 profile has no Feetech settings")?;
-        let installation = install_calibration(
+        install_calibration(
             &registered.directory.join("calibration.json"),
             settings,
             &profile.arms[0],
-            calibration_root,
+            calibration_root.path(),
         )?;
-        if let CalibrationInstallation::Conflict(path) = installation {
-            bail!(
-                "Staged calibration {} differs from the registered arm",
-                path.display()
-            );
-        }
-        Ok(profile)
+        Ok((profile, calibration_root))
     }
 
-    // WHY: A stand-in or simulated arm stops where the registered arm `--so101-serial` names
-    // does, not at the URDF's generic limits. Its calibration goes under `calibration_root`,
-    // never the operator's LeRobot calibration directory.
     pub(crate) fn mirrored_arm_joint_limits(
         &self,
         profile: &RobotProfile,
         profile_directory: &Path,
-        calibration_root: &Path,
     ) -> anyhow::Result<Option<Vec<(f64, f64)>>> {
         let Some(serial) = self.so101_serial.as_deref() else {
             ensure!(
@@ -186,32 +169,16 @@ impl SelectionArguments {
             );
             return Ok(None);
         };
-        let serial = ControllerSerial::parse(serial)?;
-        let directory = self.directory()?.join("arms").join(serial.as_str());
-        ensure!(
-            directory.is_dir(),
-            "SO-101 {} is not registered in {}",
-            serial.as_str(),
-            directory.display()
-        );
         ensure!(
             profile.arms.len() == 1,
             "Mirroring a registered SO-101 needs a profile with one arm"
         );
-        let registered = discovery::RegisteredController {
-            controller: discovery::UsbController {
-                serial,
-                // WHY: A stand-in or simulated arm opens no serial port; the registered
-                // profile only records it.
-                port: "mirrored".to_owned(),
-            },
-            directory,
-        };
-        let registered_profile = load_registered_profile(&registered, profile_directory, &[])?;
+        let (registered_profile, calibration_root) =
+            self.registered_remote_profile(profile_directory)?;
         ensure!(
             registered_profile.urdf == profile.urdf,
             "SO-101 {} is set up as {}, but profile {} is for {}",
-            registered.controller.serial.as_str(),
+            serial,
             registered_profile.urdf.display(),
             profile.name,
             profile.urdf.display()
@@ -220,16 +187,10 @@ impl SelectionArguments {
             .feetech()
             .context("Registered SO-101 profile has no Feetech settings")?;
         let arm_name = &registered_profile.arms[0];
-        install_calibration(
-            &registered.directory.join("calibration.json"),
-            settings,
-            arm_name,
-            calibration_root,
-        )?;
         Ok(Some(calibrated_joint_limits(
             settings,
             arm_name,
-            calibration_root,
+            calibration_root.path(),
         )?))
     }
 }
@@ -250,6 +211,7 @@ mod tests {
     use hebbian_rua_server::profile::load_robot_profile_with_fragments;
 
     use super::SelectionArguments;
+    use hebbian_rua_so101::calibration::load_calibration;
 
     struct Registry(PathBuf);
 
@@ -314,24 +276,28 @@ mod tests {
     #[test]
     fn a_remote_arm_uses_the_registered_model_and_staged_calibration() -> anyhow::Result<()> {
         let registry = Registry::with_arm("remote", "soft-gripper-camera");
-        let calibration = tempfile::tempdir()?;
-        let profile = registry.selection().registered_remote_profile(
-            &profiles(),
-            calibration.path(),
-            None,
-        )?;
+        let selection = registry.selection();
+        let (profile, original) = selection.registered_remote_profile(&profiles())?;
         assert_eq!(profile.feetech().unwrap().ports["arm"], "remote");
-        let installed = registry.selection().registered_remote_profile(
-            &profiles(),
-            calibration.path(),
-            None,
-        )?;
-        assert_eq!(installed.urdf, profile.urdf);
+        let source = registry.0.join("arms/ARM_A/calibration.json");
+        let mut calibration: serde_json::Value = serde_json::from_slice(&std::fs::read(&source)?)?;
+        calibration["shoulder_pan"]["homing_offset"] = 17.into();
+        std::fs::write(&source, serde_json::to_vec(&calibration)?)?;
+        let (updated, refreshed) = selection.registered_remote_profile(&profiles())?;
+        assert_eq!(
+            load_calibration(updated.feetech().unwrap(), "arm", refreshed.path())?[&1]
+                .homing_offset,
+            17
+        );
+        assert_eq!(
+            load_calibration(profile.feetech().unwrap(), "arm", original.path())?[&1].homing_offset,
+            0
+        );
         std::fs::write(registry.0.join("arms/ARM_A/calibration.json"), "{}")?;
         assert!(
             registry
                 .selection()
-                .registered_remote_profile(&profiles(), calibration.path(), None,)
+                .registered_remote_profile(&profiles())
                 .is_err()
         );
         Ok(())
@@ -348,7 +314,7 @@ mod tests {
         .unwrap();
         let limits = registry
             .selection()
-            .mirrored_arm_joint_limits(&profile, &profiles(), &registry.0.join("calibration"))
+            .mirrored_arm_joint_limits(&profile, &profiles())
             .unwrap()
             .unwrap();
         for (lower, upper) in limits {
@@ -368,7 +334,7 @@ mod tests {
         .unwrap();
         let error = registry
             .selection()
-            .mirrored_arm_joint_limits(&profile, &profiles(), &registry.0.join("calibration"))
+            .mirrored_arm_joint_limits(&profile, &profiles())
             .unwrap_err();
         assert!(error.to_string().contains("is set up as"), "{error:#}");
     }

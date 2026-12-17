@@ -38,15 +38,16 @@ server command.
 
 ## 2. Run hello_robot
 
-Wait for populated `measured_joints` in [server state](http://127.0.0.1:8792/state)
-or run `cargo run --locked -p hebbian-rua --bin rua -- state --raw`. Then run the
+Wait for populated `measured_joints` in
+`cargo run --locked -p hebbian-rua --bin rua -- state --raw`. Then run the
 [Python example](../examples/python/hello_robot.py) in a third terminal:
 
 ```sh
-uv run --locked python examples/python/hello_robot.py
+uv run --locked python examples/python/hello_robot.py --no-record
 ```
 
-The example enables the arm, previews a target 160 mm above the table, moves
+This server has no recording, so the example [connects](sessions.md) with
+`--no-record`. It enables the arm, previews a target 160 mm above the table, moves
 to it, and opens the gripper after the move completes.
 
 For two arms, restart the server with
@@ -102,8 +103,9 @@ cargo run --locked -p hebbian-rua --bin rua -- camera snapshot sim_overview --ou
 Use `sim_wrist` for a single-arm wrist view or `sim_left_wrist` and
 `sim_right_wrist` for the bimanual fixture.
 
-MuJoCo serves JPEG snapshots through the simulator socket. For live USB or
-phone video, use the [LiveKit room viewer](cameras.md#watch-a-usb-camera).
+MuJoCo serves JPEG snapshots through the simulator socket. Each snapshot uses
+the joint positions reported for that simulation step. For live USB or phone
+video, use the [LiveKit room viewer](cameras.md#watch-a-usb-camera).
 
 If a listed camera returns HTTP 504, software rendering may have exceeded
 the [server's forwarding timeout](../server/src/camera_proxy.rs). Reduce CPU
@@ -119,7 +121,7 @@ if you pass a camera name:
 
 ```sh
 uv run --locked python examples/python/agent_quickstart.py \
-  --provider openai --model gpt-6.3-astra "Wave hello" --camera sim_overview
+  --provider openai --model gpt-6.3-astra "Wave hello" --camera sim_overview --no-record
 ```
 
 Omit `--camera` for a state-only run. See the

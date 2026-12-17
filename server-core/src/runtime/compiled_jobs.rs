@@ -539,7 +539,7 @@ mod tests {
         );
         let execution = JobRun {
             continuation: None,
-            compilation_id: artifact.compilation.compilation_id.clone(),
+            compilation_id: Some(artifact.compilation.compilation_id.clone()),
             id: "execution-a".into(),
             arms: vec!["left".into()],
             requested_steps: artifact.compilation.source.steps.clone(),

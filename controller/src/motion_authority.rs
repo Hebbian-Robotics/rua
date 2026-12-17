@@ -10,7 +10,7 @@ use crate::arm::Rejection;
 use crate::sync::LockUnpoisoned;
 use hebbian_contracts::{Command, Interlock, RejectionReason};
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct GenerationTicket {
     generation: Arc<AtomicU64>,
     expected: u64,
@@ -62,9 +62,9 @@ impl CommandAuthority {
             Command::ClearFault => Self::Admit(ArmAdmission::ClearFault),
             Command::Enable
             | Command::Move { .. }
-            | Command::StreamJoints { .. }
-            | Command::FinishStream { .. }
-            | Command::StreamPose { .. }
+            | Command::StartLiveMotion { .. }
+            | Command::FinishLiveMotion { .. }
+            | Command::UpdateLiveMotion { .. }
             | Command::ReachPose { .. }
             | Command::SetGripper { .. } => Self::Admit(ArmAdmission::Normal),
         }

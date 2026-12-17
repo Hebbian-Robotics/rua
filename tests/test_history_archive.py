@@ -20,14 +20,19 @@ from hebbian_rua.client.contract.server_api import (
 )
 from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.history_archive import export_history, merge_history, query_history
-from tests.fixture_server import ARM, server_process, wait_until_server_live
+from tests.fixture_server import (
+    ARM,
+    robot_history_database,
+    server_process,
+    wait_until_server_live,
+)
 
 
 def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
     server_binary: Path, tmp_path: Path
 ) -> None:
     async def capture_run(server: str, *, manual: bool) -> str:
-        async with RuaClient(server) as client:
+        async with RuaClient(server) as client, client.session(record=False):
             assert (await client.arm(ARM).enable()).completed
             trace = JobTraceContext(task_id="pick", turn_id="turn", tool_call_id="tool")
 
@@ -168,7 +173,7 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
     recordings = tmp_path / "recordings"
 
     async def exercise(url: str) -> None:
-        async with RuaClient(url) as client:
+        async with RuaClient(url) as client, client.session(record=False):
             assert (await client.arm(ARM).enable()).completed
             job = Job(
                 steps=[
@@ -194,7 +199,7 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
     with server_process(server_binary, recordings_directory=recordings) as server:
         url = server.http_server()
         wait_until_server_live(url)
-        with closing(sqlite3.connect(recordings / "history.sqlite3")) as history:
+        with closing(sqlite3.connect(robot_history_database(recordings))) as history:
             history.executescript(
                 """
                 CREATE TRIGGER refuse_step_checkpoint BEFORE INSERT ON job_events

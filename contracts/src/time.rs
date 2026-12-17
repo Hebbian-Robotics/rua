@@ -40,6 +40,15 @@ impl UnixNanos {
         std::time::Duration::from_nanos(self.0).as_secs_f64()
     }
 
+    /// An earlier time, no earlier than the Unix epoch.
+    #[must_use]
+    pub fn minus(self, duration: std::time::Duration) -> Self {
+        Self(
+            self.0
+                .saturating_sub(u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)),
+        )
+    }
+
     /// The current time.
     #[must_use]
     pub fn now() -> Self {

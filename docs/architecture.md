@@ -6,9 +6,31 @@ controllers run the motor cycles, and the media companion handles cameras.
 ## Workspaces and robots
 
 A workspace groups people and the robots they can use. One person can belong
-to several workspaces. A robot has a stable ID and a controller that manages
-one or more arms. A two-arm robot accepts a coordinated job. Two independent
-robots accept separate jobs even if their controllers run on the same machine.
+to several workspaces. A controller manages one or more arms. A two-arm robot
+accepts a coordinated job. Two independent robots accept separate jobs even if
+their controllers run on the same machine.
+
+A robot is one exact setup: the computer its controller runs on, each arm's
+USB controller board, the arm mounts and calibration, and its cameras with their
+placement. The server records that composition when a configuration is applied.
+The same composition keeps its robot ID. Any change, including undoing an
+earlier one, gives the controller a new robot ID. The previous ID answers
+`410 Gone` with its record, which names the controller but no successor:
+list `/v1/robots` to choose the robot the controller runs now. Robots that
+share parts can still be compared, because every record keeps its composition.
+
+Every run and agent event records the robot ID it ran as. Filter a robot's
+history with `robot_id` to read the runs of an earlier composition. On a managed
+server, `GET /v1/robot-records/{robot_id}/related` lists the robots that share a
+board, an arm's USB controller or a registered camera with that robot, and names
+the robot each one's controller runs now, whose history holds its runs. Records
+are never edited. When shared parts give the wrong answer, an operator appends a
+correction with `POST /v1/robot-corrections`, a `same_setup` or
+`different_setup` statement about two robots with an author and a reason. The
+latest correction about a pair applies; add `?raw=true` to ignore corrections.
+`rua operator robots related ROBOT_ID`, `rua operator robots corrections` and
+`rua operator robots correct FIRST SECOND --same|--different --reason TEXT` run
+these with `RUA_MANAGEMENT_TOKEN`, or with an operator sign-in on hosted RUA.
 
 Clients use the [workspace API](write-your-own-loop.md#choose-a-robot-in-a-workspace)
 for discovery. Membership determines what a caller can see. The server checks
@@ -16,9 +38,19 @@ authorization again when handling requests. Offline robots remain discoverable,
 so an agent can distinguish unavailable hardware from missing access.
 
 A local server can keep its workspace catalog in SQLite. A shared installation
-can use a PostgreSQL catalog and an identity provider. Running locally requires
+can use a PostgreSQL catalog and an identity provider. The catalog also keeps
+account API tokens and the shared-camera viewer grants a restarted server must
+revoke, so replacing a server loses neither. Running locally requires
 no cloud account. A deployment can manage host placement, hardware inventory
 and sign-up separately from the API clients use to operate robots.
+
+One API serves every robot. Robot operations live under
+`/v1/robots/{robot_id}`. Operator routes such as configuration and pairing live
+under `/v1/controllers/{controller_id}` and need the operator's credential.
+This repository owns every route, authentication, robot lookup and the update
+message for removed routes. A hosted service plugs in through extension
+points: a workspace catalog, an identity provider and a recording archive. It
+adds only its own fleet, billing and infrastructure.
 
 ## Job system, compiler and runtime
 

@@ -2,7 +2,6 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hebbian_rua::hosted::parse_origin;
 use hebbian_rua::{Error, Result};
 use reqwest::Url;
@@ -61,6 +60,11 @@ fn now() -> Result<u64> {
         .as_secs())
 }
 
+/// Where the CLI keeps its sign-in and saved robot.
+pub(super) fn configuration_directory() -> Result<PathBuf> {
+    session_directory()
+}
+
 fn session_directory() -> Result<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -68,6 +72,12 @@ fn session_directory() -> Result<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .map(|path| path.join("rua"))
         .ok_or_else(|| Error::Connection("RUA needs a home directory to store the sign-in".into()))
+}
+
+// WHY: Without a home directory nothing can have been saved, so lookups find
+// nothing instead of failing. Only saving a sign-in needs the directory.
+fn saved_session_directory() -> Option<PathBuf> {
+    session_directory().ok()
 }
 
 fn io_error(error: &std::io::Error) -> Error {
@@ -253,30 +263,7 @@ pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, St
     resolve_saved_account(requested_origin.as_ref()).await
 }
 
-pub(super) async fn resolve_workspace_account(
-    api_origin: Option<&str>,
-) -> Result<(Url, Option<String>)> {
-    if let Some(origin) = api_origin.map(parse_origin).transpose()?
-        && origin.scheme() == "http"
-        && crate::read_bearer_token()?.is_none()
-    {
-        let session = saved_bearer(session_directory()?, Some(&origin), true).await?;
-        return Ok(session.map_or((origin, None), |session| {
-            (session.origin, Some(session.access_token))
-        }));
-    }
-    let (origin, bearer) = resolve_account(api_origin).await?;
-    Ok((origin, Some(bearer)))
-}
-
 fn default_api_origin_for_token(token: &str) -> Result<Url> {
-    #[derive(Deserialize)]
-    struct IssuerClaim {
-        iss: String,
-    }
-
-    // CONSTRAINT: This claim only routes the credential. Rua Cloud still validates its signature.
-    const RUA_CLOUD_ISSUER: &str = "https://mybtjxwounfbatvdperz.supabase.co/auth/v1";
     if token
         .strip_prefix("rua_cloud_account_")
         .is_some_and(|secret| {
@@ -285,18 +272,8 @@ fn default_api_origin_for_token(token: &str) -> Result<Url> {
     {
         return parse_origin("https://api.hebbianrobotics.com");
     }
-    let mut segments = token.split('.');
-    let issuer = segments
-        .by_ref()
-        .nth(1)
-        .filter(|_| segments.next().is_some() && segments.next().is_none())
-        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
-        .and_then(|payload| serde_json::from_slice::<IssuerClaim>(&payload).ok());
-    if issuer.is_some_and(|claim| claim.iss == RUA_CLOUD_ISSUER) {
-        return parse_origin("https://api.hebbianrobotics.com");
-    }
     Err(Error::Connection(
-        "Set --api-url or RUA_API_URL for this token. Only production Rua Cloud account tokens select Rua Cloud automatically.".into(),
+        "Set --api-url or RUA_API_URL for this token. For a saved sign-in, leave RUA_API_TOKEN unset.".into(),
     ))
 }
 
@@ -307,14 +284,27 @@ pub(super) async fn resolve_saved_account(required_origin: Option<&Url>) -> Resu
     Ok((session.origin, session.access_token))
 }
 
-pub(super) async fn signed_in_robot_origin(server_url: &str) -> Result<Option<Url>> {
-    let Ok(mut url) = Url::parse(server_url) else {
+/// The API a command uses when none is named: the one an account token
+/// belongs to, else the saved sign-in's.
+pub(super) async fn default_api_origin() -> Result<Option<String>> {
+    if let Some(token) = crate::read_bearer_token()? {
+        return Ok(default_api_origin_for_token(&token).ok().map(String::from));
+    }
+    let Some(directory) = saved_session_directory() else {
         return Ok(None);
     };
-    if !url.path_segments().is_some_and(|segments| {
-        let parts: Vec<_> = segments.collect();
-        matches!(parts.as_slice(), ["v1", "arms" | "controllers", id] | ["v1", "arms" | "controllers", id, ""] if !id.is_empty())
-    }) || !url.username().is_empty()
+    Ok(saved_bearer(directory, None, false)
+        .await?
+        .map(|session| session.origin.into()))
+}
+
+/// The saved sign-in's API origin, when it is the origin of `api_url`.
+pub(super) async fn signed_in_api_origin(api_url: &str) -> Result<Option<Url>> {
+    let Ok(mut url) = Url::parse(api_url) else {
+        return Ok(None);
+    };
+    if !matches!(url.path(), "" | "/")
+        || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
@@ -322,7 +312,10 @@ pub(super) async fn signed_in_robot_origin(server_url: &str) -> Result<Option<Ur
         return Ok(None);
     }
     url.set_path("/");
-    Ok(saved_bearer(session_directory()?, Some(&url), false)
+    let Some(directory) = saved_session_directory() else {
+        return Ok(None);
+    };
+    Ok(saved_bearer(directory, Some(&url), false)
         .await?
         .map(|session| session.origin))
 }
@@ -472,6 +465,20 @@ mod tests {
     use tokio::{net::TcpListener, sync::Notify, time::timeout};
 
     use super::*;
+
+    #[test]
+    fn only_well_formed_cloud_account_tokens_select_an_implicit_origin() -> Result<()> {
+        let production_token = format!("rua_cloud_account_{}", "a".repeat(64));
+        assert_eq!(
+            default_api_origin_for_token(&production_token)?,
+            parse_origin("https://api.hebbianrobotics.com")?,
+        );
+        let oauth_token = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUifQ.signature";
+        for standalone in [oauth_token, "opaque-oauth-token", "rua_cloud_account_short"] {
+            assert!(default_api_origin_for_token(standalone).is_err());
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn discovery_origin_selects_the_saved_api_for_account_commands() -> Result<()> {

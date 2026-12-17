@@ -203,7 +203,7 @@ impl ControllerSupervisor {
     }
 
     #[must_use]
-    pub fn awaiting_initial_connection(&self) -> bool {
+    pub fn awaiting_remote_connection(&self) -> bool {
         self.remote
             .as_ref()
             .is_some_and(|remote| remote.attachment.available_permits() == 1)
@@ -212,7 +212,7 @@ impl ControllerSupervisor {
                     .phase
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
-                ControllerPhase::AwaitingInitialRemote
+                ControllerPhase::AwaitingInitialRemote | ControllerPhase::AwaitingRemote { .. }
             )
     }
 
@@ -307,11 +307,8 @@ impl ControllerSupervisor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if let Some(recording) = recording {
-            recording.refresh_controller_availability();
-            if !available {
-                recording.mark_controller_interruption();
-            }
+        if !available && let Some(recording) = recording {
+            recording.mark_controller_interruption();
         }
     }
 
@@ -341,7 +338,6 @@ impl ControllerSupervisor {
             .recording
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recording.clone());
-        recording.refresh_controller_availability();
     }
 
     pub fn reconnect(&self) -> Result<(), &'static str> {
@@ -427,6 +423,9 @@ pub struct RemoteControllerListener {
     pub pairing_issuer: Option<PairingIssuer>,
     pub trace_directories: BTreeMap<String, std::path::PathBuf>,
     pub trace_archive: Option<recordings::TraceArchive>,
+    // INVARIANT: One channel per controller survives configuration rebuilds, so the
+    // board the controller last reported outlives each listener.
+    pub reported_board: Arc<tokio::sync::watch::Sender<Option<hebbian_contracts::BoardSerial>>>,
 }
 
 pub fn start_remote(
@@ -470,7 +469,8 @@ pub fn start_remote(
     let ingress = ingress
         .with_activation(configuration.activation)
         .with_pairing_code_file(configuration.pairing_code_file)
-        .with_trace_directories(configuration.trace_directories, configuration.trace_archive);
+        .with_trace_directories(configuration.trace_directories, configuration.trace_archive)
+        .with_reported_board(configuration.reported_board);
     let mut server =
         Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
     let (wake_worker, _) = mpsc::channel();
@@ -725,13 +725,6 @@ fn serve_connected_controller(
     })
 }
 
-#[derive(serde::Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-enum DeploymentReadiness {
-    AwaitingInitialConnection,
-    FeedbackRequired,
-}
-
 pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Router {
     use crate::web_types::refusal;
     use axum::extract::Path;
@@ -755,29 +748,6 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
             .get(&group)
             .map(|supervisor| Json(supervisor.status()))
             .ok_or_else(unknown_controller_group)
-    }
-
-    async fn deployment_readiness(
-        State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
-        Path(group): Path<String>,
-    ) -> Result<Json<DeploymentReadiness>, crate::web_types::Refusal> {
-        let supervisor = supervisors
-            .get(&group)
-            .ok_or_else(unknown_controller_group)?;
-        let phase = supervisor
-            .phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(Json(
-            if matches!(
-                *phase,
-                ControllerPhase::AwaitingInitialRemote | ControllerPhase::Parked
-            ) {
-                DeploymentReadiness::AwaitingInitialConnection
-            } else {
-                DeploymentReadiness::FeedbackRequired
-            },
-        ))
     }
 
     fn unknown_controller_group() -> crate::web_types::Refusal {
@@ -824,10 +794,6 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
     Router::new()
         .route("/controllers", get(statuses))
         .route("/controllers/{group}", get(group_status))
-        .route(
-            "/controllers/{group}/deployment-readiness",
-            get(deployment_readiness),
-        )
         .route("/controllers/{group}/reconnect", post(reconnect_group))
         .route(
             "/controllers/{group}/pairing-code",
@@ -841,42 +807,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deployment_readiness_distinguishes_initial_waiting_from_a_lost_connection()
-    -> anyhow::Result<()> {
-        use hebbian_rua_core::server_api::{DiscardTelemetry, HttpServer};
-
-        let supervisor = ControllerSupervisor::unmanaged();
+    fn maintenance_accepts_a_remote_controller_after_it_disconnects() {
+        let attachment = Arc::new(tokio::sync::Semaphore::new(1));
+        let supervisor = ControllerSupervisor {
+            remote: Some(crate::controller_grpc::RemoteAdmissions {
+                maintenance: Arc::new(tokio::sync::Semaphore::new(1)),
+                attachment: Arc::clone(&attachment),
+            }),
+            ..ControllerSupervisor::unmanaged()
+        };
         supervisor.set_phase(ControllerPhase::AwaitingInitialRemote);
-        let groups = BTreeMap::from([("remote".to_owned(), supervisor.clone())]);
-        let server = HttpServer::start(
-            "127.0.0.1:0",
-            vec![],
-            Arc::new(DiscardTelemetry),
-            Arc::default(),
-            |_, _| Ok(group_router(groups)),
-        )?;
-        let address = server.local_address();
-        server.runtime_handle().block_on(async {
-            let client = reqwest::Client::new();
-            let readiness = || async {
-                client
-                    .get(format!(
-                        "http://{address}/controllers/remote/deployment-readiness"
-                    ))
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<serde_json::Value>()
-                    .await
-            };
-            assert_eq!(readiness().await?["state"], "awaiting_initial_connection");
-            supervisor.set_phase(ControllerPhase::AwaitingRemote {
-                reason: "Controller connection ended".to_owned(),
-            });
-            assert_eq!(readiness().await?["state"], "feedback_required");
-            Ok::<_, reqwest::Error>(())
-        })?;
-        Ok(())
+        assert!(supervisor.awaiting_remote_connection());
+
+        supervisor.set_phase(ControllerPhase::AwaitingRemote {
+            reason: "Controller connection ended".into(),
+        });
+        let pending_attachment = attachment.try_acquire().unwrap();
+        assert!(!supervisor.awaiting_remote_connection());
+        drop(pending_attachment);
+        assert!(supervisor.awaiting_remote_connection());
     }
 
     #[test]

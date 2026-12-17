@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hebbian_rua::contracts::{
-    ArmCommand, CommandOutcome, CommandRecord, CompilationOutcome, ExecutionFailure, GripperResult,
-    Job, JobRun, JobRunPhase, JobStep, MoveGoal, PoseOrientation, PosePreviewBatchRequest,
-    PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome, RejectionReason, RunEvent,
-    TraceContext,
+    ArmCommand, ArmMode, CommandOutcome, CommandRecord, CompilationOutcome, ExecutionFailure,
+    GripperResult, Job, JobRun, JobRunPhase, JobStep, MoveGoal, PoseOrientation,
+    PosePreviewBatchRequest, PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome,
+    RejectionReason, RunEvent, TraceContext,
 };
 use hebbian_rua::{
     CommandOptions, ConnectOptions, Error, HistoryTool, RobotToolCall, RobotToolOutcome,
@@ -504,6 +504,48 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn disable_returns_home_unless_someone_stops_the_arm() -> TestResult {
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    let saved_home = client.state().await?.arms.remove(0).measured_joints;
+    completed_step_record(
+        within(run_motion_step(
+            &client,
+            joint_sequence_step(vec![0.8, -0.5, 0.5, 0.0, 0.0], None),
+        ))
+        .await??,
+    )?;
+
+    let disabling = tokio::spawn({
+        let client = client.clone();
+        async move { client.disable(ARM).await }
+    });
+    within(async {
+        while client.state().await?.arms[0].mode != ArmMode::Moving {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok::<_, hebbian_rua::Error>(())
+    })
+    .await??;
+    within(client.stop(ARM)).await??;
+    let refused = within(disabling).await??;
+    assert!(
+        matches!(&refused, Err(error) if error.to_string().contains("still powered")),
+        "{refused:?}"
+    );
+    assert_eq!(client.state().await?.arms[0].mode, ArmMode::Holding);
+
+    within(client.disable(ARM)).await??;
+    let arm = client.state().await?.arms.remove(0);
+    assert_eq!(arm.mode, ArmMode::Disabled);
+    for (measured, home) in arm.measured_joints.iter().zip(&saved_home) {
+        assert!((measured - home).abs() < 0.02, "{measured} is not {home}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn source_job_acknowledgment_is_independent_of_controller_admission() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
@@ -704,7 +746,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     };
     let submit = || {
         transport
-            .post(format!("{}/job-runs", server.url))
+            .post(format!("{}/job-runs", server.robot_url))
             .json(&submission)
             .send()
     };
@@ -724,7 +766,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     assert_eq!(after_retry.steps[0][0].record.command_id, command_id);
 
     let reused_for_command = transport
-        .post(format!("{}/commands", server.url))
+        .post(format!("{}/commands", server.robot_url))
         .json(&json!({
             "operation_id": submission.request_id,
             "server_instance_id": instance.id,
@@ -735,7 +777,8 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         .await?;
     assert_eq!(reused_for_command.status(), reqwest::StatusCode::CONFLICT);
 
-    assert_cancelled_program_cannot_start(&transport, &server.url, &client, &submission).await?;
+    assert_cancelled_program_cannot_start(&transport, &server.robot_url, &client, &submission)
+        .await?;
 
     let mut conflicting = submission;
     let conflicting_id = uuid::Uuid::new_v4().to_string();
@@ -744,14 +787,17 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         continuation: None,
     };
     let refused = transport
-        .post(format!("{}/job-runs", server.url))
+        .post(format!("{}/job-runs", server.robot_url))
         .json(&conflicting)
         .send()
         .await?;
     assert_eq!(refused.status(), reqwest::StatusCode::CONFLICT);
     assert!(refused.text().await?.contains("different work"));
     let missing = transport
-        .get(format!("{}/jobs/compiled/{}", server.url, conflicting_id))
+        .get(format!(
+            "{}/jobs/compiled/{}",
+            server.robot_url, conflicting_id
+        ))
         .send()
         .await?;
     assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
@@ -1049,6 +1095,7 @@ async fn run_telemetry_resumes_after_the_last_event_sequence_number() -> TestRes
 
     let options = |run_after| ConnectOptions {
         server: server.url.clone(),
+        robot: None,
         run_after,
     };
     let (watcher, mut updates) = RuaClient::connect_with(options(Some(0))).await?;
@@ -1731,21 +1778,20 @@ async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> T
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> TestResult {
+async fn rehome_completes_with_a_note_when_the_saved_gripper_opening_is_blocked() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
     *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::ClosingAt(0.3));
 
-    let stopped = within(run_motion_step(
-        &client,
-        JobStep::single(ARM, ArmCommand::Rehome),
-    ))
-    .await??;
-    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
-    let record = &stopped.steps[0][0].record;
-    assert_eq!(record.outcome(), Some(CommandOutcome::Failed));
+    let record = completed_step_record(
+        within(run_motion_step(
+            &client,
+            JobStep::single(ARM, ArmCommand::Rehome),
+        ))
+        .await??,
+    )?;
     assert!(
         record
             .detail()
@@ -1763,20 +1809,19 @@ async fn rehome_reports_failure_when_the_saved_gripper_opening_is_blocked() -> T
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rehome_reports_failure_when_the_saved_gripper_opening_is_clamped() -> TestResult {
+async fn rehome_completes_with_a_note_when_the_saved_gripper_opening_is_clamped() -> TestResult {
     let server = TestServer::start_with_media(&[ARM], -0.1, None, None).await?;
     let client = server.connect().await?;
     within(client.enable(ARM)).await??;
     completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
 
-    let stopped = within(run_motion_step(
-        &client,
-        JobStep::single(ARM, ArmCommand::Rehome),
-    ))
-    .await??;
-    assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
-    let record = &stopped.steps[0][0].record;
-    assert_eq!(record.outcome(), Some(CommandOutcome::Failed));
+    let record = completed_step_record(
+        within(run_motion_step(
+            &client,
+            JobStep::single(ARM, ArmCommand::Rehome),
+        ))
+        .await??,
+    )?;
     assert!(
         record
             .detail()
@@ -1863,6 +1908,7 @@ async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_fail
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(hebbian_rua::ConnectOptions {
         server: server.url.clone(),
+        robot: None,
         run_after: None,
     })
     .await?;
@@ -2050,6 +2096,7 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(ConnectOptions {
         server: server.url.clone(),
+        robot: None,
         run_after: None,
     })
     .await?;
@@ -2263,5 +2310,63 @@ async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult 
             .gripper_opening
             .is_some_and(|opening| opening < 0.02)
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interactive_job_reserves_one_arm_then_returns_it_to_jobs() -> TestResult {
+    use hebbian_rua::contracts::LivePose;
+    let server = TestServer::start().await?;
+    let client = server.connect().await?;
+    within(client.enable(ARM)).await??;
+    let state = within(client.state()).await??;
+    let arm = &state.arms[0];
+    let tool = arm.tool.as_ref().ok_or("expected tool feedback")?;
+    let refused_open =
+        within(client.start_interactive_job(ARM, arm.revision.wrapping_add(1), None)).await?;
+    assert!(matches!(refused_open, Err(error) if error.to_string().contains("revision changed")));
+    let mut motion = within(client.start_interactive_job(ARM, arm.revision, None)).await??;
+    assert!(
+        client
+            .start_interactive_job(ARM, arm.revision, None)
+            .await
+            .is_err()
+    );
+    let pose = LivePose {
+        position: tool.position,
+        orientation: None,
+    };
+    within(motion.update(pose.clone())).await??;
+    let id = motion.run.id().to_owned();
+    within(motion.hold()).await??;
+    assert!(within(motion.run.status()).await??.phase.is_active());
+    within(motion.update(pose)).await??;
+    within(motion.finish()).await??;
+    assert!(matches!(
+        within(client.inspect_run(&id)).await??.phase,
+        JobRunPhase::Completed
+    ));
+    let run = within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??;
+    completed_step_record(run)?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_an_idle_interactive_job_allows_takeover_and_fences_late_input() -> TestResult {
+    let server = TestServer::start().await?;
+    let first = server.connect().await?;
+    let next = server.connect().await?;
+    within(first.enable(ARM)).await??;
+    let revision = within(first.state()).await??.arms[0].revision;
+    let mut previous = within(first.start_interactive_job(ARM, revision, None)).await??;
+    let id = previous.run.id();
+    within(next.cancel_job_run(id)).await??;
+    assert!(matches!(
+        within(previous.run.wait()).await??.phase,
+        JobRunPhase::Canceled { .. }
+    ));
+    let replacement = within(next.start_interactive_job(ARM, revision, None)).await??;
+    assert!(within(previous.hold()).await?.is_err());
+    within(replacement.finish()).await??;
     Ok(())
 }

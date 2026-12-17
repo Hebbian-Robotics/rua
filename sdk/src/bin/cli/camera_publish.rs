@@ -6,11 +6,10 @@ use std::process::{Command, ExitCode};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::Parser;
 use hebbian_rua::contracts::{CameraName, CameraPublishRequest, RoomAccess};
-use hebbian_rua::{ConnectOptions, Error, RuaClient};
-use reqwest::Url;
+use hebbian_rua::{Error, RuaApi, RuaClient};
 use serde::Deserialize;
 
-use crate::hosted_session;
+use crate::target::{self, Target};
 
 #[derive(Parser)]
 #[command(bin_name = "rua camera publish")]
@@ -21,15 +20,13 @@ struct Arguments {
     /// Local capture device identifier from `rua camera devices`.
     #[arg(long)]
     device: OsString,
-    /// Hosted arm ID from `rua arms list`. Repeat for a shared camera.
-    #[arg(long = "arm", conflicts_with = "server")]
-    arms: Vec<String>,
-    /// Hosted controller ID. Repeat to publish to several controller rooms.
-    #[arg(long = "controller", conflicts_with_all = ["arms", "server"])]
-    controllers: Vec<String>,
-    /// Local server URL. Defaults to <http://127.0.0.1:8792> without a hosted target.
-    #[arg(long)]
-    server: Option<String>,
+    /// The robot's ID, alias or location. Repeat to share the camera with several
+    /// robots. Defaults to the robot `rua select` saved, else the API's only robot.
+    #[arg(long = "robot", env = "RUA_ROBOT", value_delimiter = ',')]
+    robots: Vec<String>,
+    /// The RUA API URL. Defaults to the API `rua select` saved, else the local server.
+    #[arg(long, alias = "server", env = "RUA_API_URL")]
+    api_url: Option<String>,
 }
 
 pub(super) async fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
@@ -43,39 +40,17 @@ pub(super) async fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-#[derive(Clone, Copy)]
-enum HostedTarget {
-    Arm,
-    Controller,
-}
-
-impl HostedTarget {
-    fn path_segment(self) -> &'static str {
-        match self {
-            Self::Arm => "arms",
-            Self::Controller => "controllers",
-        }
-    }
-}
-
 async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
-    let destinations = if arguments.arms.is_empty() && arguments.controllers.is_empty() {
-        let server = arguments
-            .server
-            .unwrap_or_else(|| "http://127.0.0.1:8792".to_owned());
-        let url = Url::parse(&server)
-            .map_err(|_| Error::Connection("invalid local server URL".into()))?;
-        vec![request_access(url, None, &arguments.name).await?]
+    let target = Target::resolve(arguments.api_url.as_deref(), None).await?;
+    let selections: Vec<Option<String>> = if arguments.robots.is_empty() {
+        vec![target.robot.clone()]
     } else {
-        let (target, ids) = if arguments.controllers.is_empty() {
-            (HostedTarget::Arm, &arguments.arms)
-        } else {
-            (HostedTarget::Controller, &arguments.controllers)
-        };
-        validate_target_ids(target, ids)?;
-        let (origin, bearer) = hosted_session::resolve_saved_account(None).await?;
-        request_hosted_access(&origin, &bearer, target, ids, &arguments.name).await?
+        arguments.robots.iter().cloned().map(Some).collect()
     };
+    let destinations = target::with_api(&target.api_url, async |api| {
+        request_access(api, &selections, &arguments.name).await
+    })
+    .await?;
     let media = std::env::var_os("HEBBIAN_MEDIA")
         .map_or_else(|| PathBuf::from("hebbian-rua-media"), PathBuf::from);
     launch_publisher(publisher_command(
@@ -86,90 +61,27 @@ async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
     )?)
 }
 
-fn validate_target_ids(target: HostedTarget, ids: &[String]) -> Result<(), Error> {
-    let mut unique_ids = HashSet::new();
-    for id in ids {
-        if id.is_empty()
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        {
-            return Err(Error::Connection(format!(
-                "invalid ID for hosted {}",
-                target.path_segment()
-            )));
-        }
-        if !unique_ids.insert(id) {
-            return Err(Error::Connection(format!(
-                "duplicate ID for hosted {}: {id}",
-                target.path_segment()
-            )));
-        }
-    }
-    Ok(())
-}
-
-async fn request_hosted_access(
-    origin: &Url,
-    bearer: &str,
-    target: HostedTarget,
-    ids: &[String],
+/// One publishing grant per distinct robot.
+async fn request_access(
+    api: &RuaApi,
+    selections: &[Option<String>],
     name: &CameraName,
 ) -> Result<Vec<RoomAccess>, Error> {
-    let controllers = match target {
-        HostedTarget::Controller => ids.to_vec(),
-        HostedTarget::Arm => {
-            let client = RuaClient::open_with_token(
-                ConnectOptions {
-                    server: origin.to_string(),
-                    ..ConnectOptions::default()
-                },
-                Some(bearer),
-            )?;
-            let arms = client.list_arms().await?;
-            ids.iter()
-                .map(|id| {
-                    arms.iter()
-                        .find(|arm| arm.id == *id)
-                        .map(|arm| arm.controller_id.clone())
-                        .ok_or_else(|| {
-                            Error::Connection(format!("No accessible controller for arm {id}"))
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        }
-    };
-    let mut destinations = Vec::with_capacity(controllers.len());
+    let mut destinations = Vec::with_capacity(selections.len());
     let mut seen = HashSet::new();
-    for id in controllers {
-        if !seen.insert(id.clone()) {
+    for selection in selections {
+        let robot = target::find_robot(api, selection.as_deref()).await?;
+        if !seen.insert(robot.id.clone()) {
             continue;
         }
-        let mut url = origin.clone();
-        url.path_segments_mut()
-            .map_err(|()| Error::Connection("invalid hosted API URL".into()))?
-            .pop_if_empty()
-            .extend(["v1", "controllers", &id]);
-        destinations.push(request_access(url, Some(bearer), name).await?);
+        let client = RuaClient::open_robot(api, &robot.id, None)?;
+        destinations.push(
+            client
+                .camera_publish_token(&CameraPublishRequest { name: name.clone() })
+                .await?,
+        );
     }
     Ok(destinations)
-}
-
-async fn request_access(
-    url: Url,
-    bearer: Option<&str>,
-    name: &CameraName,
-) -> Result<RoomAccess, Error> {
-    let server = RuaClient::open_with_token(
-        ConnectOptions {
-            server: url.into(),
-            ..ConnectOptions::default()
-        },
-        bearer,
-    )?;
-    server
-        .camera_publish_token(&CameraPublishRequest { name: name.clone() })
-        .await
 }
 
 fn publisher_command(
@@ -286,26 +198,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repeated_arms_request_and_forward_each_rooms_grant()
+    async fn repeated_robots_request_and_forward_each_rooms_grant()
     -> Result<(), Box<dyn std::error::Error>> {
         let arguments = Arguments::try_parse_from([
-            "rua", "--arm", "left", "--arm", "right", "--name", "overview", "--device", "camera",
+            "rua", "--robot", "left", "--robot", "right", "--robot", "left", "--name", "overview",
+            "--device", "camera",
         ])?;
-        validate_target_ids(HostedTarget::Arm, &arguments.arms)?;
+        let robot = |id: &str, alias: &str| {
+            serde_json::json!({
+                "id": id, "workspace_id": "lab", "alias": alias, "location_name": null,
+                "arms": [], "cameras": null, "readiness": "ready",
+                "reservation": "available", "can_control": true
+            })
+        };
+        let robots = serde_json::json!([
+            robot("00000000-0000-4000-8000-000000000001", "left"),
+            robot("00000000-0000-4000-8000-000000000002", "right"),
+        ]);
         let app = Router::new()
             .route(
-                "/v1/arms",
-                axum::routing::get(|| async {
-                    Json(serde_json::json!([
-                        {"id":"left","controller_id":"first"},
-                        {"id":"right","controller_id":"second"}
-                    ]))
-                }),
+                "/v1/robots",
+                axum::routing::get(move || async move { Json(robots) }),
             )
             .route(
-                "/v1/controllers/{controller}/media/camera-publish-token",
+                "/v1/robots/{robot}/media/camera-publish-token",
                 post(
-                    |RoutePath(arm): RoutePath<String>,
+                    |RoutePath(robot): RoutePath<String>,
                      headers: HeaderMap,
                      Json(request): Json<CameraPublishRequest>| async move {
                         assert_eq!(request.name.as_str(), "overview");
@@ -315,21 +233,16 @@ mod tests {
                                 .and_then(|value| value.to_str().ok()),
                             Some("Bearer account-token")
                         );
-                        Json(grant(&arm, "issued"))
+                        Json(grant(&robot, "issued"))
                     },
                 ),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let origin = Url::parse(&format!("http://{}", listener.local_addr()?))?;
+        let api_url = format!("http://{}", listener.local_addr()?);
         let gateway = tokio::spawn(async move { axum::serve(listener, app).await });
-        let destinations = request_hosted_access(
-            &origin,
-            "account-token",
-            HostedTarget::Arm,
-            &arguments.arms,
-            &arguments.name,
-        )
-        .await;
+        let selections: Vec<_> = arguments.robots.iter().cloned().map(Some).collect();
+        let api = RuaApi::open(&api_url, Some("account-token"))?;
+        let destinations = request_access(&api, &selections, &arguments.name).await;
         gateway.abort();
         let command = publisher_command(
             Path::new("hebbian-rua-media"),
@@ -339,22 +252,10 @@ mod tests {
         )?;
         let expected = format!(
             "{},{}",
-            grant("first", "issued").token,
-            grant("second", "issued").token
+            grant("00000000-0000-4000-8000-000000000001", "issued").token,
+            grant("00000000-0000-4000-8000-000000000002", "issued").token
         );
         assert_eq!(publisher_tokens(&command), Some(OsStr::new(&expected)));
-        Ok(())
-    }
-
-    #[test]
-    fn duplicate_arm_ids_are_refused() -> Result<(), Box<dyn std::error::Error>> {
-        let arguments = Arguments::try_parse_from([
-            "rua", "--arm", "left", "--arm", "left", "--name", "overview", "--device", "camera",
-        ])?;
-        assert!(
-            matches!(validate_target_ids(HostedTarget::Arm, &arguments.arms), Err(Error::Connection(message))
-            if message.contains("duplicate ID for hosted arms"))
-        );
         Ok(())
     }
 

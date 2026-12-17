@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use hebbian_rua::{
-    ConnectOptions, RetainedJobSubmissionOptions, RuaClient, RunUpdate, contracts::ServerMessage,
+    RetainedJobSubmissionOptions, RobotSelector, RuaApi, RuaClient, RunUpdate,
+    contracts::ServerMessage,
 };
 use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError},
@@ -16,6 +17,7 @@ use crate::error::server_error;
 
 #[pyclass(module = "hebbian_rua.bindings._native")]
 pub struct NativeRuaClient {
+    api: RuaApi,
     server: Option<RuaClient>,
     closed: watch::Sender<bool>,
     initial_telemetry: Option<broadcast::Receiver<RunUpdate>>,
@@ -36,13 +38,39 @@ impl NativeRuaClient {
     where
         T: Serialize + Send,
         F: FnOnce(RuaClient) -> Fut + Send + 'static,
-        Fut: Future<Output = hebbian_rua::Result<T>> + Send,
+        Fut: Future<Output = hebbian_rua::Result<T>> + Send + 'static,
     {
         let server = self.current()?;
-        let mut closed = self.closed.subscribe();
+        Self::guarded(py, self.closed.subscribe(), operation(server))
+    }
+
+    fn api_operation<'py, T, F, Fut>(
+        &self,
+        py: Python<'py>,
+        operation: F,
+    ) -> PyResult<Bound<'py, PyAny>>
+    where
+        T: Serialize + Send,
+        F: FnOnce(RuaApi) -> Fut + Send + 'static,
+        Fut: Future<Output = hebbian_rua::Result<T>> + Send + 'static,
+    {
+        // INVARIANT: A closed client starts no request, for the API as for its robot.
+        self.current()?;
+        Self::guarded(py, self.closed.subscribe(), operation(self.api.clone()))
+    }
+
+    fn guarded<T, Fut>(
+        py: Python<'_>,
+        mut closed: watch::Receiver<bool>,
+        request: Fut,
+    ) -> PyResult<Bound<'_, PyAny>>
+    where
+        T: Serialize + Send,
+        Fut: Future<Output = hebbian_rua::Result<T>> + Send + 'static,
+    {
         future_into_py(py, async move {
             tokio::select! {
-                result = operation(server) => {
+                result = request => {
                     let value = result.map_err(server_error)?;
                     Python::attach(|py| Ok(pythonize(py, &value)?.unbind()))
                 }
@@ -52,15 +80,75 @@ impl NativeRuaClient {
     }
 }
 
+#[pyclass(module = "hebbian_rua.bindings._native")]
+struct NativeInteractiveJob {
+    id: String,
+    motion: Arc<Mutex<Option<hebbian_rua::InteractiveJob>>>,
+    closed: watch::Receiver<bool>,
+}
+
+#[pymethods]
+impl NativeInteractiveJob {
+    fn update<'py>(
+        &self,
+        py: Python<'py>,
+        target: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let target = depythonize(target)?;
+        let mut guard = Arc::clone(&self.motion)
+            .try_lock_owned()
+            .map_err(|_| PyRuntimeError::new_err("Wait for the pending target acknowledgement"))?;
+        NativeRuaClient::guarded(py, self.closed.clone(), async move {
+            let motion = guard
+                .as_mut()
+                .ok_or_else(|| hebbian_rua::Error::Connection("Interactive job ended".into()))?;
+            motion.update(target).await
+        })
+    }
+
+    #[getter]
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn hold<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let motion = Arc::clone(&self.motion);
+        NativeRuaClient::guarded(py, self.closed.clone(), async move {
+            let mut guard = motion.lock().await;
+            guard
+                .as_mut()
+                .ok_or_else(|| hebbian_rua::Error::Connection("Interactive job ended".into()))?
+                .hold()
+                .await
+        })
+    }
+    fn finish<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let motion = Arc::clone(&self.motion);
+        NativeRuaClient::guarded(py, self.closed.clone(), async move {
+            if let Some(active) = motion.lock().await.take() {
+                active.finish().await?;
+            }
+            Ok(())
+        })
+    }
+}
+
 #[pymethods]
 impl NativeRuaClient {
     #[new]
-    #[pyo3(signature = (server, run_after=None, bearer_token=None))]
-    fn new(server: String, run_after: Option<u64>, bearer_token: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature = (server, robot=None, run_after=None, bearer_token=None))]
+    fn new(
+        server: &str,
+        robot: Option<&str>,
+        run_after: Option<u64>,
+        bearer_token: Option<&str>,
+    ) -> PyResult<Self> {
         let _runtime = get_runtime().enter();
-        let server = RuaClient::open_with_diagnostic_reporter(
-            ConnectOptions { server, run_after },
-            bearer_token,
+        let api = RuaApi::open(server, bearer_token).map_err(server_error)?;
+        let server = RuaClient::open_selected_robot_with_diagnostic_reporter(
+            &api,
+            RobotSelector::parse(robot),
+            run_after,
             |message| {
                 Python::attach(|py| {
                     let result = py
@@ -78,6 +166,7 @@ impl NativeRuaClient {
         .map_err(server_error)?;
         let initial_telemetry = run_after.map(|_| server.run_updates());
         Ok(Self {
+            api,
             server: Some(server),
             closed: watch::channel(false).0,
             initial_telemetry,
@@ -112,55 +201,35 @@ impl NativeRuaClient {
     }
 
     fn list_workspaces<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, |server| async move { server.list_workspaces().await })
+        self.api_operation(py, |api| async move { api.list_workspaces().await })
     }
 
-    fn list_arm_assignments<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(
-            py,
-            |server| async move { server.list_arm_assignments().await },
-        )
+    fn list_robots<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.api_operation(py, |api| async move { api.list_robots().await })
     }
 
-    fn list_workspace_robots<'py>(
+    fn list_workspace_arms<'py>(
         &self,
         py: Python<'py>,
         workspace_id: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, move |server| async move {
-            server.list_workspace_robots(&workspace_id).await
+        self.api_operation(py, move |api| async move {
+            api.list_workspace_arms(&workspace_id).await
         })
     }
 
     fn set_robot_alias<'py>(
         &self,
         py: Python<'py>,
-        workspace_id: String,
         robot_id: String,
         alias: String,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, move |server| async move {
-            server
-                .set_robot_alias(
-                    &workspace_id,
-                    &robot_id,
-                    &hebbian_rua::contracts::SetRobotAliasRequest { alias },
-                )
-                .await
-        })
-    }
-
-    fn list_arms<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, |server| async move { server.list_arms().await })
-    }
-
-    fn list_controllers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, |server| async move { server.list_controllers().await })
-    }
-
-    fn get_arm_state<'py>(&self, py: Python<'py>, arm_id: String) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(py, move |server| async move {
-            server.get_arm_state(&arm_id).await
+        self.api_operation(py, move |api| async move {
+            api.set_robot_alias(
+                &robot_id,
+                &hebbian_rua::contracts::SetRobotAliasRequest { alias },
+            )
+            .await
         })
     }
 
@@ -175,28 +244,41 @@ impl NativeRuaClient {
         self.operation(py, move |server| async move { server.camera_names().await })
     }
 
-    fn ensure_recording<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(
-            py,
-            move |server| async move { server.ensure_recording().await },
-        )
-    }
-
-    fn start_recording<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.operation(
-            py,
-            move |server| async move { server.start_recording().await },
-        )
-    }
-
-    #[pyo3(signature = (name=None))]
-    fn stop_recording<'py>(
+    fn connect_to_robot<'py>(
         &self,
         py: Python<'py>,
-        name: Option<String>,
+        request: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let request = depythonize(request)?;
         self.operation(py, move |server| async move {
-            server.stop_recording(name.as_deref()).await
+            server.connect_to_robot(&request).await
+        })
+    }
+
+    fn disconnect_from_robot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server.disconnect_from_robot().await
+        })
+    }
+
+    fn disconnect_everyone<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server.disconnect_everyone().await
+        })
+    }
+
+    fn get_session<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move { server.get_session().await })
+    }
+
+    fn search_sessions<'py>(
+        &self,
+        py: Python<'py>,
+        query: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let query = depythonize(query)?;
+        self.operation(py, move |server| async move {
+            server.search_sessions(&query).await
         })
     }
 
@@ -387,6 +469,39 @@ impl NativeRuaClient {
         let request = depythonize(request)?;
         self.operation(py, move |server| async move {
             server.capture_observation_http(&request).await
+        })
+    }
+
+    fn start_interactive_job<'py>(
+        &self,
+        py: Python<'py>,
+        arm: String,
+        revision: u64,
+        speed: &Bound<'_, PyAny>,
+        cameras: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let server = self.current()?;
+        let speed = depythonize(speed)?;
+        let required_cameras = depythonize(cameras)?;
+        let closed = self.closed.subscribe();
+        future_into_py(py, async move {
+            let motion = server
+                .start_interactive_job_with(
+                    &arm,
+                    speed,
+                    hebbian_rua::JobSubmissionOptions {
+                        required_cameras,
+                        expected_revisions: [(arm.clone(), revision)].into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(server_error)?;
+            Ok(NativeInteractiveJob {
+                id: motion.run.id().to_owned(),
+                motion: Arc::new(Mutex::new(Some(motion))),
+                closed,
+            })
         })
     }
 

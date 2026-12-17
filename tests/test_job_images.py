@@ -1,4 +1,5 @@
 import asyncio
+import json
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,11 +16,21 @@ from hebbian_rua.client.llm.types import (
 )
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import ARM, running_server
+from tests.fixture_server_http import ROBOT_LISTING, ROBOT_PREFIX
 
 
 class CameraHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
-        if self.path == "/cameras/missing":
+        path = self.path.removeprefix(ROBOT_PREFIX)
+        if path == "/v1/robots":
+            body = json.dumps(ROBOT_LISTING).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/cameras/missing":
             self.send_error(404)
             return
         self.send_response(200)
@@ -27,9 +38,9 @@ class CameraHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(
             b"x" * 4096
-            if self.path == "/cameras/oversized"
+            if path == "/cameras/oversized"
             else b"[]"
-            if self.path == "/cameras"
+            if path == "/cameras"
             else b"jpeg"
         )
 
@@ -48,6 +59,7 @@ def test_missing_camera_does_not_change_job_outcome_or_drop_other_images(
     async def exercise(server_url: str) -> None:
         async with (
             RuaClient(server_url) as server,
+            server.session(record=False),
         ):
             robot = RobotTools(server, ARM, optional_cameras=["missing", "front"])
             missing = await robot.execute_one(
@@ -140,7 +152,9 @@ def test_camera_byte_limit_rejects_oversized_content_before_retaining_it() -> No
     thread.start()
 
     async def exercise() -> None:
-        async with RuaClient(f"http://127.0.0.1:{camera_server.server_port}") as server:
+        async with (
+            RuaClient(f"http://127.0.0.1:{camera_server.server_port}") as server,
+        ):
             with pytest.raises(ValueError, match="maximum"):
                 await server.camera_jpeg("oversized", maximum_bytes=1024)
             assert (await server.camera_jpeg("front", maximum_bytes=4)).jpeg == b"jpeg"

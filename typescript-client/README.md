@@ -27,9 +27,9 @@ To read state without moving the robot, start a server
 Save the following as `read-state.ts` in the checkout root:
 
 ```ts
-import { createRuaClient } from "hebbian-rua";
+import { connectRobot } from "hebbian-rua";
 
-const connection = createRuaClient("http://127.0.0.1:8792");
+const connection = await connectRobot("http://127.0.0.1:8792");
 
 try {
   const state = await connection.state();
@@ -43,16 +43,17 @@ Run it with `pnpm exec tsx --conditions=development read-state.ts`.
 
 ## Run a job
 
-Start a server from this checkout and enable the arm before running this
-example.
+Start a server from this checkout before running this example. The arm holds
+its pose when enabled and returns home when disabled.
 
 ```ts
-import { createRuaClient } from "hebbian-rua";
+import { connectRobot } from "hebbian-rua";
 
-const server = "http://127.0.0.1:8792";
-const connection = createRuaClient(server);
+const connection = await connectRobot("http://127.0.0.1:8792");
 
 try {
+  await connection.connectToRobot();
+  await connection.arm("arm").enable();
   const execution = await connection.startJobExecution({
     steps: [
       { arms: { arm: { goal: { kind: "joints", joints: [0, 0, 0, 0, 0] }, gripper_opening: 1 } } },
@@ -60,6 +61,8 @@ try {
   }, "Open the gripper at the reference pose.");
   const result = await execution.wait();
   console.log(result.phase, result.steps);
+  await connection.arm("arm").disable();
+  await connection.disconnectFromRobot();
 } finally {
   connection.close();
 }
@@ -134,7 +137,15 @@ use millimeters and degrees; server SDK arguments use meters and radians.
 
 ## The server connection
 
-`createRuaClient(url, options)` sends requests over HTTP. Use `start()` for
+`connectRobot(apiUrl, { robot, bearerToken })` finds a robot by ID, your
+alias for it or its location, and returns a client for it. Without `robot`,
+the API must offer exactly one robot. To list robots first, use
+`createRuaApi(apiUrl, { bearerToken })`: it provides `listRobots()`,
+`getRobot()`, `setRobotAlias()`, `listWorkspaces()`, `listWorkspaceArms()`,
+`getServerVersion()` and `openRobot(robotId)`. `api.robotUrl(robotId)` returns
+the robot's URL, which `createRuaClient` and `createRuaHttpClient` take.
+
+The client sends requests over HTTP. Use `start()` for
 listeners, or call `state()`, `waitForState()` or `waitUntilConnected()` to
 start the shared event stream. After a disconnect it reconnects immediately,
 then backs off from 100 ms to a 1 s cap, using the last server event cursor. If
@@ -155,6 +166,8 @@ telemetry, and leaves accepted jobs running. Call `start()` to reopen it.
   `clearFault()`, `approveRecovery()` and `stop()`. Pass
   `{ waitForOutcome: false }` to resolve on acceptance or `{ signal }` to stop
   waiting. Submit motion through `connection.startJobExecution()`.
+  `disable()` returns the arm home first. `disable({ immediately: true })` turns
+  off its motors where it is, so support the arm.
 - `waitForState(predicate)` checks the cached state and waits for a matching
   state frame. `state()` waits up to 10 s for the first frame.
 - Use `requiredCameras` when submitting a motion job that depends on cameras.
@@ -162,10 +175,8 @@ telemetry, and leaves accepted jobs running. Call `start()` to reopen it.
 
 - `onRunRecord` delivers a model loop's run events, spans and resyncs, each
   record once; `recordRunEvent` and `recordRunSpans` report them.
-- `createRuaHttpClient({ serverUrl })` lists cameras, fetches
+- `createRuaHttpClient({ serverUrl })`, given a robot URL, lists cameras, fetches
   snapshots, creates phone invites and lists or downloads traces (gzip bytes as served).
-  The server URL may carry a path prefix (`https://host/rua`), which the SDK keeps
-  on every route, including the event stream.
   `createRobotTools` uses the server’s observation route and retrieves
   job image history from the server by execution ID. See
   [job image history](../docs/model-output.md#images-during-jobs).
@@ -174,57 +185,52 @@ Errors: `RuaConnectionError`, `RuaTimeoutError`, `CommandRefusedError` (a
 message the server could not act on) and
 `RuaHttpError` (`status`, `body`). A refused or unfinished command is reported
 in the answer's records, not thrown. Timeouts: 10 s to connect, 30 s for a reply, an
-awaited state and every HTTP request. The server defaults to `http://127.0.0.1:8792`.
+awaited state and every HTTP request. The local API is `http://127.0.0.1:8792`.
 
 ### Connect through an authenticated gateway
 
-For RUA Cloud, get the controller URL and token from the
+For RUA Cloud, get the API URL, robot and token from the
 [Cloud Quickstart](../docs/cloud-quickstart.md#run-a-terminal-agent).
 
-Use the gateway's HTTPS URL and pass its token as `bearerToken`. The SDK
-sends it to the server's origin on HTTP requests and event-stream reconnects.
+Use the API's HTTPS URL and pass its token as `bearerToken`. The SDK
+sends it only over HTTPS or loopback HTTP, to the API's origin on HTTP
+requests and event-stream reconnects.
 Requests carrying the token reject redirects.
 
 ```ts
-import { createRuaClient, createRuaHttpClient } from "hebbian-rua";
+import { createRuaApi, createRuaHttpClient, parseRobotSelection } from "hebbian-rua";
 
-const serverUrl = "https://rua.example.com";
 const bearerToken = process.env.RUA_API_TOKEN;
 const auth = bearerToken === undefined ? {} : { bearerToken };
-const connection = createRuaClient(serverUrl, auth);
-const cameras = createRuaHttpClient({ serverUrl, ...auth });
+const api = createRuaApi("https://rua.example.com", auth);
+const robot = await api.findRobot(parseRobotSelection("picker"));
+const connection = api.openRobot(robot.id);
+const cameras = createRuaHttpClient({ serverUrl: api.robotUrl(robot.id), ...auth });
 ```
 
-### Record a session
+### Connect for the length of a task
 
-Recording requests use the same client and credentials. They work without
-`start()`, which opens the live event stream. This example starts a new
-recording and waits for local finalization even if the state read fails.
+`withSession` connects before your work and disconnects after it, including
+when the work fails. [Sessions](../docs/sessions.md) are recorded by default.
 
 ```ts
-import { createRuaClient } from "hebbian-rua";
+import { connectRobot } from "hebbian-rua";
 
-const client = createRuaClient("http://127.0.0.1:8792");
+const client = await connectRobot("http://127.0.0.1:8792");
 try {
-  if (await client.recordingEnabled()) {
-    const name = await client.startRecording();
-    try {
-      console.log(await client.state());
-    } finally {
-      await client.stopRecording(name);
-    }
-    console.log(await client.recordingStatus());
-  }
+  await client.withSession({ client: "State check" }, async (session) => {
+    console.log(session.recording, await client.state());
+  });
+  const { sessions } = await client.searchSessions();
+  console.log(sessions);
 } finally {
   client.close();
 }
 ```
 
-Use `await client.ensureRecording()` to start or join a shared recording.
-Start and ensure wait for the first server snapshot. Closing a client leaves
-manual recordings running. Pass the name to `stopRecording(name)` for scoped
-cleanup. Use `stopRecording()` to end the active recording for everyone.
-Both wait for [local finalization](../docs/recording.md#start-a-recording).
+Pass `record: false` to start a session without a recording. Use
+`onRobotSession(listener)` to follow who is connected and to find out when the
+server disconnects this client.
 
 ## Optional history tool
 

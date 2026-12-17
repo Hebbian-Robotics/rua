@@ -8,7 +8,7 @@ import {
 } from "../server-request.js";
 import * as schemas from "./api-schemas.js";
 
-/** Effect-native server routes; the caller supplies the HTTP client service. */
+/** Effect-native routes of one robot, relative to its robot URL; the caller supplies the HTTP client service. */
 export function createServerEffectApi(serverUrl: string | URL) {
   return {
     /** The cameras the media service knows. */
@@ -49,14 +49,13 @@ export function createServerEffectApi(serverUrl: string | URL) {
     recordAgentHistoryEventHttp(
       body: z.input<typeof schemas.agentHistoryEventSchema>,
     ) {
-      return serverParsedJsonEffect(
+      return serverVoidEffect(
         () => serverRouteUrl(serverUrl, `/history/events`),
         "POST",
-        (payload) => schemas.agentHistoryEventReceiptSchema.parse(payload),
         body,
       );
     },
-    /** Search saved tasks and job runs by text, task, model, operator, or failure. */
+    /** Search saved tasks and job runs by text, task, model, operator, session, time, or failure. */
     searchHistory(body: z.input<typeof schemas.historyQuerySchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/history/search`),
@@ -135,6 +134,19 @@ export function createServerEffectApi(serverUrl: string | URL) {
           ),
         "GET",
         (payload) => schemas.jobCameraHistorySchema.nullable().parse(payload),
+      );
+    },
+    /** Update, hold or finish an interactive job. Returns its run ID. */
+    sendJobInputHttp(id: string, body: z.input<typeof schemas.jobInputSchema>) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/job-runs/${encodeURIComponent(id)}/input`,
+          ),
+        "POST",
+        (payload) => z.string().parse(payload),
+        body,
       );
     },
     /** Inspect a saved job submission, compilation, outcome, and recording references. */
@@ -250,35 +262,12 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => z.boolean().parse(payload),
       );
     },
-    /** Start or join a recording and return its name. Refuse while a recording is stopping. */
-    ensureRecording() {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/recording/ensure`),
-        "POST",
-        (payload) => z.string().parse(payload),
-      );
-    },
-    /** Start recording and return the recording's name. */
-    startRecording() {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/recording/start`),
-        "POST",
-        (payload) => z.string().parse(payload),
-      );
-    },
     /** Whether the server is recording. */
     recordingStatus() {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/recording/status`),
         "GET",
         (payload) => schemas.recordingStatusSchema.parse(payload),
-      );
-    },
-    /** Stop the active recording and wait for local finalization. A mismatched name has no effect. */
-    stopRecording(name?: string) {
-      return serverVoidEffect(
-        () => serverRouteUrl(serverUrl, `/recording/stop`, { name: name }),
-        "POST",
       );
     },
     /** Describe configured arms, supported motions, grippers, and cameras. */
@@ -305,6 +294,52 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
+    /** The robot's active or most recent session since the server started. */
+    getSession() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session`),
+        "GET",
+        (payload) => schemas.robotSessionSchema.nullable().parse(payload),
+      );
+    },
+    /** Connect a client, starting a session and its recording if none is active. Open the connection's live stream within 30 seconds to stay connected. */
+    connectToRobotHttp(body: z.input<typeof schemas.connectRequestSchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session/connect`),
+        "POST",
+        (payload) => schemas.sessionConnectionSchema.parse(payload),
+        body,
+      );
+    },
+    /** Disconnect one client. The session ends when the last client disconnects. */
+    disconnectFromRobotHttp(
+      body: z.input<typeof schemas.disconnectRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session/disconnect`),
+        "POST",
+        (payload) => schemas.robotSessionSchema.nullable().parse(payload),
+        body,
+      );
+    },
+    /** Disconnect every client and end the session once accepted work finishes. */
+    endSession(body: z.input<typeof schemas.endSessionRequestSchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session/end`),
+        "POST",
+        (payload) => schemas.robotSessionSchema.nullable().parse(payload),
+        body,
+      );
+    },
+    /** List saved sessions in a time range, newest first. */
+    searchSessions(body: z.input<typeof schemas.sessionQuerySchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/session/search`),
+        "POST",
+        (payload) => schemas.sessionMatchesSchema.parse(payload),
+        body,
+      );
+    },
     /** The whole server. */
     getState() {
       return serverParsedJsonEffect(
@@ -326,6 +361,20 @@ export function createServerEffectApi(serverUrl: string | URL) {
       return serverBinaryEffect(
         () => serverRouteUrl(serverUrl, `/traces/${encodeURIComponent(id)}`),
         "GET",
+      );
+    },
+  };
+}
+
+/** Effect-native account, workspace and robot directory routes, relative to the API URL. */
+export function createAccountEffectApi(serverUrl: string | URL) {
+  return {
+    /** Identify the authenticated account and credential type. */
+    accountStatus() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/account`),
+        "GET",
+        (payload) => schemas.accountStatusSchema.parse(payload),
       );
     },
     /** List active API tokens owned by the signed-in account. Requires an account session. */
@@ -359,40 +408,135 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.revokeAccountTokenResponseSchema.parse(payload),
       );
     },
-    /** List arms and their workspace assignments. */
-    listArmAssignments() {
+    /** The current revision of every registered camera. */
+    listRegisteredCameras() {
       return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/v1/arm-assignments`),
+        () => serverRouteUrl(serverUrl, `/v1/cameras`),
         "GET",
-        (payload) => schemas.workspaceArmAssignmentsSchema.parse(payload),
+        (payload) => z.array(schemas.cameraRevisionSchema).parse(payload),
       );
     },
-    /** List configured arms and their owning controllers. */
-    listArms() {
+    /** Register a camera. The server assigns its ID. */
+    createRegisteredCamera(body: z.input<typeof schemas.cameraRecordSchema>) {
       return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/v1/arms`),
-        "GET",
-        (payload) => z.array(schemas.armDescriptorSchema).parse(payload),
+        () => serverRouteUrl(serverUrl, `/v1/cameras`),
+        "POST",
+        (payload) => schemas.cameraRevisionSchema.parse(payload),
+        body,
       );
     },
-    /** Read live state for a single arm. */
-    getArmState(armId: string) {
+    /** A registered camera's current revision, with its revision as the `ETag`. */
+    getRegisteredCamera(cameraId: string) {
       return serverParsedJsonEffect(
         () =>
           serverRouteUrl(
             serverUrl,
-            `/v1/arms/${encodeURIComponent(armId)}/state`,
+            `/v1/cameras/${encodeURIComponent(cameraId)}`,
           ),
         "GET",
-        (payload) => schemas.armStateSchema.parse(payload),
+        (payload) => schemas.cameraRevisionSchema.parse(payload),
       );
     },
-    /** List configured controllers and their arm membership. */
+    /** One saved revision of a registered camera. */
+    getRegisteredCameraRevision(cameraId: string, revision: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/cameras/${encodeURIComponent(cameraId)}/revisions/${encodeURIComponent(revision)}`,
+          ),
+        "GET",
+        (payload) => schemas.cameraRevisionSchema.parse(payload),
+      );
+    },
+    /** List controllers and their runtime status. */
     listControllers() {
       return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/v1/controllers`),
+        () => serverRouteUrl(serverUrl, `/v1/fleet/controllers`),
         "GET",
-        (payload) => z.array(schemas.controllerDescriptorSchema).parse(payload),
+        (payload) => schemas.controllerFleetStatusSchema.parse(payload),
+      );
+    },
+    /** Read a controller provisioning revision. */
+    getController(controllerId: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/fleet/controllers/${encodeURIComponent(controllerId)}`,
+          ),
+        "GET",
+        (payload) =>
+          schemas.controllerProvisioningRevisionSchema.parse(payload),
+      );
+    },
+    /** Every correction, in the order recorded. */
+    listRobotCorrections() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/robot-corrections`),
+        "GET",
+        (payload) =>
+          z.array(schemas.recordedRobotCorrectionSchema).parse(payload),
+      );
+    },
+    /** Append a statement that two robots are, or are not, the same setup. */
+    recordRobotCorrection(
+      body: z.input<typeof schemas.robotCorrectionRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/robot-corrections`),
+        "POST",
+        (payload) => schemas.recordedRobotCorrectionSchema.parse(payload),
+        body,
+      );
+    },
+    /** Robots that share a board, an arm's USB controller or a registered camera with this robot, after corrections. */
+    listRelatedRobots(robotId: string, raw?: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/robot-records/${encodeURIComponent(robotId)}/related`,
+            { raw: raw },
+          ),
+        "GET",
+        (payload) => schemas.relatedRobotsSchema.parse(payload),
+      );
+    },
+    /** List the robots the caller can use, with capabilities, feedback and reservations. */
+    listRobots() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/robots`),
+        "GET",
+        (payload) => z.array(schemas.robotSchema).parse(payload),
+      );
+    },
+    /** Read one robot's capabilities, feedback and reservation. */
+    getRobot(robotId: string) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/robots/${encodeURIComponent(robotId)}`,
+          ),
+        "GET",
+        (payload) => schemas.robotSchema.parse(payload),
+      );
+    },
+    /** Set your personal alias for a robot within its workspace. */
+    setRobotAlias(
+      robotId: string,
+      body: z.input<typeof schemas.setRobotAliasRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/robots/${encodeURIComponent(robotId)}/alias`,
+          ),
+        "PUT",
+        (payload) => schemas.robotAliasSchema.parse(payload),
+        body,
       );
     },
     /** List the workspaces accessible to the current operator. */
@@ -403,33 +547,16 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.workspaceMembershipsSchema.parse(payload),
       );
     },
-    /** List the workspace's coordinated robots, capabilities, feedback and reservations. */
-    listWorkspaceRobots(workspaceId: string) {
+    /** List the workspace's arms and the robots that serve them. */
+    listWorkspaceArms(workspaceId: string) {
       return serverParsedJsonEffect(
         () =>
           serverRouteUrl(
             serverUrl,
-            `/v1/workspaces/${encodeURIComponent(workspaceId)}/robots`,
+            `/v1/workspaces/${encodeURIComponent(workspaceId)}/arms`,
           ),
         "GET",
-        (payload) => z.array(schemas.workspaceRobotSchema).parse(payload),
-      );
-    },
-    /** Set a personal alias within the workspace. */
-    setRobotAlias(
-      workspaceId: string,
-      robotId: string,
-      body: z.input<typeof schemas.setRobotAliasRequestSchema>,
-    ) {
-      return serverParsedJsonEffect(
-        () =>
-          serverRouteUrl(
-            serverUrl,
-            `/v1/workspaces/${encodeURIComponent(workspaceId)}/robots/${encodeURIComponent(robotId)}/alias`,
-          ),
-        "POST",
-        (payload) => schemas.robotAliasSchema.parse(payload),
-        body,
+        (payload) => schemas.workspaceArmsSchema.parse(payload),
       );
     },
     /** Return the running server's package version and source revision. */

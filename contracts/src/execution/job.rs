@@ -127,6 +127,10 @@ pub struct JobOperator {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum JobProgram {
+    Interactive {
+        arm: String,
+        max_joint_speed: Option<crate::JointSpeed>,
+    },
     Source {
         job: Job,
     },
@@ -554,7 +558,8 @@ impl JobRunPhase {
 pub struct JobRun {
     pub continuation: Option<JobContinuation>,
     pub id: String,
-    pub compilation_id: String,
+    /// Interactive runs receive targets during execution and have no compiled plan.
+    pub compilation_id: Option<String>,
     pub arms: Vec<String>,
     /// The submitted steps, including those not yet executed.
     pub requested_steps: Vec<JobStep>,

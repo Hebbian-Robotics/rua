@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use hebbian_rua::{ConciseOptions, Error, concise_response_with};
+use hebbian_rua::{ConciseOptions, Error, concise_response_with, http_detail};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -22,6 +22,11 @@ pub enum Failure {
         record: Value,
     },
     Io(String),
+    /// The background process that `rua connect` started reported this error.
+    Background {
+        exit_code: u8,
+        error: Value,
+    },
 }
 
 impl From<Error> for Failure {
@@ -72,10 +77,12 @@ pub fn print_compactable(value: Value, raw: bool) -> String {
 impl Failure {
     pub fn exit_code(&self) -> ExitCode {
         ExitCode::from(match self {
+            Self::Background { exit_code, .. } => *exit_code,
             Self::Usage(_) => 2,
             Self::Io(_) | Self::JobRunStopped { .. } | Self::Rejected { .. } => 1,
             Self::Sdk(error) | Self::JobWait { error, .. } => match error {
                 Error::Connection(_) | Error::Timeout(_) => 3,
+                Error::RobotSelection(_) => 2,
                 Error::Refused { .. }
                 | Error::Incomplete { .. }
                 | Error::FrameTooLarge(_)
@@ -91,6 +98,7 @@ impl Failure {
             error.insert(key.to_owned(), value);
         };
         match self {
+            Self::Background { error, .. } => return error.clone(),
             Self::Rejected {
                 kind,
                 detail,
@@ -150,8 +158,9 @@ impl Failure {
                     Error::Http { status, body } => {
                         put("kind", json!("http"));
                         put("status", json!(status));
-                        put("detail", json!(body));
+                        put("detail", json!(http_detail(body)));
                     }
+                    Error::RobotSelection(_) => put("kind", json!("robot_selection")),
                 }
             }
         }

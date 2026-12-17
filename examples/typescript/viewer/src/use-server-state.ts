@@ -17,3 +17,10 @@ export function useServerState() {
 
   return { serverState, connected };
 }
+
+export function useConnectedToRobot(): boolean {
+  return useSyncExternalStore(
+    serverConnection.onRobotConnectionChange,
+    serverConnection.isConnectedToRobot,
+  );
+}

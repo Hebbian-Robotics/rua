@@ -14,7 +14,7 @@ for its equivalent workflow and [model output](model-output.md) for units,
 camera images and formatting across SDKs.
 
 For an assigned arm, follow [the cloud connection steps](cloud-quickstart.md#run-a-terminal-agent)
-to get the controller URL and credentials before running an example.
+to get the API URL, robot and credentials before running an example.
 
 ## Start with a working example
 
@@ -25,29 +25,31 @@ or on a [physical arm](getting-started.md). Choose a suitable target and verify
 clearance before running it. The example checks the preview, moves to the
 target and checks the outcome before opening the gripper.
 
-Use `server.arm("arm")` to read state, enable the arm, stop it or start a motion
-job. Check the enable result before moving. See
+[Connect to the robot](sessions.md) with `async with server.session():` before
+enabling an arm or moving. Use `server.arm("arm")` to read state, enable the arm,
+stop it or start a motion job. Check the enable result before moving. See
 [job ownership](control-model.md#job-ownership) for cancellation and interruption.
 
 ## Choose a robot in a workspace
 
-Start with a client for the server's API origin. Use the same discovery
-requests for a local workspace and an authenticated shared server. For
-a local server, pass its loopback origin to the CLI with `--api-url`.
+One RUA API serves many robots. Use the same discovery requests for a local
+server and an authenticated shared server. The local server at
+`http://127.0.0.1:8792` needs no sign-in.
 
-| Client | List memberships | List robots visible in a workspace |
+| Client | List memberships | List robots you can use |
 | --- | --- | --- |
-| CLI | `rua workspaces list` | `rua arms robots --workspace WORKSPACE_ID` |
-| Python | `await client.list_workspaces()` | `await client.list_workspace_robots(workspace_id)` |
-| TypeScript | `await client.listWorkspaces()` | `await client.listWorkspaceRobots(workspaceId)` |
-| Rust | `client.list_workspaces().await?` | `client.list_workspace_robots(workspace_id).await?` |
+| CLI | `rua workspaces list` | `rua arms robots` |
+| Python | `await client.list_workspaces()` | `await client.list_robots()` |
+| TypeScript | `await api.listWorkspaces()` | `await api.listRobots()` |
+| Rust | `api.list_workspaces().await?` | `api.list_robots().await?` |
 
-Read `workspace.id` from a membership in `workspaces`. For a selected robot
-with its own runtime, connect to `/v1/controllers/{controller_id}` at the
-same origin. If `shared_runtime` is true, keep using the root API. Controllers
-sharing a runtime also share its visible arms and job reservations.
+In TypeScript, `api` is `createRuaApi(apiUrl, { bearerToken })`. In Rust, it
+is `RuaApi::open(api_url, token)?`. Each robot reports its `workspace_id`.
+Choose a robot by its ID, your alias for it or its location. With exactly
+one robot available, the SDKs and CLI use it automatically. Every robot
+operation is served at `/v1/robots/{robot_id}`.
 
-Each robot has a stable ID and a controller address. A robot with two arms
+Each robot is one controller with a stable ID. A robot with two arms
 appears once. Use the controller's local roles such as `left` and `right` in
 its jobs. Keep the arm's asset ID for assignments. Location names can change
 when hardware moves. A personal alias belongs to one account and workspace.
@@ -56,7 +58,7 @@ Check each robot's `can_control`, `readiness`, `reservation`, feedback and
 capabilities. Missing cameras or stale feedback on one robot leave the
 others discoverable. Discovery is a snapshot. Submit a job with current
 arm revisions to reserve the robot. For independent robots, use a client
-per controller and handle each submission and result separately. Rediscover
+per robot and handle each submission and result separately. Rediscover
 after a move or disconnection.
 
 ## Choose motion units in the SDK
@@ -157,7 +159,7 @@ async def main():
             ),
         ]
     )
-    async with RuaClient() as server:
+    async with RuaClient() as server, server.session():
         execution = await server.start_job_execution(
             source, purpose="Open the gripper and return to the reference pose."
         )

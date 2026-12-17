@@ -97,6 +97,7 @@ fn write_arm_config(
         name,
         config,
         config_path,
+        adapter_serial: None,
     })
 }
 
@@ -108,11 +109,7 @@ fn clear_simulator_arms(directory: &Path) -> anyhow::Result<()> {
     }
 }
 
-fn publish_simulator_arms<'a>(
-    directory: &Path,
-    arms: impl IntoIterator<Item = &'a ConfiguredArm>,
-) -> anyhow::Result<()> {
-    let names: Vec<&str> = arms.into_iter().map(|arm| arm.name.as_str()).collect();
+fn publish_simulator_arm_names(directory: &Path, names: &[&str]) -> anyhow::Result<()> {
     let mut manifest = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut manifest, &names)?;
     manifest.persist(directory.join(SIMULATOR_ARMS_FILE))?;
@@ -141,8 +138,8 @@ fn apply_camera_overrides(
 
 pub(crate) fn serve(
     arguments: ServeArguments,
-    web: WebSettings,
-    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
+    web: &WebSettings,
+    extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
-    configuration::serve(arguments, web, workspace_catalog)
+    configuration::serve(arguments, web, extensions)
 }

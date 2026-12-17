@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::{ConfigurationRevision, ControllerDescriptor, GroupConfiguration};
+use hebbian_contracts::{ConfigurationRevision, GroupConfiguration};
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
@@ -20,8 +20,10 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use crate::controller_setup::ConfiguredArm;
 
 mod controller;
+mod fleet;
 mod groups;
 mod management;
+mod trace_archives;
 
 pub(crate) use controller::run_controller;
 pub(crate) use controller::{MOTOR_PROTOCOL, run_motor_runtime};
@@ -91,6 +93,15 @@ pub(crate) struct ControllerGroup {
     pub name: String,
     pub arms: Vec<ConfiguredArm>,
     pub deployment: ControllerDeployment,
+}
+
+impl ControllerGroup {
+    pub(crate) fn runs_simulator(&self) -> bool {
+        matches!(
+            self.deployment,
+            ControllerDeployment::Local(PlantSelection::Simulator { .. })
+        )
+    }
 }
 
 fn start_controller_groups(
@@ -202,15 +213,55 @@ impl Drop for ControllerGroups {
 
 #[derive(Clone)]
 pub(crate) struct ApiDeployment {
+    // INVARIANT: The robot this deployment runs; None when nothing records robots.
+    pub(crate) composition: Option<hebbian_contracts::Composition>,
     pub(crate) activation_directory: Option<Arc<tempfile::TempDir>>,
-    pub storage_scope: Option<String>,
-    pub groups: Vec<ControllerGroup>,
+    // INVARIANT: Stable name for this robot's recordings, history and archived traces.
+    pub storage_id: String,
+    pub group: ControllerGroup,
     pub web: WebSettings,
     pub media: crate::media::MediaPlan,
 }
 
+// WHY: Controllers come from the configuration store, so the server starts and
+// retires them while it runs. A managed and an unmanaged server differ only in
+// where the records are and whether operators may edit them.
+pub(crate) trait ControllerSource: Send + Sync {
+    fn fleet(&self) -> anyhow::Result<hebbian_contracts::ControllerFleet>;
+    // INVARIANT: Admitting prepares the controller's first deployment; nothing
+    // runs until the fleet starts it. A failed admission leaves nothing behind.
+    fn admit(
+        &self,
+        controller: &str,
+        provisioning: &hebbian_contracts::ControllerProvisioning,
+    ) -> anyhow::Result<Admission>;
+    fn release(&self, controller: &str);
+}
+
+pub(crate) struct Admission {
+    pub(crate) deployment: ApiDeployment,
+    pub(crate) revision: Option<ConfigurationRevision>,
+}
+
 pub(crate) trait Management: Send + Sync {
-    fn initial(&self, group: &str) -> anyhow::Result<ConfigurationRevision>;
+    fn list_controllers(&self) -> anyhow::Result<hebbian_contracts::ControllerFleet>;
+    fn read_controller(
+        &self,
+        controller: &hebbian_contracts::Identifier,
+    ) -> anyhow::Result<Option<hebbian_contracts::ControllerProvisioningRevision>>;
+    fn commit_controller(
+        &self,
+        controller: &hebbian_contracts::Identifier,
+        expected: u64,
+        provisioning: &hebbian_contracts::ControllerProvisioning,
+        operator_proof: Option<&str>,
+    ) -> anyhow::Result<hebbian_contracts::ControllerProvisioningRevision>;
+    fn retire_controller(
+        &self,
+        controller: &hebbian_contracts::Identifier,
+        expected: u64,
+        operator_proof: Option<&str>,
+    ) -> anyhow::Result<hebbian_contracts::ControllerProvisioningRevision>;
     fn read(&self, group: &str) -> anyhow::Result<ConfigurationRevision>;
     fn provisioned_arms(&self, group: &str) -> Vec<String>;
     fn build(
@@ -232,11 +283,99 @@ pub(crate) trait Management: Send + Sync {
         expected: u64,
         operator_proof: Option<&str>,
     ) -> anyhow::Result<ConfigurationRevision>;
+    fn list_cameras(&self) -> anyhow::Result<Vec<hebbian_contracts::CameraRevision>>;
+    fn read_camera(
+        &self,
+        id: &hebbian_contracts::CameraId,
+    ) -> anyhow::Result<hebbian_contracts::CameraRevision>;
+    fn read_camera_revision(
+        &self,
+        id: &hebbian_contracts::CameraId,
+        revision: u64,
+    ) -> anyhow::Result<hebbian_contracts::CameraRevision>;
+    fn commit_camera(
+        &self,
+        id: &hebbian_contracts::CameraId,
+        expected: u64,
+        camera: &hebbian_contracts::CameraRecord,
+        operator_proof: Option<&str>,
+    ) -> anyhow::Result<hebbian_contracts::CameraRevision>;
+    fn record_robot(
+        &self,
+        group: &str,
+        composition: &hebbian_contracts::Composition,
+        adopt: Option<&hebbian_contracts::RobotId>,
+    ) -> anyhow::Result<hebbian_contracts::RobotRecord>;
+    fn read_robot(
+        &self,
+        id: &hebbian_contracts::RobotId,
+    ) -> anyhow::Result<Option<hebbian_contracts::RobotRecord>>;
+    fn list_robots(&self) -> anyhow::Result<Vec<hebbian_contracts::RobotRecord>>;
+    fn record_correction(
+        &self,
+        request: hebbian_contracts::RobotCorrectionRequest,
+    ) -> anyhow::Result<hebbian_contracts::RecordedRobotCorrection>;
+    fn list_corrections(&self) -> anyhow::Result<Vec<hebbian_contracts::RecordedRobotCorrection>>;
 }
 
+// WHY: History is kept forever unless an operator chooses a retention period,
+// so no deployment loses history it did not opt out of.
+fn history_retention_days() -> anyhow::Result<Option<u32>> {
+    match std::env::var("RUA_HISTORY_RETENTION_DAYS") {
+        Ok(days) => {
+            let days: u32 =
+                days.parse().ok().filter(|days| *days > 0).context(
+                    "RUA_HISTORY_RETENTION_DAYS must be a whole number of days above zero",
+                )?;
+            Ok(Some(days))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn spawn_history_retention(
+    runtime: &tokio::runtime::Handle,
+    job_runtime: std::sync::Weak<JobRuntime>,
+    days: u32,
+) {
+    const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_hours(1);
+    runtime.spawn(async move {
+        let mut sweeps = tokio::time::interval(SWEEP_INTERVAL);
+        loop {
+            sweeps.tick().await;
+            // INVARIANT: The sweep ends with the installation that started it.
+            let Some(job_runtime) = job_runtime.upgrade() else {
+                return;
+            };
+            let Some(history) = job_runtime.history().cloned() else {
+                return;
+            };
+            let instance = job_runtime.instance_id().to_owned();
+            drop(job_runtime);
+            let retained = std::time::Duration::from_hours(u64::from(days) * 24);
+            let cutoff = hebbian_contracts::UnixNanos(
+                hebbian_contracts::UnixNanos::now()
+                    .0
+                    .saturating_sub(u64::try_from(retained.as_nanos()).unwrap_or(u64::MAX)),
+            );
+            match history.forget_before(cutoff, instance).await {
+                Ok(0) => {}
+                Ok(forgotten) => tracing::info!(forgotten, days, "Forgot history past retention"),
+                Err(error) => tracing::warn!(%error, "Could not apply history retention"),
+            }
+        }
+    });
+}
+
+// WHY: Runs and agent events are tagged with the robot the controller is when
+// they are recorded, which changes whenever its composition does.
+type CurrentRobot = Arc<dyn Fn() -> Option<hebbian_contracts::RobotId> + Send + Sync>;
+
+type CurrentSession = Arc<dyn Fn() -> Option<hebbian_contracts::SessionId> + Send + Sync>;
+
 struct RunningApi {
-    topology: Vec<ControllerDescriptor>,
-    storage_scope: Option<String>,
+    storage_id: String,
     trace_directories: Vec<PathBuf>,
     controllers: ControllerGroups,
     web: WebSettings,
@@ -246,69 +385,30 @@ struct RunningApi {
     _activation_directory: Option<Arc<tempfile::TempDir>>,
 }
 
-fn configured_recording_archive(
-    group: Option<&str>,
-) -> anyhow::Result<Option<recordings::RecordingArchive>> {
-    let Some(account) = std::env::var_os("RUA_RECORDING_AZURE_ACCOUNT") else {
-        return Ok(None);
-    };
-    let account = account
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("Invalid Azure storage account"))?;
-    let container = std::env::var("RUA_RECORDING_AZURE_CONTAINER")
-        .context("Set RUA_RECORDING_AZURE_CONTAINER to archive recordings")?;
-    let namespace = std::env::var("RUA_RECORDING_NAMESPACE")
-        .context("Set RUA_RECORDING_NAMESPACE to archive recordings")?;
-    let namespace = group.map_or_else(
-        || format!("{namespace}/root"),
-        |group| format!("{namespace}/groups/{group}"),
-    );
-    Ok(Some(recordings::RecordingArchive::azure(
-        &account, &container, &namespace,
-    )?))
-}
-
 impl RunningApi {
     fn start(
         mut deployment: ApiDeployment,
         parked: bool,
         activation: Option<&ControllerActivation>,
+        archive: Option<&crate::RecordingArchiveFactory>,
     ) -> anyhow::Result<Self> {
-        deployment.web.recording_archive =
-            configured_recording_archive(deployment.storage_scope.as_deref())?;
-        let trace_directories = deployment
-            .groups
-            .iter()
-            .flat_map(|group| {
-                server_api::controller_trace_directories(
-                    group
-                        .arms
-                        .iter()
-                        .map(|arm| (arm.name.as_str(), &arm.config)),
-                )
-            })
-            .collect::<Vec<_>>();
-        let topology = deployment
-            .groups
-            .iter()
-            .map(|group| ControllerDescriptor {
-                id: group.name.clone(),
-                arm_ids: group
-                    .arms
-                    .iter()
-                    .filter(|_| !parked)
-                    .map(|arm| arm.name.as_str().into())
-                    .collect(),
-            })
-            .collect();
+        deployment.web.recording_archive = archive
+            .map(|open| open(&deployment.storage_id))
+            .transpose()?;
+        let group = &deployment.group;
+        let trace_directories = server_api::controller_trace_directories(
+            group
+                .arms
+                .iter()
+                .map(|arm| (arm.name.as_str(), &arm.config)),
+        );
         Ok(Self {
-            topology,
-            storage_scope: deployment.storage_scope,
+            storage_id: deployment.storage_id,
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
             ),
             controllers: start_controller_groups(
-                deployment.groups,
+                vec![deployment.group],
                 deployment.web.recording_archive.as_ref(),
                 &Arc::new(AtomicBool::new(false)),
                 parked,
@@ -325,9 +425,15 @@ impl RunningApi {
         runtime: &tokio::runtime::Handle,
         job_runtime: &JobRuntime,
         mounted: &web::Mounted,
+        current_robot: CurrentRobot,
+        current_session: CurrentSession,
     ) -> anyhow::Result<()> {
         let recording = mounted.recording.clone();
-        let active_recording = move || recording.active_recording();
+        let sources = || hebbian_rua_core::runtime::HistorySources {
+            active_recording: Arc::new(move || recording.active_recording()),
+            current_robot,
+            current_session,
+        };
         if let Some(database_url) = std::env::var_os("RUA_HISTORY_DATABASE_URL") {
             let database_url = database_url
                 .into_string()
@@ -341,20 +447,17 @@ impl RunningApi {
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
                 "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
             );
-            let namespace = self.storage_scope.as_ref().map_or_else(
-                || format!("{namespace}/"),
-                |group| format!("{namespace}/groups/{group}"),
-            );
+            let namespace = format!("{namespace}/groups/{}", self.storage_id);
             let _runtime = runtime.enter();
             job_runtime.attach_postgres_job_history(
                 &database_url,
                 Arc::from(namespace),
-                active_recording,
+                sources(),
             )?;
         } else {
             job_runtime.attach_job_history(
                 &self.web.recordings_directory.join("history.sqlite3"),
-                active_recording,
+                sources(),
             )?;
         }
         Ok(())
@@ -389,6 +492,8 @@ impl RunningApi {
         telemetry: web::TelemetrySource,
         capabilities: web::MediaCapabilities,
         assignment: Option<&AssignmentCheck>,
+        current_robot: CurrentRobot,
+        current_session: CurrentSession,
     ) -> anyhow::Result<(axum::Router, web::Mounted, Arc<JobRuntime>)> {
         let live_run = Arc::new(LiveRunStore::default());
         let job_runtime = JobRuntime::new(runtime, Arc::clone(&self.controllers.shutdown));
@@ -414,12 +519,16 @@ impl RunningApi {
             assignment.cloned(),
             move || availability.iter().all(|available| available()),
         );
-        self.attach_history(runtime, &job_runtime, &mounted)?;
-        let recording = mounted.recording.clone();
-        scope.attach_agent_task_observer(move |task_id, activity| {
-            let recording = recording.clone();
-            async move { recording.agent_task_activity(&task_id, activity).await }
-        });
+        self.attach_history(
+            runtime,
+            &job_runtime,
+            &mounted,
+            current_robot,
+            current_session,
+        )?;
+        if let Some(days) = history_retention_days()? {
+            spawn_history_retention(runtime, Arc::downgrade(&job_runtime), days);
+        }
         self.attach_controllers(&job_runtime, &mounted, assignment);
         let routes = scope
             .routes()
@@ -433,13 +542,15 @@ impl RunningApi {
 }
 
 pub(crate) fn run_supervised(
-    deployments: Vec<ApiDeployment>,
+    source: Arc<dyn ControllerSource>,
     http_address: &str,
     capabilities: &web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
-    workspace_catalog: Option<crate::workspace_catalog::WorkspaceCatalogFactory>,
+    extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
-    let require_gateway_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
+    // WHY: A gateway that states each controller's provisioned arms can require it
+    // on operator routes, so a stale fleet record cannot configure the wrong robot.
+    let require_controller_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
         Ok(value) => value
             .parse::<bool>()
             .context("RUA_REQUIRE_CONTROLLER_MEMBERSHIP must be true or false")?,
@@ -447,32 +558,53 @@ pub(crate) fn run_supervised(
         Err(error) => return Err(error).context("Read RUA_REQUIRE_CONTROLLER_MEMBERSHIP"),
     };
     let shutdown_requested = shutdown_flag()?;
-    let stopping = Arc::clone(&shutdown_requested);
-    let (server, groups) = HttpListener::start(http_address, move |runtime, bound| {
-        groups::mount(
-            deployments,
+    let crate::ServerExtensions {
+        workspace_catalog,
+        workspace_identity,
+        recording_archive,
+    } = extensions;
+    let archive_routes = management
+        .as_ref()
+        .map(|_| trace_archives::trace_archive_routes(recording_archive.clone()))
+        .transpose()?;
+    let status = Arc::new(fleet::FleetStatus::default());
+    let provisioning_routes = management
+        .as_ref()
+        .map(|store| management::controllers::routes(store, Arc::clone(&status)))
+        .transpose()?;
+    let (server, controllers) = HttpListener::start(http_address, move |runtime, bound| {
+        let (routes, controllers) = groups::mount(
             runtime,
             bound,
             capabilities,
             management.as_ref(),
-            &stopping,
             groups::MountOptions {
-                require_gateway_membership,
+                require_controller_membership,
                 workspace_catalog,
+                workspace_identity,
+                recording_archive,
             },
-        )
+        )?;
+        Ok((
+            routes
+                .merge(archive_routes.unwrap_or_default())
+                .merge(provisioning_routes.unwrap_or_default()),
+            controllers,
+        ))
     })?;
+    let mut reconciler = fleet::Reconciler::new(source, Arc::clone(&controllers), status);
+    reconciler.step();
     // CONSTRAINT: Launchers read the bound address from this startup announcement.
     eprintln!("HTTP on http://{}", server.local_address());
+    let mut next_poll = std::time::Instant::now() + fleet::POLL_INTERVAL;
     while !shutdown_requested.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(50));
+        if std::time::Instant::now() >= next_poll {
+            reconciler.step();
+            next_poll = std::time::Instant::now() + fleet::POLL_INTERVAL;
+        }
     }
-    for group in &groups {
-        group.begin_shutdown();
-    }
-    for group in groups {
-        group.shutdown();
-    }
+    controllers.shutdown();
     server.close();
     Ok(())
 }

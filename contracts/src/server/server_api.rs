@@ -35,9 +35,14 @@ pub enum ControlCommand {
     /// Approve recovery after inspecting and supporting the arm.
     #[schemars(title = "ApproveRecoveryControl")]
     ApproveRecovery,
-    /// Turn torque off where the arm is; an unsupported arm will fall.
+    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// reach its rest pose, it stays powered and the command is refused.
     #[schemars(title = "DisableControl")]
-    Disable,
+    Disable {
+        /// Turn torque off where the arm is. An unsupported arm will fall.
+        #[serde(default)]
+        immediately: bool,
+    },
     /// End the active motion with outcome stopped and hold where the arm is.
     #[schemars(title = "StopControl")]
     Stop,
@@ -56,9 +61,14 @@ pub enum RobotCommand {
     /// Approve recovery after inspecting and supporting the arm.
     #[schemars(title = "ApproveRecoveryCommand")]
     ApproveRecovery,
-    /// Turn torque off where the arm is; an unsupported arm will fall.
+    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// reach its rest pose, it stays powered and the command is refused.
     #[schemars(title = "DisableCommand")]
-    Disable,
+    Disable {
+        /// Turn torque off where the arm is. An unsupported arm will fall.
+        #[serde(default)]
+        immediately: bool,
+    },
     /// End the active motion with outcome stopped and hold where the arm is.
     #[schemars(title = "StopCommand")]
     Stop,
@@ -142,6 +152,23 @@ pub struct ServerCapabilities {
 pub struct ServerEventCursor {
     pub server_instance_id: String,
     pub sequence: u64,
+}
+
+/// A replaceable tool target in the same coordinates as a job pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LivePose {
+    pub position: [f64; 3],
+    pub orientation: Option<PoseOrientation>,
+}
+
+/// Transient input to an interactive job. Each new target supersedes earlier ones.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobInput {
+    Target { sequence: u32, target: LivePose },
+    Hold { sequence: u32 },
+    Finish,
 }
 
 /// Submit one arm command with a client-generated operation identifier.

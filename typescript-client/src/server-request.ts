@@ -8,9 +8,9 @@ import {
   type HttpMethod,
 } from "effect/http";
 import { z } from "zod";
-
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import { RuaHttpError, RuaTimeoutError } from "./server-errors.js";
+import { tracedFetch, tracingEnabled } from "./telemetry.js";
 
 const errorBodySchema = z.object({ detail: z.string() });
 
@@ -33,10 +33,17 @@ function bearerAuthorization(bearerToken: string): string {
 function authenticatedFetch(
   serverUrl: string,
   bearerToken: BearerToken,
+  send: typeof fetch,
 ): typeof fetch {
   const server = new URL(serverUrl);
-  if (server.protocol !== "https:" && server.protocol !== "http:")
-    throw new TypeError("Bearer authentication requires an HTTP(S) RUA URL");
+  // INVARIANT: Credentials travel only over HTTPS, or HTTP to this computer.
+  const loopback =
+    server.protocol === "http:" &&
+    ["127.0.0.1", "[::1]", "localhost"].includes(server.hostname);
+  if (server.protocol !== "https:" && !loopback)
+    throw new TypeError(
+      "RUA sends credentials only to an HTTPS or loopback HTTP API",
+    );
   const getAuthorization =
     typeof bearerToken === "function"
       ? async () => bearerAuthorization(await bearerToken())
@@ -51,7 +58,25 @@ function authenticatedFetch(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
     headers.set("Authorization", await getAuthorization());
-    return globalThis.fetch(input, { ...init, headers, redirect: "error" });
+    return send(input, { ...init, headers, redirect: "error" });
+  };
+}
+
+const CONNECTION_HEADER = "X-RUA-Connection";
+
+/** Name the robot connection that a request's commands and jobs belong to. */
+function connectedFetch(
+  send: typeof fetch,
+  connectionId: () => string | undefined,
+): typeof fetch {
+  return (input, init) => {
+    const id = connectionId();
+    if (id === undefined) return send(input, init);
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+    headers.set(CONNECTION_HEADER, id);
+    return send(input, { ...init, headers });
   };
 }
 
@@ -59,11 +84,21 @@ function authenticatedFetch(
 export function createServerTransport(
   serverUrl: string,
   bearerToken?: BearerToken,
+  telemetry = true,
+  connectionId?: () => string | undefined,
 ) {
-  const fetchWithAuthentication =
+  const send: typeof fetch = (input, init) => globalThis.fetch(input, init);
+  const traced = tracingEnabled(telemetry)
+    ? tracedFetch(serverUrl, send)
+    : send;
+  const authenticated =
     bearerToken === undefined
-      ? undefined
-      : authenticatedFetch(serverUrl, bearerToken);
+      ? traced
+      : authenticatedFetch(serverUrl, bearerToken, traced);
+  const transport =
+    connectionId === undefined
+      ? authenticated
+      : connectedFetch(authenticated, connectionId);
 
   function provide<Result, Failure, Requirements>(
     effect: Effect.Effect<Result, Failure, Requirements>,
@@ -76,10 +111,7 @@ export function createServerTransport(
     return Effect.suspend(() =>
       effect.pipe(
         Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(
-          FetchHttpClient.Fetch,
-          fetchWithAuthentication ?? globalThis.fetch,
-        ),
+        Effect.provideService(FetchHttpClient.Fetch, transport),
       ),
     );
   }

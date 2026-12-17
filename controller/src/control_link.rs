@@ -133,6 +133,33 @@ impl LinkHandle {
             .ok()
     }
 
+    // ROBOT-SAFETY: The returned ticket covers work that follows this stop. Another
+    // stop at any point invalidates it, so that work cannot move the arm again.
+    pub fn stop_and_continue(
+        &self,
+        ticket: &GenerationTicket,
+        trace_context: Option<hebbian_contracts::TraceContext>,
+    ) -> Result<
+        (
+            GenerationTicket,
+            tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>,
+        ),
+        crate::arm::Rejection,
+    > {
+        self.shared.motion_authority.interrupt_if_current(
+            &self.shared.generation,
+            std::slice::from_ref(ticket),
+            |fencing_token| {
+                let stopping = self.shared.arm.submit_async(
+                    hebbian_contracts::Command::Stop,
+                    fencing_token,
+                    trace_context,
+                )?;
+                Ok((self.submission_generation(), stopping))
+            },
+        )?
+    }
+
     pub async fn wait_for_execution_stop(&self) -> bool {
         use std::sync::mpsc::TryRecvError;
 
@@ -365,7 +392,7 @@ impl LinkHandle {
                     authority,
                     admission,
                     std::slice::from_ref(&gate),
-                    || enqueue(0),
+                    || enqueue(self.fencing_token(authority.generation).unwrap_or_default()),
                 )
             }
         }
@@ -1089,6 +1116,35 @@ mod tests {
         assert!(fencing_token > prior_token);
         let current = handle.submission_generation();
         assert_eq!(handle.fencing_token(&[current]), Some(fencing_token));
+        link.close();
+    }
+
+    #[test]
+    fn a_stop_ends_work_planned_before_or_after_an_earlier_stop() {
+        let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let handle = link.handle();
+        let requested = handle.submission_generation();
+        let _stopping = handle.interrupt_async(None).unwrap();
+        assert!(handle.stop_and_continue(&requested, None).is_err());
+
+        let (continued, _stopping) = handle
+            .stop_and_continue(&handle.submission_generation(), None)
+            .unwrap();
+        let _stopping = handle.interrupt_async(None).unwrap();
+        assert!(
+            handle
+                .submit_command_async(
+                    Command::Enable,
+                    SubmissionAuthority {
+                        reservation: None,
+                        generation: &[continued],
+                    },
+                    None,
+                    None,
+                )
+                .is_err()
+        );
         link.close();
     }
 

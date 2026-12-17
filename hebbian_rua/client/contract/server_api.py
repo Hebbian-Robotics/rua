@@ -17,17 +17,22 @@ from pydantic import (
 )
 
 
-class AccountTokenScope(StrEnum):
-    read = "read"
-    control = "control"
-
-
-class AgentHistoryEventReceipt(BaseModel):
+class AccountStatus1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    recording_warning: str | None = None
+    expires_at: Annotated[
+        int, Field(description="Access token expiration as Unix epoch seconds.", ge=0)
+    ]
+    issuer: str
+    method: Literal["session"] = "session"
+    subject: str
+
+
+class AccountTokenScope(StrEnum):
+    read = "read"
+    control = "control"
 
 
 class AgentHistoryPayload1(BaseModel):
@@ -37,7 +42,6 @@ class AgentHistoryPayload1(BaseModel):
     )
     description: str
     kind: Literal["task_started"] = "task_started"
-    record: bool = False
 
 
 class AgentHistoryPayload3(BaseModel):
@@ -102,15 +106,6 @@ class ArmControlMode(StrEnum):
     observation_only = "observation_only"
 
 
-class ArmDescriptor(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    controller_id: str
-    id: str
-
-
 class ArmMode(StrEnum):
     disabled = "disabled"
     holding = "holding"
@@ -161,18 +156,18 @@ class BasePose(BaseModel):
     yaw_radians: StrictFloat = 0.0
 
 
-class CameraBinding(BaseModel):
+class CalibrationSnapshot(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    port: Annotated[
-        str | None,
+    content: Any
+    sha256: Annotated[
+        str,
         Field(
-            description="Approved port alias on a managed host. Omit for externally published feeds.",
-            pattern="^[A-Za-z0-9_-]{1,64}$",
+            description="SHA-256 of the calibration file's bytes, in lowercase hexadecimal."
         ),
-    ] = None
+    ]
 
 
 class CameraListing(BaseModel):
@@ -182,6 +177,23 @@ class CameraListing(BaseModel):
     )
     available: bool
     name: str
+
+
+class CameraPlacement1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm: str
+    kind: Literal["wrist"] = "wrist"
+
+
+class CameraPlacement2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["fixed"] = "fixed"
 
 
 class CameraPublication1(BaseModel):
@@ -217,6 +229,11 @@ class CameraPublication4(BaseModel):
     state: Literal["reconnecting"] = "reconnecting"
 
 
+class CameraPublishIssuer(StrEnum):
+    allow_local = "allow_local"
+    require_gateway = "require_gateway"
+
+
 class CameraPublishRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -229,6 +246,72 @@ class CameraPublishRequest(BaseModel):
             pattern="^[a-z0-9_]{1,40}$",
         ),
     ]
+
+
+class CameraPublisher1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller: str
+    kind: Literal["usb"] = "usb"
+    port: Annotated[
+        str,
+        Field(
+            description="Approved port alias on the host, as reported by its inventory.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ]
+
+
+class CameraPublisher2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller: str
+    kind: Literal["external"] = "external"
+
+
+class CameraRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    name: Annotated[
+        str,
+        Field(
+            description="Track and recording-path name.", pattern="^[a-z0-9_]{1,40}$"
+        ),
+    ]
+    publisher: Annotated[
+        CameraPublisher1 | CameraPublisher2 | None,
+        Field(
+            description="None while no publisher is assigned; the feed is then unavailable."
+        ),
+    ] = None
+    robots: Annotated[
+        list[str],
+        Field(
+            description="Controllers whose robots watch the camera. Access to a robot's feeds\nfollows the robot's workspace grant."
+        ),
+    ] = []
+
+
+class CameraRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera: CameraRecord
+    id: Annotated[
+        str,
+        Field(
+            description="A camera's stable ID. It survives moving the camera to another publisher.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    revision: Annotated[int, Field(ge=0)]
 
 
 class CameraStatus1(BaseModel):
@@ -310,6 +393,14 @@ class Checkpoint(BaseModel):
     ]
     label: str
     measured_joints: list[StrictFloat]
+
+
+class ClientTiming(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    elapsed_ms: Annotated[int, Field(ge=0, le=600000)]
 
 
 class CommandOutcome(StrEnum):
@@ -394,6 +485,26 @@ class CompiledSingleArmOp5(BaseModel):
 type FeedbackAgeMsAdditionalProperty = Annotated[int, Field(ge=0)]
 
 
+class ConnectRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    client: Annotated[
+        str,
+        Field(
+            description="How a client appears to everyone else connected to the robot.",
+            pattern="^\\S(.{0,98}\\S)?$",
+        ),
+    ]
+    record: Annotated[
+        bool,
+        Field(
+            description="Record a session that this client starts. An active session keeps its choice."
+        ),
+    ] = True
+
+
 class ControlAction(StrEnum):
     enable = "enable"
     disable = "disable"
@@ -424,6 +535,12 @@ class DisableControl(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    immediately: Annotated[
+        bool,
+        Field(
+            description="Turn torque off where the arm is. An unsupported arm will fall."
+        ),
+    ] = False
     kind: Literal["disable"] = "disable"
 
 
@@ -443,13 +560,52 @@ class ClearFaultControl(BaseModel):
     kind: Literal["clear_fault"] = "clear_fault"
 
 
-class ControllerDescriptor(BaseModel):
+class ControllerDeploymentMode1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    arm_ids: list[str]
-    id: str
+    mode: Literal["hardware"] = "hardware"
+
+
+class ControllerDeploymentMode2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    mode: Literal["simulator"] = "simulator"
+
+
+class ControllerDeploymentMode3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    mode: Literal["stand_in"] = "stand_in"
+
+
+class ControllerDeploymentMode4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    address: str
+    credential_env: Annotated[
+        str,
+        Field(
+            description="Environment variable holding the controller's UUID credential."
+        ),
+    ]
+    mode: Literal["remote"] = "remote"
+    pairing_code_file: str | None = None
+    pairing_issuer_credential_env: str | None = None
+    tls_certificate: Annotated[
+        str,
+        Field(
+            description="Certificate and key, relative to the server's secrets directory."
+        ),
+    ]
+    tls_key: str
 
 
 class ControllerKind(StrEnum):
@@ -463,6 +619,47 @@ class ControllerPairingCode(BaseModel):
         frozen=True,
     )
     code: UUID
+
+
+class ControllerRunState1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["running"] = "running"
+
+
+class ControllerRunState2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["starting"] = "starting"
+
+
+class ControllerRunState3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["draining"] = "draining"
+
+
+class ControllerRunState4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    error: str
+    state: Literal["failed"] = "failed"
+
+
+class ControllerRunState5(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["retired"] = "retired"
 
 
 class ControllerStatus1(BaseModel):
@@ -553,6 +750,20 @@ class CreatedAccountToken(BaseModel):
     token: str
 
 
+class DisconnectRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    connection_id: Annotated[
+        str,
+        Field(
+            description="Identifies one client's connection. Sent with each command and job.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+
+
 class EffectiveMotionLimits(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -561,6 +772,20 @@ class EffectiveMotionLimits(BaseModel):
     max_joint_acceleration: StrictFloat
     max_joint_jerk: StrictFloat
     max_joint_speed: StrictFloat
+
+
+class EndSessionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    session_id: Annotated[
+        str,
+        Field(
+            description="Identifies one session. Stored runs and agent events refer to it.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
 
 
 class Resync(BaseModel):
@@ -721,6 +946,58 @@ class GripperResult2(BaseModel):
     target_angle_radians: StrictFloat
 
 
+class SessionId(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="Identifies one session. Stored runs and agent events refer to it.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+
+
+class HostIdentity1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["board"] = "board"
+    serial: Annotated[
+        str,
+        Field(
+            description="A Raspberry Pi's board serial, read from the board itself.",
+            pattern="^[0-9a-f]{16}$",
+        ),
+    ]
+
+
+class HostIdentity2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["unidentified"] = "unidentified"
+
+
+class HostIdentity3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["simulated"] = "simulated"
+
+
+class HostIdentity4(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["stand_in"] = "stand_in"
+
+
 class IkFailure(StrEnum):
     at_joint_limit = "at_joint_limit"
     stalled = "stalled"
@@ -796,7 +1073,36 @@ class JobImageBoundary(StrEnum):
     end = "end"
 
 
-class JobProgram2(BaseModel):
+class JobInput2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["hold"] = "hold"
+    sequence: Annotated[int, Field(ge=0)]
+
+
+class JobInput3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["finish"] = "finish"
+
+
+class JobProgram1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arm: str
+    kind: Literal["interactive"] = "interactive"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
+
+
+class JobProgram3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1205,6 +1511,40 @@ class UnavailableProjection(BaseModel):
     reason: str
 
 
+class ProvisionedArm1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    base_pose: BasePose | None = None
+    serial: Annotated[
+        str,
+        Field(
+            description="The serial of an arm's USB controller board. A replaced board is a new arm.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ]
+    source: Literal["registered"] = "registered"
+
+
+class ProvisionedArm2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    base_pose: BasePose | None = None
+    mirror_serial: Annotated[
+        str | None,
+        Field(
+            description="Copies the joint limits of this registered arm's calibration.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+    profile: Annotated[str, Field(description="A robot profile name, such as `so101`.")]
+    profile_arm: Annotated[str, Field(description="The arm of that profile.")]
+    source: Literal["profile"] = "profile"
+
+
 class ReconnectRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1305,7 +1645,23 @@ class CaptureCamera(RootModel[str]):
 type ExpectedRevisionsAdditionalProperty = Annotated[int, Field(ge=0)]
 
 
-class RecordedJobRequest2(BaseModel):
+class RecordedJobRequest1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    await_first_admission: bool
+    capture_cameras: list[CaptureCamera] | None = None
+    expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
+    required_cameras: list[RequiredCamera] | None = None
+    arm: str
+    kind: Literal["interactive"] = "interactive"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
+
+
+class RecordedJobRequest3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1449,6 +1805,12 @@ class DisableCommand(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    immediately: Annotated[
+        bool,
+        Field(
+            description="Turn torque off where the arm is. An unsupported arm will fall."
+        ),
+    ] = False
     kind: Literal["disable"] = "disable"
 
 
@@ -1521,6 +1883,52 @@ class ServerSetGripperCommand(BaseModel):
         ),
     ] = None
     opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0, title="GripperOpening")]
+
+
+class Robot1(RootModel[str]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        str,
+        Field(
+            description="A robot's ID. A new composition always gets a new ID.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+
+
+class RobotCorrection1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["same_setup"] = "same_setup"
+    robots: Annotated[list[Robot1], Field(max_length=2, min_length=2)]
+
+
+class RobotCorrection2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["different_setup"] = "different_setup"
+    robots: Annotated[list[Robot1], Field(max_length=2, min_length=2)]
+
+
+class RobotCorrectionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    author: Annotated[str, Field(description="Who is making the correction.")]
+    correction: Annotated[
+        RobotCorrection1 | RobotCorrection2,
+        Field(
+            description="A person's statement about whether two robots are the same setup. It\noverrides what shared parts suggest; records themselves never change."
+        ),
+    ]
+    reason: str
 
 
 class RobotDescription(BaseModel):
@@ -1685,6 +2093,73 @@ class ServerVersion(BaseModel):
     version: str
 
 
+class SessionDevice1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    adapter_serial: Annotated[
+        str | None,
+        Field(
+            description="None for arms without hardware.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+    kind: Literal["arm"] = "arm"
+    name: str
+
+
+class SessionDevice2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera_id: Annotated[
+        str | None,
+        Field(
+            description="None for a camera that is not registered.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    kind: Literal["camera"] = "camera"
+    name: Annotated[
+        str,
+        Field(
+            description="A camera participant and recording-path name.",
+            pattern="^[a-z0-9_]{1,40}$",
+        ),
+    ]
+
+
+class SessionEndReason1(StrEnum):
+    controller_offline = "controller_offline"
+    server_shutdown = "server_shutdown"
+
+
+class SessionPhase1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    state: Literal["active"] = "active"
+
+
+class SessionPhase2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    reason: Annotated[
+        SessionEndReason1
+        | Literal["last_client_left"]
+        | Literal["requested"]
+        | Literal["controller_reassigned"]
+        | Literal["server_interrupted"],
+        Field(description="Why a session ended."),
+    ]
+    state: Literal["ending"] = "ending"
+
+
 class SetRobotAliasRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1707,6 +2182,51 @@ class SharedCameraAccess(BaseModel):
     ]
     server_url: str
     token: str
+
+
+class SharedPart1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["host"] = "host"
+    serial: Annotated[
+        str,
+        Field(
+            description="A Raspberry Pi's board serial, read from the board itself.",
+            pattern="^[0-9a-f]{16}$",
+        ),
+    ]
+
+
+class SharedPart2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    adapter_serial: Annotated[
+        str,
+        Field(
+            description="The serial of an arm's USB controller board. A replaced board is a new arm.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ]
+    kind: Literal["arm"] = "arm"
+
+
+class SharedPart3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera: Annotated[
+        str,
+        Field(
+            description="A camera's stable ID. It survives moving the camera to another publisher.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    kind: Literal["camera"] = "camera"
 
 
 class SpanStatusCode(StrEnum):
@@ -1801,48 +2321,28 @@ class JointsWaypoint(BaseModel):
     kind: Literal["joints"] = "joints"
 
 
-class WorkspaceArmAssignment(BaseModel):
+class WorkspaceArm(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    controller_id: Annotated[
-        str | None,
-        Field(
-            description="The controller currently serving this arm, if installed and accessible."
-        ),
-    ] = None
     id: str
     name: str
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="The robot this arm belongs to. None while the robot's arms span workspaces\nor its controller is not installed."
+        ),
+    ] = None
     workspace_id: str
 
 
-class WorkspaceArmAssignments(BaseModel):
+class WorkspaceArms(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    arms: list[WorkspaceArmAssignment]
-
-
-class WorkspaceRobotArm(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    capabilities: RobotArmCapabilities | None = None
-    feedback_age_ms: Annotated[
-        int | None,
-        Field(
-            description="The server measures elapsed time without relying on the client's clock.",
-            ge=0,
-        ),
-    ] = None
-    feedback_fresh: bool
-    id: str
-    mode: ArmMode | None = None
-    name: str
-    role: str
+    arms: list[WorkspaceArm]
 
 
 class WorkspaceRole(StrEnum):
@@ -1857,6 +2357,27 @@ class WorkspaceSummary(BaseModel):
     )
     id: str
     name: str
+
+
+class AccountStatus2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    issuer: str
+    method: Literal["api_token"] = "api_token"
+    scope: AccountTokenScope
+    subject: str
+
+
+class AccountStatus(RootModel[AccountStatus1 | AccountStatus2]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        AccountStatus1 | AccountStatus2,
+        Field(description="Identity verified by the server for the current request."),
+    ]
 
 
 class AccountTokenMetadata(BaseModel):
@@ -1914,13 +2435,63 @@ class ArmBinding(BaseModel):
         BasePose | None,
         Field(description="If omitted the arm keeps its provisioned transform."),
     ] = None
-    device: Annotated[
-        str,
+    serial: Annotated[
+        str | None,
         Field(
-            description="Stable arm identifier from the provisioning configuration.",
+            description="The USB adapter serial of a registered arm. The server loads its profile\nand calibration from the arm registry. Omit it for an arm the server\nprovisions itself under this name, such as a simulated arm.",
             pattern="^[A-Za-z0-9_-]{1,64}$",
         ),
-    ]
+    ] = None
+
+
+class ArmPart(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    adapter_serial: Annotated[
+        str | None,
+        Field(
+            description="None for arms without hardware.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+    base_pose: BasePose | None = None
+    calibration: CalibrationSnapshot | None = None
+
+
+class CameraBinding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    placement: Annotated[
+        CameraPlacement1 | CameraPlacement2 | None,
+        Field(description="Where the camera sits, as recorded by a person."),
+    ] = None
+    port: Annotated[
+        str | None,
+        Field(
+            description="Approved port alias on a managed host. Omit for externally published feeds.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+
+
+class CameraPart(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera: Annotated[
+        str | None,
+        Field(
+            description="The registered camera, when the feed is a shared camera.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    placement: CameraPlacement1 | CameraPlacement2 | None = None
+    port: str | None = None
 
 
 class CommandRefused(BaseModel):
@@ -2014,6 +2585,70 @@ class CompilationTarget(BaseModel):
     trajectory_limits: TrajectoryLimits
 
 
+class Composition(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: dict[str, ArmPart]
+    cameras: Annotated[
+        dict[
+            Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,40}$")], CameraPart
+        ],
+        Field(validate_default=True),
+    ] = {}
+    host: Annotated[
+        HostIdentity1 | HostIdentity2 | HostIdentity3 | HostIdentity4,
+        Field(description="The computer a robot's controller runs on."),
+    ]
+
+
+class ControllerProvisioning(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: dict[str, ProvisionedArm1 | ProvisionedArm2]
+    camera_publish_issuer: CameraPublishIssuer = CameraPublishIssuer.require_gateway
+    cameras: Annotated[
+        dict[str, str] | None, Field(description="Network camera URLs by camera name.")
+    ] = None
+    deployment: Annotated[
+        ControllerDeploymentMode1
+        | ControllerDeploymentMode2
+        | ControllerDeploymentMode3
+        | ControllerDeploymentMode4,
+        Field(description="Where a controller's motor loop runs."),
+    ]
+    media_address: str | None = None
+    storage_id: Annotated[
+        str | None,
+        Field(
+            description="Keeps the robot's stored data when the controller is renamed."
+        ),
+    ] = None
+    usb_cameras: Annotated[
+        dict[str, str] | None, Field(description="USB camera devices by camera name.")
+    ] = None
+
+
+class ControllerProvisioningRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller: str
+    provisioning: ControllerProvisioning
+    retired_unix_millis: Annotated[
+        int | None,
+        Field(
+            description="Set once the controller is retired. A retired controller never runs again.",
+            ge=0,
+        ),
+    ] = None
+    revision: Annotated[int, Field(ge=0)]
+
+
 class State(Sample):
     model_config = ConfigDict(
         extra="forbid",
@@ -2104,10 +2739,35 @@ class HistoryQuery(BaseModel):
         frozen=True,
     )
     failures_only: bool = False
+    from_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(
+            description="Only runs submitted, and tasks with events received, at or after this time."
+        ),
+    ] = None
     model: str | None = None
     operator: OperatorRole | None = None
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="Only runs, and tasks with runs or events, recorded for this robot.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    session_ids: Annotated[
+        list[SessionId] | None,
+        Field(
+            description="Only runs and tasks from any of these sessions. Omit it to search everything."
+        ),
+    ] = None
     task_id: str | None = None
     text: str | None = None
+    until_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(
+            description="Only runs submitted, and tasks with events received, before this time."
+        ),
+    ] = None
 
 
 class HistoryTaskMatch(BaseModel):
@@ -2358,6 +3018,39 @@ class ProjectedPoseOutcome(BaseModel):
     ]
 
 
+class ProvisionedControllerStatus(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    record: ControllerProvisioningRevision
+    run: Annotated[
+        ControllerRunState1
+        | ControllerRunState2
+        | ControllerRunState3
+        | ControllerRunState4
+        | ControllerRunState5,
+        Field(description="What the server is doing with a provisioned controller."),
+    ]
+
+
+class RecordedRobotCorrection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    author: str
+    correction: Annotated[
+        RobotCorrection1 | RobotCorrection2,
+        Field(
+            description="A person's statement about whether two robots are the same setup. It\noverrides what shared parts suggest; records themselves never change."
+        ),
+    ]
+    id: str
+    reason: str
+    recorded_unix_millis: int
+
+
 class RecordingStatus5(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2401,6 +3094,26 @@ class RequestedOrientation(BaseModel):
     )
     orientation: ToolOrientation
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
+
+
+class RobotArm(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    capabilities: RobotArmCapabilities | None = None
+    feedback_age_ms: Annotated[
+        int | None,
+        Field(
+            description="The server measures elapsed time without relying on the client's clock.",
+            ge=0,
+        ),
+    ] = None
+    feedback_fresh: bool
+    id: str
+    mode: ArmMode | None = None
+    name: str
+    role: str
 
 
 class MoveToPoseCommand(BaseModel):
@@ -2462,6 +3175,32 @@ class RobotCommand(
     ]
 
 
+class RobotRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    composition: Annotated[
+        Composition | None,
+        Field(
+            description="None for a robot that existed before compositions were recorded."
+        ),
+    ] = None
+    composition_sha256: Annotated[
+        str | None, Field(description="SHA-256 of the composition's canonical JSON.")
+    ] = None
+    controller: Annotated[str, Field(description="The controller that ran it.")]
+    id: Annotated[
+        str,
+        Field(
+            description="A robot's ID. A new composition always gets a new ID.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    minted_unix_millis: int
+    retired_unix_millis: int | None = None
+
+
 class RoomAccess(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2480,6 +3219,56 @@ class RunMemory(BaseModel):
     notes: list[str]
     plan: list[PlanStep] | None
     task: str | None
+
+
+class SessionClient(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    client: Annotated[
+        str,
+        Field(
+            description="How a client appears to everyone else connected to the robot.",
+            pattern="^\\S(.{0,98}\\S)?$",
+        ),
+    ]
+    connected_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    disconnected_unix_nano: Annotated[
+        UnixNanos | None, Field(description="None while the client is connected.")
+    ] = None
+
+
+class SessionPhase3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    ended_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    reason: Annotated[
+        SessionEndReason1
+        | Literal["last_client_left"]
+        | Literal["requested"]
+        | Literal["controller_reassigned"]
+        | Literal["server_interrupted"],
+        Field(description="Why a session ended."),
+    ]
+    state: Literal["ended"] = "ended"
+
+
+class SessionQuery(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    from_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(description="Only sessions that were open at or after this time."),
+    ] = None
+    until_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(description="Only sessions that started before this time."),
+    ] = None
 
 
 class SpanStatus(BaseModel):
@@ -2536,47 +3325,6 @@ class WorkspaceMemberships(BaseModel):
         frozen=True,
     )
     workspaces: list[WorkspaceMembership]
-
-
-class WorkspaceRobot(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    alias: str | None = None
-    arms: list[WorkspaceRobotArm]
-    cameras: Annotated[
-        list[CameraListing] | None,
-        Field(description="None if the media inventory could not be observed."),
-    ] = None
-    can_control: Annotated[
-        bool,
-        Field(
-            description="Whether this credential has control scope in addition to read access."
-        ),
-    ]
-    controller_id: str
-    id: Annotated[
-        str,
-        Field(
-            description="Stable across changes to the robot's alias, location or installed arm hardware."
-        ),
-    ]
-    location_name: str | None = None
-    readiness: RobotReadiness
-    reservation: Annotated[
-        RobotReservation,
-        Field(
-            description="Job reservations are acquired atomically by submission. This is a snapshot."
-        ),
-    ]
-    shared_runtime: Annotated[
-        bool,
-        Field(
-            description="A local server can run several controllers together at its root API.\nIn that case the service exposes all of their arms and job reservations."
-        ),
-    ]
-    workspace_id: str
 
 
 class Achieved(BaseModel):
@@ -2757,6 +3505,15 @@ class ConfigurationStatus(BaseModel):
     provisioned_arms: list[str]
 
 
+class ControllerFleetStatus(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controllers: list[ProvisionedControllerStatus]
+    generation: Annotated[int, Field(ge=0)]
+
+
 class DesiredConfiguration(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2821,7 +3578,21 @@ class HistoryJobMatch(BaseModel):
         | None
     ) = None
     rejection: str | None = None
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="The robot the controller was when the run was admitted. Runs from before\nrobots were recorded have none.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
     run_id: str
+    session_id: Annotated[
+        str | None,
+        Field(
+            description="The session the run was submitted in. Runs from before sessions have none.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
     submitted_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     task_id: str | None = None
 
@@ -2864,6 +3635,15 @@ class PlanUpdateEvent(BaseModel):
     )
     steps: list[PlanStep]
     type: Literal["plan_update"] = "plan_update"
+
+
+class LivePose(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    orientation: GraspOrientation | QuaternionOrientation | None = None
+    position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
 
 
 class LiveRun(BaseModel):
@@ -2955,6 +3735,106 @@ class PreviewProjected(BaseModel):
     status: Literal["projected"] = "projected"
 
 
+class RelatedRobot(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller_robot: Annotated[
+        str | None,
+        Field(
+            description="The robot its controller is now. Query that robot's history with this\nrobot's ID to read its runs.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    corrected: Annotated[
+        bool,
+        Field(
+            description="A correction, not a shared part, makes this robot the same setup."
+        ),
+    ]
+    record: RobotRecord
+    shared: list[SharedPart1 | SharedPart2 | SharedPart3]
+
+
+class RelatedRobots(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    related: list[RelatedRobot]
+    robot: RobotRecord
+
+
+class Robot(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    alias: str | None = None
+    arms: list[RobotArm]
+    cameras: Annotated[
+        list[CameraListing] | None,
+        Field(description="None if the media inventory could not be observed."),
+    ] = None
+    can_control: Annotated[
+        bool,
+        Field(
+            description="Whether this credential has control scope in addition to read access."
+        ),
+    ]
+    id: Annotated[
+        str,
+        Field(
+            description="Stable across changes to the robot's alias, location or installed arm hardware."
+        ),
+    ]
+    location_name: str | None = None
+    readiness: RobotReadiness
+    reservation: Annotated[
+        RobotReservation,
+        Field(
+            description="Job reservations are acquired atomically by submission. This is a snapshot."
+        ),
+    ]
+    workspace_id: str
+
+
+class RobotSession(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    clients: Annotated[
+        list[SessionClient], Field(description="Everyone who has connected, in order.")
+    ]
+    devices: list[SessionDevice1 | SessionDevice2]
+    id: Annotated[
+        str,
+        Field(
+            description="Identifies one session. Stored runs and agent events refer to it.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    phase: Annotated[
+        SessionPhase1 | SessionPhase2 | SessionPhase3,
+        Field(description="Where a session is in its lifecycle."),
+    ]
+    recording: Annotated[
+        str | None,
+        Field(description="The session's recording. None when it started without one."),
+    ] = None
+    robot_id: Annotated[
+        str | None,
+        Field(
+            description="A robot's ID. A new composition always gets a new ID.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
+    started_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    workspace_id: str | None = None
+
+
 class RunSpansRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2997,6 +3877,38 @@ class RunMessage(BaseModel):
     )
     kind: Literal["run"] = "run"
     run: LiveRun
+
+
+class SessionConnection(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    connection_id: Annotated[
+        str,
+        Field(
+            description="Send this with each command. Keep its live stream open to stay connected.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    session: RobotSession
+    started: Annotated[
+        bool, Field(description="False when the session was already active.")
+    ]
+
+
+class SessionMatches(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    sessions: list[RobotSession]
+    truncated: Annotated[
+        bool,
+        Field(
+            description="Further matches exist. Narrow the time range to retrieve them."
+        ),
+    ]
 
 
 class ArmRecord(BaseModel):
@@ -3186,6 +4098,28 @@ class CompiledWaypoint(BaseModel):
         StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
     ] = None
     minimum_duration_seconds: Annotated[StrictFloat | None, Field(ge=0.0)] = None
+
+
+class JobInput1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["target"] = "target"
+    sequence: Annotated[int, Field(ge=0)]
+    target: LivePose
+
+
+class JobInput(RootModel[JobInput1 | JobInput2 | JobInput3]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        JobInput1 | JobInput2 | JobInput3,
+        Field(
+            description="Transient input to an interactive job. Each new target supersedes earlier ones."
+        ),
+    ]
 
 
 class JobWaypoint(BaseModel):
@@ -3491,7 +4425,7 @@ class Job(BaseModel):
     ]
 
 
-class JobProgram1(BaseModel):
+class JobProgram2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3500,7 +4434,7 @@ class JobProgram1(BaseModel):
     kind: Literal["source"] = "source"
 
 
-class JobProgram3(BaseModel):
+class JobProgram4(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3516,7 +4450,12 @@ class JobRun(BaseModel):
         frozen=True,
     )
     arms: list[str]
-    compilation_id: str
+    compilation_id: Annotated[
+        str | None,
+        Field(
+            description="Interactive runs receive targets during execution and have no compiled plan."
+        ),
+    ]
     continuation: JobContinuation | None
     id: str
     phase: Annotated[
@@ -3544,7 +4483,7 @@ class JobRun(BaseModel):
     ]
 
 
-class RecordedJobRequest1(BaseModel):
+class RecordedJobRequest2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3557,7 +4496,7 @@ class RecordedJobRequest1(BaseModel):
     kind: Literal["source"] = "source"
 
 
-class RecordedJobRequest3(BaseModel):
+class RecordedJobRequest4(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3590,7 +4529,7 @@ class SubmitJobRunRequest(BaseModel):
     demonstration_label: str | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}
     operator: JobOperator | None = None
-    program: JobProgram1 | JobProgram2 | JobProgram3
+    program: JobProgram1 | JobProgram2 | JobProgram3 | JobProgram4
     purpose: str
     request_id: str
     required_cameras: list[RequiredCamera] | None = None
@@ -3625,7 +4564,10 @@ class JobSubmissionRecord(BaseModel):
     operator: JobOperator | None = None
     purpose: str
     request: Annotated[
-        RecordedJobRequest1 | RecordedJobRequest2 | RecordedJobRequest3,
+        RecordedJobRequest1
+        | RecordedJobRequest2
+        | RecordedJobRequest3
+        | RecordedJobRequest4,
         Field(description="Submission fields retained in job history."),
     ]
     request_fingerprint: Annotated[

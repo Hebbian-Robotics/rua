@@ -768,8 +768,11 @@ async def main(
         ),
     ] = (),
     server: Annotated[
-        str | None, Parameter(help="RUA server URL. Overrides HEBBIAN_RUA_SERVER_URL.")
+        str | None, Parameter(help="RUA API URL. Overrides RUA_API_URL.")
     ] = None,
+    record: Annotated[
+        bool, Parameter(help="Record the robot session that this run starts.")
+    ] = True,
 ) -> int | None:
     print(
         "Example agent. This script runs a simple agent loop. Extend the example "
@@ -820,17 +823,18 @@ async def main(
             except ValueError as error:
                 command_line.error_console.print(str(error), markup=False)
                 return 2
-            await run_task(
-                client,
-                provider,
-                model,
-                task,
-                arm_name,
-                list(camera),
-                optional_cameras=optional_camera,
-                tracer_provider=tracer_provider,
-                persistent_reasoning=persistent_reasoning,
-            )
+            async with client.session(record=record):
+                await run_task(
+                    client,
+                    provider,
+                    model,
+                    task,
+                    arm_name,
+                    list(camera),
+                    optional_cameras=optional_camera,
+                    tracer_provider=tracer_provider,
+                    persistent_reasoning=persistent_reasoning,
+                )
     return None
 
 

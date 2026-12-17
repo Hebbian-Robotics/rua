@@ -13,11 +13,14 @@ import {
 import { TriangleAlertIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { createActor } from "xstate";
+import { z } from "zod";
 import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
 import { serverJson } from "../../api.js";
 import { errorMessage } from "../../errors.js";
 import { createCameraConnectionMachine } from "./camera-connection-machine.js";
+
+const sharedCameraNamesSchema = z.array(z.string());
 
 type CameraFeed = { name: string } & (
   | { kind: "room"; track: RemoteTrack }
@@ -233,16 +236,21 @@ export function useCameraRoom(): CameraRoomState {
       };
     }
 
-    const disposePrimary = watchRoom(async () => {
-      const access = await loadAccess();
-      if (!active) return access;
-      const sources = access.shared_cameras ?? [];
-      const authorized = new Set(sources.map(({ name }) => name));
+    function removeUnassignedRooms(names: Iterable<string>) {
+      const authorized = new Set(names);
       for (const [name, dispose] of sharedRooms) {
         if (authorized.has(name)) continue;
         dispose();
         sharedRooms.delete(name);
       }
+    }
+
+    function syncSharedRooms(
+      sources: NonNullable<
+        Awaited<ReturnType<typeof loadAccess>>["shared_cameras"]
+      >,
+    ) {
+      removeUnassignedRooms(sources.map(({ name }) => name));
       for (const source of sources) {
         if (sharedRooms.has(source.name)) continue;
         let initialGrant: CameraAccess | undefined = source;
@@ -260,9 +268,43 @@ export function useCameraRoom(): CameraRoomState {
         }, source.name);
         sharedRooms.set(source.name, dispose);
       }
+    }
+    let remote = false;
+    let refreshing = false;
+    const disposePrimary = watchRoom(async () => {
+      const access = await loadAccess();
+      if (active) {
+        remote = true;
+        syncSharedRooms(access.shared_cameras ?? []);
+      }
       return access;
     });
+    const updates = new AbortController();
+    async function refreshSharedRooms() {
+      if (!active || !remote || refreshing) return;
+      refreshing = true;
+      try {
+        const names = sharedCameraNamesSchema.parse(
+          await serverJson("/api/media/shared-cameras", {
+            signal: updates.signal,
+          }),
+        );
+        if (!active) return;
+        removeUnassignedRooms(names);
+        if (names.some((name) => !sharedRooms.has(name))) {
+          const access = await loadAccess();
+          if (active) syncSharedRooms(access.shared_cameras ?? []);
+        }
+      } catch {
+        // WHY: The room connection and server-side revocation handle temporary outages.
+      } finally {
+        refreshing = false;
+      }
+    }
+    const timer = window.setInterval(() => void refreshSharedRooms(), 2_000);
     return () => {
+      window.clearInterval(timer);
+      updates.abort();
       active = false;
       disposePrimary();
       for (const dispose of sharedRooms.values()) dispose();

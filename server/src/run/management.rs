@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -23,10 +23,17 @@ use tokio::time::Instant;
 use super::Management;
 use super::groups::{Group, Installed};
 
+pub(super) mod cameras;
+pub(super) mod controllers;
+pub(super) mod robots;
+
 struct OperatorApi {
     group: Arc<Group>,
     id: String,
-    provisioned: Arc<BTreeSet<String>>,
+    // INVARIANT: Membership spans the arms this server provisions plus the
+    // registered arms the current revision adds, even while fewer run.
+    provisioned: Vec<String>,
+    membership: crate::web::Membership,
     store: Arc<dyn Management>,
     editing: Mutex<()>,
 }
@@ -123,21 +130,26 @@ impl Maintenance {
     }
 }
 
-pub(super) fn routes(
-    group: &Arc<Group>,
-    id: &str,
-    store: &Arc<dyn Management>,
-    provisioned: &Arc<BTreeSet<String>>,
-) -> anyhow::Result<Router> {
+pub(super) fn management_token() -> anyhow::Result<Arc<str>> {
     let token = std::env::var("RUA_MANAGEMENT_TOKEN")?;
     ensure!(
         token.len() >= 32 && token.bytes().all(|byte| byte.is_ascii_graphic()),
         "RUA_MANAGEMENT_TOKEN needs at least 32 visible ASCII characters"
     );
+    Ok(Arc::from(token))
+}
+
+pub(super) fn routes(
+    group: &Arc<Group>,
+    id: &str,
+    store: &Arc<dyn Management>,
+    membership: &crate::web::Membership,
+) -> anyhow::Result<Router> {
     let operations = Arc::new(OperatorApi {
         group: Arc::clone(group),
         id: id.to_owned(),
-        provisioned: Arc::clone(provisioned),
+        provisioned: store.provisioned_arms(id),
+        membership: Arc::clone(membership),
         store: Arc::clone(store),
         editing: Mutex::new(()),
     });
@@ -153,7 +165,7 @@ pub(super) fn routes(
         .with_state(operations)
         .nest("/configuration/runtime", group.operator_runtime_routes())
         .route_layer(middleware::from_fn_with_state(
-            Arc::<str>::from(token),
+            management_token()?,
             authorize,
         )))
 }
@@ -280,15 +292,14 @@ struct Conditions {
 }
 
 impl Conditions {
-    fn parse(headers: &HeaderMap) -> Result<Self> {
+    fn revision(headers: &HeaderMap) -> Result<u64> {
         let etag = single(headers, "if-match")?.ok_or_else(|| {
             Problem(
                 StatusCode::PRECONDITION_REQUIRED,
                 "Supply the current configuration ETag in If-Match".into(),
             )
         })?;
-        let expected = etag
-            .strip_prefix('"')
+        etag.strip_prefix('"')
             .and_then(|value| value.strip_suffix('"'))
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|revision| etag == format!("\"{revision}\""))
@@ -297,7 +308,11 @@ impl Conditions {
                     StatusCode::BAD_REQUEST,
                     "If-Match must contain one quoted decimal revision".into(),
                 )
-            })?;
+            })
+    }
+
+    fn parse(headers: &HeaderMap) -> Result<Self> {
+        let expected = Self::revision(headers)?;
         Ok(Self {
             expected,
             operator_proof: single(headers, "x-rua-operator-proof")?.map(str::to_owned),
@@ -482,6 +497,15 @@ pub(super) fn installed_matches(active: &Installed, target: &ConfigurationRevisi
 }
 
 impl OperatorApi {
+    fn arms(&self) -> Vec<String> {
+        self.membership
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     // WHY: Reading a remote authority can be slow. Stop and disable commands
     // must still reach a busy controller while we check the expected revision.
     fn expected(&self, conditions: &Conditions) -> Result<ConfigurationRevision> {
@@ -518,12 +542,13 @@ impl OperatorApi {
     }
 
     fn reserve(&self) -> Result<tokio::sync::RwLockWriteGuard<'_, Option<Installed>>> {
+        let current = self.group.current.try_write().map_err(|_| {
+            Problem::blocked("A request is still in progress. Retry when the group is idle.")
+        })?;
         if self.group.shutdown_requested.load(Ordering::Acquire) {
             return Err(Problem::unavailable());
         }
-        self.group.current.try_write().map_err(|_| {
-            Problem::blocked("A request is still in progress. Retry when the group is idle.")
-        })
+        Ok(current)
     }
 
     fn apply(
@@ -561,19 +586,38 @@ impl OperatorApi {
             }
             desired
         };
-        let provisioned = self.provisioned.iter().cloned().collect::<Vec<_>>();
+        // WHY: Only arms this server provisions may omit a serial; any other
+        // arm, even one already installed, must name its adapter.
+        let provisioned = self.provisioned.clone();
         let revision = ConfigurationPlan::new(&desired, &provisioned, target.clone())
             .and_then(|plan| plan.target_revision())
             .map_err(|error| Problem(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+        // INVARIANT: Build while holding the group, so the candidate carries the
+        // camera registry as it stands when it is installed. A camera edit
+        // applied in between could otherwise be reverted.
+        let current = self.reserve()?;
+        self.require_closed_session()?;
         let candidate = self.store.build(&self.id, target, revision).map_err(|_| {
             Problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Configuration is incompatible with the provisioned arms, cameras or host".into(),
             )
         })?;
-        let current = self.reserve()?;
         let active = current.as_ref();
-        let _attachment = self.reserve_idle(active, MaintenanceScope::Configuration)?;
+        let _attachment = if let Some(active) =
+            active.filter(|active| active.can_retain_controller(&desired, target))
+        {
+            if !self.group.keeps_media(active, &candidate.media, target)
+                && !active.mounted.recording.ready_for_maintenance()
+            {
+                return Err(Problem::blocked(
+                    "Capture changes that restart media must wait for the recording to finish",
+                ));
+            }
+            None
+        } else {
+            self.reserve_idle(active, MaintenanceScope::Configuration)?
+        };
         self.group
             .maintenance
             .check_configuration(conditions.maintenance)?;
@@ -605,6 +649,12 @@ impl OperatorApi {
             Ok(committed)
                 if committed.revision == revision && &committed.configuration == target =>
             {
+                let mut membership = self
+                    .membership
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *membership = self.provisioned.iter().cloned().collect();
+                membership.extend(target.arms.keys().cloned());
                 Ok(committed)
             }
             Ok(_) => Err(self.failed_write(active, desired, None)),
@@ -698,11 +748,21 @@ impl OperatorApi {
         Ok(())
     }
 
+    fn require_closed_session(&self) -> Result<()> {
+        if self.group.sessions.is_closed() {
+            return Ok(());
+        }
+        Err(Problem::blocked(
+            "End the robot's session before changing its configuration: rua disconnect --all",
+        ))
+    }
+
     fn reserve_idle(
         &self,
         active: Option<&Installed>,
         scope: MaintenanceScope,
     ) -> Result<Option<OwnedSemaphorePermit>> {
+        self.require_closed_session()?;
         let Some(installed) = active else {
             return Ok(None);
         };
@@ -741,7 +801,7 @@ impl OperatorApi {
                 .revision
                 .as_ref()
                 .is_some_and(|applied| applied.configuration.parked)
-                && !supervisor.awaiting_initial_connection())
+                && !supervisor.awaiting_remote_connection())
         {
             self.group
                 .runtime
@@ -759,7 +819,7 @@ impl OperatorApi {
             desired,
             maintenance_remaining_seconds: self.group.maintenance.remaining(),
             applied_revision: None,
-            provisioned_arms: self.provisioned.iter().cloned().collect(),
+            provisioned_arms: self.arms(),
             active_arms: Vec::new(),
             controller: ControllerStatus::Unavailable {
                 reason: "The requested controller configuration could not start".into(),

@@ -104,6 +104,7 @@ async fn connect(
             .map(|arm| arm.name.clone())
             .collect(),
         id,
+        crate::host_identity::local_board_serial().map(|serial| serial.to_string()),
     )
     .await?;
     let assignment = Assignment {

@@ -8,7 +8,12 @@ import pytest
 
 from examples.mujoco_sim.arm_config import load_server_arms
 from hebbian_rua.simulator import PlantConnection, PlantDisconnected, SimState
-from tests.fixture_server import MUJOCO_PROFILE, ServerProcess, write_server_config
+from tests.fixture_server import (
+    MUJOCO_PROFILE,
+    ServerProcess,
+    robot_url,
+    write_server_config,
+)
 
 
 def test_simulator_exchanges_plant_messages() -> None:
@@ -64,6 +69,8 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
             [
                 "--local-only-no-remote-cameras",
                 "--config",
+                str(tmp_path / "server.json"),
+                "--configuration-directory",
                 str(
                     write_server_config(
                         tmp_path / "server.json", profile, "simulator", ("bench_b",)
@@ -79,6 +86,7 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
                 str(work / "traces"),
             ],
             executable=server_binary,
+            workspace_database=tmp_path / "workspaces.sqlite3",
         )
         try:
             address = server.http_server()
@@ -87,7 +95,7 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
             base_pose = configs["bench_b"].base_pose
             assert base_pose is not None
             assert base_pose.model_dump(mode="json") == expected_base
-            response = httpx2.get(f"{address}/state", timeout=5)
+            response = httpx2.get(f"{robot_url(address)}/state", timeout=5)
             response.raise_for_status()
             (arm,) = response.json()["arms"]
             assert arm["arm"] == "bench_b"

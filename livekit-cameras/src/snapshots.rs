@@ -1,3 +1,4 @@
+use livekit_cameras::read_rooms;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -13,9 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use hebbian_contracts::{
-    CameraListing, CameraStatus, MediaState, MediaStatusReport, unix_nanoseconds,
-};
+use hebbian_contracts::{CameraListing, CameraStatus, MediaState, MediaStatusReport};
 use livekit::webrtc::video_frame::VideoRotation;
 use livekit_camera_frames::{CameraFrame, CameraFrames, LatestFrame, TrackIdentity, camera_frame};
 use livekit_camera_publisher::capture::CapturedI420Frame;
@@ -112,7 +111,7 @@ impl Snapshots {
         if let Ok(image) = camera_frame(
             &buffer,
             VideoRotation::VideoRotation0,
-            frame.captured_at_unix_ns,
+            Some(frame.captured_at_unix_ns),
             Instant::now(),
         ) {
             self.frames.insert(&format!("local:{name}"), image);
@@ -264,30 +263,6 @@ async fn follow_room_subscriptions<Subscription: Future<Output = ()> + Send + 's
     while subscribers.join_next().await.is_some() {}
 }
 
-async fn read_rooms(path: &std::path::Path) -> std::io::Result<BTreeSet<String>> {
-    let file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(error),
-    };
-    let mut bytes = Vec::new();
-    file.take(65_537).read_to_end(&mut bytes).await?;
-    if bytes.len() > 65_536 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Too many camera subscription bytes",
-        ));
-    }
-    let rooms: BTreeSet<String> = serde_json::from_slice(&bytes)?;
-    if rooms.iter().any(String::is_empty) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Empty camera room name",
-        ));
-    }
-    Ok(rooms)
-}
-
 async fn ask_socket(path: &PathBuf, request: serde_json::Value) -> Option<(SocketReply, Vec<u8>)> {
     tokio::time::timeout(Duration::from_secs(7), async {
         let mut connection = UnixStream::connect(path).await.ok()?;
@@ -359,7 +334,7 @@ async fn snapshot(State(state): State<Snapshots>, Path(name): Path<String>) -> R
             && reply.error.is_none()
             && reply.bytes.is_some()
         {
-            return image_response(jpeg, u128::from(unix_nanoseconds()));
+            return image_response(jpeg, None);
         }
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -388,18 +363,18 @@ async fn local_cameras(State(state): State<Snapshots>) -> Json<Vec<CameraListing
     Json(cameras)
 }
 
-fn image_response(jpeg: Vec<u8>, timestamp: u128) -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "image/jpeg".to_owned()),
-            (
-                header::HeaderName::from_static("x-captured-at-unix-ns"),
-                timestamp.to_string(),
-            ),
-        ],
-        jpeg,
-    )
-        .into_response()
+fn image_response(jpeg: Vec<u8>, captured_at_unix_ns: Option<u128>) -> Response {
+    let content_type = [(header::CONTENT_TYPE, "image/jpeg")];
+    if let Some(timestamp) = captured_at_unix_ns {
+        (
+            content_type,
+            [("x-captured-at-unix-ns", timestamp.to_string())],
+            jpeg,
+        )
+            .into_response()
+    } else {
+        (content_type, jpeg).into_response()
+    }
 }
 
 #[cfg(test)]
@@ -484,7 +459,7 @@ mod tests {
             jpeg: Arc::from(jpeg),
             width: 1,
             height: 1,
-            captured_at_unix_ns: unix_nanoseconds().into(),
+            captured_at_unix_ns: Some(12345),
             received_at: Instant::now(),
         };
         snapshots.frames.insert("local:wrist", frame(*b"first"));
@@ -538,7 +513,7 @@ mod tests {
                     jpeg: Arc::from([1_u8, 2, 3]),
                     width: 1,
                     height: 1,
-                    captured_at_unix_ns: 12345,
+                    captured_at_unix_ns: Some(12345),
                     received_at,
                 },
             );
@@ -562,7 +537,7 @@ mod tests {
             jpeg: jpeg.clone(),
             width: 1,
             height: 1,
-            captured_at_unix_ns: 12345,
+            captured_at_unix_ns: Some(12345),
             received_at: Instant::now(),
         };
         snapshots.frames.insert("track", frame.clone());
@@ -578,6 +553,20 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["content-type"], "image/jpeg");
         assert_eq!(response.headers()["x-captured-at-unix-ns"], "12345");
+        assert_eq!(response.bytes().await?.as_ref(), jpeg.as_ref());
+        snapshots.frames.insert(
+            "track",
+            CameraFrame {
+                captured_at_unix_ns: None,
+                ..frame.clone()
+            },
+        );
+        let response = client
+            .get(format!("http://{address}/cameras/front"))
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("x-captured-at-unix-ns"));
         assert_eq!(response.bytes().await?.as_ref(), jpeg.as_ref());
         snapshots.frames.insert(
             "track",

@@ -23,44 +23,18 @@ target/release/hebbian-rua-server controller --help
 ## Configuring the server
 
 Use [automatic discovery](install-from-source.md#start-with-a-registered-arm)
-for one registered SO-101. For explicit assignments, run `serve --config server.json`.
-Each key in `arms` is an API name. Its `profile` is a bundled name or a TOML
-path relative to the JSON file. `profile_arm` selects an arm in that profile.
-
-Assign each arm to exactly one group. This example uses two independent
-stand-ins with no physical devices.
-
-```json
-{
-  "arms": {
-    "left": {
-      "profile": "so101-sim-only-no-real-arm",
-      "profile_arm": "arm",
-      "base_pose": { "position_meters": [0.0, 0.2, 0.0], "yaw_radians": 0.0 }
-    },
-    "right": {
-      "profile": "so101-sim-only-no-real-arm",
-      "profile_arm": "arm",
-      "base_pose": { "position_meters": [0.0, -0.2, 0.0], "yaw_radians": 0.0 }
-    }
-  },
-  "controllers": {
-    "left_controller": { "arms": ["left"], "deployment": { "mode": "stand_in" } },
-    "right_controller": { "arms": ["right"], "deployment": { "mode": "stand_in" } }
-  }
-}
-```
+for one registered SO-101. For explicit assignments, follow the
+[controller provisioning guide](controller-configuration.md). Each arm key
+is an API name. A registered arm uses its adapter serial. A profile arm
+selects a bundled profile or a TOML path relative to `files_directory`.
 
 Group arms that coordinate or could collide. A synchronized step must fit in
 one group, whose arms need collision models and base poses in the same frame.
 Arms in different groups can run at different rates.
 
-You can start the server before assigning any arms. Use
-`{"arms": {}, "controllers": {}}` as the configuration. The server answers
-`GET /health` and reports empty inventories without starting a controller or
-media process. Add an arm and its controller to the file and restart the
-server when the hardware is ready. Each configured controller must own at
-least one arm.
+Start with an empty configuration directory to serve an empty fleet.
+Use `rua operator controllers apply` to add the first controller while the
+server runs. Each controller must own at least one arm.
 
 The local deployment modes are `hardware`, `simulator`, and `stand_in`.
 For a separately launched controller, use `remote` with `address`,
@@ -75,41 +49,34 @@ classical key exchange with the same listener.
 ### Serving independent controllers from one process
 
 To isolate jobs, events, history, recordings and LiveKit rooms behind one
-HTTP listener, merge this object into the example above. Include every
-controller group and give each a distinct loopback media address.
+HTTP listener, give each provisioning record a distinct loopback
+`media_address`, such as `127.0.0.1:8871` and `127.0.0.1:8872`.
+The record also holds its `storage_id`, `camera_publish_issuer`, `cameras`
+and `usb_cameras`.
 
-```json
-{
-  "api_groups": {
-    "left_controller": { "media_address": "127.0.0.1:8871" },
-    "right_controller": { "media_address": "127.0.0.1:8872" }
-  }
-}
-```
-
-Append `/v1/controllers/<group>` to the origin for a controller-specific SDK
-URL. The CLI accepts it via `--server` or `HEBBIAN_RUA_SERVER_URL`. This also
-works with one controller. Each isolated API has its own instance ID. The private `/groups/<group>`
+Each controller group is one robot. The server serves it at
+`/v1/robots/{robot_id}`. Pass the server origin to the CLI or SDK and choose
+the robot with `--robot` or `RUA_ROBOT`. Each isolated API has its own
+instance ID. The private `/groups/<group>`
 mount also serves local media and health checks.
 
 | Request | Result |
 | --- | --- |
-| `GET /v1/controllers` | Controllers and their arm IDs |
-| `GET /v1/arms` | Arm IDs and owning controllers |
-| `GET /v1/arms/<arm-id>/state` | One arm's state |
-| `GET /v1/controllers/left_controller/state` | State for the example's left group |
+| `GET /v1/robots` | Robots, their arms and readiness |
+| `GET /v1/robots/<robot-id>` | One robot |
+| `GET /v1/robots/<robot-id>/state` | State for that robot's arms |
 
-Set an API group's optional `storage_id` when renaming a controller route that
+Set a controller's optional `storage_id` when renaming a controller route that
 already has recordings or run history. Use the group's previous storage ID
 (or its previous group name if unset). The same ID selects local recordings,
 the recording archive, and Postgres run history. IDs must be distinct within
 the server regardless of case and follow the same naming rules as controller groups. An unset
 ID uses the current group name.
 
-Root inventory covers the whole server. Group inventory covers only that
-controller. When using a gateway, restrict the origin to that gateway and
-set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to disable root inventory and
-require the gateway's expected arm set on canonical controller routes.
+Robot routes cover only that controller. When using a gateway, restrict the
+origin to that gateway and set `RUA_REQUIRE_CONTROLLER_MEMBERSHIP=true` to
+require the gateway's expected arm set on operator routes under
+`/v1/controllers/{controller_id}`.
 
 Configure `cameras` and `usb_cameras` inside each API group. The simulator
 camera socket requires an unscoped deployment. The default
@@ -134,9 +101,13 @@ for older controllers.
 
 | Arm assignment | Configuration |
 | --- | --- |
-| [Registered SO-101](so101-manual-control.md#automatically-select-a-registered-so-101) | Make the registry available on the server. Set `so101_serial` on the arm to load its setup and calibration and select its controller USB adapter. |
-| [Explicit Feetech profile](hardware.md#use-an-existing-lerobot-calibration) | Map arm names to adapter serials in the deployment's `usb_serials`. An arm's optional `calibration_directory` overrides the LeRobot root. Put `robots/so_follower/<calibration-id>.json` under it. |
+| [Registered SO-101](so101-manual-control.md#automatically-select-a-registered-so-101) | Make the registry available on the server. Use `{"source":"registered","serial":"ARM_A"}` to select the adapter and load its setup and calibration. |
 | Local configuration files | Pass `--arm NAME=PATH` per arm and `--hardware` for real servos. Both sides must derive the same configuration ID from the files and assets. Use server-provided configuration for assigned USB serials. |
+
+Each time the server builds a registered arm configuration it reads the current
+`setup.toml` and `calibration.json` from the registry. Existing controllers keep
+their running configuration until it is rebuilt. The server leaves any
+[local LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration) untouched.
 
 Relative paths use the server JSON directory. The server validates calibration
 and sends the resulting limits. Keep meshes under the URDF directory and use
@@ -145,10 +116,10 @@ Unix controllers verify assets by digest and share them across arms in
 `$XDG_CACHE_HOME/rua/controller-models` (default `~/.cache/rua/controller-models`).
 Support and disable the arms before restarting both processes after changes.
 
-Inspect `GET /controllers` or `GET /controllers/{group}`. Losing a controller
+Inspect `GET /v1/robots/{robot_id}/controller`. Losing a controller
 fences its arms and stops affected jobs. Other online groups remain available.
 For a **local** controller, [support all affected arms](so101-manual-control.md#recovering-from-a-fault)
-before sending `{"supported": true}` to `POST /controllers/{group}/reconnect`.
+before sending `{"supported": true}` to `POST /v1/robots/{robot_id}/controller/reconnect`.
 
 ### Enrolling a remote SO-101
 
@@ -161,7 +132,7 @@ per group. As the server user, issue a code for that file. It expires after
 target/release/hebbian-rua-server pairing-code --file /path/to/private/left-controller.pairing
 ```
 
-A hosted gateway can instead call `POST /controllers/{group}/pairing-code`
+A hosted gateway can instead call `POST /v1/controllers/{controller_id}/pairing-code`
 on the private origin. Set `pairing_issuer_credential_env` to the variable
 holding a separate random UUID v4 bearer credential. Restrict the credential
 and endpoint to the gateway.
@@ -196,27 +167,27 @@ Set `RUA_CONTROLLER_CREDENTIAL` on both hosts to the
 [group credential](#remote-controller-configuration-and-status). Keep it
 separate from participant API keys. Replace `ARM_A` with the adapter serial.
 
+Save the provisioning record as `main.json`. Put the certificate and key
+in the server's configured files directory.
+
 ```json
 {
-  "arms": { "arm": { "profile": "so101.toml", "profile_arm": "arm" } },
-  "controllers": {
-    "main": {
-      "arms": ["arm"],
-      "deployment": {
-        "mode": "remote",
-        "address": "0.0.0.0:8793",
-        "credential_env": "RUA_CONTROLLER_CREDENTIAL",
-        "tls_certificate": "fullchain.pem",
-        "tls_key": "private-key.pem",
-        "usb_serials": { "arm": "ARM_A" }
-      }
-    }
+  "arms": { "arm": { "source": "registered", "serial": "ARM_A" } },
+  "deployment": {
+    "mode": "remote",
+    "address": "0.0.0.0:8793",
+    "credential_env": "RUA_CONTROLLER_CREDENTIAL",
+    "tls_certificate": "fullchain.pem",
+    "tls_key": "private-key.pem"
   }
 }
 ```
 
+With the [management API](controller-configuration.md#enable-local-configuration-management)
+running, provision the controller.
+
 ```sh
-hebbian-rua-server serve --config /path/to/server.json --work-directory /path/to/work
+rua operator controllers apply main main.json
 ```
 
 On the arm computer, start the controller.
@@ -281,8 +252,8 @@ that process and its guards running throughout a controller update.
    requires a full installation with the arms disabled or powered off.
 2. On a [managed group](controller-configuration.md#enable-local-configuration-management),
    read `GET /v1/controllers/{id}/configuration/status`. Record the revision,
-   configuration ID, motor runtime ID and arm modes. Wait for all work and
-   recording to finish. Each arm must be holding, disabled or reporting an idle disconnected bus.
+   configuration ID, motor runtime ID and arm modes. Wait for all work and the
+   [session](sessions.md) to end. Each arm must be holding, disabled or reporting an idle disconnected bus.
    A lost controller connection does not qualify. Independently
    check the host's motor service and its active lock on `motor.lock` in the
    shared directory. The file holds two space-separated UUIDs. The first
@@ -345,7 +316,7 @@ cargo run --locked -p hebbian-rua-server -- serve \
   --config examples/observation_only/server.json --local-only-no-remote-cameras
 ```
 
-Check `arms[].measured_joints` in `GET /state`. An enable request should
+Check `arms[].measured_joints` in `GET /v1/robots/{robot_id}/state`. An enable request should
 return an observation-only error.
 
 For a custom backend, specify the URDF, joint order, motion and effort limits
@@ -379,6 +350,25 @@ For example, `RUST_LOG=warn,hebbian_rua_controller::guard=debug` shows guard
 startup details alongside warnings and errors. The server's child processes
 inherit the filter. Guard reports and the bound HTTP address are emitted
 independently of it.
+
+## Live target updates
+
+The controller accepts live motion through the same fenced command link as
+other arm commands. These are internal controller messages. The public job API
+still takes a fixed plan.
+
+- `StartLiveMotion` takes the first target and returns one command ID. Joint
+  targets can include a gripper opening. Learned pose targets require a policy.
+- `UpdateLiveMotion` replaces the target for that ID. Sequence numbers start
+  at one and may skip values. A late or duplicate update cannot change the
+  target or refresh its deadline. The target kind and joint speed stay fixed.
+- `FinishLiveMotion` closes updates immediately. The motor loop brakes and
+  holds. Updates also expire after `stream_goal_timeout_seconds` without a
+  valid target, even between motor ticks.
+
+The controller measures that timeout from local receipt. A sender must discard
+superseded input before transmission. Sequence numbers alone cannot identify
+a delayed first target.
 
 ## Motion path boundaries
 
@@ -444,7 +434,7 @@ rua debug traces pull --output ./traces
 ```
 
 Pass listed IDs to `pull` to select files. Downloads use `<trace-id>.jsonl.gz`.
-The same ID works with `GET /traces/{id}` and survives restarts at the same
+The same ID works with `GET /v1/robots/{robot_id}/traces/{id}` and survives restarts at the same
 path.
 
 Local controllers normally write `controller-*-trace.jsonl` under
@@ -454,9 +444,23 @@ keep separate trace directories.
 
 HTTPS controllers queue completed segments and retry uploads on reconnect
 with the same enrollment. They retain files until the server confirms the
-digest. With [Azure storage](recording.md#azure-blob-recording-storage),
+digest. With an [object store archive](recording.md#recording-archives),
 confirmation follows upload to a separate prefix in the recording container.
 Archived traces remain available after server disk replacement.
+On managed servers, operators can list completed segments with
+`GET /v1/trace-archives/{controller}` and download one with
+`GET /v1/trace-archives/{controller}/{trace}`. Use the archive scope (the API group's `storage_id`, or its name if
+unset) and the management bearer credential. These endpoints
+read the object store directly, including after the controller is removed.
+
+### Export motor health snapshots
+
+Set `RUA_MOTOR_METRICS_PATH` on the motor runtime to publish a Prometheus
+textfile every 30 seconds. The file reports the last window's deadline
+misses, longest cycle, maximum feedback age and number of arms without
+feedback. Compare `rua_pi_motor_sample_unixtime` with the current time to
+exclude stale snapshots from stopped runtimes. File writes run on the
+diagnostics worker outside the control loop.
 
 ### Measure cycle timing
 

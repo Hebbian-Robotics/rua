@@ -5,15 +5,12 @@
 mod routes;
 
 use hebbian_contracts::MediaStatusReport;
-use opentelemetry::propagation::TextMapPropagator;
-use opentelemetry_http::HeaderInjector;
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use reqwest::{Method, Response};
 use serde::Serialize;
-use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use super::RuaClient;
 use crate::error::{Error, Result};
+use crate::session::CONNECTION_HEADER;
 use crate::transport::endpoint;
 
 /// One JPEG frame and when it was captured.
@@ -26,7 +23,7 @@ pub struct CameraJpeg {
 
 const CAPTURED_AT_HEADER: &str = "X-Captured-At-Unix-Ns";
 
-async fn checked(response: Response) -> Result<Response> {
+pub(crate) async fn checked(response: Response) -> Result<Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -62,7 +59,7 @@ impl RuaClient {
         query: &[(&str, Option<&str>)],
     ) -> Result<Response> {
         let shared = self.reader.observations();
-        let mut url = endpoint(&shared.url, segments)?;
+        let mut url = endpoint(shared.url.url().await?, segments)?;
         url.set_query(None);
         for &(key, value) in query {
             if let Some(value) = value {
@@ -73,17 +70,22 @@ impl RuaClient {
             .authentication
             .request(&self.http, method, url)
             .await?;
+        // WHY: Reads and stops ignore the connection, so every request can carry it.
+        let request = match self.connection.id() {
+            Some(id) => request.header(CONNECTION_HEADER, id.as_str()),
+            None => request,
+        };
         let request = match body {
             Some(body) => request.json(body),
             None => request,
         };
-        let mut request = request.build()?;
+        let request = request.build()?;
         let span = tracing::Span::current();
-        TraceContextPropagator::new()
-            .inject_context(&span.context(), &mut HeaderInjector(request.headers_mut()));
-        let response = self.http.execute(request).await.inspect_err(|_| {
-            span.record("otel.status_code", "ERROR");
-        })?;
+        let response = crate::telemetry::execute(&self.http, request)
+            .await
+            .inspect_err(|_| {
+                span.record("otel.status_code", "ERROR");
+            })?;
         span.record("http.response.status_code", response.status().as_u16());
         if !response.status().is_success() {
             span.record("otel.status_code", "ERROR");

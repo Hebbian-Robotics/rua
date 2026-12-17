@@ -21,18 +21,14 @@ pub struct CameraListing {
     pub available: bool,
 }
 
-/// A configured arm and the controller that owns it.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct ArmDescriptor {
-    pub id: String,
-    pub controller_id: String,
-}
-
 /// A configured controller and its coordinated set of arms.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ControllerDescriptor {
     pub id: String,
     pub arm_ids: Vec<String>,
+    /// The robot the controller currently runs, when robots are recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub robot_id: Option<String>,
 }
 
 /// Configured robot and camera capabilities, independent of live arm feedback.
@@ -65,6 +61,14 @@ pub struct HistoryQuery {
     pub operator: Option<crate::OperatorRole>,
     #[serde(default)]
     pub failures_only: bool,
+    /// Only runs, and tasks with runs or events, recorded for this robot.
+    pub robot_id: Option<crate::RobotId>,
+    /// Only runs and tasks from any of these sessions. Omit it to search everything.
+    pub session_ids: Option<Vec<crate::SessionId>>,
+    /// Only runs submitted, and tasks with events received, at or after this time.
+    pub from_unix_nano: Option<crate::UnixNanos>,
+    /// Only runs submitted, and tasks with events received, before this time.
+    pub until_unix_nano: Option<crate::UnixNanos>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -84,6 +88,11 @@ pub struct HistoryJobMatch {
     pub phase: Option<crate::JobRunPhase>,
     pub rejection: Option<String>,
     pub submitted_unix_nano: crate::UnixNanos,
+    /// The robot the controller was when the run was admitted. Runs from before
+    /// robots were recorded have none.
+    pub robot_id: Option<crate::RobotId>,
+    /// The session the run was submitted in. Runs from before sessions have none.
+    pub session_id: Option<crate::SessionId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

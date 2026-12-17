@@ -40,6 +40,7 @@ pub struct ControllerIngress {
     trace_directories: std::collections::BTreeMap<String, std::path::PathBuf>,
     trace_uploads: Semaphore,
     trace_archive: Option<recordings::TraceArchive>,
+    reported_board: Option<Arc<tokio::sync::watch::Sender<Option<hebbian_contracts::BoardSerial>>>>,
 }
 
 #[derive(Clone)]
@@ -71,9 +72,18 @@ impl ControllerIngress {
                 trace_directories: std::collections::BTreeMap::new(),
                 trace_uploads: Semaphore::new(1),
                 trace_archive: None,
+                reported_board: None,
             },
             accepted,
         )
+    }
+
+    pub(crate) fn with_reported_board(
+        mut self,
+        reported_board: Arc<tokio::sync::watch::Sender<Option<hebbian_contracts::BoardSerial>>>,
+    ) -> Self {
+        self.reported_board = Some(reported_board);
+        self
     }
     pub(crate) fn with_pairing_code_file(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.pairing_code_file = path;
@@ -264,6 +274,20 @@ impl ControllerLink for ControllerIngress {
         let attachment = Arc::clone(&self.admissions.attachment)
             .try_acquire_owned()
             .map_err(|_| Status::already_exists("Controller already attached"))?;
+        if let Some(reported_board) = &self.reported_board {
+            // WHY: An unreadable serial is not a different board, so it keeps the last one.
+            if let Some(board) = hello
+                .board_serial
+                .as_deref()
+                .and_then(crate::host_identity::parse_board_serial)
+            {
+                reported_board.send_if_modified(|current| {
+                    let changed = current.as_ref() != Some(&board);
+                    *current = Some(board);
+                    changed
+                });
+            }
+        }
         let (mut connection, stream) = GrpcConnection::accept(incoming, instance);
         connection.retain_attachment(attachment);
         self.accepted
