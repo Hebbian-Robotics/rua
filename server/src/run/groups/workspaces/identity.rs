@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
 use crate::workspace_catalog::{
-    IdentityVerifierConfiguration, WorkspaceIdentityFactory, WorkspaceIdentityKind,
+    IdentityVerifierConfiguration, SignInClient, WorkspaceIdentityFactory, WorkspaceIdentityKind,
     WorkspaceIdentityVerifier, WorkspaceLoginProfile,
 };
 
@@ -373,8 +373,18 @@ impl Provider {
                 };
                 let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
                 return Ok(
-                    (identity.expires_at > now && !identity.subject.trim().is_empty())
-                        .then(|| self.account_actor(identity.subject, identity.expires_at)),
+                    (identity.expires_at > now && !identity.subject.trim().is_empty()).then(|| {
+                        match identity.client {
+                            SignInClient::FirstParty => {
+                                self.account_actor(identity.subject, identity.expires_at)
+                            }
+                            SignInClient::ConnectedApp => Actor::ConnectedApp {
+                                issuer: self.issuer.clone(),
+                                subject: identity.subject,
+                                expires_at: identity.expires_at,
+                            },
+                        }
+                    }),
                 );
             }
         };
@@ -497,7 +507,7 @@ impl Provider {
             })
             .await?;
         match actor {
-            Actor::Account { expires_at, .. } => {
+            Actor::Account { expires_at, .. } | Actor::ConnectedApp { expires_at, .. } => {
                 let unexpired = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .is_ok_and(|now| now.as_secs() < *expires_at);
@@ -661,6 +671,7 @@ mod tests {
             let attempt = self.0.fetch_add(1, Ordering::Relaxed);
             let (subject, expires_at) = match token {
                 "revocable" if attempt == 0 => ("operator", u64::MAX),
+                "connected-app" => ("operator", u64::MAX),
                 "empty-subject" => (" ", u64::MAX),
                 "expired" => ("operator", 0),
                 "unavailable" => anyhow::bail!("Provider is unavailable"),
@@ -669,6 +680,11 @@ mod tests {
             Ok(Some(crate::workspace_catalog::VerifiedWorkspaceIdentity {
                 subject: subject.into(),
                 expires_at,
+                client: if token == "connected-app" {
+                    SignInClient::ConnectedApp
+                } else {
+                    SignInClient::FirstParty
+                },
             }))
         }
     }
@@ -708,6 +724,12 @@ mod tests {
             provider.verify_api_credential("revocable", None).await,
             Ok(Some(Actor::Account { operator: true, .. }))
         ));
+        // INVARIANT: The operator's own app still gets no operator access.
+        let app = provider.verify_api_credential("connected-app", None).await;
+        assert!(
+            matches!(&app, Ok(Some(actor @ Actor::ConnectedApp { subject, .. }))
+            if subject == "operator" && !actor.is_operator())
+        );
         for token in ["revocable", "empty-subject", "expired"] {
             assert!(matches!(
                 provider.verify_api_credential(token, None).await,
