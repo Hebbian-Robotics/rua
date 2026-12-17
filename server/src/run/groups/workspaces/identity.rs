@@ -623,6 +623,7 @@ pub(super) fn routes(provider: Provider, state: Workspaces) -> Router {
             authenticate,
         ))
         .merge(robots)
+        .merge(super::recordings::download_routes())
         .with_state(state)
         .route("/rua-cloud.json", get(profile).with_state(provider));
     api.layer(axum::middleware::from_fn(

@@ -258,7 +258,7 @@ async fn robot_request(
     guard_stream(response, access)
 }
 
-async fn authorized_robot(
+pub(super) async fn authorized_robot(
     state: &Workspaces,
     actor: &Actor,
     robot_id: uuid::Uuid,

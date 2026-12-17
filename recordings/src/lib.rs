@@ -4,7 +4,7 @@ mod routes;
 mod trace_summary;
 pub use archive::{RecordingArchive, TRACE_QUOTA_BYTES, TraceArchive, archive_read_stream};
 pub use hebbian_contracts::{Recording, Recordings};
-pub use library::RecordingLibrary;
+pub use library::{ArchiveStatus, RecordingLibrary};
 pub use routes::router;
 pub use trace_summary::{MotorTraceSummary, summarize_motor_trace};
 

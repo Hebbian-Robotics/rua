@@ -140,6 +140,7 @@ impl JobHistory {
                          WHERE (?1 IS NULL OR ended_unix_nano IS NULL OR ended_unix_nano >= ?1)
                            AND (?2 IS NULL OR started_unix_nano < ?2)
                            AND (?4 IS NULL OR session ->> '$.workspace_id' = ?4)
+                           AND (?5 IS NULL OR session_id = ?5)
                          ORDER BY started_unix_nano DESC LIMIT ?3",
                     )?
                     .query_map(
@@ -147,7 +148,11 @@ impl JobHistory {
                             signed(query.from_unix_nano)?,
                             signed(query.until_unix_nano)?,
                             i64::try_from(SESSION_LIMIT + 1)?,
-                            workspace_id
+                            workspace_id,
+                            query
+                                .session_id
+                                .as_ref()
+                                .map(hebbian_contracts::SessionId::as_str)
                         ],
                         |row| row.get::<_, String>(0),
                     )?
@@ -242,6 +247,7 @@ mod tests {
                 SessionQuery {
                     from_unix_nano: Some(UnixNanos(40)),
                     until_unix_nano: Some(UnixNanos(50)),
+                    session_id: None,
                 },
                 None,
             )

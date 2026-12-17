@@ -3051,6 +3051,26 @@ class RecordedRobotCorrection(BaseModel):
     recorded_unix_millis: int
 
 
+class RecordingDownloadLink(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    expires_unix_nano: Annotated[
+        str,
+        Field(
+            description="A download that starts before this time can finish after it.",
+            pattern="^[0-9]+$",
+        ),
+    ]
+    path: Annotated[
+        str,
+        Field(
+            description="Path on this server. Add `?filename=name.mcap` to choose the file's name."
+        ),
+    ]
+
+
 class RecordingStatus5(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3265,10 +3285,48 @@ class SessionQuery(BaseModel):
         UnixNanos | None,
         Field(description="Only sessions that were open at or after this time."),
     ] = None
+    session_id: Annotated[
+        str | None,
+        Field(
+            description="Only this session.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ] = None
     until_unix_nano: Annotated[
         UnixNanos | None,
         Field(description="Only sessions that started before this time."),
     ] = None
+
+
+class SessionRecording(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    ended_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    session_id: Annotated[
+        str,
+        Field(
+            description="Identifies one session. Stored runs and agent events refer to it.",
+            pattern="^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        ),
+    ]
+    size_bytes: Annotated[int, Field(ge=0)]
+    started_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+
+
+class SessionRecordings(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    older_before_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(
+            description="Pass this as `before_unix_nano` to list older recordings. None when there are none."
+        ),
+    ] = None
+    recordings: list[SessionRecording]
 
 
 class SpanStatus(BaseModel):

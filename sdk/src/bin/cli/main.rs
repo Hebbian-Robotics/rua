@@ -310,7 +310,7 @@ async fn dispatch(
                 &server
                     .search_sessions(&SessionQuery {
                         from_unix_nano,
-                        until_unix_nano: None,
+                        ..SessionQuery::default()
                     })
                     .await?,
             )

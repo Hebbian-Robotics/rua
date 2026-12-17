@@ -651,6 +651,7 @@ async fn create_phone_invite(
 
 pub struct Mounted {
     pub recording: RecordingManager,
+    pub recording_library: recordings::RecordingLibrary,
     pub arms: ServedArms,
     camera_proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
     shared_camera_grants: Arc<SharedCameraGrants>,
@@ -892,11 +893,12 @@ pub fn mount_with_telemetry(
             }),
         )
         .merge(crate::recording::router(manager.clone()))
-        .merge(recordings::router(recording_library));
+        .merge(recordings::router(recording_library.clone()));
     (
         router,
         Mounted {
             recording: manager,
+            recording_library,
             arms,
             camera_proxy: proxy,
             shared_camera_grants,

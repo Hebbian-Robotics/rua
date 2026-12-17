@@ -139,6 +139,7 @@ impl PostgresHistory {
                AND ($2::bigint IS NULL OR ended_unix_nano IS NULL OR ended_unix_nano >= $2)
                AND ($3::bigint IS NULL OR started_unix_nano < $3)
                AND ($5::text IS NULL OR workspace_id = $5)
+               AND ($6::text IS NULL OR session_id = $6::uuid)
              ORDER BY started_unix_nano DESC LIMIT $4",
         )
         .bind(self.group.as_ref())
@@ -146,6 +147,12 @@ impl PostgresHistory {
         .bind(signed(filters.until_unix_nano)?)
         .bind(i64::try_from(SESSION_LIMIT + 1)?)
         .bind(workspace_id)
+        .bind(
+            filters
+                .session_id
+                .as_ref()
+                .map(hebbian_contracts::SessionId::as_str),
+        )
         .fetch_all(&mut *transaction)
         .await?;
         let mut sessions = Vec::with_capacity(rows.len());
