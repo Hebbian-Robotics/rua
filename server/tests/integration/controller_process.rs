@@ -615,6 +615,7 @@ fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> 
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
     let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

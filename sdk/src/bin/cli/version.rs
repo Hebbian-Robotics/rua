@@ -88,6 +88,7 @@ async fn server_version_output(
             | Error::Incomplete { .. }
             | Error::Timeout(_)
             | Error::CameraUnavailable { .. }
+            | Error::RobotSelection(_)
             | Error::FrameTooLarge(_)) => other,
         })?;
     let server_build = || {
