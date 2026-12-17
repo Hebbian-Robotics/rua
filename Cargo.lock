@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "axum",
  "backon",
@@ -1776,7 +1776,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-compiler"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "hebbian-robot-geometry",
  "hebbian-rua-contracts",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-contracts"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "backon",
  "schemars",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-controller"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "hdrhistogram",
@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-core"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "async-compression",
@@ -1875,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-python"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "hebbian-rua",
  "pyo3",
@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-server"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-simulator"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "hebbian-rua-contracts",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-so101"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "hebbian-rua-controller",
@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "livekit-cameras"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "axum",
  "camera-media",
