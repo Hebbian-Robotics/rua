@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{Request, header, request::Parts};
+use axum::http::{HeaderMap, Request, header, request::Parts};
 use axum::response::Response;
 use hebbian_contracts::{
     CameraListing, MCP_MAX_OBSERVATION_WAIT_SECONDS, McpListRobotsArguments,
@@ -26,11 +26,12 @@ use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::identity::Provider;
+use super::identity::{Provider, request_bearer};
 use super::{Actor, Workspaces, live, robots};
 
 pub(super) const PATH: &str = "/mcp";
 
+const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 const MAX_OBSERVED_CAMERAS: usize = 8;
 // WHY: Eight base64-encoded camera images and the robot state fit within this size.
 const MAX_ROBOT_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
@@ -52,6 +53,7 @@ fn definition(tool: McpTool) -> Tool {
 #[derive(Clone)]
 struct RobotToolServer {
     state: Workspaces,
+    provider: Option<Provider>,
     // INVARIANT: Robot requests pass the same access checks as the HTTP API.
     robots: Router,
 }
@@ -62,7 +64,7 @@ struct ToolRefusal(String);
 struct Caller {
     actor: Actor,
     peer: SocketAddr,
-    authorization: Option<header::HeaderValue>,
+    headers: HeaderMap,
 }
 
 impl Caller {
@@ -70,7 +72,7 @@ impl Caller {
         Some(Self {
             actor: parts.extensions.get::<Actor>()?.clone(),
             peer: parts.extensions.get::<ConnectInfo<SocketAddr>>()?.0,
-            authorization: parts.headers.get(header::AUTHORIZATION).cloned(),
+            headers: parts.headers.clone(),
         })
     }
 }
@@ -169,9 +171,25 @@ impl RobotToolServer {
         )]))
     }
 
+    // INVARIANT: A credential revoked or expired during a wait reads nothing.
+    async fn reauthorized(&self, caller: Caller) -> Result<Caller, ToolRefusal> {
+        let Some(provider) = &self.provider else {
+            return Ok(caller);
+        };
+        let access_ended = || ToolRefusal("Access ended during the wait. Sign in again.".into());
+        let token = request_bearer(&caller.headers).ok_or_else(access_ended)?;
+        match provider.revalidate_api_credential(token, &self.state).await {
+            Ok(Some(actor)) => Ok(Caller { actor, ..caller }),
+            Ok(None) => Err(access_ended()),
+            Err(_) => Err(ToolRefusal(
+                "Access could not be checked after the wait. Try again.".into(),
+            )),
+        }
+    }
+
     async fn observe_robot(
         &self,
-        caller: &Caller,
+        mut caller: Caller,
         arguments: McpObserveRobotArguments,
     ) -> Result<CallToolResult, ToolRefusal> {
         let robot_id = Uuid::parse_str(&arguments.robot_id)
@@ -181,11 +199,14 @@ impl RobotToolServer {
                 "wait_seconds must be between 0 and {MCP_MAX_OBSERVATION_WAIT_SECONDS}"
             )));
         }
-        tokio::time::sleep(Duration::from_secs_f64(arguments.wait_seconds)).await;
+        if arguments.wait_seconds > 0.0 {
+            tokio::time::sleep(Duration::from_secs_f64(arguments.wait_seconds)).await;
+            caller = self.reauthorized(caller).await?;
+        }
         // WHY: An unlisted robot still reaches the robot route, which tells a
         // retired robot apart from one this account cannot use.
         let cameras = self
-            .visible_robots(caller, Some(robot_id))
+            .visible_robots(&caller, Some(robot_id))
             .await?
             .pop()
             .and_then(|robot| robot.cameras);
@@ -203,7 +224,7 @@ impl RobotToolServer {
                 serde_json::to_vec(&observation).map_err(|_| unreadable())?,
             ))
             .map_err(|_| unreadable())?;
-        if let Some(authorization) = &caller.authorization {
+        if let Some(authorization) = caller.headers.get(header::AUTHORIZATION) {
             request
                 .headers_mut()
                 .insert(header::AUTHORIZATION, authorization.clone());
@@ -266,7 +287,7 @@ impl ServerHandler for RobotToolServer {
                 }
             }
             McpTool::ObserveRobot => match parse_arguments(request.arguments) {
-                Ok(arguments) => self.observe_robot(&caller, arguments).await,
+                Ok(arguments) => self.observe_robot(caller, arguments).await,
                 Err(refusal) => Err(refusal),
             },
         };
@@ -282,6 +303,7 @@ impl ServerHandler for RobotToolServer {
 pub(super) fn routes(state: &Workspaces, provider: Option<Provider>) -> Router<Workspaces> {
     let server = RobotToolServer {
         state: state.clone(),
+        provider: provider.clone(),
         robots: live::routes(provider).with_state(state.clone()),
     };
     // WHY: Without sessions, replacing the server never interrupts a connected app.
@@ -290,6 +312,7 @@ pub(super) fn routes(state: &Workspaces, provider: Option<Provider>) -> Router<W
     let configuration = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
+        .with_max_request_body_bytes(MAX_REQUEST_BODY_BYTES)
         .disable_allowed_hosts();
     Router::new().route_service(
         PATH,

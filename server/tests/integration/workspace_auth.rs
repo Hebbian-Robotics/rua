@@ -320,6 +320,46 @@ async fn verify_mcp_robot_tools(
     let other = "00000000-0000-4000-8000-000000000001";
     let refused = call("observe_robot", json!({"robot_id": other})).await?;
     assert_eq!(refused["isError"], true);
+
+    let tokens = format!("{base}/v1/account/api-tokens");
+    let short_lived: hebbian_contracts::CreatedAccountToken = client
+        .post(&tokens)
+        .bearer_auth("teammate-cli")
+        .json(&json!({"label": "Revoked while waiting", "scope": "read"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let waiting = request(
+        "tools/call",
+        json!({"name": "observe_robot",
+            "arguments": {"robot_id": robot_id, "wait_seconds": 2}}),
+    )
+    .bearer_auth(&short_lived.token)
+    .send();
+    let revoke = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        client
+            .delete(format!("{tokens}/{}", short_lived.id))
+            .bearer_auth("teammate-cli")
+            .send()
+            .await
+    };
+    let (waited, revoked) = tokio::join!(waiting, revoke);
+    revoked?.error_for_status()?;
+    let waited: serde_json::Value = waited?.error_for_status()?.json().await?;
+    assert_eq!(waited["result"]["isError"], true);
+    assert_eq!(
+        waited["result"]["content"][0]["text"],
+        "Access ended during the wait. Sign in again."
+    );
+
+    let oversized = request("tools/list", json!({"padding": "x".repeat(100_000)}))
+        .bearer_auth(read_token)
+        .send()
+        .await?;
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
     Ok(())
 }
 
