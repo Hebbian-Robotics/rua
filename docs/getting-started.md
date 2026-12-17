@@ -35,7 +35,7 @@ without LiveKit or FFmpeg, use the [local snapshots option](install-from-source.
    [check that the 3D model matches the arm](so101-manual-control.md#check-the-model-before-enabling).
    Resolve any mismatch before enabling torque.
 3. Verify clearance and keep the power cutoff within reach. Choose **Manual**,
-   select **Connect**, then **Enable arm** to hold the current pose.
+   select **Connect & Enable** to hold the current pose.
 4. Select **Set goal to current position** to preview a goal. Use **Move to goal**
    only after checking the preview and physical clearance.
 
@@ -55,7 +55,7 @@ provider and model. If needed, add a [model API key](../examples/typescript/view
 in **Settings**. Confirm any camera feeds and select the views to share under
 **Run options**.
 
-Check clearance, select **Enable arm** and wait for **holding**.
+Check clearance, select **Connect & Enable** and wait for **holding**.
 
 ### Start a task in the viewer
 

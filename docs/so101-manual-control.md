@@ -137,11 +137,11 @@ To continue in Agent mode, follow the
 [viewer handoff](getting-started.md#enable-the-arm-in-agent-mode).
 The server checks [interlocks and command requirements](control-model.md).
 
-- **Enable arm** saves and holds the measured starting pose. **Stop arms**
+- **Connect & Enable** saves and holds the measured starting pose. **Stop arms**
   stops motion regardless of which client submitted the job.
-- **Connect** starts a [session](sessions.md) or joins the active one. Enabling
-  and moving the arm need it. Stopping and disabling do not.
-- **Disable arm** returns the arm home automatically before releasing torque.
+- The first enable starts or joins a [session](sessions.md). Disabling the last
+  enabled arm disconnects this viewer.
+- **Disable & Disconnect** returns the arm home automatically before releasing torque.
   It first tries to open the gripper at the current position, then returns to
   the saved joint pose and restores the saved gripper opening. Use this when
   the gripper has a safe release location, the path is clear, and the saved
@@ -214,7 +214,7 @@ arm's hold before releasing it. The viewer reports the controller and guard
 status; torque is unknown until the motors answer again. Support every affected
 arm before selecting **I have supported all affected arms** and **Reconnect arm**. The
 server waits for the guard to release the connection, then checks fresh motor
-feedback, faults and torque. The arm returns disabled; select **Enable arm**
+feedback, faults and torque. The arm returns disabled; select **Connect & Enable**
 separately when it is safe to do so.
 
 If reconnect fails, inspect the displayed reason and guard report. Check the USB

@@ -119,10 +119,7 @@ function ViewerNavigation({
       event.preventDefault();
       setSidebarExpanded(true);
       requestAnimationFrame(() => {
-        // WHY: An arm can be enabled only after connecting.
-        const enableButton =
-          document.getElementById("connect-robot") ??
-          document.getElementById("enable-arm");
+        const enableButton = document.getElementById("enable-arm");
         if (!enableButton) return;
         highlightedButton?.removeAttribute("data-highlighted");
         window.clearTimeout(highlightTimeout);

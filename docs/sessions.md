@@ -19,7 +19,7 @@ control of its arms.
 | Python | `async with client.session():` | On leaving the block | `await client.disconnect_everyone()` |
 | TypeScript | `await client.connectToRobot()` | `await client.disconnectFromRobot()` | `await client.disconnectEveryone()` |
 | Rust | `client.connect_to_robot(&request).await?` | `client.disconnect_from_robot().await?` | `client.disconnect_everyone().await?` |
-| Viewer | **Connect** | **Disconnect** | **End for everyone…** |
+| Viewer | **Connect & Enable** | **Disable & Disconnect** | **End for everyone…** |
 
 Each program, viewer tab and computer running the CLI connects for itself.
 Python also has `connect_to_robot()` and `disconnect_from_robot()` for a
