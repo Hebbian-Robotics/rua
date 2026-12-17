@@ -5,7 +5,7 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import { proxy } from "hono/proxy";
-import { loadOptionalDotEnvFilePreservingEnvironment } from "../../../agent/src/dotenv.js";
+import { loadOptionalDotEnvFilePreservingEnvironmentBestEffort } from "../../../agent/src/dotenv.js";
 import { API_KEY_VARIABLES } from "../../../agent/src/providers/types.js";
 import { configuredProviders } from "../../../agent/src/run.js";
 import {
@@ -19,7 +19,7 @@ import { RunManager } from "./run-manager.js";
 import { createApp } from "./server.js";
 import { workspaceViewerConnection } from "./workspace-connection.js";
 
-loadOptionalDotEnvFilePreservingEnvironment();
+loadOptionalDotEnvFilePreservingEnvironmentBestEffort();
 
 const { values } = parseArgs({
   options: {

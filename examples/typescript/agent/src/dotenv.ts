@@ -12,3 +12,13 @@ export function loadOptionalDotEnvFilePreservingEnvironment(
     if (!isMissingFileError(error)) throw error;
   }
 }
+
+export function loadOptionalDotEnvFilePreservingEnvironmentBestEffort(
+  path?: string,
+): void {
+  try {
+    loadOptionalDotEnvFilePreservingEnvironment(path);
+  } catch {
+    return;
+  }
+}
