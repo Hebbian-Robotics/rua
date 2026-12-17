@@ -14,8 +14,8 @@ use server_access::new_room_name;
 use sha2::{Digest, Sha256};
 
 use super::arms::{
-    ArmConfiguration, ArmPlant, ArmProfiles, RegisteredArms, SimulatorTimeouts, configured_arm,
-    validate_controller_arms,
+    ArmPlant, ArmProfiles, ArmResolutionInput, RegisteredArmBuilder, SimulatorTimeouts,
+    configured_arm, validate_controller_arms,
 };
 use crate::controller_setup::{ConfiguredArm, DEFAULT_STAND_IN_LAG_SECONDS};
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
@@ -32,13 +32,11 @@ pub(super) struct Provisioner {
     default_media_address: SocketAddr,
     media_room_namespace: Option<uuid::Uuid>,
     simulator: SimulatorTimeouts,
-    // INVARIANT: What each started controller holds exclusively on this server.
-    claims: std::sync::Mutex<BTreeMap<String, Claim>>,
+    exclusive_resources: std::sync::Mutex<BTreeMap<String, ExclusiveControllerResources>>,
 }
 
-// WHY: Resources that two controllers on one server can never share.
 #[derive(Default, Clone)]
-struct Claim {
+struct ExclusiveControllerResources {
     media_port: u16,
     storage_id: String,
     listener: Option<SocketAddr>,
@@ -51,17 +49,14 @@ struct Claim {
     simulator_camera: bool,
 }
 
-// WHY: Arms as a template names them: from a record, or the USB arm found on
-// a server started with no configuration.
-pub(super) enum ArmSource<'a> {
+pub(super) enum ArmDefinitionSource<'a> {
     Provisioned(&'a BTreeMap<hebbian_contracts::Identifier, ProvisionedArm>),
     Discovered(&'a RobotProfile),
 }
 
 pub(super) struct Template {
     pub(super) deployment: ApiDeployment,
-    // INVARIANT: Only hardware and remote controllers drive registered arms.
-    pub(super) registered: Option<RegisteredArms>,
+    pub(super) hardware_registered_arms: Option<RegisteredArmBuilder>,
 }
 
 pub(super) struct Directories {
@@ -88,7 +83,7 @@ impl Provisioner {
             default_media_address,
             media_room_namespace,
             simulator,
-            claims: std::sync::Mutex::default(),
+            exclusive_resources: std::sync::Mutex::default(),
         }
     }
 
@@ -96,9 +91,7 @@ impl Provisioner {
         &self.profile_directory
     }
 
-    // WHY: Builds a record's arms the way starting it would, without reading
-    // its credentials or holding anything it would claim.
-    pub(super) fn preview(
+    pub(super) fn preview_arms_without_claiming_resources(
         &self,
         name: &str,
         provisioning: &ControllerProvisioning,
@@ -110,7 +103,7 @@ impl Provisioner {
         let (arms, _) = self.prepare_arms(
             name,
             provisioning,
-            &ArmSource::Provisioned(&provisioning.arms),
+            &ArmDefinitionSource::Provisioned(&provisioning.arms),
         )?;
         Ok(arms)
     }
@@ -119,18 +112,18 @@ impl Provisioner {
         &self,
         name: &str,
         provisioning: &ControllerProvisioning,
-        arms: &ArmSource<'_>,
-    ) -> anyhow::Result<(Vec<ConfiguredArm>, RegisteredArms)> {
+        arms: &ArmDefinitionSource<'_>,
+    ) -> anyhow::Result<(Vec<ConfiguredArm>, RegisteredArmBuilder)> {
         profile::validate_arm_names([name]).context("Invalid controller name")?;
         let plant = ArmPlant::of(&provisioning.deployment, &self.simulator);
         // CONSTRAINT: Trace directories are keyed by controller name, not storage ID.
         let trace_directory = isolated_directory(&self.trace_root, name)?;
         // INVARIANT: A rejected simulator cannot overwrite another controller's files.
         let directory = isolated_directory(&self.work_directory.join("controllers"), name)?;
-        let registered = RegisteredArms {
+        let registered = RegisteredArmBuilder {
             profile_directory: self.profile_directory.clone(),
             trace_directory: trace_directory.clone(),
-            registry_directory: None,
+            registry_directory_override: None,
             plant: plant.clone(),
         };
         let configured = self
@@ -147,8 +140,10 @@ impl Provisioner {
         Ok((configured, registered))
     }
 
-    fn claims(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Claim>> {
-        self.claims
+    fn exclusive_resources_lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<String, ExclusiveControllerResources>> {
+        self.exclusive_resources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -157,9 +152,9 @@ impl Provisioner {
         &self,
         name: &str,
         provisioning: &ControllerProvisioning,
-        arms: &ArmSource<'_>,
+        arms: &ArmDefinitionSource<'_>,
     ) -> anyhow::Result<Template> {
-        if let ArmSource::Provisioned(_) = arms {
+        if let ArmDefinitionSource::Provisioned(_) = arms {
             provisioning
                 .validate()
                 .map_err(anyhow::Error::msg)
@@ -174,45 +169,51 @@ impl Provisioner {
         let media_address = provisioning
             .media_address
             .unwrap_or(self.default_media_address);
-        let mut claim = self.claim(name, provisioning, &storage_id, media_address, &configured)?;
-        let deployment = self.deployment(&provisioning.deployment, &configured, &mut claim)?;
+        let mut resources = self.exclusive_resources_for(
+            name,
+            provisioning,
+            &storage_id,
+            media_address,
+            &configured,
+        )?;
+        let deployment = self.deployment(&provisioning.deployment, &configured, &mut resources)?;
         let group = ControllerGroup {
             name: name.to_owned(),
             arms: configured,
             deployment,
         };
-        claim.simulator_camera = group.runs_simulator() && self.simulator_camera_free(name);
+        resources.simulator_camera = group.runs_simulator() && self.simulator_camera_free(name);
         let mut deployment = self.media(
             group,
             provisioning,
             storage_id,
             media_address,
-            claim.simulator_camera,
+            resources.simulator_camera,
         )?;
-        self.hold(name, claim, &mut deployment.group.arms)?;
+        self.hold(name, resources, &mut deployment.group.arms)?;
         Ok(Template {
             deployment,
-            registered: registered.plant.drives_hardware().then_some(registered),
+            hardware_registered_arms: registered.plant.drives_hardware().then_some(registered),
         })
     }
 
     fn arms(
         &self,
         name: &str,
-        arms: &ArmSource<'_>,
+        arms: &ArmDefinitionSource<'_>,
         plant: &ArmPlant,
-        registered: &RegisteredArms,
+        registered: &RegisteredArmBuilder,
         directory: &Path,
         trace_directory: &Path,
     ) -> anyhow::Result<Vec<ConfiguredArm>> {
-        let configured = |arm_name: &str, arm: &ArmConfiguration, discovered| {
+        let configured = |arm_name: &str, arm: &ArmResolutionInput, discovered| {
             configured_arm(
                 arm_name,
                 arm,
                 plant,
                 &ArmProfiles {
                     profile_directory: &self.profile_directory,
-                    files_directory: &self.files_directory,
+                    relative_profile_base_directory: &self.files_directory,
                     discovered,
                 },
                 directory,
@@ -221,11 +222,11 @@ impl Provisioner {
             .with_context(|| format!("Controller {name}, arm {arm_name}"))
         };
         match arms {
-            ArmSource::Discovered(profile) => profile
+            ArmDefinitionSource::Discovered(profile) => profile
                 .arms
                 .iter()
                 .map(|arm_name| {
-                    let arm = ArmConfiguration {
+                    let arm = ArmResolutionInput {
                         profile: "auto".into(),
                         profile_arm: arm_name.clone(),
                         so101_serial: None,
@@ -236,7 +237,7 @@ impl Provisioner {
                     configured(arm_name, &arm, Some(*profile))
                 })
                 .collect(),
-            ArmSource::Provisioned(arms) => arms
+            ArmDefinitionSource::Provisioned(arms) => arms
                 .iter()
                 .map(|(arm_name, arm)| match arm {
                     ProvisionedArm::Registered { serial, base_pose } => {
@@ -248,7 +249,7 @@ impl Provisioner {
                         mirror_serial,
                         base_pose,
                     } => {
-                        let arm = ArmConfiguration {
+                        let arm = ArmResolutionInput {
                             profile: profile.clone(),
                             profile_arm: profile_arm.clone(),
                             so101_serial: None,
@@ -263,35 +264,35 @@ impl Provisioner {
         }
     }
 
-    fn claim(
+    fn exclusive_resources_for(
         &self,
         name: &str,
         provisioning: &ControllerProvisioning,
         storage_id: &str,
         media_address: SocketAddr,
         arms: &[ConfiguredArm],
-    ) -> anyhow::Result<Claim> {
+    ) -> anyhow::Result<ExclusiveControllerResources> {
         profile::validate_arm_names([storage_id]).context("Invalid controller storage ID")?;
         ensure!(
             provisioning.media_address.is_none()
                 || (media_address.ip().is_loopback() && media_address.port() != 0),
             "Controller {name} needs a loopback media_address with a port"
         );
-        let mut claim = Claim {
+        let mut resources = ExclusiveControllerResources {
             media_port: media_address.port(),
             storage_id: storage_id.to_ascii_lowercase(),
-            ..Claim::default()
+            ..ExclusiveControllerResources::default()
         };
         match &provisioning.deployment {
             ControllerDeploymentMode::Hardware => {
-                claim.local_adapters = arms
+                resources.local_adapters = arms
                     .iter()
                     .filter_map(|arm| arm.adapter_serial.as_ref())
                     .map(|serial| serial.as_str().to_ascii_lowercase())
                     .collect();
             }
             ControllerDeploymentMode::Simulator => {
-                claim.simulator_arms = arms
+                resources.simulator_arms = arms
                     .iter()
                     .map(|arm| arm.name.as_str().to_owned())
                     .collect();
@@ -303,52 +304,62 @@ impl Provisioner {
                 pairing_code_file,
                 ..
             } => {
-                claim.listener = (address.port() != 0).then_some(*address);
-                claim.credential_env = Some(credential_env.to_string());
+                resources.listener = (address.port() != 0).then_some(*address);
+                resources.credential_env = Some(credential_env.to_string());
                 if let Some(file) = pairing_code_file {
                     let (location, identity) =
                         pairing_file_location(&self.files_directory.join(file.as_str()))
                             .with_context(|| format!("Controller {name} pairing code file"))?;
-                    claim.pairing_file = Some(location);
-                    claim.pairing_identity = identity;
+                    resources.pairing_file = Some(location);
+                    resources.pairing_identity = identity;
                 }
             }
         }
-        Ok(claim)
+        Ok(resources)
     }
 
     // INVARIANT: Checked and recorded under one lock, so two controllers that
     // start together cannot both take the same resource.
-    fn hold(&self, name: &str, claim: Claim, arms: &mut [ConfiguredArm]) -> anyhow::Result<()> {
-        let mut claims = self.claims();
+    fn hold(
+        &self,
+        name: &str,
+        resources: ExclusiveControllerResources,
+        arms: &mut [ConfiguredArm],
+    ) -> anyhow::Result<()> {
+        let mut exclusive_resources = self.exclusive_resources_lock();
         ensure!(
-            self.web.room.is_none() || claims.keys().all(|other| other == name),
+            self.web.room.is_none() || exclusive_resources.keys().all(|other| other == name),
             "Each controller gets its own LiveKit room. Remove --room to serve several controllers"
         );
-        for (other, held) in claims.iter().filter(|(other, _)| *other != name) {
-            let conflict = if held.media_port == claim.media_port {
+        for (other, held) in exclusive_resources
+            .iter()
+            .filter(|(other, _)| *other != name)
+        {
+            let conflict = if held.media_port == resources.media_port {
                 Some("media port. Give each controller its own media_address")
-            } else if held.storage_id == claim.storage_id {
+            } else if held.storage_id == resources.storage_id {
                 Some("storage ID")
-            } else if held.listener.is_some() && held.listener == claim.listener {
+            } else if held.listener.is_some() && held.listener == resources.listener {
                 Some("listener address")
-            } else if held.credential_env.is_some() && held.credential_env == claim.credential_env {
+            } else if held.credential_env.is_some()
+                && held.credential_env == resources.credential_env
+            {
                 Some("credential variable")
-            } else if held.credential.is_some() && held.credential == claim.credential {
+            } else if held.credential.is_some() && held.credential == resources.credential {
                 Some("credential")
-            } else if (held.pairing_file.is_some() && held.pairing_file == claim.pairing_file)
+            } else if (held.pairing_file.is_some() && held.pairing_file == resources.pairing_file)
                 || (held.pairing_identity.is_some()
-                    && held.pairing_identity == claim.pairing_identity)
+                    && held.pairing_identity == resources.pairing_identity)
             {
                 Some("pairing code file")
-            } else if held.simulator_camera && claim.simulator_camera {
+            } else if held.simulator_camera && resources.simulator_camera {
                 Some("simulator camera socket")
-            } else if !held.local_adapters.is_disjoint(&claim.local_adapters) {
+            } else if !held.local_adapters.is_disjoint(&resources.local_adapters) {
                 Some("USB adapter")
             } else if held
                 .simulator_arms
                 .iter()
-                .any(|arm| claim.simulator_arms.contains(arm))
+                .any(|arm| resources.simulator_arms.contains(arm))
             {
                 Some("simulator arm name")
             } else {
@@ -358,7 +369,7 @@ impl Provisioner {
                 anyhow::bail!("Controller {name} uses the same {resource} as controller {other}");
             }
         }
-        if !claim.simulator_arms.is_empty() {
+        if !resources.simulator_arms.is_empty() {
             for arm in arms {
                 let destination = self
                     .work_directory
@@ -367,14 +378,14 @@ impl Provisioner {
                 arm.config_path = destination;
             }
         }
-        claims.insert(name.to_owned(), claim);
-        self.publish_simulator_arms(&claims)
+        exclusive_resources.insert(name.to_owned(), resources);
+        self.publish_simulator_arms(&exclusive_resources)
     }
 
     pub(super) fn release(&self, name: &str) {
-        let mut claims = self.claims();
-        if claims.remove(name).is_some()
-            && let Err(error) = self.publish_simulator_arms(&claims)
+        let mut exclusive_resources = self.exclusive_resources_lock();
+        if exclusive_resources.remove(name).is_some()
+            && let Err(error) = self.publish_simulator_arms(&exclusive_resources)
         {
             tracing::warn!(%error, "Could not update the simulator arm list");
         }
@@ -382,10 +393,13 @@ impl Provisioner {
 
     // CONSTRAINT: The simulator serves one plant socket per arm in the work
     // directory, so it reads every simulator controller's arms from one list.
-    fn publish_simulator_arms(&self, claims: &BTreeMap<String, Claim>) -> anyhow::Result<()> {
-        let arms: Vec<&str> = claims
+    fn publish_simulator_arms(
+        &self,
+        exclusive_resources: &BTreeMap<String, ExclusiveControllerResources>,
+    ) -> anyhow::Result<()> {
+        let arms: Vec<&str> = exclusive_resources
             .values()
-            .flat_map(|claim| &claim.simulator_arms)
+            .flat_map(|resources| &resources.simulator_arms)
             .map(String::as_str)
             .collect();
         if arms.is_empty() {
@@ -398,7 +412,7 @@ impl Provisioner {
         &self,
         mode: &ControllerDeploymentMode,
         arms: &[ConfiguredArm],
-        claim: &mut Claim,
+        resources: &mut ExclusiveControllerResources,
     ) -> anyhow::Result<ControllerDeployment> {
         let plant = match mode {
             ControllerDeploymentMode::Hardware => PlantSelection::ConfiguredHardware,
@@ -418,11 +432,11 @@ impl Provisioner {
             } => {
                 let credential = random_credential(credential_env.as_str())
                     .context("The provisioned controller credential")?;
-                claim.credential = Some(credential);
+                resources.credential = Some(credential);
                 let pairing_issuer = pairing_issuer_credential_env
                     .as_ref()
                     .map(|variable| {
-                        let code_file = claim
+                        let code_file = resources
                             .pairing_file
                             .clone()
                             .context("A pairing issuer requires pairing_code_file")?;
@@ -452,7 +466,7 @@ impl Provisioner {
                                 })
                             })
                             .collect(),
-                        pairing_code_file: claim.pairing_file.clone(),
+                        pairing_code_file: resources.pairing_file.clone(),
                         pairing_issuer,
                         trace_directories: BTreeMap::new(),
                         trace_archive: None,
@@ -520,7 +534,7 @@ impl Provisioner {
 
     fn simulator_camera_free(&self, name: &str) -> bool {
         !self
-            .claims()
+            .exclusive_resources_lock()
             .iter()
             .any(|(other, held)| other != name && held.simulator_camera)
     }

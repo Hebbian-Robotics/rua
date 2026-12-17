@@ -138,35 +138,39 @@ export const taskOutcomeSchema = z.enum([
 
 export type TaskOutcomeSchemaType = z.infer<typeof taskOutcomeSchema>;
 
-export const agentHistoryPayloadSchema = z.discriminatedUnion("kind", [
-  z.object({
-    description: z.string(),
-    kind: z.enum(["task_started"]),
-  }),
-  z.object({
-    input: z.unknown(),
-    kind: z.enum(["model_turn"]),
-    model: z.string(),
-    output: z.unknown(),
-    provider: z.string(),
-    provider_response_id: z.string().nullish(),
-    reasoning_summary: z.string().nullish(),
-    settings: z.unknown(),
-    tool_calls: z.array(agentToolCallSchema).optional().default([]),
-    turn_id: z.string(),
-  }),
-  z.object({
-    kind: z.enum(["tool_result"]),
-    result: z.unknown(),
-    tool_call_id: z.string(),
-    turn_id: z.string(),
-  }),
-  z.object({
-    detail: z.string().nullish(),
-    kind: z.enum(["task_finished"]),
-    outcome: taskOutcomeSchema,
-  }),
-]);
+export const agentHistoryPayloadSchema = z
+  .discriminatedUnion("kind", [
+    z.object({
+      description: z.string(),
+      kind: z.enum(["task_started"]),
+    }),
+    z.object({
+      input: z.unknown(),
+      kind: z.enum(["model_turn"]),
+      model: z.string(),
+      output: z.unknown(),
+      provider: z.string(),
+      provider_response_id: z.string().nullish(),
+      reasoning_summary: z.string().nullish(),
+      settings: z.unknown(),
+      tool_calls: z.array(agentToolCallSchema).optional().default([]),
+      turn_id: z.string(),
+    }),
+    z.object({
+      kind: z.enum(["tool_result"]),
+      result: z.unknown(),
+      tool_call_id: z.string(),
+      turn_id: z.string(),
+    }),
+    z.object({
+      detail: z.string().nullish(),
+      kind: z.enum(["task_finished"]),
+      outcome: taskOutcomeSchema,
+    }),
+  ])
+  .describe(
+    "Stored task starts can carry a `record` choice from before sessions owned\nrecording, so unknown fields are ignored.",
+  );
 
 export type AgentHistoryPayloadSchemaType = z.infer<
   typeof agentHistoryPayloadSchema
@@ -1407,7 +1411,9 @@ export const compositionSchema = z
       .default({}),
     host: hostIdentitySchema,
   })
-  .describe("Everything that makes a robot this robot.");
+  .describe(
+    "Everything that makes a robot this robot.\n\nA robot's ID is minted from the hash of this composition's JSON. Adding,\nremoving or renaming a field, or changing how one serializes, gives every\nrobot in every deployment a new ID at the next apply.",
+  );
 
 export type CompositionSchemaType = z.infer<typeof compositionSchema>;
 

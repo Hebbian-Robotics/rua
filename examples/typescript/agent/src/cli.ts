@@ -9,6 +9,7 @@ import {
   DEFAULT_RUA_URL,
   parseRobotSelection,
 } from "hebbian-rua";
+import { loadOptionalDotEnvFilePreservingEnvironment } from "./dotenv.js";
 import type { LoopConfig } from "./loop.js";
 import { cameraNames } from "./observation.js";
 import {
@@ -158,15 +159,13 @@ export function parseCommandLine(
 // CONSTRAINT: `pnpm --filter` runs the script in the package directory; INIT_CWD is where pnpm was invoked.
 function loadDotEnvironment(): void {
   const invocationDirectory = process.env["INIT_CWD"] ?? process.cwd();
-  try {
-    // INVARIANT: Does not replace variables that are already exported.
-    process.loadEnvFile(join(invocationDirectory, ".env"));
-  } catch (error) {
-    // WHY: The dotenv file is optional when credentials come from the environment.
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
-      return;
-    throw error;
-  }
+  loadOptionalDotEnvFilePreservingEnvironment(
+    join(invocationDirectory, ".env"),
+  );
+}
+
+function exitImmediatelyOnSecondSignal(signal: NodeJS.Signals): void {
+  process.once(signal, () => process.exit(1));
 }
 
 async function main(): Promise<number> {
@@ -188,8 +187,7 @@ async function main(): Promise<number> {
   for (const signal of ["SIGINT", "SIGTERM"] as const)
     process.once(signal, () => {
       cancellation.abort();
-      // INVARIANT: A second signal ends the process without waiting.
-      process.once(signal, () => process.exit(1));
+      exitImmediatelyOnSecondSignal(signal);
     });
   const outcome = await runAgent(
     {

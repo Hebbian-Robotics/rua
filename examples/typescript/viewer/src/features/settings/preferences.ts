@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  readBrowserStorageItemIfAvailable,
+  writeBrowserStorageItemIfAvailable,
+} from "@/lib/browser-storage.js";
+import {
   DEFAULT_INFERENCE_MODE,
   DEFAULT_REASONING_EFFORT,
 } from "../../../../agent/src/providers/types.js";
@@ -60,29 +64,31 @@ export function defaultViewerPreferences(): ViewerPreferences {
 
 type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
 
-export function readViewerPreferences(
+export function readViewerPreferencesOrDefault(
   storage: PreferenceStorage,
 ): ViewerPreferences {
-  try {
-    const serialized = storage.getItem(VIEWER_PREFERENCES_KEY);
-    if (serialized !== null) {
+  const serialized = readBrowserStorageItemIfAvailable(
+    storage,
+    VIEWER_PREFERENCES_KEY,
+  );
+  if (serialized !== null) {
+    try {
       const result = preferencesSchema.safeParse(JSON.parse(serialized));
       if (result.success) return result.data;
+    } catch {
+      return defaultViewerPreferences();
     }
-  } catch {
-    // WHY: Blocked storage or corrupt JSON falls back to defaults.
   }
   return defaultViewerPreferences();
 }
 
-// WHY: Keep preferences usable in memory when browser storage is unavailable.
-export function writeViewerPreferences(
+export function writeViewerPreferencesIfAvailable(
   storage: PreferenceStorage,
   preferences: ViewerPreferences,
 ): void {
-  try {
-    storage.setItem(VIEWER_PREFERENCES_KEY, JSON.stringify(preferences));
-  } catch {
-    // WHY: Private browsing or a full storage quota need not prevent using the viewer.
-  }
+  writeBrowserStorageItemIfAvailable(
+    storage,
+    VIEWER_PREFERENCES_KEY,
+    JSON.stringify(preferences),
+  );
 }

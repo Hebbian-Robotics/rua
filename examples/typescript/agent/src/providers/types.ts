@@ -24,7 +24,6 @@ export const DEFAULT_REASONING_EFFORT: ReasoningEffort = "high";
 // (https://ai.google.dev/gemini-api/docs/thinking).
 const GEMINI_XHIGH_MODELS = ["gemini-4-neon", "gemini-4-hydrogen"];
 
-// WHY: Rejected before the run starts, rather than failing on the first model turn.
 export function unsupportedReasoningEffort(
   provider: Provider,
   model: string,
@@ -78,7 +77,6 @@ const INFERENCE_MODE_MODELS: Partial<
   ],
 };
 
-// WHY: Rejected before the run starts, rather than failing on the first model turn.
 export function unsupportedInferenceMode(
   provider: Provider,
   model: string,

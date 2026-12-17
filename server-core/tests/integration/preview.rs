@@ -10,8 +10,6 @@
     reason = "This integration-test target may abort on failed setup or unexpected outcomes."
 )]
 
-// INVARIANT: Preview uses a separate model and controller state: it commands no physical arm and writes no command records.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

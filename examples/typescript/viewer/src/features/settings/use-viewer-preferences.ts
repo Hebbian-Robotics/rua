@@ -1,18 +1,18 @@
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { browserStorageIfAvailable } from "@/lib/browser-storage.js";
 import {
   defaultViewerPreferences,
-  readViewerPreferences,
+  readViewerPreferencesOrDefault,
   type ViewerColorScheme,
   type ViewerPreferences,
-  writeViewerPreferences,
+  writeViewerPreferencesIfAvailable,
 } from "./preferences.js";
 
 function browserPreferences(): ViewerPreferences {
-  try {
-    return readViewerPreferences(window.localStorage);
-  } catch {
-    return defaultViewerPreferences();
-  }
+  const storage = browserStorageIfAvailable("localStorage");
+  return storage === null
+    ? defaultViewerPreferences()
+    : readViewerPreferencesOrDefault(storage);
 }
 
 const darkModeQuery = "(prefers-color-scheme: dark)";
@@ -40,11 +40,8 @@ export function useViewerPreferences() {
   }, [colorScheme]);
   function updatePreferences(next: ViewerPreferences): void {
     setPreferences(next);
-    try {
-      writeViewerPreferences(window.localStorage, next);
-    } catch {
-      /* CONSTRAINT: Storage access may itself be blocked. */
-    }
+    const storage = browserStorageIfAvailable("localStorage");
+    if (storage !== null) writeViewerPreferencesIfAvailable(storage, next);
   }
   return { preferences, updatePreferences, colorScheme };
 }

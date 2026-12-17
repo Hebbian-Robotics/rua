@@ -151,10 +151,11 @@ pub struct CameraPart {
     pub placement: Option<CameraPlacement>,
 }
 
-// INVARIANT: A robot's ID is minted from the hash of this composition's JSON.
-// Adding, removing or renaming a field, or changing how one serializes, gives
-// every robot in every deployment a new ID at the next apply.
 /// Everything that makes a robot this robot.
+///
+/// A robot's ID is minted from the hash of this composition's JSON. Adding,
+/// removing or renaming a field, or changing how one serializes, gives every
+/// robot in every deployment a new ID at the next apply.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Composition {

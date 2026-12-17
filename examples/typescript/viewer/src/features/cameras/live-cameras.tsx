@@ -280,7 +280,7 @@ export function useCameraRoom(): CameraRoomState {
       return access;
     });
     const updates = new AbortController();
-    async function refreshSharedRooms() {
+    async function refreshSharedRoomsBestEffort() {
       if (!active || !remote || refreshing) return;
       refreshing = true;
       try {
@@ -296,12 +296,14 @@ export function useCameraRoom(): CameraRoomState {
           if (active) syncSharedRooms(access.shared_cameras ?? []);
         }
       } catch {
-        // WHY: The room connection and server-side revocation handle temporary outages.
+        return;
       } finally {
         refreshing = false;
       }
     }
-    const timer = window.setInterval(() => void refreshSharedRooms(), 2_000);
+    const timer = window.setInterval(() => {
+      void refreshSharedRoomsBestEffort();
+    }, 2_000);
     return () => {
       window.clearInterval(timer);
       updates.abort();

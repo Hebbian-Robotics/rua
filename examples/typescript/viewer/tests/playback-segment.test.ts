@@ -1,4 +1,3 @@
-// CONSTRAINT: Vitest reads the environment directive to provide browser globals.
 // @vitest-environment jsdom
 
 import type { SyncedClip } from "@hebbian/mcap-tools/playback-clock";

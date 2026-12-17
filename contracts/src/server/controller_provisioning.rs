@@ -251,7 +251,6 @@ validated_name!(EnvironmentName, "environment variable name", |value| {
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 });
-// INVARIANT: A secret file stays inside the secrets directory.
 validated_name!(SecretFile, "secrets-directory file", |value| {
     !value.is_empty()
         && value.len() <= 255

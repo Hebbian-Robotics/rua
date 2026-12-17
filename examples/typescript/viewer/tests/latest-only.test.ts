@@ -68,12 +68,12 @@ test("an error is reported and does not wedge the queue", async () => {
   consoleError.mockRestore();
 });
 
-test("cancel drops the waiting value but not the one in flight", async () => {
+test("cancelPending drops the waiting value but not the one in flight", async () => {
   const { sent, settlers, send } = controllableSender();
   const latest = createLatestOnly(send);
   latest.push(1);
   latest.push(2);
-  latest.cancel();
+  latest.cancelPending();
   settlers[0]?.resolve();
   await latest.idle();
   expect(sent).toEqual([1]);

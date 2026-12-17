@@ -1,4 +1,3 @@
-// CONSTRAINT: Vitest reads the environment directive to provide browser globals.
 // @vitest-environment jsdom
 
 import type { RobotState } from "hebbian-rua";
@@ -6,7 +5,7 @@ import { act, type ComponentProps, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentControl } from "../src/features/agent/agent-control.js";
-import { readViewerPreferences } from "../src/features/settings/preferences.js";
+import { readViewerPreferencesOrDefault } from "../src/features/settings/preferences.js";
 import { useViewerPreferences } from "../src/features/settings/use-viewer-preferences.js";
 import type { RunRequest } from "../src/run-logic.js";
 
@@ -267,7 +266,9 @@ test("a custom model is saved, restored on reload, and submitted by ID", async (
   expect(document.activeElement).toBe(customModelInput());
   expect(requests).toHaveLength(0);
   await enterText(customModelInput(), " gpt-custom-preview ");
-  expect(readViewerPreferences(localStorage).agentModelSelection).toEqual({
+  expect(
+    readViewerPreferencesOrDefault(localStorage).agentModelSelection,
+  ).toEqual({
     provider: "openai",
     model: " gpt-custom-preview ",
     custom: true,
@@ -401,14 +402,18 @@ test("providers appear with a configured key and switching requires a new model"
   await selectOption(providerSelect(), "Gemini");
   expect(modelSelect().value).toBe("");
   expect(view.querySelector('input[name="customModel"]')).toBeNull();
-  expect(readViewerPreferences(localStorage).agentModelSelection).toEqual({
+  expect(
+    readViewerPreferencesOrDefault(localStorage).agentModelSelection,
+  ).toEqual({
     provider: "gemini",
     model: null,
   });
   expect(view.querySelector('button[type="submit"]')).toBeNull();
 
   await selectOption(modelSelect(), "Gemini 4 Hydrogen");
-  expect(readViewerPreferences(localStorage).agentModelSelection).toEqual({
+  expect(
+    readViewerPreferencesOrDefault(localStorage).agentModelSelection,
+  ).toEqual({
     provider: "gemini",
     model: "gemini-4-hydrogen",
   });

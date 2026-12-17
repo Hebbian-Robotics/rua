@@ -1,4 +1,3 @@
-// CONSTRAINT: Vitest reads the environment directive to provide browser globals.
 // @vitest-environment jsdom
 
 import { httpRangeReadable } from "@hebbian/mcap-tools/http-range-readable";

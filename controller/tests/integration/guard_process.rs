@@ -72,6 +72,12 @@ impl GuardedArm for LockedBus {
     }
 }
 
+fn pause_simulated_controller(controller: &Child) {
+    let controller_pid = i32::try_from(controller.id()).unwrap();
+    // SAFETY: this pid is the simulated controller spawned by this test.
+    assert_eq!(unsafe { libc::kill(controller_pid, libc::SIGSTOP) }, 0);
+}
+
 fn guard_configuration() -> ControllerConfig {
     let config = ControllerConfig::parse(r#"{
       "urdf":"unused.urdf","driven_joints":["a","b"],"surface_guard":null,
@@ -259,9 +265,7 @@ fn exercise_guard_takeover(close_heartbeat: bool) {
     if close_heartbeat {
         std::fs::write(directory.join("close-heartbeat"), "").unwrap();
     } else {
-        let controller_pid = i32::try_from(controller.0.id()).unwrap();
-        // SAFETY: this pid is the simulated controller spawned by this test.
-        assert_eq!(unsafe { libc::kill(controller_pid, libc::SIGSTOP) }, 0);
+        pause_simulated_controller(&controller.0);
     }
     wait_until(
         || guard_acquired_bus(&directory),
@@ -337,9 +341,7 @@ fn guard_releases_the_arm_even_when_the_servers_report_pipe_disappears() {
         .recv_timeout(Duration::from_secs(8))
         .expect("controller and guard started");
     drop(controller.0.stderr.take());
-    let controller_pid = i32::try_from(controller.0.id()).unwrap();
-    // SAFETY: this pid is the simulated controller spawned by this test.
-    assert_eq!(unsafe { libc::kill(controller_pid, libc::SIGSTOP) }, 0);
+    pause_simulated_controller(&controller.0);
     wait_until(
         || guard_acquired_bus(&directory),
         "guard did not acquire the simulated bus",

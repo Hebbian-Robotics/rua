@@ -57,12 +57,12 @@ export function createProjectionController(dependencies: {
     clear(): void {
       epoch += 1;
       hasTarget = false;
-      latestRequest.cancel();
+      latestRequest.cancelPending();
       dependencies.onClear();
     },
     destroy(): void {
       epoch += 1;
-      latestRequest.cancel();
+      latestRequest.cancelPending();
     },
   };
 }

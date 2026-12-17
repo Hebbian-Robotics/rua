@@ -9,6 +9,14 @@ import {
   runSchema,
 } from "../shared/run-api.js";
 
+function parseJsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 async function agentJson<T>(
   baseUrl: string,
   path: string,
@@ -22,12 +30,7 @@ async function agentJson<T>(
     signal: init?.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
   });
   const text = await response.text();
-  let body: unknown = null;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    // WHY: Preserve a non-JSON error response below.
-  }
+  const body = parseJsonOrNull(text);
   if (!response.ok) {
     const error = errorBodySchema.safeParse(body);
     throw new Error(

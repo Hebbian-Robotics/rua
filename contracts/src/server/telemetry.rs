@@ -144,8 +144,8 @@ pub struct AgentHistoryEvent {
     pub event: AgentHistoryPayload,
 }
 
-// WHY: Stored task starts can carry a `record` choice from before sessions owned
-// recording, so unknown fields are ignored.
+/// Stored task starts can carry a `record` choice from before sessions owned
+/// recording, so unknown fields are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentHistoryPayload {
