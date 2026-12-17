@@ -180,7 +180,8 @@ impl RuaClient {
     /// Connect to the robot, starting a session if none is active. This client,
     /// its clones and its robot tools share the connection, which stays up until
     /// [`RuaClient::disconnect_from_robot`] or the last clone is dropped. A client
-    /// that is already connected returns its session.
+    /// that is already connected returns its session. The session also ends after
+    /// 30 minutes without use.
     ///
     /// # Errors
     /// [`Error::Http`] with status 409 when the session cannot start, for example
