@@ -169,7 +169,10 @@ async fn the_openapi_document_matches_the_routers() {
 // WHY: Robot operations are routed from the schema's own table, so only the
 // account, operator and root routes can drift from the document.
 fn is_robot_operation(path: &str) -> bool {
-    path.starts_with("/v1/robots/{robot_id}/") && path != "/v1/robots/{robot_id}/alias"
+    path.strip_prefix("/v1/robots/{robot_id}/")
+        .is_some_and(|operation| {
+            operation != "alias" && !operation.starts_with("session-recordings")
+        })
 }
 
 fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<String>) {
@@ -185,6 +188,7 @@ fn assert_registered_paths_match_documentation(documented_paths: &BTreeSet<Strin
     for file in [
         "server/src/run/trace_archives.rs",
         "server/src/run/groups/workspaces.rs",
+        "server/src/run/groups/workspaces/recordings.rs",
         "server/src/run/groups/workspaces/robots.rs",
         "server/src/run/groups/workspaces/tokens.rs",
         "server/src/run/management/cameras.rs",

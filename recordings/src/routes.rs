@@ -47,7 +47,7 @@ async fn list(State(library): State<RecordingLibrary>) -> Result<impl IntoRespon
     let status = match status {
         ArchiveStatus::Ok => "ok",
         ArchiveStatus::Unavailable => "unavailable",
-        ArchiveStatus::Local => "local",
+        ArchiveStatus::NotConfigured => "local",
     };
     Ok(([("x-rua-archive-status", status)], Json(listed)))
 }

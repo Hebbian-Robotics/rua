@@ -5,13 +5,11 @@ use std::{
     sync::Arc,
 };
 
-/// Whether a listing includes every archived recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveStatus {
     Ok,
     Unavailable,
-    /// No archive is configured.
-    Local,
+    NotConfigured,
 }
 
 type ArchiveUploadGuard = dyn Fn(&str) -> bool + Send + Sync;
@@ -93,7 +91,7 @@ impl RecordingLibrary {
         let library = self.clone();
         let mut listed = tokio::task::spawn_blocking(move || library.recordings()).await??;
         let Some(archive) = &self.archive else {
-            return Ok((listed, ArchiveStatus::Local));
+            return Ok((listed, ArchiveStatus::NotConfigured));
         };
         let remote = match archive.recordings().await {
             Ok(recordings) => recordings,

@@ -258,6 +258,13 @@ mod tests {
             .map(|session| session.started_unix_nano.0)
             .collect();
         assert_eq!(started, [30]);
+        let chosen = SessionQuery {
+            session_id: Some(session(3, 70, ended(80)).id),
+            ..SessionQuery::default()
+        };
+        let matches = history.search_sessions(chosen, None).await?;
+        assert_eq!(matches.sessions.len(), 1);
+        assert_eq!(matches.sessions[0].started_unix_nano.0, 70);
         Ok(())
     }
 

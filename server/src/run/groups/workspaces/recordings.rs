@@ -90,7 +90,7 @@ async fn stored_recordings(
 ) -> Result<Vec<hebbian_contracts::Recording>, Response> {
     match library.with_archived().await {
         Ok((_, ArchiveStatus::Unavailable)) => Err(unavailable()),
-        Ok((listed, ArchiveStatus::Ok | ArchiveStatus::Local)) => Ok(listed
+        Ok((listed, ArchiveStatus::Ok | ArchiveStatus::NotConfigured)) => Ok(listed
             .recordings
             .into_iter()
             .filter(|recording| recording.mcap_path.is_some())
