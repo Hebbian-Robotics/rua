@@ -209,7 +209,7 @@ async fn verify_account_token_api(
             .status(),
         StatusCode::FORBIDDEN,
     );
-    let mut events = open_controller_events_with_budget(&robot, &created.token).await?;
+    let mut events = open_several_controller_events(&robot, &created.token).await?;
     set_workspace_member(client, base, workspace_id, "remove").await?;
     tokio::time::timeout(Duration::from_secs(8), async {
         while events.chunk().await?.is_some() {}
@@ -517,28 +517,16 @@ async fn submit_slow_job(
     Ok(job_id)
 }
 
-async fn open_controller_events_with_budget(
+async fn open_several_controller_events(
     robot: &str,
     token: &str,
 ) -> anyhow::Result<reqwest::Response> {
     let client = workspace_client("192.0.2.8")?;
     let first = open_controller_events(&client, robot, token).await?;
     let mut other_streams = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..7 {
         other_streams.push(open_controller_events(&client, robot, token).await?);
     }
-    let other_peer = workspace_client("192.0.2.9")?;
-    let url = format!("{robot}/events");
-    assert_eq!(
-        other_peer
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await?
-            .status(),
-        StatusCode::TOO_MANY_REQUESTS
-    );
-    drop(other_streams);
     Ok(first)
 }
 

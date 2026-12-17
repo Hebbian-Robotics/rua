@@ -218,18 +218,23 @@ fn database() -> WorkspaceDatabase {
     }
 }
 
-fn state(directory: Directory, stores: WorkspaceStores) -> Workspaces {
+fn state(
+    directory: Directory,
+    stores: WorkspaceStores,
+    camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
+    limits: session_limits::ConcurrencyLimits,
+) -> Workspaces {
+    let limited = |limit| Arc::new(session_limits::SessionLimits::new(limit));
     Workspaces {
         directory,
         tokens: stores.tokens,
         catalog: stores.catalog,
-        event_sessions: Arc::new(session_limits::SessionLimits::new(32, 4)),
-        // WHY: Each agent on each robot holds one for as long as it is connected.
-        connection_sessions: Arc::new(session_limits::SessionLimits::new(256, 32)),
-        download_sessions: Arc::new(session_limits::SessionLimits::new(64, 12)),
-        job_sessions: Arc::new(session_limits::SessionLimits::new(16, 4)),
-        camera_journal: None,
-        camera_sessions: Arc::new(session_limits::SessionLimits::new(64, 8)),
+        event_sessions: limited(limits.event_streams),
+        connection_sessions: limited(limits.robot_connections),
+        download_sessions: limited(limits.downloads),
+        job_sessions: limited(limits.job_submissions),
+        camera_journal,
+        camera_sessions: limited(limits.camera_viewers),
     }
 }
 
@@ -239,8 +244,11 @@ pub(super) fn routes(
     stores: WorkspaceStores,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
 ) -> Router {
-    let mut state = state(directory, stores);
-    state.camera_journal = camera_journal;
+    let limits = access.identity().map_or_else(
+        Default::default,
+        WorkspaceIdentityProvider::concurrency_limits,
+    );
+    let state = state(directory, stores, camera_journal, limits);
     match access {
         Access::LocalOperator { address } => account_routes(tokens::TokenIssuer::Instance)
             .merge(robot_routes(None))

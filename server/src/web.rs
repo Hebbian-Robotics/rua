@@ -287,7 +287,7 @@ fn credentials(access: &Access) -> Result<&Credentials, Refusal> {
 #[derive(Clone)]
 pub struct SharedCameraSession {
     authorization: SessionAuthorization,
-    _capacity: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
+    _capacity: Arc<[tokio::sync::OwnedSemaphorePermit]>,
     journal: Arc<SharedCameraJournal>,
 }
 
@@ -295,7 +295,7 @@ impl SharedCameraSession {
     #[must_use]
     pub fn new(
         authorization: SessionAuthorization,
-        capacity: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
+        capacity: Arc<[tokio::sync::OwnedSemaphorePermit]>,
         journal: Arc<SharedCameraJournal>,
     ) -> Self {
         Self {

@@ -195,7 +195,7 @@ async fn robot_request(
     let camera = kind == RobotRequestKind::CameraPreview;
     let limits = kind.session().map(|session| session.limits(&state));
     let caller = session_caller(&state, &actor, workspace.clone());
-    // INVARIANT: Shared sessions hold bounded capacity and are revoked with their
+    // INVARIANT: Shared sessions hold any configured capacity and are revoked with their
     // credential. A local operator's sessions need neither.
     let access = match (limits, provider) {
         (Some(limits), Some(provider)) if !matches!(actor, Actor::Local) => {
@@ -211,7 +211,7 @@ async fn robot_request(
                 headers: request.headers().clone(),
                 robot_id,
                 workspace,
-                permits: Arc::new(permits),
+                permits: permits.into(),
             })
         }
         _ => None,
@@ -285,7 +285,7 @@ struct SharedControllerAccess {
     headers: HeaderMap,
     robot_id: uuid::Uuid,
     workspace: String,
-    permits: Arc<[tokio::sync::OwnedSemaphorePermit; 2]>,
+    permits: Arc<[tokio::sync::OwnedSemaphorePermit]>,
 }
 
 enum Authorization {

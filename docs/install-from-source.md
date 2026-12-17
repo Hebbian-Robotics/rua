@@ -153,6 +153,23 @@ Configure the HTTPS reverse proxy to overwrite
 connection information. Keep the Rua port on loopback and route external
 requests through that proxy so callers cannot supply their own client IP.
 
+Accounts can use any number of robots, streams and downloads at once. To
+protect a server with many users, add `concurrency_limits` to the same file:
+
+```json
+{
+  "concurrency_limits": {
+    "camera_viewers": { "total": 200 },
+    "downloads": { "total": 64, "per_account": 12 }
+  }
+}
+```
+
+Limits can be set for `camera_viewers`, `event_streams`, `robot_connections`,
+`downloads` and `job_submissions`. `total` covers the whole server and
+`per_account` each signed-in account. Leave either out for no limit. A request
+over a limit gets a `429` response.
+
 With the built-in catalog, the configured operator can create workspaces,
 move arms and grant membership. API tokens cannot assign hardware.
 
