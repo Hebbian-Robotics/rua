@@ -21,8 +21,6 @@ pub enum ControllerDeploymentMode {
     /// A controller on another host that connects over TLS.
     Remote {
         address: SocketAddr,
-        /// Environment variable holding the controller's UUID credential.
-        credential_env: EnvironmentName,
         /// Certificate and key, relative to the server's secrets directory.
         tls_certificate: SecretFile,
         tls_key: SecretFile,
@@ -269,7 +267,6 @@ mod tests {
         let provisioning: ControllerProvisioning = serde_json::from_value(serde_json::json!({
             "deployment": {
                 "mode": "remote", "address": "100.113.14.44:8793",
-                "credential_env": "RUA_CONTROLLER_CREDENTIAL",
                 "tls_certificate": "host2/cert.pem", "tls_key": "host2/key.pem"
             },
             "arms": {"left": {"source": "registered", "serial": "5B90101575"}},

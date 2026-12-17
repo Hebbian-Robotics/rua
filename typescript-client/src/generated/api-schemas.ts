@@ -1579,11 +1579,6 @@ export const controllerDeploymentModeSchema = z
     }),
     z.strictObject({
       address: z.string(),
-      credential_env: z
-        .string()
-        .describe(
-          "Environment variable holding the controller's UUID credential.",
-        ),
       mode: z.enum(["remote"]),
       pairing_code_file: z.string().nullish(),
       pairing_issuer_credential_env: z.string().nullish(),

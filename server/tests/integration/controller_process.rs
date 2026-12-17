@@ -24,6 +24,22 @@ use hebbian_rua_controller::controller_transport::{
 };
 use hebbian_rua_server::controller_process::{ControllerLaunch, ControllerProcess, PlantSelection};
 
+fn remote_credential(controller: &str) -> anyhow::Result<String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+        .args(["controller-credential", controller])
+        .env(
+            "RUA_CONTROLLER_ROOT_KEY",
+            hex::encode((0u8..32).collect::<Vec<_>>()),
+        )
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
 struct ControllerChild(ControllerProcess);
 
 impl Drop for ControllerChild {

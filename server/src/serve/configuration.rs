@@ -1,6 +1,7 @@
 mod arms;
 mod management;
 mod provisioner;
+pub(crate) use provisioner::controller_credential;
 mod store;
 
 pub(crate) use store::ConfigurationDenial;

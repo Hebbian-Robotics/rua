@@ -598,12 +598,6 @@ class ControllerDeploymentMode4(BaseModel):
         frozen=True,
     )
     address: str
-    credential_env: Annotated[
-        str,
-        Field(
-            description="Environment variable holding the controller's UUID credential."
-        ),
-    ]
     mode: Literal["remote"] = "remote"
     pairing_code_file: str | None = None
     pairing_issuer_credential_env: str | None = None

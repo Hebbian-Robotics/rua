@@ -2557,10 +2557,6 @@
               "address": {
                 "type": "string"
               },
-              "credential_env": {
-                "description": "Environment variable holding the controller's UUID credential.",
-                "type": "string"
-              },
               "mode": {
                 "const": "remote",
                 "type": "string"
@@ -2588,7 +2584,6 @@
             "required": [
               "mode",
               "address",
-              "credential_env",
               "tls_certificate",
               "tls_key"
             ],
