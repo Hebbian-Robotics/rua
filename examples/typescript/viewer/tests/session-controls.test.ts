@@ -132,12 +132,15 @@ test(
           if (request.kind === "disconnect")
             emit({ kind: "robot_connection", connectedToRobot: false });
           if (request.kind === "power") powerActions.push(request.action);
-          if (request.kind === "power" && request.action === "enable") {
+          if (
+            request.kind === "power" &&
+            (request.action === "enable" || request.action === "disable")
+          ) {
             const record: CommandRecord = {
-              command_id: "enable-1",
-              label: "enable",
+              command_id: String(powerActions.length),
+              label: request.action,
               accepted_unix_nano: "1",
-              command: { kind: "control", action: "enable" },
+              command: { kind: "control", action: request.action },
               checkpoints: [],
               phase: {
                 kind: "finished",
@@ -152,7 +155,7 @@ test(
               trace_context: null,
             };
             arm.last_command = record;
-            arm.mode = "holding";
+            arm.mode = request.action === "enable" ? "holding" : "disabled";
             publishState();
             return Response.json({
               status: "accepted",
@@ -187,7 +190,6 @@ test(
         "hebbian-viewer-preferences",
         JSON.stringify({
           version: 1,
-          recordWithControl: true,
           agentModelSelection: { provider: "openai", model: "test-model" },
         }),
       );
@@ -205,10 +207,9 @@ test(
       const enable = document.getElementById("enable-arm");
       if (!(enable instanceof HTMLButtonElement))
         throw new Error("Missing the enable button");
-      expect(enable.disabled).toBe(true);
+      expect(enable.disabled).toBe(false);
 
-      await interact(() => button("Connect").click());
-      await interact(() => button("Enable arm").click());
+      await interact(() => button("Connect & Enable").click());
       expect(document.body.textContent).toContain("holding");
       expect(powerActions).toEqual(["enable"]);
       await interact(() => button("Send").click());
@@ -217,7 +218,8 @@ test(
         { by: "run", record: true },
       ]);
 
-      await interact(() => button("Disconnect").click());
+      await interact(() => button("Disable & Disconnect").click());
+      expect(powerActions).toEqual(["enable", "disable"]);
       await interact(() => {
         location.hash = "#settings";
       });
@@ -229,12 +231,47 @@ test(
       await interact(() => {
         location.hash = "";
       });
-      await interact(() => button("Connect").click());
+      await interact(() => button("Connect & Enable").click());
       await interact(() => button("Send").click());
       expect(recordChoices.slice(2)).toEqual([
         { by: "connect", record: false },
         { by: "run", record: false },
       ]);
+      const secondArm: RobotState["arms"][number] = {
+        ...arm,
+        arm: "second",
+        mode: "disconnected",
+      };
+      await interact(() => {
+        state.arms.push(secondArm);
+        publishState();
+      });
+      await interact(() => button("Disable arm").click());
+      for (const mode of ["holding", "moving"] as const) {
+        await interact(() => {
+          secondArm.mode = mode;
+          publishState();
+        });
+        expect(
+          Array.from(document.querySelectorAll("button")).some(
+            (control) => control.textContent === "Disconnect",
+          ),
+        ).toBe(false);
+      }
+      await interact(() => {
+        secondArm.mode = "disconnected";
+        publishState();
+      });
+      expect(button("Disconnect")).toBeDefined();
+      for (const mode of ["faulted", "disconnected"] as const) {
+        await interact(() => {
+          arm.mode = mode;
+          publishState();
+        });
+        expect(button("Disconnect")).toBeDefined();
+      }
+      await interact(() => button("Disconnect").click());
+      expect(document.body.textContent).toContain("Connect & Enable");
     } finally {
       vi.clearAllTimers();
       vi.unstubAllGlobals();

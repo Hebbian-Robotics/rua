@@ -19,12 +19,17 @@ control of its arms.
 | Python | `async with client.session():` | On leaving the block | `await client.disconnect_everyone()` |
 | TypeScript | `await client.connectToRobot()` | `await client.disconnectFromRobot()` | `await client.disconnectEveryone()` |
 | Rust | `client.connect_to_robot(&request).await?` | `client.disconnect_from_robot().await?` | `client.disconnect_everyone().await?` |
-| Viewer | **Connect** | **Disconnect** | **End for everyone…** |
+| Viewer | **Connect & Enable** | **Disable & Disconnect** | **End for everyone…** |
 
 Each program, viewer tab and computer running the CLI connects for itself.
 Python also has `connect_to_robot()` and `disconnect_from_robot()` for a
 connection that outlives one block. TypeScript has
 `client.withSession(options, run)`, which disconnects when `run` finishes.
+
+The viewer disconnects automatically after you disable the last arm only if
+every arm is confirmed off. If an arm faults or loses communication, you can
+choose **Disconnect** once no arm reports holding or moving. Disconnecting
+does not turn off arm power.
 
 A connection lasts while its client is running and online. Being idle never
 disconnects it. If a client closes, sleeps or loses its network, the server
