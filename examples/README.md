@@ -8,6 +8,7 @@ arm locally, follow the [SO-101 quickstart](../docs/getting-started.md). Use
 | Example | What to try |
 | --- | --- |
 | [Browser viewer](typescript/viewer/README.md) | See live arm state and cameras, control the arm, run an agent, and review recordings. |
+| [Skyfall](https://github.com/Hebbian-Robotics/skyfall) | Give a computer-use agent a browser interface to control an arm, with an interactive job for repeated steering inputs. |
 | [Python examples](python/README.md) | Use the Python SDK to read arm state, preview a move, or write an agent loop. |
 | [TypeScript agent](typescript/agent/README.md) | Run the reference agent from the terminal or import its loop. |
 | [Example applications](applications/README.md) | Inspect blocks or answer questions about an image using the wrist camera. |
