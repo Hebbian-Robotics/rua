@@ -22,6 +22,7 @@ use crate::workspace_catalog::{
     WorkspaceIdentityVerifier, WorkspaceLoginProfile,
 };
 
+use super::session_limits::ConcurrencyLimits;
 use super::{Actor, Workspaces, participant_error, tokens, workspace_unavailable};
 
 #[derive(Deserialize)]
@@ -35,6 +36,8 @@ struct Configuration {
     introspection_url: Option<String>,
     introspection_client_id: Option<String>,
     verifier: Option<String>,
+    #[serde(default)]
+    concurrency_limits: ConcurrencyLimits,
     #[serde(flatten)]
     verifier_options: serde_json::Map<String, serde_json::Value>,
     operator_subject: String,
@@ -115,6 +118,7 @@ pub(in super::super) struct Provider {
     requests: Arc<Admission>,
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
+    concurrency_limits: ConcurrencyLimits,
 }
 
 #[derive(Deserialize)]
@@ -321,6 +325,7 @@ impl Provider {
             requests: Admission::new(128, 16, 512),
             cli_client_id: config.cli_client_id,
             client_ip_header,
+            concurrency_limits: config.concurrency_limits,
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(5))
@@ -402,6 +407,10 @@ impl Provider {
             .sub
             .filter(|subject| !subject.is_empty())
             .map(|subject| self.account_actor(subject, expires_at)))
+    }
+
+    pub(super) const fn concurrency_limits(&self) -> ConcurrencyLimits {
+        self.concurrency_limits
     }
 
     fn account_actor(&self, subject: String, expires_at: u64) -> Actor {

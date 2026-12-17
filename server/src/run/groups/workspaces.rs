@@ -222,7 +222,7 @@ fn state(
     directory: Directory,
     stores: WorkspaceStores,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
-    limits: crate::SharedLimits,
+    limits: session_limits::ConcurrencyLimits,
 ) -> Workspaces {
     let limited = |limit| Arc::new(session_limits::SessionLimits::new(limit));
     Workspaces {
@@ -243,8 +243,11 @@ pub(super) fn routes(
     access: Access,
     stores: WorkspaceStores,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
-    limits: crate::SharedLimits,
 ) -> Router {
+    let limits = access.identity().map_or_else(
+        Default::default,
+        WorkspaceIdentityProvider::concurrency_limits,
+    );
     let state = state(directory, stores, camera_journal, limits);
     match access {
         Access::LocalOperator { address } => account_routes(tokens::TokenIssuer::Instance)

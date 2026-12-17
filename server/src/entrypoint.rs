@@ -15,23 +15,6 @@ pub struct ServerExtensions {
     pub workspace_catalog: Option<WorkspaceCatalogFactory>,
     pub workspace_identity: Option<WorkspaceIdentityFactory>,
     pub recording_archive: Option<RecordingArchiveFactory>,
-    pub shared_limits: SharedLimits,
-}
-
-// WHY: Only the operator of a shared server knows what it can carry, so nothing is limited by default.
-#[derive(Clone, Copy, Default)]
-pub struct SharedLimits {
-    pub camera_viewers: ConcurrencyLimit,
-    pub event_streams: ConcurrencyLimit,
-    pub robot_connections: ConcurrencyLimit,
-    pub downloads: ConcurrencyLimit,
-    pub job_submissions: ConcurrencyLimit,
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct ConcurrencyLimit {
-    pub total: Option<usize>,
-    pub per_account: Option<usize>,
 }
 
 pub fn run_server_cli(extensions: ServerExtensions) -> anyhow::Result<()> {

@@ -1011,7 +1011,6 @@ pub(super) struct MountOptions {
     pub(super) workspace_catalog: Option<WorkspaceCatalogFactory>,
     pub(super) workspace_identity: Option<WorkspaceIdentityFactory>,
     pub(super) recording_archive: Option<crate::RecordingArchiveFactory>,
-    pub(super) shared_limits: crate::SharedLimits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1158,7 +1157,6 @@ pub(super) fn mount(
         workspace_catalog,
         workspace_identity,
         recording_archive,
-        shared_limits,
     } = options;
     let access = workspaces::Access::from_environment(address, workspace_identity)?;
     let workspace_stores = workspaces::configured_catalog(runtime, &access, workspace_catalog)?;
@@ -1203,7 +1201,6 @@ pub(super) fn mount(
             access,
             workspace_stores,
             camera_journal,
-            shared_limits,
         ))
         .fallback(removed_route)
         .layer(axum::middleware::from_fn(crate::telemetry::trace_request));
