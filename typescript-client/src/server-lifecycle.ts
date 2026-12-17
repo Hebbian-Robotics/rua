@@ -25,12 +25,7 @@ import type {
 } from "./server-types.js";
 
 type ConnectionPhase =
-  | "idle"
-  | "connecting"
-  | "refused"
-  | "streaming"
-  | "reconnecting"
-  | "closed";
+  "idle" | "connecting" | "refused" | "streaming" | "reconnecting" | "closed";
 
 const RECONNECT_CAP_MILLISECONDS = 1000;
 const RECONNECT_FIRST_BACKOFF_MILLISECONDS = 100;

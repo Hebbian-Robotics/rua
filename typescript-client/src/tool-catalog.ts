@@ -6,11 +6,7 @@ export type JobScope =
   | { readonly kind: "single" }
   | { readonly kind: "named"; readonly arms: readonly string[] };
 export type RobotToolName =
-  | "run_job"
-  | "preview_pose"
-  | "rehome"
-  | "stop"
-  | "observe_robot";
+  "run_job" | "preview_pose" | "rehome" | "stop" | "observe_robot";
 export interface RobotToolCatalogConfiguration {
   readonly jobActions?: readonly JobAction[];
   readonly jobScope?: JobScope;

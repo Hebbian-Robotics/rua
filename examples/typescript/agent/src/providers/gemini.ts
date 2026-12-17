@@ -83,8 +83,7 @@ function observationInput(observation: Observation) {
 }
 
 type GeminiInput =
-  | ReturnType<typeof observationInput>
-  | ReturnType<typeof functionResultInput>;
+  ReturnType<typeof observationInput> | ReturnType<typeof functionResultInput>;
 
 function functionResultInput(result: RobotToolResult) {
   return {
