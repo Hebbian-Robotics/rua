@@ -122,7 +122,7 @@ cargo run --locked -p hebbian-rua-server -- camera livekit --name wrist --device
 On a managed server, cameras are records edited live with `rua operator cameras`
 (`list`, `show`, `create`, `update --expected-revision N`) or through `/v1/cameras`
 with the operator token. Each camera has a stable ID, a name, an optional
-publisher controller, and the robots it is linked to. An edit applies to
+publisher, and the robots it is linked to. An edit applies to
 running controllers without restarting them, and removing a robot's link
 disconnects its viewers. Publishing and viewing are separate: the publisher's
 own users see the feed only if its robot is linked too. Moving or clearing the
@@ -139,6 +139,26 @@ curl -X PUT "$RUA_API_URL/v1/cameras/$CAMERA_ID" \
   -d '{"name":"overview","publisher":{"kind":"usb","controller":"arm-b","port":"usb-1"},
        "robots":["arm-a","arm-b"]}'
 ```
+
+### Publish independently of a robot
+
+On a managed server with LiveKit enabled, register a standalone camera
+using an operator session. Leave the viewer list empty until you are ready
+to share the feed. Use the returned UUID for `CAMERA_ID`.
+
+```sh
+printf '%s\n' '{"name":"bench","publisher":{"kind":"standalone"},"robots":[]}' | rua operator cameras create -
+hebbian-rua-server camera devices
+hebbian-rua-server camera publish --camera-id "$CAMERA_ID" --name bench --device "$DEVICE"
+```
+
+Run the publisher with the matching RUA CLI and media companion installed.
+Use your hosted admin session or supply the publisher credential through
+`RUA_API_TOKEN` for that process. Verify the lens manually when devices have
+identical labels. Update `robots` at the current revision to grant viewing
+access. Changing viewers keeps the publisher in the same room.
+
+### Import shared cameras
 
 The first time a managed server starts with shared cameras and none
 registered, it imports `shared_cameras` from the server JSON. Each import keeps

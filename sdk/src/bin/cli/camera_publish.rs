@@ -20,6 +20,9 @@ struct Arguments {
     /// Local capture device identifier from `rua camera devices`.
     #[arg(long)]
     device: OsString,
+    /// Publish a standalone registered camera without selecting a robot.
+    #[arg(long, conflicts_with="robots", value_parser = |id: &str| hebbian_rua::contracts::CameraId::try_from(id.to_owned()))]
+    camera_id: Option<hebbian_rua::contracts::CameraId>,
     /// The robot's ID, alias or location. Repeat to share the camera with several
     /// robots. Defaults to the robot `rua select` saved, else the API's only robot.
     #[arg(long = "robot", env = "RUA_ROBOT", value_delimiter = ',')]
@@ -48,6 +51,15 @@ async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
         arguments.robots.iter().cloned().map(Some).collect()
     };
     let destinations = target::with_api(&target.api_url, async |api| {
+        if let Some(id) = &arguments.camera_id {
+            let request = CameraPublishRequest {
+                name: arguments.name.clone(),
+            };
+            return Ok(vec![
+                api.registered_camera_publish_token(id.as_str(), &request)
+                    .await?,
+            ]);
+        }
         request_access(api, &selections, &arguments.name).await
     })
     .await?;
@@ -119,6 +131,8 @@ fn publisher_command(
         .arg("livekit")
         .args(["--name", name.as_str(), "--device"])
         .arg(device)
+        .env_remove("RUA_API_TOKEN")
+        .env_remove("RUA_MANAGEMENT_TOKEN")
         .env("LIVEKIT_URL", &first.server_url)
         .env("LIVEKIT_TOKEN", tokens);
     Ok(publisher)

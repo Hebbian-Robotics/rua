@@ -283,6 +283,12 @@ pub(crate) trait Management: Send + Sync {
         expected: u64,
         operator_proof: Option<&str>,
     ) -> anyhow::Result<ConfigurationRevision>;
+    fn standalone_camera_access(
+        &self,
+        id: &hebbian_contracts::CameraId,
+        name: &hebbian_contracts::CameraName,
+        expected: Option<u64>,
+    ) -> anyhow::Result<hebbian_contracts::RoomAccess>;
     fn list_cameras(&self) -> anyhow::Result<Vec<hebbian_contracts::CameraRevision>>;
     fn read_camera(
         &self,

@@ -12,12 +12,17 @@ use super::management::{authorize, management_token};
 pub(super) fn trace_archive_routes(
     factory: Option<crate::RecordingArchiveFactory>,
 ) -> anyhow::Result<Router> {
-    Ok(trace_archive_router(management_token()?, factory))
+    Ok(trace_archive_router(
+        management_token()?,
+        factory,
+        std::env::var("RUA_HISTORY_NAMESPACE").ok(),
+    ))
 }
 
 fn trace_archive_router(
     token: Arc<str>,
     factory: Option<crate::RecordingArchiveFactory>,
+    history_namespace: Option<String>,
 ) -> Router {
     Router::new()
         .route("/v1/trace-archives/{controller}", get(list_archived_traces))
@@ -25,8 +30,36 @@ fn trace_archive_router(
             "/v1/trace-archives/{controller}/{trace}",
             get(read_archived_trace),
         )
+        .route(
+            "/internal/recording-archives/{namespace}/{controller}/{recording}",
+            get(read_recording),
+        )
+        .layer(axum::Extension(history_namespace))
         .with_state(factory)
         .route_layer(middleware::from_fn_with_state(token, authorize))
+}
+
+async fn read_recording(
+    State(factory): State<Option<crate::RecordingArchiveFactory>>,
+    axum::Extension(history_namespace): axum::Extension<Option<String>>,
+    Path((namespace, controller, recording)): Path<(String, String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    // INVARIANT: A session in a different history namespace never resolves against this archive.
+    if history_namespace.as_deref() != Some(namespace.as_str()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match controller_archive(factory.as_ref(), &controller) {
+        Ok(archive) => recordings::serve_archive(
+            &archive,
+            &recording,
+            false,
+            headers.get(axum::http::header::RANGE),
+        )
+        .await
+        .into_response(),
+        Err(status) => status.into_response(),
+    }
 }
 
 async fn list_archived_traces(
@@ -62,6 +95,13 @@ fn controller_trace_archive(
     factory: Option<&crate::RecordingArchiveFactory>,
     controller: &str,
 ) -> std::result::Result<recordings::TraceArchive, StatusCode> {
+    controller_archive(factory, controller).map(|archive| archive.traces())
+}
+
+fn controller_archive(
+    factory: Option<&crate::RecordingArchiveFactory>,
+    controller: &str,
+) -> std::result::Result<recordings::RecordingArchive, StatusCode> {
     // WHY: An archive survives removal of its controller from the runtime directory.
     if controller.is_empty()
         || !controller
@@ -71,12 +111,10 @@ fn controller_trace_archive(
         return Err(StatusCode::NOT_FOUND);
     }
     let open = factory.ok_or(StatusCode::NOT_FOUND)?;
-    open(controller)
-        .map_err(|error| {
-            tracing::warn!(%error, "Cannot open controller trace archive");
-            StatusCode::SERVICE_UNAVAILABLE
-        })
-        .map(|archive| archive.traces())
+    open(controller).map_err(|error| {
+        tracing::warn!(%error, "Cannot open controller trace archive");
+        StatusCode::SERVICE_UNAVAILABLE
+    })
 }
 
 #[cfg(test)]
@@ -88,8 +126,9 @@ mod tests {
     async fn detached_trace_routes_require_operator_credentials() -> anyhow::Result<()> {
         use tower::ServiceExt;
 
-        let routes = trace_archive_router(Arc::from("archive-test-operator-token"), None);
+        let routes = trace_archive_router(Arc::from("archive-test-operator-token"), None, None);
         for path in [
+            "/internal/recording-archives/staging/retired/capture",
             "/v1/trace-archives/retired",
             "/v1/trace-archives/retired/archive-arm-digest",
         ] {
@@ -132,6 +171,12 @@ mod tests {
                 original.into(),
             )
             .await?;
+        store
+            .put(
+                &ObjectPath::from("groups/retired/recordings/old/recording.mcap"),
+                "original recording".into(),
+            )
+            .await?;
         let router = trace_archive_router(
             Arc::from("archive-test-operator-token"),
             Some(Arc::new(move |scope: &str| {
@@ -140,6 +185,7 @@ mod tests {
                     &format!("groups/{scope}"),
                 )?)
             })),
+            Some("staging".to_owned()),
         );
         let request = |path: &str| {
             Request::builder()
@@ -147,6 +193,22 @@ mod tests {
                 .header(header::AUTHORIZATION, "Bearer archive-test-operator-token")
                 .body(Body::empty())
         };
+        let denied = router
+            .clone()
+            .oneshot(request(
+                "/internal/recording-archives/production/retired/old",
+            )?)
+            .await?;
+        assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+        let recording = router
+            .clone()
+            .oneshot(request("/internal/recording-archives/staging/retired/old")?)
+            .await?;
+        assert_eq!(recording.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(recording.into_body(), 1024).await?,
+            "original recording"
+        );
         let listing = router
             .clone()
             .oneshot(request("/v1/trace-archives/retired")?)

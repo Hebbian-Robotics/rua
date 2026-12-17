@@ -58,6 +58,7 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled"] 
 digest-io = "0.1"
 hex = "0.4.3"
 sha2 = "0.11.3"
+hmac = "0.13"
 sqlx-core = { version = "0.9.1", default-features = false, features = ["_rt-tokio", "_tls-rustls-ring-webpki"] }
 sqlx-postgres = { version = "0.9.1", default-features = false, features = ["json"] }
 tokio-stream = { version = "0.1", features = ["net"] }

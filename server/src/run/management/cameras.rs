@@ -30,6 +30,10 @@ pub(in crate::run) fn routes(
         .route("/v1/cameras", get(list).post(create))
         .route("/v1/cameras/{camera_id}", get(read).put(replace))
         .route(
+            "/v1/cameras/{camera_id}/publish-token",
+            axum::routing::post(publish_token),
+        )
+        .route(
             "/v1/cameras/{camera_id}/revisions/{revision}",
             get(read_revision),
         )
@@ -123,7 +127,7 @@ impl CameraApi {
         let unknown = camera
             .publisher
             .iter()
-            .map(hebbian_contracts::CameraPublisher::controller)
+            .filter_map(hebbian_contracts::CameraPublisher::controller)
             .chain(camera.robots.iter().map(String::as_str))
             .find(|controller| !self.fleet.contains(controller));
         match unknown {
@@ -170,6 +174,27 @@ async fn read(State(cameras): State<Arc<CameraApi>>, Path(raw): Path<String>) ->
         .map_err(|_| Problem::unavailable())?
         .map_err(|error| stored(&error))?;
     Ok(tagged(&camera))
+}
+
+async fn publish_token(
+    State(cameras): State<Arc<CameraApi>>,
+    Path(raw): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<hebbian_contracts::CameraPublishRequest>,
+) -> Result<Response> {
+    let id = camera_id(raw)?;
+    let expected = single(&headers, "if-match")?
+        .map(|_| super::Conditions::revision(&headers))
+        .transpose()?;
+    let access = tokio::task::spawn_blocking(move || {
+        cameras
+            .store
+            .standalone_camera_access(&id, &request.name, expected)
+    })
+    .await
+    .map_err(|_| Problem::unavailable())?
+    .map_err(|error| stored(&error))?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(access)).into_response())
 }
 
 async fn read_revision(

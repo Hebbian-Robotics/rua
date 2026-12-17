@@ -42,6 +42,21 @@ For a separately launched controller, use `remote` with `address`,
 its own listen address and random UUID credential. Set `credential_env` to
 the name of the server environment variable holding that credential.
 
+For automated installations, set `RUA_CONTROLLER_ROOT_KEY` on the origin and
+trusted provisioning runner to the same 32 random bytes encoded as 64 hex
+digits. Use a different secret per environment. For a canonical lowercase
+controller UUID, set `credential_env` to `RUA_DERIVED_` followed by the
+uppercase UUID without hyphens. This reserved reference derives a credential
+when the controller starts, so adding a controller requires no process restart.
+The runner supplies only that controller's credential to its host.
+
+Compute HMAC-SHA256 over the ASCII string `rua/controller-credential/v1`,
+one zero byte and the controller UUID's 16 network-order bytes. Take the
+first 16 digest bytes and set the RFC UUID variant and version 4 bits.
+Retire the controller ID to revoke that binding. Rotating the root requires
+reprovisioning all derived credentials. Existing explicit credentials outside
+the reserved prefix continue to work.
+
 The server and Unix controller prefer hybrid `X25519MLKEM768` key exchange
 over TLS 1.3. The [ESP32-S3 controller](../firmware/esp32/README.md) uses
 classical key exchange with the same listener.

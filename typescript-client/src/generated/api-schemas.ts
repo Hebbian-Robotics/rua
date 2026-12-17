@@ -953,6 +953,9 @@ export const cameraPublisherSchema = z
       controller: z.string(),
       kind: z.enum(["external"]),
     }),
+    z.strictObject({
+      kind: z.enum(["standalone"]),
+    }),
   ])
   .describe(
     "What sends a camera's frames. Only the current publisher may publish.",

@@ -270,7 +270,7 @@ fn camera_publisher_access(policy: CameraPublishIssuer) -> CameraPublisherAccess
 
 // WHY: LiveKit can refuse briefly while it restarts or reconnects. Retrying for a
 // few seconds covers that without holding a configuration change for long.
-async fn revoke_publisher(
+pub(crate) async fn revoke_publisher(
     credentials: &Credentials,
     room: &str,
     camera: &CameraName,

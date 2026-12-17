@@ -571,6 +571,26 @@ impl RuaApi {
             .await?)
     }
 
+    /// Issue a publish-only grant for a standalone registered camera.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn registered_camera_publish_token(
+        &self,
+        camera_id: &str,
+        body: &CameraPublishRequest,
+    ) -> Result<RoomAccess> {
+        Ok(self
+            .request(
+                Method::POST,
+                &["v1", "cameras", camera_id, "publish-token"],
+                Some(body),
+            )
+            .await?
+            .json()
+            .await?)
+    }
+
     /// One saved revision of a registered camera.
     ///
     /// # Errors

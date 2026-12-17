@@ -48,6 +48,8 @@ pub(super) fn start(
         store,
         provisioner,
         media_room_namespace,
+        capabilities: capabilities.clone(),
+        publisher_changes: std::sync::Mutex::default(),
         camera_media: std::sync::Mutex::default(),
         staging: tempfile::Builder::new()
             .prefix("activations-")
@@ -115,9 +117,12 @@ struct GroupManager {
     store: Store,
     provisioner: super::Provisioner,
     media_room_namespace: Option<uuid::Uuid>,
+    // SAFETY: An old publisher cannot finish minting a token after its revocation cutoff.
+    publisher_changes: std::sync::Mutex<()>,
     // INVARIANT: One room and one recording notice per camera for the life of the
     // server, so every controller that shares a camera joins the same room.
-    camera_media: std::sync::Mutex<BTreeMap<CameraName, (String, SharedRecordingNotice)>>,
+    capabilities: MediaCapabilities,
+    camera_media: std::sync::Mutex<BTreeMap<String, (String, SharedRecordingNotice)>>,
     staging: tempfile::TempDir,
 }
 
@@ -220,6 +225,31 @@ impl GroupManager {
         })
     }
 
+    fn camera_channel(&self, revision: &CameraRevision) -> (String, SharedRecordingNotice) {
+        // SAFETY: A controller's previous publishing token must not work in an independent camera's room.
+        let key = match revision.camera.publisher {
+            Some(CameraPublisher::Standalone) => format!(
+                "standalone/{}/{}",
+                revision.id.as_str(),
+                revision.camera.name.as_str()
+            ),
+            _ => revision.camera.name.as_str().to_owned(),
+        };
+        let mut media = self
+            .camera_media
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        media
+            .entry(key.clone())
+            .or_insert_with(|| {
+                (
+                    super::provisioner::camera_room(self.media_room_namespace, &key),
+                    SharedRecordingNotice::default(),
+                )
+            })
+            .clone()
+    }
+
     // INVARIANT: A controller publishes the cameras it is the current publisher of,
     // and, unless parked, watches the cameras linked to its robot.
     fn registered_cameras(
@@ -228,10 +258,6 @@ impl GroupManager {
         configuration: &GroupConfiguration,
         registered: &[CameraRevision],
     ) -> BTreeMap<CameraName, SharedCameraRoom> {
-        let mut media = self
-            .camera_media
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         registered
             .iter()
             .filter_map(|revision| {
@@ -239,21 +265,11 @@ impl GroupManager {
                 let publishes = camera
                     .publisher
                     .as_ref()
-                    .is_some_and(|publisher| publisher.controller() == group);
+                    .and_then(CameraPublisher::controller)
+                    == Some(group);
                 let watches = !configuration.parked && camera.robots.contains(group);
                 SharedCameraRole::new(publishes, watches).map(|role| {
-                    let (room, recording_notice) = media
-                        .entry(camera.name.clone())
-                        .or_insert_with(|| {
-                            (
-                                super::provisioner::camera_room(
-                                    self.media_room_namespace,
-                                    camera.name.as_str(),
-                                ),
-                                SharedRecordingNotice::default(),
-                            )
-                        })
-                        .clone();
+                    let (room, recording_notice) = self.camera_channel(revision);
                     (
                         camera.name.clone(),
                         SharedCameraRoom {
@@ -586,6 +602,37 @@ impl Management for GroupManager {
         self.store.verify(group, expected, operator_proof)
     }
 
+    fn standalone_camera_access(
+        &self,
+        id: &hebbian_contracts::CameraId,
+        name: &CameraName,
+        expected: Option<u64>,
+    ) -> Result<hebbian_contracts::RoomAccess> {
+        let _guard = self
+            .publisher_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let revision = self.store.read_camera(id)?;
+        ensure!(
+            expected.is_none_or(|value| value == revision.revision),
+            super::store::ConfigurationDenial::Stale
+        );
+        ensure!(
+            revision.camera.publisher == Some(CameraPublisher::Standalone)
+                && revision.camera.name == *name,
+            super::store::ConfigurationDenial::InvalidBinding
+        );
+        let MediaCapabilities::LiveKit { credentials, .. } = &self.capabilities else {
+            anyhow::bail!("Remote cameras are disabled")
+        };
+        let (room, _) = self.camera_channel(&revision);
+        Ok(credentials.camera_access(
+            &room,
+            name.as_str(),
+            server_access::CameraLifetime::Publisher,
+        )?)
+    }
+
     fn list_cameras(&self) -> Result<Vec<hebbian_contracts::CameraRevision>> {
         self.store.list_cameras()
     }
@@ -616,27 +663,50 @@ impl Management for GroupManager {
         // companion, which captures only the inputs provisioned for it by name.
         // The port is the approved alias recorded for host evidence.
         let publishable = match &camera.publisher {
-            None => true,
-            Some(publisher) => self
-                .groups()
-                .get(publisher.controller())
-                .is_some_and(|group| {
+            None | Some(CameraPublisher::Standalone) => true,
+            Some(CameraPublisher::External { controller }) => self.provisioned(controller),
+            Some(CameraPublisher::Usb { controller, .. }) => {
+                self.groups().get(controller).is_some_and(|group| {
                     let media = &group.deployment.media;
-                    match publisher {
-                        CameraPublisher::Usb { .. } => {
-                            media.cameras.contains_key(camera.name.as_str())
-                                || media.usb_cameras.contains_key(camera.name.as_str())
-                        }
-                        CameraPublisher::External { .. } => true,
-                    }
-                }),
+                    media.cameras.contains_key(camera.name.as_str())
+                        || media.usb_cameras.contains_key(camera.name.as_str())
+                })
+            }
         };
         ensure!(
             publishable && camera.robots.iter().all(|robot| self.provisioned(robot)),
             super::store::ConfigurationDenial::InvalidBinding
         );
-        self.store
-            .commit_camera(id, expected, camera, operator_proof)
+        let _guard = self
+            .publisher_changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = (expected > 0)
+            .then(|| self.store.read_camera(id))
+            .transpose()?;
+        let saved = self
+            .store
+            .commit_camera(id, expected, camera, operator_proof)?;
+        if let Some(previous) = previous
+            && previous.camera.publisher == Some(CameraPublisher::Standalone)
+            && (saved.camera.publisher != previous.camera.publisher
+                || saved.camera.name != previous.camera.name)
+            && let MediaCapabilities::LiveKit { credentials, .. } = &self.capabilities
+        {
+            let (room, _) = self.camera_channel(&previous);
+            let changed_at = std::time::SystemTime::now();
+            let credentials = credentials.clone();
+            tokio::spawn(async move {
+                crate::web::revoke_publisher(
+                    &credentials,
+                    &room,
+                    &previous.camera.name,
+                    changed_at,
+                )
+                .await;
+            });
+        }
+        Ok(saved)
     }
 
     fn record_robot(
