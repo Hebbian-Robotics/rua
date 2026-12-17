@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
@@ -19,6 +19,7 @@ use tokio_stream::StreamExt as _;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use super::identity::{Provider, request_bearer};
 use super::live::authorized_robot;
 use super::{Actor, Workspaces, participant_error};
 use crate::run::groups::{Group, reset_request_scope};
@@ -26,13 +27,14 @@ use crate::run::groups::{Group, reset_request_scope};
 const LINK_LIFETIME: Duration = Duration::from_mins(5);
 const MAXIMUM_OPEN_LINKS: u64 = 10_000;
 
-pub(super) fn routes() -> Router<Workspaces> {
+pub(super) fn routes(provider: Option<Provider>) -> Router<Workspaces> {
     Router::new()
         .route("/v1/robots/{robot_id}/session-recordings", get(list))
         .route(
             "/v1/robots/{robot_id}/session-recordings/{session_id}/download-link",
             get(create_link),
         )
+        .layer(Extension(IdentityProvider(provider)))
 }
 
 // SAFETY: A browser sends no credential when it follows a download link, so the
@@ -47,8 +49,33 @@ pub(super) fn download_routes() -> Router<Workspaces> {
 pub(super) struct DownloadLinks(moka::future::Cache<Uuid, DownloadGrant>);
 
 #[derive(Clone)]
+struct IdentityProvider(Option<Provider>);
+
+#[derive(Clone)]
+enum Requester {
+    LocalOperator,
+    Remote {
+        provider: Box<Provider>,
+        token: String,
+    },
+}
+
+impl Requester {
+    // INVARIANT: Revoking the credential that requested a link also revokes the link.
+    async fn current_actor(&self, state: &Workspaces) -> Result<Actor, Response> {
+        match self {
+            Self::LocalOperator => Ok(Actor::Local),
+            Self::Remote { provider, token } => provider
+                .revalidate_api_credential(token, state)
+                .await?
+                .ok_or_else(link_expired),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct DownloadGrant {
-    actor: Actor,
+    requester: Requester,
     robot_id: Uuid,
     workspace_id: String,
     recording: String,
@@ -69,6 +96,13 @@ fn unavailable() -> Response {
     participant_error(
         StatusCode::SERVICE_UNAVAILABLE,
         "Recordings are temporarily unavailable",
+    )
+}
+
+fn link_expired() -> Response {
+    participant_error(
+        StatusCode::NOT_FOUND,
+        "This download link has expired. Request a new one",
     )
 }
 
@@ -183,7 +217,9 @@ async fn search_sessions(
 async fn create_link(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
+    Extension(IdentityProvider(provider)): Extension<IdentityProvider>,
     Path((robot_id, session_id)): Path<(Uuid, SessionId)>,
+    headers: HeaderMap,
 ) -> Result<Json<RecordingDownloadLink>, Response> {
     let (group, workspace_id) = authorized_robot(&state, &actor, robot_id).await?;
     let (runtime, library) = recording_sources(&group).await?;
@@ -198,13 +234,22 @@ async fn create_link(
         .and_then(finished_recording)
         .map(|(recording, _)| recording.to_owned())
         .ok_or_else(recording_not_found)?;
-    if !stored_recordings(&library)
-        .await?
-        .iter()
-        .any(|stored| stored.name == recording)
-    {
+    let stored = library.contains(&recording).await.map_err(|error| {
+        tracing::error!(%error, "Cannot find a recording");
+        unavailable()
+    })?;
+    if !stored {
         return Err(recording_not_found());
     }
+    let requester = match provider {
+        None => Requester::LocalOperator,
+        Some(provider) => Requester::Remote {
+            provider: Box::new(provider),
+            token: request_bearer(&headers)
+                .ok_or_else(recording_not_found)?
+                .to_owned(),
+        },
+    };
     let code = Uuid::new_v4();
     let expires_unix_nano = UnixNanos(
         UnixNanos::now()
@@ -212,7 +257,7 @@ async fn create_link(
             .saturating_add(LINK_LIFETIME.as_secs() * 1_000_000_000),
     );
     let grant = DownloadGrant {
-        actor,
+        requester,
         robot_id,
         workspace_id,
         recording,
@@ -250,19 +295,13 @@ async fn download(
     Query(query): Query<DownloadQuery>,
     mut request: Request,
 ) -> Result<Response, Response> {
-    let expired = || {
-        participant_error(
-            StatusCode::NOT_FOUND,
-            "This download link has expired. Request a new one",
-        )
-    };
-    let code = Uuid::parse_str(&code).map_err(|_| expired())?;
+    let code = Uuid::parse_str(&code).map_err(|_| link_expired())?;
     let grant = state
         .download_links
         .0
         .get(&code)
         .await
-        .ok_or_else(expired)?;
+        .ok_or_else(link_expired)?;
     let filename = query
         .filename
         .unwrap_or_else(|| format!("{}.mcap", grant.recording));
@@ -273,22 +312,20 @@ async fn download(
         )
     })?;
     // INVARIANT: Losing access to the robot also revokes links created before that.
-    let (group, workspace_id) = authorized_robot(&state, &grant.actor, grant.robot_id).await?;
+    let actor = grant.requester.current_actor(&state).await?;
+    let (group, workspace_id) = authorized_robot(&state, &actor, grant.robot_id).await?;
     if workspace_id != grant.workspace_id {
         return Err(recording_not_found());
     }
-    let capacity = if matches!(grant.actor, Actor::Local) {
+    let capacity = if matches!(actor, Actor::Local) {
         Vec::new()
     } else {
-        state
-            .download_sessions
-            .reserve(&grant.actor)
-            .ok_or_else(|| {
-                participant_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too many downloads are running. Try again when one finishes",
-                )
-            })?
+        state.download_sessions.reserve(&actor).ok_or_else(|| {
+            participant_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many downloads are running. Try again when one finishes",
+            )
+        })?
     };
     *request.uri_mut() = format!("/recordings/{}/recording.mcap", grant.recording)
         .parse()

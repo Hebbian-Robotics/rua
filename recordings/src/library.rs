@@ -113,6 +113,27 @@ impl RecordingLibrary {
         listed.recordings = by_name.into_values().rev().collect();
         Ok((listed, ArchiveStatus::Ok))
     }
+    pub async fn contains(&self, name: &str) -> Result<bool, Error> {
+        let library = self.clone();
+        let path = format!("{name}/recording.mcap");
+        match tokio::task::spawn_blocking(move || library.recording_file(&path)).await? {
+            Ok(_) => return Ok(true),
+            Err(Error::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        let Some(archive) = &self.archive else {
+            return Ok(false);
+        };
+        let metadata_only = object_store::GetOptions {
+            head: true,
+            ..object_store::GetOptions::default()
+        };
+        match archive.get(name, metadata_only).await {
+            Ok(_) => Ok(true),
+            Err(Error::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
     pub fn delete_recording(&self, name: &str) -> Result<(), Error> {
         if self.active_recording().as_deref() == Some(name) {
             return Err(Error::RecordingInProgress);

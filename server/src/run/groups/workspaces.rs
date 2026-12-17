@@ -210,7 +210,7 @@ fn robot_routes(provider: Option<WorkspaceIdentityProvider>) -> Router<Workspace
         .route("/v1/workspaces", get(list))
         .route("/v1/workspaces/{workspace_id}/arms", get(workspace_arms))
         .merge(robots::routes())
-        .merge(recordings::routes())
+        .merge(recordings::routes(provider.clone()))
         .merge(live::routes(provider))
 }
 

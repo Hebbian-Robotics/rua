@@ -99,8 +99,9 @@ exposing a credential:
 
 Anyone with the link can download that recording for five minutes, so request
 it when the user chooses to download. A download that has started can finish
-after the link expires. Restarting the server or removing the requester's
-access to the robot also stops a link from working.
+after the link expires. A link also stops working when the server restarts,
+the requester's credential is revoked or expires, or the requester loses
+access to the robot.
 
 ### Export camera video
 

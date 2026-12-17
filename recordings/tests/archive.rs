@@ -38,9 +38,12 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
             .header(header::RANGE, "bytes=0-7")
             .body(Body::empty())
     };
-    let left_router = router(RecordingLibrary::new(spool.path()).with_archive(Some(left_archive)));
-    let right_router =
-        router(RecordingLibrary::new(spool.path()).with_archive(Some(right_archive)));
+    let left = RecordingLibrary::new(spool.path()).with_archive(Some(left_archive));
+    let right = RecordingLibrary::new(spool.path()).with_archive(Some(right_archive));
+    assert!(left.contains("take").await?);
+    assert!(!right.contains("take").await?);
+    let left_router = router(left);
+    let right_router = router(right);
     let listing = left_router
         .clone()
         .oneshot(Request::builder().uri("/recordings").body(Body::empty())?)
