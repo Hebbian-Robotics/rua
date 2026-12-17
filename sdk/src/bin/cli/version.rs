@@ -31,13 +31,13 @@ pub(super) fn command() -> Command {
                 .long("server-only")
                 .action(ArgAction::SetTrue)
                 .conflicts_with("check-server")
-                .help("Print build metadata for the server selected by --server"),
+                .help("Print build metadata for the server selected by --api-url"),
         )
         .arg(
             Arg::new("check-server")
                 .long("check-server")
                 .action(ArgAction::SetTrue)
-                .help("Compare source commits with the server selected by --server"),
+                .help("Compare source commits with the server selected by --api-url"),
         )
 }
 

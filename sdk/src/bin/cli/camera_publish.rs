@@ -28,7 +28,7 @@ struct Arguments {
     #[arg(long = "robot", value_delimiter = ',')]
     robots: Vec<String>,
     /// The RUA API URL. Defaults to the API `rua select` saved, else the local server.
-    #[arg(long, alias = "server", env = "RUA_API_URL")]
+    #[arg(long, env = "RUA_API_URL")]
     api_url: Option<String>,
 }
 

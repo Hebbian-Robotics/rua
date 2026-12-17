@@ -1255,7 +1255,7 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
                 .send()
                 .await?
                 .status(),
-            StatusCode::GONE,
+            StatusCode::NOT_FOUND,
             "{hidden}"
         );
     }

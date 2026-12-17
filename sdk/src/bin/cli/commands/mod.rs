@@ -53,13 +53,7 @@ pub(super) static CLI_VERSION: LazyLock<String> = LazyLock::new(|| match CLI_BUI
 pub struct Cli {
     /// The RUA API URL. Defaults to the API saved by `rua select`, else the local
     /// server at http://127.0.0.1:8792.
-    #[arg(
-        long,
-        global = true,
-        alias = "server",
-        env = "RUA_API_URL",
-        value_name = "URL"
-    )]
+    #[arg(long, global = true, env = "RUA_API_URL", value_name = "URL")]
     pub api_url: Option<String>,
     /// The robot's ID, your alias for it, or its location. Defaults to the robot
     /// saved by `rua select`, else the API's only robot.

@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use hebbian_contracts::{CameraName, ConfigurationRevision, ControllerDescriptor, SessionDevice};
 use hebbian_rua_core::runtime::{AssignmentCheck, JobRuntime};
@@ -1091,13 +1091,11 @@ impl ControllerLifecycleManager {
         // INVARIANT: /v1/controllers serves only the fleet and this server's own
         // processes. Robot users reach a controller through /v1/robots after
         // workspace authorization.
-        let routes = scope
-            .nest(
-                Router::new(),
-                operator_routes,
-                self.require_controller_membership,
-            )
-            .fallback(removed_route);
+        let routes = scope.nest(
+            Router::new(),
+            operator_routes,
+            self.require_controller_membership,
+        );
         pending.publish(group.current.blocking_write());
         group.record_robot(composition);
         group.follow_reported_board();
@@ -1205,24 +1203,8 @@ pub(super) fn mount(
             camera_journal,
             client_version::minimum()?,
         ))
-        .fallback(removed_route)
         .layer(axum::middleware::from_fn(crate::telemetry::trace_request));
     Ok((listener, controllers))
-}
-
-const REMOVED_ROUTE_MESSAGE: &str = "This RUA API path does not exist. Robot operations are \
-served under /v1/robots/{robot_id}. Update your RUA CLI, SDK or app to the latest version.";
-
-async fn removed_route() -> Response {
-    (
-        StatusCode::GONE,
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "text/plain; charset=utf-8",
-        )],
-        REMOVED_ROUTE_MESSAGE,
-    )
-        .into_response()
 }
 
 fn recover_shared_camera_journal(

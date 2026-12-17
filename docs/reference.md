@@ -67,8 +67,7 @@ host: it sends no token. Failed checks exit nonzero.
 
 Robot routes in this guide are relative to `/v1/robots/{robot_id}`. For
 example, `GET /events` means `GET /v1/robots/{robot_id}/events`. List robots
-with `GET /v1/robots`. `/health` and `/version` stay at the server root. A
-removed path returns HTTP 410 with an update message.
+with `GET /v1/robots`. `/health` and `/version` stay at the server root.
 
 ```sh
 curl http://127.0.0.1:8792/v1/robots
