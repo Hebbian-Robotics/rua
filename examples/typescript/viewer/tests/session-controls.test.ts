@@ -238,6 +238,21 @@ test(
         { by: "connect", record: false },
         { by: "run", record: false },
       ]);
+      await interact(() => {
+        state.arms.push({ ...arm, arm: "second", mode: "disconnected" });
+        publishState();
+      });
+      await interact(() => button("Disable arm").click());
+      expect(button("Disconnect")).toBeDefined();
+      for (const mode of ["faulted", "disconnected"] as const) {
+        await interact(() => {
+          arm.mode = mode;
+          publishState();
+        });
+        expect(button("Disconnect")).toBeDefined();
+      }
+      await interact(() => button("Disconnect").click());
+      expect(document.body.textContent).toContain("Connect & Enable");
     } finally {
       vi.clearAllTimers();
       vi.unstubAllGlobals();

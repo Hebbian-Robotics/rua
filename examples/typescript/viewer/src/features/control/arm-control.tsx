@@ -15,6 +15,7 @@ import {
 } from "../../shared/measurements.js";
 import { serverConnection } from "../../viewer-connection.js";
 import type { useRobotSession } from "../session/session-controls.js";
+import { isPowerOff } from "./control-mode.js";
 import { InterlockStatus } from "./interlock-status.js";
 
 async function waitForServerState(
@@ -68,13 +69,21 @@ export function ArmControl({
   const lastOutcome = arm?.last_command
     ? describeCommandOutcome(arm.last_command)
     : null;
-  const powerOff = arm?.mode === "disabled" || arm?.mode === "reconnected";
-  const showDisable =
-    arm !== undefined &&
-    !["disabled", "reconnected", "disconnected"].includes(arm.mode);
-  const otherPowered = serverState?.arms.some(
-    (item) => item.arm !== armName && ["holding", "moving"].includes(item.mode),
+  const powerOff = arm && isPowerOff(arm);
+  const showDisable = arm?.mode === "holding" || arm?.mode === "moving";
+  const otherArmsOff = serverState?.arms.every(
+    (item) => item.arm === armName || isPowerOff(item),
   );
+  function allArmsOff(): boolean {
+    const current = serverConnection.getState();
+    return (
+      !!current?.arms.length &&
+      current.arms.every(isPowerOff) &&
+      !!serverState?.arms.every(({ arm }) =>
+        current.arms.some((item) => item.arm === arm),
+      )
+    );
+  }
   const canDisable = showDisable && !busy && !runActive;
 
   async function changePower(kind: PowerChange): Promise<void> {
@@ -110,22 +119,11 @@ export function ArmControl({
       );
       if (completion?.outcome !== "completed")
         throw new Error(completion?.detail ?? "The command did not complete.");
-      if (
-        kind !== "enable" &&
-        connectedToRobot &&
-        !serverConnection
-          .getState()
-          ?.arms.some((item) => ["holding", "moving"].includes(item.mode))
-      ) {
+      if (kind !== "enable" && connectedToRobot && allArmsOff()) {
         change.mutate("disconnect");
       }
     } catch (error: unknown) {
-      if (
-        kind === "enable" &&
-        !connectedToRobot &&
-        serverConnection.getState()?.arms.find((item) => item.arm === armName)
-          ?.mode === "disabled"
-      )
+      if (kind === "enable" && !connectedToRobot && allArmsOff())
         change.mutate("disconnect");
       const detail = errorMessage(error);
       setMessage(
@@ -181,7 +179,7 @@ export function ArmControl({
               >
                 {pending === "disable"
                   ? "Returning home…"
-                  : connectedToRobot && !otherPowered
+                  : connectedToRobot && otherArmsOff
                     ? "Disable & Disconnect"
                     : "Disable arm"}
               </Button>
@@ -210,7 +208,7 @@ export function ArmControl({
             </Button>
           )}
         </div>
-        {connectedToRobot && powerOff && !otherPowered && (
+        {connectedToRobot && !showDisable && (
           <Button
             variant="outline"
             disabled={busy || runActive}
