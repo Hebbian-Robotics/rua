@@ -31,6 +31,7 @@ const CONTROLLER_OFFLINE_GRACE: Duration = Duration::from_secs(15);
 const LIVE_STREAM_LIMIT: Duration = Duration::from_secs(60);
 // INVARIANT: A crash loses at most this much of an open session.
 const CONFIRMATION_INTERVAL: Duration = Duration::from_secs(60);
+const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const ACCESS_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
@@ -209,6 +210,18 @@ impl SessionService {
                 }
                 // WHY: A brief outage must not interrupt people who are operating a robot.
                 Err(error) => tracing::warn!(%error, "Cannot check workspace access to robots"),
+            }
+        }
+    }
+
+    // INVARIANT: Running work counts as use, so a long job never ends its own session.
+    pub(super) async fn end_idle_sessions(self) {
+        while !self.job_runtime.is_shutting_down() {
+            tokio::time::sleep(IDLE_CHECK_INTERVAL).await;
+            if self.job_runtime.has_unfinished_work().await {
+                self.sessions.record_use();
+            } else {
+                self.sessions.end_if_idle();
             }
         }
     }

@@ -69,6 +69,8 @@ pub struct EndSessionRequest {
 pub enum SessionEndReason {
     /// The last client disconnected.
     LastClientLeft,
+    /// Nobody used the robot for 30 minutes.
+    Idle,
     /// Someone ended the session for everyone.
     Requested,
     ControllerOffline,

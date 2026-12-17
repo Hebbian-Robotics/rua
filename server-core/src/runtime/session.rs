@@ -10,6 +10,8 @@ use hebbian_contracts::{
 use tokio::sync::watch;
 
 pub const CONNECTION_REQUIRED: &str = "Connect to the robot first: rua connect";
+const IDLE_SESSION_ENDED: &str =
+    "The session ended after 30 minutes without use. Connect again: rua connect";
 const SESSION_ENDING: &str = "The session is ending. Connect again once it has ended";
 
 // CONSTRAINT: Every change sends and stores the whole client list, so bound it.
@@ -17,6 +19,7 @@ const CONNECTED_CLIENT_LIMIT: usize = 100;
 const SESSION_CLIENT_LIMIT: usize = 2_000;
 
 pub const CONNECTION_GRACE: Duration = Duration::from_secs(30);
+pub const IDLE_LIMIT: Duration = Duration::from_mins(30);
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionOrigin {
@@ -125,6 +128,7 @@ struct SessionState {
     // INVARIANT: Why the latest session was ended for its workspace. A new session clears it.
     access_refusal: Option<String>,
     streams: BTreeMap<ConnectionId, LiveStreams>,
+    last_used: Option<tokio::time::Instant>,
 }
 
 impl SessionState {
@@ -136,6 +140,24 @@ impl SessionState {
         self.latest
             .as_mut()
             .filter(|record| record.phase == SessionPhase::Active)
+    }
+
+    fn admit_work(&self, id: Option<&ConnectionId>) -> Result<(), String> {
+        if let Some(refusal) = &self.access_refusal {
+            return Err(refusal.clone());
+        }
+        let Some(record) = &self.latest else {
+            return Err(CONNECTION_REQUIRED.into());
+        };
+        match &record.phase {
+            SessionPhase::Ending { .. } => Err(SESSION_ENDING.into()),
+            SessionPhase::Active if id.is_some_and(|id| record.is_connected(id)) => Ok(()),
+            SessionPhase::Ended {
+                reason: SessionEndReason::Idle,
+                ..
+            } if id.is_some() => Err(IDLE_SESSION_ENDED.into()),
+            SessionPhase::Active | SessionPhase::Ended { .. } => Err(CONNECTION_REQUIRED.into()),
+        }
     }
 
     fn disconnect(&mut self, id: &ConnectionId) -> bool {
@@ -218,17 +240,38 @@ impl RobotSessions {
     }
 
     pub fn require_connection(&self, id: Option<&ConnectionId>) -> Result<(), String> {
-        let state = self.state.borrow();
-        if let Some(refusal) = &state.access_refusal {
-            return Err(refusal.clone());
-        }
-        match (&state.latest, id) {
-            (Some(record), _) if matches!(record.phase, SessionPhase::Ending { .. }) => {
-                Err(SESSION_ENDING.into())
+        let mut admission = Err(CONNECTION_REQUIRED.to_owned());
+        // INVARIANT: Admitting work and counting it as use are one step, so the
+        // idle limit cannot end the session in between.
+        self.state.send_if_modified(|state| {
+            admission = state.admit_work(id);
+            if admission.is_ok() {
+                state.last_used = Some(tokio::time::Instant::now());
             }
-            (Some(record), Some(id)) if record.is_connected(id) => Ok(()),
-            _ => Err(CONNECTION_REQUIRED.into()),
-        }
+            false
+        });
+        admission
+    }
+
+    pub fn record_use(&self) {
+        self.state.send_if_modified(|state| {
+            state.last_used = Some(tokio::time::Instant::now());
+            false
+        });
+    }
+
+    pub fn end_if_idle(&self) {
+        self.state.send_if_modified(|state| {
+            let idle = state
+                .last_used
+                .is_some_and(|last_used| last_used.elapsed() >= IDLE_LIMIT);
+            let Some(record) = state.active().filter(|_| idle) else {
+                return false;
+            };
+            record.begin_end(SessionEndReason::Idle);
+            state.streams.clear();
+            true
+        });
     }
 
     // INVARIANT: `start_recording` runs only when this starts a session, and its
@@ -266,6 +309,7 @@ impl RobotSessions {
             state
                 .streams
                 .insert(connection_id.clone(), LiveStreams::default());
+            state.last_used = Some(tokio::time::Instant::now());
             true
         });
         let (session, started) = if let Some(joined) = joined {
@@ -290,6 +334,7 @@ impl RobotSessions {
                 state.latest = Some(record);
                 state.access_refusal = None;
                 state.streams = BTreeMap::from([(connection_id.clone(), LiveStreams::default())]);
+                state.last_used = Some(tokio::time::Instant::now());
                 true
             });
             if !published {
@@ -297,8 +342,6 @@ impl RobotSessions {
             }
             (session, true)
         };
-        // WHY: A client that never opens its live stream must not hold a session.
-        self.expire_unless_live(connection_id.clone(), 0);
         Ok(SessionConnection {
             connection_id,
             session,
@@ -539,6 +582,30 @@ mod tests {
             Some(SessionEndReason::LastClientLeft)
         );
         assert!(sessions.hold(&id).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_ends_once_nobody_has_used_it_for_the_idle_limit() {
+        let sessions = RobotSessions::default();
+        let app = connect(&sessions, "app").await.connection_id;
+        let viewer = connect(&sessions, "viewer").await.connection_id;
+        let _live = sessions.hold(&viewer);
+        tokio::time::sleep(IDLE_LIMIT / 2).await;
+        sessions.end_if_idle();
+        assert_eq!(sessions.require_connection(Some(&app)), Ok(()));
+        tokio::time::sleep(IDLE_LIMIT / 2).await;
+        sessions.end_if_idle();
+        assert_eq!(end_reason(&sessions), None);
+
+        tokio::time::sleep(IDLE_LIMIT / 2).await;
+        sessions.end_if_idle();
+        assert_eq!(end_reason(&sessions), Some(SessionEndReason::Idle));
+        let ended = sessions.latest().unwrap().id;
+        sessions.finish_end(&ended);
+        assert_eq!(
+            sessions.require_connection(Some(&app)),
+            Err(IDLE_SESSION_ENDED.to_owned())
+        );
     }
 
     #[tokio::test]

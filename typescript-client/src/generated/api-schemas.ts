@@ -3536,6 +3536,7 @@ export const sessionEndReasonSchema = z
   .xor([
     z.enum(["controller_offline", "server_shutdown"]),
     z.enum(["last_client_left"]),
+    z.enum(["idle"]),
     z.enum(["requested"]),
     z.enum(["controller_reassigned"]),
     z.enum(["server_interrupted"]),

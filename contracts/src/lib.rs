@@ -25,6 +25,10 @@ mod agent;
 #[cfg(feature = "agent-tools")]
 pub use agent::*;
 #[cfg(feature = "agent-tools")]
+mod agent_arguments;
+#[cfg(feature = "agent-tools")]
+pub use agent_arguments::*;
+#[cfg(feature = "agent-tools")]
 mod mcp_tools;
 #[cfg(feature = "agent-tools")]
 pub use mcp_tools::*;

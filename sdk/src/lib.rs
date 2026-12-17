@@ -34,13 +34,11 @@ pub use connection::RunUpdate;
 pub use error::{Error, Result, http_detail};
 pub use hebbian_contracts::{
     ConciseOptions, concise_output, concise_response, concise_response_with, model_response,
+    normalize_robot_tool_arguments,
 };
 pub use history_tool::{HistoryTool, HistoryToolDefinition};
 pub use job_images::{JobImage, JobImageBoundary, JobImageHistory};
-pub use robot_tools::{
-    RobotContext, RobotToolCall, RobotToolOutcome, RobotToolResult, RobotTools,
-    normalize_robot_tool_arguments,
-};
+pub use robot_tools::{RobotContext, RobotToolCall, RobotToolOutcome, RobotToolResult, RobotTools};
 pub use server::{
     CameraJpeg, CommandOptions, ConnectOptions, DEFAULT_MEDIA_SERVER, DEFAULT_SERVER,
     JobContinuationOptions, JobRunHandle, JobSubmissionOptions, RetainedJobSubmissionOptions,

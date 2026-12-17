@@ -112,6 +112,7 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
     let workspace_id = add_workspace_member(&client, &base).await?;
     verify_account_token_api(&client, &base, &workspace_id, &fixture, expiration).await?;
     verify_revoked_control_token_cancels_job(&client, &base).await?;
+    verify_mcp_robot_control(&client, &base).await?;
     server.kill().await?;
     Ok(())
 }
@@ -253,19 +254,26 @@ async fn verify_account_token_api(
     Ok(())
 }
 
+fn mcp_request(
+    client: &Client,
+    base: &str,
+    method: &str,
+    params: &serde_json::Value,
+) -> reqwest::RequestBuilder {
+    client
+        .post(format!("{base}/mcp"))
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+}
+
 async fn verify_mcp_robot_tools(
     client: &Client,
     base: &str,
     robot: &str,
     read_token: &str,
 ) -> anyhow::Result<()> {
-    let request = |method: &str, params: serde_json::Value| {
-        client
-            .post(format!("{base}/mcp"))
-            .header("accept", "application/json, text/event-stream")
-            .header("mcp-protocol-version", "2025-06-18")
-            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
-    };
+    let request = |method: &str, params| mcp_request(client, base, method, &params);
     let initialize = json!({
         "protocolVersion": "2025-06-18",
         "capabilities": {},
@@ -299,7 +307,8 @@ async fn verify_mcp_robot_tools(
         .iter()
         .map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(names, [Some("list_robots"), Some("observe_robot")]);
+    let expected = hebbian_contracts::McpTool::ALL.map(|tool| Some(tool.name()));
+    assert_eq!(names, expected);
 
     let call = async |name: &str, arguments: serde_json::Value| {
         send("tools/call", json!({"name": name, "arguments": arguments})).await
@@ -317,10 +326,32 @@ async fn verify_mcp_robot_tools(
     assert_eq!(state["arms"][0]["arm"], "left");
     assert_eq!(state["surface_guard"]["leeway_mm"], 10.0);
 
+    for tool in ["connect_robot", "stop_arm"] {
+        let arguments = match tool {
+            "stop_arm" => json!({"robot_id": robot_id, "arm": "left"}),
+            _ => json!({"robot_id": robot_id}),
+        };
+        let refused = call(tool, arguments).await?;
+        assert_eq!(refused["isError"], true, "{tool} with a read-only token");
+    }
+
     let other = "00000000-0000-4000-8000-000000000001";
     let refused = call("observe_robot", json!({"robot_id": other})).await?;
     assert_eq!(refused["isError"], true);
 
+    let oversized = request("tools/list", json!({"padding": "x".repeat(100_000)}))
+        .bearer_auth(read_token)
+        .send()
+        .await?;
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    verify_revocation_during_mcp_wait(client, base, robot_id).await
+}
+
+async fn verify_revocation_during_mcp_wait(
+    client: &Client,
+    base: &str,
+    robot_id: &str,
+) -> anyhow::Result<()> {
     let tokens = format!("{base}/v1/account/api-tokens");
     let short_lived: hebbian_contracts::CreatedAccountToken = client
         .post(&tokens)
@@ -331,9 +362,11 @@ async fn verify_mcp_robot_tools(
         .error_for_status()?
         .json()
         .await?;
-    let waiting = request(
+    let waiting = mcp_request(
+        client,
+        base,
         "tools/call",
-        json!({"name": "observe_robot",
+        &json!({"name": "observe_robot",
             "arguments": {"robot_id": robot_id, "wait_seconds": 2}}),
     )
     .bearer_auth(&short_lived.token)
@@ -354,12 +387,88 @@ async fn verify_mcp_robot_tools(
         waited["result"]["content"][0]["text"],
         "Access ended during the wait. Sign in again."
     );
+    Ok(())
+}
 
-    let oversized = request("tools/list", json!({"padding": "x".repeat(100_000)}))
-        .bearer_auth(read_token)
-        .send()
-        .await?;
-    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+async fn verify_mcp_robot_control(client: &Client, base: &str) -> anyhow::Result<()> {
+    let robot = robot_url(client, base, "teammate-cli").await?;
+    let robot_id = robot.rsplit('/').next().unwrap();
+    let call = async |name: &str, arguments: serde_json::Value| -> anyhow::Result<(bool, String)> {
+        let params = json!({"name": name, "arguments": arguments});
+        let response: serde_json::Value = mcp_request(client, base, "tools/call", &params)
+            .timeout(Duration::from_secs(60))
+            .bearer_auth("teammate-cli")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let result = &response["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .with_context(|| format!("{name} returned {response}"))?;
+        Ok((result["isError"] != true, text.to_owned()))
+    };
+    let unknown = "00000000-0000-4000-8000-000000000001";
+    let arm = |connection: &str| json!({"robot_id": robot_id, "connection_id": connection, "arm": "left"});
+    let gripper_job = |connection: &str, openings: &[f64], speed: f64| {
+        let steps: Vec<_> = openings
+            .iter()
+            .map(|opening| {
+                json!({"arms": {"left": {"gripper_opening": opening,
+                "max_joint_speed_degrees_per_second": speed}}})
+            })
+            .collect();
+        json!({"robot_id": robot_id, "connection_id": connection,
+            "purpose": "Verify the gripper", "steps": steps})
+    };
+
+    let (accepted, detail) = call("run_job", gripper_job(unknown, &[0.5], 60.0)).await?;
+    assert!(
+        !accepted && detail.contains("call connect_robot"),
+        "{detail}"
+    );
+
+    let (connected, connection) = call(
+        "connect_robot",
+        json!({"robot_id": robot_id, "record": false}),
+    )
+    .await?;
+    assert!(connected, "{connection}");
+    let connection: hebbian_contracts::SessionConnection = serde_json::from_str(&connection)?;
+    let connection = connection.connection_id.as_str();
+    // WHY: The previous scenario leaves the arm powered.
+    let target = json!({"robot_id": robot_id, "arm": "left"});
+    let (off, detail) = call("power_off_arm", target.clone()).await?;
+    assert!(off, "{detail}");
+    let (powered, detail) = call("power_on_arm", arm(connection)).await?;
+    assert!(powered, "{detail}");
+
+    let (completed, detail) = call("run_job", gripper_job(connection, &[0.4, 0.6], 60.0)).await?;
+    assert!(completed, "{detail}");
+
+    let long: Vec<f64> = (0..40)
+        .map(|step| if step % 2 == 0 { 0.1 } else { 0.9 })
+        .collect();
+    let (running, id) = call("run_job", gripper_job(connection, &long, 8.0)).await?;
+    assert!(running, "{id}");
+    let id: serde_json::Value = serde_json::from_str(&id)?;
+    let job = json!({"robot_id": robot_id, "job_run_id": id["job_run_id"]});
+    let (cancelled, detail) = call("cancel_job", job.clone()).await?;
+    assert!(cancelled, "{detail}");
+    let (completed, _) = call("get_job", job).await?;
+    assert!(!completed, "A cancelled job must not look finished");
+
+    let (disconnected, detail) = call(
+        "disconnect_robot",
+        json!({"robot_id": robot_id, "connection_id": connection}),
+    )
+    .await?;
+    assert!(disconnected, "{detail}");
+    for tool in ["stop_arm", "power_off_arm"] {
+        let (done, detail) = call(tool, target.clone()).await?;
+        assert!(done, "{tool} after disconnecting: {detail}");
+    }
     Ok(())
 }
 
