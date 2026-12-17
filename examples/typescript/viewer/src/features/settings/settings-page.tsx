@@ -12,6 +12,7 @@ import {
 import { Switch } from "@/components/ui/switch.js";
 import type { MotionLimits } from "../../../shared/run-api.js";
 import type { useAgentRun } from "../agent/use-agent-run.js";
+import type { RecordingPolicy } from "../session/session-controls.js";
 import type { ViewerPreferences } from "./preferences.js";
 
 const motionFields = [
@@ -21,6 +22,7 @@ const motionFields = [
 ] as const;
 
 export function SettingsPage({
+  recordingPolicy,
   preferences,
   focusOnMount,
   update,
@@ -28,6 +30,7 @@ export function SettingsPage({
   agent,
   section,
 }: {
+  recordingPolicy: RecordingPolicy;
   preferences: ViewerPreferences;
   focusOnMount: boolean;
   update: (next: ViewerPreferences) => void;
@@ -166,22 +169,30 @@ export function SettingsPage({
         <h2 id="settings-recording" tabIndex={-1}>
           Recording
         </h2>
-        <label className="setting-switch" htmlFor="record-with-control">
-          <span>Record sessions</span>
-          <Switch
-            id="record-with-control"
-            checked={preferences.recordWithControl}
-            aria-describedby="auto-record-description"
-            onCheckedChange={(checked) =>
-              update({ ...preferences, recordWithControl: checked })
-            }
-          />
-        </label>
-        <p id="auto-record-description">
-          A session started from this viewer is recorded from the first
-          connection until everyone disconnects. A session that someone else
-          started keeps their choice.
-        </p>
+        {recordingPolicy === "required" ? (
+          <p>Recording required by server.</p>
+        ) : recordingPolicy === "unavailable" ? (
+          <p>This server does not support recording.</p>
+        ) : (
+          <>
+            <label className="setting-switch" htmlFor="record-with-control">
+              <span>Record sessions</span>
+              <Switch
+                id="record-with-control"
+                checked={preferences.recordWithControl}
+                aria-describedby="auto-record-description"
+                onCheckedChange={(checked) =>
+                  update({ ...preferences, recordWithControl: checked })
+                }
+              />
+            </label>
+            <p id="auto-record-description">
+              A session started from this viewer is recorded from the first
+              connection until everyone disconnects. A session that someone else
+              started keeps their choice.
+            </p>
+          </>
+        )}
       </Card>
       <Card className="my-4 gap-2 p-5">
         <h2>Robot view and camera labels</h2>

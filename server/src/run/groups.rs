@@ -1,3 +1,4 @@
+mod client_version;
 mod sessions;
 mod workspaces;
 
@@ -1201,6 +1202,7 @@ pub(super) fn mount(
             access,
             workspace_stores,
             camera_journal,
+            client_version::minimum()?,
         ))
         .fallback(removed_route)
         .layer(axum::middleware::from_fn(crate::telemetry::trace_request));

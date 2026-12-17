@@ -99,6 +99,7 @@ impl Lab {
             sessions: RobotSessions::default(),
             job_runtime: JobRuntime::new(&runtime, Arc::new(AtomicBool::new(false))),
             recording: RecordingManager::new(None, telemetry, || true),
+            recording_required: false,
             group: Weak::new(),
             stored_end: Arc::default(),
             started_by: Arc::default(),

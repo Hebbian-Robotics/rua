@@ -66,9 +66,25 @@ use `rua connect --no-record`, `client.session(record=False)` in Python,
 sessions** in the viewer's **Settings**. The viewer never asks a server started
 without recording to record.
 
-The first client decides. A client that joins later keeps that choice, and its
+By default the first client decides. Set `RUA_RECORDING_POLICY=required` on
+the server to require recording for every session. Clients can check
+`recording_required` in the robot capabilities. A request to opt out is
+rejected, and a recorder startup failure prevents the session from starting.
+Unset the variable or set it to `optional` to restore client choice.
+
+On a server with optional recording, a client joining later keeps the first
+client’s choice. The
 session shows the recording's name. See [recording](recording.md) for setup
 and playback.
+
+## Require a minimum client version
+
+Set `RUA_MIN_CLIENT_VERSION=1.2.3` (example) when starting the server to
+require that release or newer for robot discovery and all robot endpoints.
+Leave it unset to accept any client. The CLI and SDKs send their package
+version automatically. Custom HTTP clients must send `X-Rua-Client-Version`
+with the RUA release they implement. This check does not replace
+authentication. Publish clients before raising the minimum.
 
 ## How a session ends
 

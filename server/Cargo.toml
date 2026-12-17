@@ -15,6 +15,7 @@ name = "hebbian-rua-server"
 path = "src/main.rs"
 
 [dependencies]
+semver = "1"
 hebbian-rua-controller = { path = "../controller", features = ["host"] }
 hebbian-rua-simulator = { path = "../adapters/simulator" }
 hebbian-rua-so101 = { path = "../adapters/so101", features = ["host"] }

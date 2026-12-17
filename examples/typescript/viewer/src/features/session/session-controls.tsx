@@ -64,10 +64,12 @@ export function SessionControls({
   robotSession: { connectedToRobot, session, change },
   serverConnected,
   robotBusy,
+  recordingPolicy,
 }: {
   robotSession: ReturnType<typeof useRobotSession>;
   serverConnected: boolean;
   robotBusy: boolean;
+  recordingPolicy: RecordingPolicy;
 }) {
   const isEnding = session?.phase.state === "ending";
   const clients =
@@ -97,10 +99,11 @@ export function SessionControls({
             ? `Connected: ${clients.join(", ")}`
             : "Connect & Enable to start a session."}
       </p>
+      {recordingPolicy === "required" && <p>Recording required by server.</p>}
       {change.error && (
         <Alert role="alert" variant="destructive">
           {CHANGE_FAILURES[change.variables]}: {errorMessage(change.error)}
-          {change.variables === "connect" && (
+          {change.variables === "connect" && recordingPolicy === "optional" && (
             <>
               {" "}
               To connect without a recording, turn off recording in{" "}
@@ -113,14 +116,15 @@ export function SessionControls({
   );
 }
 
-// WHY: Assume the server records until it says otherwise, so a failed check never
-// silently turns recording off.
-export function useServerRecords(client: RuaClient): boolean {
-  return (
-    useQuery({
-      queryKey: ["recording-enabled"],
-      queryFn: () => client.recordingEnabled(),
-      retry: false,
-    }).data ?? true
-  );
+export type RecordingPolicy =
+  "required" | "optional" | "unavailable" | "unknown";
+
+export function useRecordingPolicy(client: RuaClient): RecordingPolicy {
+  const { data } = useQuery({
+    queryKey: ["server-capabilities"],
+    queryFn: () => client.getServerCapabilities(),
+  });
+  if (!data) return "unknown";
+  if (data.recording_required) return "required";
+  return data.recording ? "optional" : "unavailable";
 }

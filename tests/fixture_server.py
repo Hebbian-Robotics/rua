@@ -145,8 +145,8 @@ class RunningServer:
         return response
 
 
-def robot_url(server: str) -> str:
-    response = httpx2.get(f"{server}/v1/robots", timeout=10)
+def robot_url(server: str, *, headers: dict[str, str] | None = None) -> str:
+    response = httpx2.get(f"{server}/v1/robots", headers=headers, timeout=10)
     response.raise_for_status()
     [robot] = response.json()
     return f"{server}/v1/robots/{robot['id']}"
@@ -156,11 +156,13 @@ def robot_history_database(recordings: Path) -> Path:
     return robot_recordings(recordings) / DATABASE_NAME
 
 
-def wait_until_server_live(server: str, seconds: float = 30.0) -> None:
-    robot = robot_url(server)
+def wait_until_server_live(
+    server: str, seconds: float = 30.0, *, headers: dict[str, str] | None = None
+) -> None:
+    robot = robot_url(server, headers=headers)
 
     def every_arm_reported() -> bool:
-        response = httpx2.get(f"{robot}/state", timeout=10)
+        response = httpx2.get(f"{robot}/state", headers=headers, timeout=10)
         if response.status_code != 200:
             return False
         arms = RobotState.model_validate_json(response.content).arms

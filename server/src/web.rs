@@ -107,18 +107,34 @@ pub struct WebSettings {
     pub media_status: crate::media_status::MediaStatus,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RecordingPolicy {
+    Optional,
+    Required,
+}
+
 #[derive(Clone)]
 pub enum MediaCapabilities {
     LocalOnly,
     LiveKit {
         credentials: Credentials,
-        recording: bool,
+        recording: Option<RecordingPolicy>,
     },
 }
 
 impl MediaCapabilities {
     // INVARIANT: Resolve startup requirements once for the server and media companion.
     pub fn resolve(settings: &WebSettings) -> anyhow::Result<Self> {
+        let policy = match std::env::var("RUA_RECORDING_POLICY").as_deref() {
+            Ok("optional") | Err(std::env::VarError::NotPresent) => RecordingPolicy::Optional,
+            Ok("required") => RecordingPolicy::Required,
+            _ => anyhow::bail!("RUA_RECORDING_POLICY must be optional or required"),
+        };
+        ensure!(
+            policy != RecordingPolicy::Required
+                || (settings.enable_recording && !settings.local_cameras_only),
+            "Required session recording needs recording enabled and LiveKit configured"
+        );
         if settings.local_cameras_only {
             return Ok(Self::LocalOnly);
         }
@@ -135,8 +151,19 @@ impl MediaCapabilities {
         }
         Ok(Self::LiveKit {
             credentials,
-            recording: settings.enable_recording,
+            recording: settings.enable_recording.then_some(policy),
         })
+    }
+
+    #[must_use]
+    pub fn recording_required(&self) -> bool {
+        matches!(
+            self,
+            Self::LiveKit {
+                recording: Some(RecordingPolicy::Required),
+                ..
+            }
+        )
     }
 
     #[must_use]
@@ -820,7 +847,7 @@ pub fn mount_with_telemetry(
     let recording = match &capabilities {
         MediaCapabilities::LiveKit {
             credentials,
-            recording: true,
+            recording: Some(_),
         } => Some(RecordingConfiguration {
             credentials: credentials.clone(),
             room: room.clone(),
@@ -839,6 +866,7 @@ pub fn mount_with_telemetry(
     let server_capabilities = ServerCapabilities {
         remote_cameras: capabilities.remote_cameras(),
         recording: recording.is_some(),
+        recording_required: capabilities.recording_required(),
     };
     let media_connect_address = settings.media_address.map(connectable_local_address);
     // WHY: The manager spawns its recording announcer, so it needs the server's runtime.
@@ -1015,7 +1043,7 @@ mod tests {
                     Some("test-api-key".to_owned()),
                     Some("test-api-secret".to_owned()),
                 ])?,
-                recording: false,
+                recording: None,
             },
             room: "assigned-room".into(),
             shared_cameras: Arc::default(),
@@ -1075,7 +1103,7 @@ mod tests {
                     Some("test-api-key".to_owned()),
                     Some("test-api-secret".to_owned()),
                 ])?,
-                recording: false,
+                recording: None,
             },
             room: "test-room".to_owned(),
             shared_cameras: Arc::default(),
@@ -1127,7 +1155,7 @@ mod tests {
                 publisher: CameraPublisherAccess::Local,
                 cameras: MediaCapabilities::LiveKit {
                     credentials: credentials.clone(),
-                    recording: false,
+                    recording: None,
                 },
                 room: group.to_owned(),
                 shared_cameras: Arc::new(SharedCameraGrants::from(

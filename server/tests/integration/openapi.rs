@@ -72,7 +72,7 @@ async fn only_robot_with_default_capabilities(address: SocketAddr) -> String {
     .unwrap();
     assert_eq!(
         capabilities,
-        serde_json::json!({"remote_cameras": false, "recording": false}),
+        serde_json::json!({"recording_required":false,"remote_cameras": false, "recording": false}),
     );
 
     robot_id
