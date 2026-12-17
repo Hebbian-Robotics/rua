@@ -287,7 +287,7 @@ impl RecordingArchive {
 }
 
 fn map_store_error(error: object_store::Error) -> Error {
-    // Preserve all other storage errors, including variants added upstream.
+    // WHY: Preserve all other storage errors, including variants added upstream.
     #[allow(clippy::wildcard_enum_match_arm)]
     match error {
         object_store::Error::NotFound { .. } => Error::NotFound,

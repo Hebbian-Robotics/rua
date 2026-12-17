@@ -936,6 +936,7 @@ impl RuaClient {
             | Error::Timeout(_)
             | Error::CameraUnavailable { .. }
             | Error::FrameTooLarge(_)
+            | Error::RobotSelection(_)
             | Error::Http { .. }) => other,
         })
     }

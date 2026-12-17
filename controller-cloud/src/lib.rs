@@ -259,7 +259,7 @@ fn disconnected() -> io::Error {
 }
 
 fn stream_error(error: Status) -> io::Error {
-    // All other gRPC status codes share the same transport error mapping.
+    // WHY: All other gRPC status codes share the same transport error mapping.
     #[allow(clippy::wildcard_enum_match_arm)]
     let kind = match error.code() {
         tonic::Code::Cancelled | tonic::Code::Unavailable => io::ErrorKind::BrokenPipe,
