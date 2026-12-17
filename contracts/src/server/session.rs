@@ -177,7 +177,8 @@ pub struct SessionRecording {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRecordings {
     pub recordings: Vec<SessionRecording>,
-    /// Pass this as `before_unix_nano` to list older recordings. None when there are none.
+    /// Pass this as `before_unix_nano` to list older recordings. None at the end of the
+    /// list. A page can be empty before the end, when its sessions have no recording.
     pub older_before_unix_nano: Option<UnixNanos>,
     /// The archive cannot be reached, so recordings stored only there are missing.
     pub archive_unavailable: bool,

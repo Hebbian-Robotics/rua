@@ -3796,7 +3796,7 @@ export const sessionRecordingsSchema = z
       .union([unixNanosSchema, z.null().nullable()])
       .optional()
       .describe(
-        "Pass this as `before_unix_nano` to list older recordings. None when there are none.",
+        "Pass this as `before_unix_nano` to list older recordings. None at the end of the\nlist. A page can be empty before the end, when its sessions have no recording.",
       ),
     recordings: z.array(sessionRecordingSchema),
   })

@@ -93,6 +93,7 @@ exposing a credential:
 1. List finished recordings with `GET /v1/robots/{robot_id}/session-recordings`.
    Only sessions from the robot's current workspace appear. To see older ones,
    pass `older_before_unix_nano` from the response as `?before_unix_nano=`.
+   Continue until it is null, even if a page has no recordings.
    `archive_unavailable` means recordings stored only in the archive are missing.
 2. Request `GET /v1/robots/{robot_id}/session-recordings/{session_id}/download-link`.
 3. Open the returned `path` on the same server. Add `?filename=name.mcap` to
