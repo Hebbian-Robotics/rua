@@ -930,7 +930,14 @@ impl RuaClient {
                 reason: RejectionReason::InvalidTarget,
                 detail: body,
             },
-            other => other,
+            other @ (Error::Connection(_)
+            | Error::Refused { .. }
+            | Error::Incomplete { .. }
+            | Error::Timeout(_)
+            | Error::CameraUnavailable { .. }
+            | Error::FrameTooLarge(_)
+            | Error::RobotSelection(_)
+            | Error::Http { .. }) => other,
         })
     }
 
@@ -943,7 +950,14 @@ impl RuaClient {
                 reason: match &failure {
                     hebbian_contracts::ExecutionFailure::Preparation { reason, .. }
                     | hebbian_contracts::ExecutionFailure::Admission { reason, .. } => *reason,
-                    _ => RejectionReason::ArmBusy,
+                    hebbian_contracts::ExecutionFailure::DispatchNotStarted { .. }
+                    | hebbian_contracts::ExecutionFailure::AdmissionUnknown { .. }
+                    | hebbian_contracts::ExecutionFailure::Execution { .. }
+                    | hebbian_contracts::ExecutionFailure::Cancellation { .. }
+                    | hebbian_contracts::ExecutionFailure::Authority { .. }
+                    | hebbian_contracts::ExecutionFailure::Runtime { .. } => {
+                        RejectionReason::ArmBusy
+                    }
                 },
                 detail: failure.detail().to_owned(),
             });

@@ -450,7 +450,14 @@ fn sign_in_hint(error: Error) -> Failure {
         Error::Http { status: 401, .. } if crate::read_bearer_token().ok().flatten().is_none() => {
             Error::Connection("Run rua auth login to use this RUA API".into()).into()
         }
-        error => error.into(),
+        error @ (Error::Connection(_)
+        | Error::Refused { .. }
+        | Error::Incomplete { .. }
+        | Error::Timeout(_)
+        | Error::CameraUnavailable { .. }
+        | Error::FrameTooLarge(_)
+        | Error::Http { .. }
+        | Error::RobotSelection(_)) => error.into(),
     }
 }
 

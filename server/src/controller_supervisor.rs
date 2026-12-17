@@ -253,7 +253,15 @@ impl ControllerSupervisor {
                     .motor_runtime_id()
                     .map(|id| uuid::Uuid::from_bytes(id.0)),
             ),
-            _ => (phase.status(), None, None),
+            ControllerPhase::Unmanaged
+            | ControllerPhase::Parked
+            | ControllerPhase::Starting
+            | ControllerPhase::StartingWithIssue { .. }
+            | ControllerPhase::AwaitingInitialRemote
+            | ControllerPhase::AwaitingRemote { .. }
+            | ControllerPhase::Stopping
+            | ControllerPhase::Unavailable { .. }
+            | ControllerPhase::WaitingForGuard { .. } => (phase.status(), None, None),
         }
     }
 

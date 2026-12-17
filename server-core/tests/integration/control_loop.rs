@@ -263,7 +263,10 @@ fn move_arms(client: &LinkClient, targets: [[f64; 2]; 2]) -> Vec<CommandRecord> 
         ControllerAnswer::ActionStep(records) => {
             records.into_iter().map(|entry| entry.record).collect()
         }
-        answer => panic!("group move was not accepted: {answer:?}"),
+        answer @ (ControllerAnswer::ControlHandoffReadiness(_)
+        | ControllerAnswer::CancelledCommand
+        | ControllerAnswer::Submitted(_)
+        | ControllerAnswer::Refused { .. }) => panic!("group move was not accepted: {answer:?}"),
     }
 }
 

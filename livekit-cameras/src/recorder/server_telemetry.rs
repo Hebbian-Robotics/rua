@@ -211,9 +211,12 @@ fn record_run(
         IncomingMessage::Known(message) => match message.as_ref() {
             ServerMessage::RunEvent { seq, .. } | ServerMessage::RunSpan { seq, .. } => Some(*seq),
             ServerMessage::RunResync { newest, .. } => Some(*newest),
-            _ => None,
+            ServerMessage::Frame { .. }
+            | ServerMessage::State { .. }
+            | ServerMessage::JobRunState { .. }
+            | ServerMessage::Run { .. } => None,
         },
-        _ => None,
+        IncomingMessage::SourceGap(_) | IncomingMessage::Unknown(_) => None,
     };
     if let Some(archive) = archive {
         record_message(incoming, archive, Delivery::Event)?;
@@ -376,7 +379,7 @@ fn record_frame(
         Event::ControllerAvailable | Event::ControllerUnavailable { .. } => {
             record_controller(arm, &frame.event, archive, emitted_at, false)?;
         }
-        _ => {}
+        Event::Record(_) | Event::Mode { .. } => {}
     }
     Ok(())
 }
@@ -394,7 +397,13 @@ fn record_controller(
             serde_json::json!({"arm": arm, "state": "unavailable", "reason": reason})
         }
         Event::ControllerAvailable => serde_json::json!({"arm": arm, "state": "available"}),
-        _ => return Ok(()),
+        Event::State(_)
+        | Event::Snapshot { .. }
+        | Event::Resync { .. }
+        | Event::Record(_)
+        | Event::Mode { .. }
+        | Event::Rejected { .. }
+        | Event::Tripped { .. } => return Ok(()),
     };
     archive.json("/server/controller", &state, emitted_at)
 }

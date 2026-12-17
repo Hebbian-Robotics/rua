@@ -22,7 +22,7 @@ fn scaled(value: Value, factor: f64, round: bool) -> Value {
                 })
             })
             .map_or(Value::Null, Value::Number),
-        other => other,
+        other @ (Value::Null | Value::Bool(_) | Value::String(_) | Value::Object(_)) => other,
     }
 }
 
@@ -210,7 +210,7 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
                 .map(|(key, value)| (key, concise_output(value, options)))
                 .collect(),
         ),
-        other => other,
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => other,
     }
 }
 
@@ -284,7 +284,7 @@ fn format_model_field(value: Value, field: &str) -> Value {
                 .and_then(|value| Number::from_f64((value * scale).round() / scale))
                 .map_or(Value::Null, Value::Number)
         }
-        other => other,
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => other,
     }
 }
 

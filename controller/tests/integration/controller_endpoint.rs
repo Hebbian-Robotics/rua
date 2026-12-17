@@ -167,7 +167,14 @@ fn the_controller_endpoint_drives_motion_and_reports_a_persistent_fault_until_sh
                 assert_eq!(sample.temperatures_celsius, [70.0, 31.0]);
                 true
             }
-            _ => false,
+            Event::State(_)
+            | Event::Snapshot { .. }
+            | Event::Resync { .. }
+            | Event::Record(_)
+            | Event::Mode { .. }
+            | Event::Rejected { .. }
+            | Event::ControllerUnavailable { .. }
+            | Event::ControllerAvailable => false,
         });
     }
     shutdown.store(true, Ordering::Relaxed);

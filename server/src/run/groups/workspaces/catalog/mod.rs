@@ -194,7 +194,7 @@ impl Catalog {
             Backend::External(catalog) if matches!(actor, Actor::Account { .. }) => {
                 return catalog.assign_arm_as(&actor, workspace, input).await;
             }
-            _ => {
+            Backend::BuiltIn(_) | Backend::External(_) => {
                 return participant_error(
                     StatusCode::FORBIDDEN,
                     "An instance operator or signed-in inventory organizer must assign the arm",

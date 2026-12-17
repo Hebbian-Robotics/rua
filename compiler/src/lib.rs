@@ -1,5 +1,4 @@
 #![deny(clippy::disallowed_methods)]
-#![deny(clippy::wildcard_enum_match_arm)]
 
 use std::collections::{BTreeMap, BTreeSet};
 

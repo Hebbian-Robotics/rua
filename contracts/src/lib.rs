@@ -1,4 +1,3 @@
-#![deny(clippy::wildcard_enum_match_arm)]
 #![warn(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 //! Shared contracts for arm controllers, job execution, server APIs and agent tools.
 //! The default build re-exports all types at the crate root.

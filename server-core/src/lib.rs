@@ -1,5 +1,3 @@
-#![deny(clippy::wildcard_enum_match_arm)]
-
 pub mod runtime;
 #[cfg(feature = "http")]
 pub mod server_api;

@@ -132,7 +132,7 @@ impl Snapshots {
             LatestFrame::Available(frame) if frame_is_fresh(frame.received_at, Instant::now()) => {
                 Some(frame)
             }
-            _ => None,
+            LatestFrame::UnknownTrack | LatestFrame::Waiting | LatestFrame::Available(_) => None,
         }
     }
 
@@ -143,7 +143,7 @@ impl Snapshots {
             .filter(|track| track.participant == name)
             .filter_map(|track| match self.frames.latest(&track.track_sid) {
                 LatestFrame::Available(frame) => Some(frame),
-                _ => None,
+                LatestFrame::UnknownTrack | LatestFrame::Waiting => None,
             })
             .max_by_key(|frame| frame.received_at)
     }

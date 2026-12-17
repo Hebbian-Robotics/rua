@@ -83,7 +83,13 @@ async fn server_version_output(
         .await
         .map_err(|error| match error {
             Error::Http { status, .. } => Error::Connection(format!("HTTP {status} from /version")),
-            other => other,
+            other @ (Error::Connection(_)
+            | Error::Refused { .. }
+            | Error::Incomplete { .. }
+            | Error::Timeout(_)
+            | Error::CameraUnavailable { .. }
+            | Error::RobotSelection(_)
+            | Error::FrameTooLarge(_)) => other,
         })?;
     let server_build = || {
         format!(
