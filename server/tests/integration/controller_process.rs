@@ -137,7 +137,7 @@ async fn an_empty_server_serves_health_and_respects_inventory_access() -> anyhow
         assert_eq!(robots.error_for_status()?.json::<Value>().await?, json!([]));
         for removed in ["v1/controllers", "v1/arms"] {
             let response = client.get(format!("{root}/{removed}")).send().await?;
-            assert_eq!(response.status(), StatusCode::GONE, "{removed}");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{removed}");
         }
         let unknown = client
             .get(format!("{root}/v1/controllers/main/state"))
@@ -324,7 +324,7 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
                 .send()
                 .await?
                 .status(),
-            StatusCode::GONE,
+            StatusCode::NOT_FOUND,
             "{path}"
         );
     }
@@ -1056,8 +1056,11 @@ async fn verify_robot_boundaries(
     assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
     for removed in ["/controllers", "/state", "/v1/arms"] {
         let response = http.get(format!("{address}{removed}")).send().await?;
-        assert_eq!(response.status(), reqwest::StatusCode::GONE, "{removed}");
-        assert!(response.text().await?.contains("/v1/robots/{robot_id}"));
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::NOT_FOUND,
+            "{removed}"
+        );
     }
     Ok(())
 }

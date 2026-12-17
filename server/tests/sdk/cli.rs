@@ -105,7 +105,7 @@ async fn cli(server: &str, arguments: &[&str]) -> Run {
         Duration::from_secs(60),
         tokio::process::Command::new(cli_binary())
             .args(arguments)
-            .args(["--server", server])
+            .args(["--api-url", server])
             .env("XDG_CONFIG_HOME", isolated_configuration())
             .env_remove("RUA_ROBOT")
             .env_remove("RUA_API_URL")

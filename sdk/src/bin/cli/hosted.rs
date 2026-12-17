@@ -175,7 +175,6 @@ enum AuthCommand {
         /// The dashboard or gateway origin that publishes the RUA Cloud profile.
         #[arg(
             long,
-            alias = "api-url",
             env = "RUA_CLOUD_URL",
             default_value = "https://app.hebbianrobotics.com"
         )]

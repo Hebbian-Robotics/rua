@@ -83,8 +83,14 @@ impl JobHistory {
              CREATE TABLE IF NOT EXISTS job_submissions (
                  run_id TEXT PRIMARY KEY NOT NULL,
                  server_instance_id TEXT NOT NULL,
-                 submitted_unix_nano TEXT NOT NULL
+                 submitted_unix_nano TEXT NOT NULL,
+                 robot_id TEXT,
+                 session_id TEXT
              ) STRICT;
+             CREATE INDEX IF NOT EXISTS job_submissions_by_robot ON job_submissions(robot_id)
+                 WHERE robot_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS job_submissions_by_session ON job_submissions(session_id)
+                 WHERE session_id IS NOT NULL;
              CREATE TABLE IF NOT EXISTS job_events (
                  sequence INTEGER PRIMARY KEY,
                  run_id TEXT NOT NULL REFERENCES job_submissions(run_id),
@@ -99,12 +105,17 @@ impl JobHistory {
                  event_id TEXT NOT NULL UNIQUE,
                  task_id TEXT NOT NULL,
                  received_unix_nano TEXT NOT NULL,
-                 payload TEXT NOT NULL CHECK (json_valid(payload))
+                 payload TEXT NOT NULL CHECK (json_valid(payload)),
+                 robot_id TEXT,
+                 session_id TEXT
              ) STRICT;
-             CREATE INDEX IF NOT EXISTS agent_events_by_task ON agent_events(task_id, sequence);",
+             CREATE INDEX IF NOT EXISTS agent_events_by_task ON agent_events(task_id, sequence);
+             CREATE INDEX IF NOT EXISTS agent_events_by_robot ON agent_events(robot_id, task_id)
+                 WHERE robot_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS agent_events_by_session ON agent_events(session_id, task_id)
+                 WHERE session_id IS NOT NULL;",
         )?;
         sessions::create_tables(&connection)?;
-        add_tag_columns(&connection)?;
         connection.execute_batch(include_str!("history_search.sql"))?;
         Ok(Self {
             storage: HistoryStorage::Sqlite(Arc::new(Mutex::new(connection))),
@@ -686,36 +697,6 @@ fn search_tasks(
     Ok(matches)
 }
 
-// WHY: History files from before robots were recorded lack these columns;
-// their runs keep no robot.
-// WHY: Databases from before robots or sessions were recorded gain the columns here.
-fn add_tag_columns(connection: &Connection) -> Result<()> {
-    for table in ["job_submissions", "agent_events"] {
-        for column in ["robot_id", "session_id"] {
-            let present: bool = connection.query_row(
-                "SELECT count(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",
-                [table, column],
-                |row| row.get(0),
-            )?;
-            if !present {
-                connection
-                    .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
-            }
-        }
-    }
-    connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS job_submissions_by_robot ON job_submissions(robot_id)
-             WHERE robot_id IS NOT NULL;
-         CREATE INDEX IF NOT EXISTS agent_events_by_robot ON agent_events(robot_id, task_id)
-             WHERE robot_id IS NOT NULL;
-         CREATE INDEX IF NOT EXISTS job_submissions_by_session ON job_submissions(session_id)
-             WHERE session_id IS NOT NULL;
-         CREATE INDEX IF NOT EXISTS agent_events_by_session ON agent_events(session_id, task_id)
-             WHERE session_id IS NOT NULL;",
-    )?;
-    Ok(())
-}
-
 fn search_jobs(
     connection: &Connection,
     filters: &[&dyn rusqlite::ToSql],
@@ -1136,14 +1117,6 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("history.sqlite3");
-        rusqlite::Connection::open(&path)?.execute_batch(
-            "CREATE TABLE job_submissions (
-                 run_id TEXT PRIMARY KEY NOT NULL,
-                 server_instance_id TEXT NOT NULL,
-                 submitted_unix_nano TEXT NOT NULL
-             ) STRICT;
-             INSERT INTO job_submissions VALUES ('earlier', 'instance', '1');",
-        )?;
         let first = RobotId::try_from("7f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
             .map_err(anyhow::Error::msg)?;
         let second = RobotId::try_from("0b1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f".to_owned())
@@ -1174,11 +1147,7 @@ mod tests {
         let everything = history
             .search(HistoryQuery::default(), "instance".into())
             .await?;
-        assert_eq!(
-            everything.jobs.len(),
-            3,
-            "Earlier runs stay, without a robot"
-        );
+        assert_eq!(everything.jobs.len(), 2);
         let first_only = history
             .search(
                 HistoryQuery {
