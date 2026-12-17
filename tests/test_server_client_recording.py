@@ -124,6 +124,9 @@ def test_server_status_with_minimum_client_version(
     monkeypatch.setenv("RUA_MIN_CLIENT_VERSION", "0.1.0")
     monkeypatch.delenv("RUA_ROBOT", raising=False)
     with server_process(server_binary) as process:
+        wait_until_server_live(
+            process.http_server(), headers={"X-Rua-Client-Version": "0.1.0"}
+        )
         result = subprocess.run(
             [server_binary, "status", "--api-url", process.http_server()],
             capture_output=True,
