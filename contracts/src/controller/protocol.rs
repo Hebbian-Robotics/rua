@@ -67,6 +67,8 @@ pub struct Sample {
 
 impl Sample {
     /// An idle motor loop reporting an unavailable servo bus.
+    // WHY: A disconnected arm repeats its last reading. A fault in it, such as the low
+    // voltage of a power switch, says nothing about the arm now.
     #[must_use]
     pub fn idle_disconnected(&self) -> bool {
         self.mode == ArmMode::Disconnected
@@ -74,7 +76,6 @@ impl Sample {
             && self.active_command.is_none()
             && self.recovery_issue.is_none()
             && self.active_trip.is_none()
-            && self.fault.is_none()
     }
 
     /// An empty sample, for the loop to fill.
