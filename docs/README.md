@@ -25,6 +25,7 @@ use the [setup](../.agents/skills/rua-setup/SKILL.md),
   Anthropic or Gemini, or use the [TypeScript agent](../examples/typescript/agent/README.md).
 - [Write your own loop](write-your-own-loop.md) with the [Python](../hebbian_rua/client/README.md),
   [TypeScript](../typescript-client/README.md) or [Rust](../sdk/README.md) SDK.
+- [Connect an MCP app](mcp.md) such as Claude Code to your robots.
 - [Choose what the model sees](model-output.md) or supply your own output formatter.
 - [Browse all examples](../examples/README.md).
 

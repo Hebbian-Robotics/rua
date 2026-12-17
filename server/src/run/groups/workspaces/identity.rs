@@ -23,7 +23,7 @@ use crate::workspace_catalog::{
 };
 
 use super::session_limits::ConcurrencyLimits;
-use super::{Actor, Workspaces, participant_error, tokens, workspace_unavailable};
+use super::{Actor, Workspaces, mcp, participant_error, tokens, workspace_unavailable};
 
 #[derive(Deserialize)]
 struct Configuration {
@@ -108,6 +108,7 @@ type CredentialDigest = (IpAddr, [u8; 32]);
 pub(in super::super) struct Provider {
     recent: moka::future::Cache<CredentialDigest, Arc<OnceCell<Actor>>>,
     public_profile: serde_json::Value,
+    api_origin: String,
     issuer: String,
     audience: String,
     verifier: Verifier,
@@ -310,6 +311,7 @@ impl Provider {
         };
         Ok(Self {
             public_profile,
+            api_origin: api_url.origin().ascii_serialization(),
             recent: moka::future::Cache::builder()
                 .max_capacity(4096)
                 .time_to_live(Duration::from_secs(1))
@@ -417,6 +419,13 @@ impl Provider {
             .sub
             .filter(|subject| !subject.is_empty())
             .map(|subject| self.account_actor(subject, expires_at)))
+    }
+
+    fn accepts_connected_apps(&self) -> bool {
+        match &self.verifier {
+            Verifier::Introspection { .. } => false,
+            Verifier::Extension(verifier) => verifier.accepts_connected_apps(),
+        }
     }
 
     pub(super) const fn concurrency_limits(&self) -> ConcurrencyLimits {
@@ -634,6 +643,77 @@ fn unauthorized() -> Response {
     response
 }
 
+const MCP_RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
+
+// INVARIANT: An identity provider compares `resource` exactly with the address
+// it allows apps to connect to.
+async fn mcp_resource_metadata(State(provider): State<Provider>) -> Json<serde_json::Value> {
+    Json(json!({
+        "resource": format!("{}{}", provider.api_origin, mcp::PATH),
+        "authorization_servers": [provider.issuer],
+        "bearer_methods_supported": ["header"],
+        "resource_name": "RUA robots",
+    }))
+}
+
+// WHY: An MCP app finds where to sign in from this challenge.
+async fn advertise_mcp_sign_in(
+    State(provider): State<Provider>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    if response.status() == StatusCode::UNAUTHORIZED
+        && let Ok(challenge) = header::HeaderValue::from_str(&format!(
+            "Bearer resource_metadata=\"{}{MCP_RESOURCE_METADATA_PATH}\"",
+            provider.api_origin
+        ))
+    {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, challenge);
+    }
+    response
+}
+
+fn mcp_routes(provider: &Provider, state: &Workspaces) -> Router<Workspaces> {
+    let endpoint =
+        mcp::routes(state, Some(provider.clone())).route_layer(middleware::from_fn_with_state(
+            (
+                provider.clone(),
+                Arc::new(ApiCredentials::SignInOrApiToken(state.clone())),
+            ),
+            authenticate,
+        ));
+    if provider.accepts_connected_apps() {
+        with_sign_in_discovery(endpoint, provider)
+    } else {
+        endpoint
+    }
+}
+
+fn with_sign_in_discovery<S: Clone + Send + Sync + 'static>(
+    endpoint: Router<S>,
+    provider: &Provider,
+) -> Router<S> {
+    endpoint
+        .route_layer(middleware::from_fn_with_state(
+            provider.clone(),
+            advertise_mcp_sign_in,
+        ))
+        .merge(
+            Router::new()
+                .route(
+                    MCP_RESOURCE_METADATA_PATH,
+                    get(mcp_resource_metadata).with_state(provider.clone()),
+                )
+                .route_layer(middleware::from_fn_with_state(
+                    provider.clone(),
+                    limit_requests,
+                )),
+        )
+}
+
 pub(super) fn routes(
     provider: Provider,
     state: Workspaces,
@@ -655,6 +735,7 @@ pub(super) fn routes(
                 authenticate,
             ))
             .merge(robots)
+            .merge(mcp_routes(&provider, &state))
             .merge(super::recordings::download_routes().route_layer(
                 middleware::from_fn_with_state(provider.clone(), limit_requests),
             ))
@@ -741,6 +822,38 @@ mod tests {
             .to_string(),
         )?;
         Provider::load(&configuration, Some(test_verifier_factory))
+    }
+
+    #[tokio::test]
+    async fn an_mcp_app_can_find_where_to_sign_in() -> Result<()> {
+        use tower::ServiceExt as _;
+
+        let provider = test_provider()?;
+        let endpoint = Router::new().route(mcp::PATH, get(|| async { unauthorized() }));
+        let routes = with_sign_in_discovery(endpoint, &provider);
+        let send = async |path: &str| -> Result<Response> {
+            let mut request = Request::get(path).body(axum::body::Body::empty())?;
+            let address: SocketAddr = "192.0.2.8:40000".parse()?;
+            request.extensions_mut().insert(ConnectInfo(address));
+            let Ok(response) = routes.clone().oneshot(request).await;
+            Ok(response)
+        };
+
+        let refused = send("/mcp").await?;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            refused.headers()[header::WWW_AUTHENTICATE],
+            "Bearer resource_metadata=\"http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp\""
+        );
+        let metadata = send("/.well-known/oauth-protected-resource/mcp").await?;
+        let metadata = axum::body::to_bytes(metadata.into_body(), 4096).await?;
+        let metadata: serde_json::Value = serde_json::from_slice(&metadata)?;
+        assert_eq!(metadata["resource"], "http://127.0.0.1:8000/mcp");
+        assert_eq!(
+            metadata["authorization_servers"],
+            json!(["https://id.example"])
+        );
+        Ok(())
     }
 
     #[tokio::test]

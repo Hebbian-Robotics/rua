@@ -1,6 +1,6 @@
 //! Format model-facing results while retaining SI values in server records.
 
-use hebbian_contracts::MODEL_RESPONSE_FIELDS;
+use crate::MODEL_RESPONSE_FIELDS;
 use serde_json::{Map, Number, Value};
 
 fn scaled(value: Value, factor: f64, round: bool) -> Value {
@@ -46,7 +46,7 @@ fn keep_fields(object: &Map<String, Value>, kept: &[&str]) -> Map<String, Value>
 }
 
 fn model_command_record(mut record: Map<String, Value>) -> Map<String, Value> {
-    use hebbian_contracts::{CommandPhase, CommandRecord, RecordedCommand};
+    use crate::{CommandPhase, CommandRecord, RecordedCommand};
     if !record.contains_key("command_id") {
         return record;
     }
@@ -235,7 +235,7 @@ pub fn model_response(value: Value) -> Value {
 }
 
 fn model_unit_field(field: &str) -> Option<(&'static str, f64)> {
-    hebbian_contracts::MODEL_OUTPUT_UNITS
+    crate::MODEL_OUTPUT_UNITS
         .iter()
         .find_map(|&(server_field, model_field, factor)| {
             (server_field == field).then_some((model_field, factor))

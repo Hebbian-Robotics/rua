@@ -160,8 +160,8 @@ SDKs and the schema generators. Each feature adds to the previous layer.
 Cargo combines features across workspace members. Run
 `uv run rua-dev check-architecture` to check the compiler, controller, server
 and SDK dependency graphs separately. The compiler only needs the execution
-contracts and orientation math. The server can run saved jobs without loading
-the tool catalog. The controller receives prepared actions.
+contracts and orientation math. The server loads the tool catalog for its
+MCP endpoint. The controller receives prepared actions.
 
 Edit the owning Rust types or the [server route table](../server-schema/src/lib.rs),
 then regenerate the schemas and SDKs from the repository root. The generator

@@ -15,7 +15,6 @@ mod history_tool;
 pub mod hosted;
 mod interactive;
 mod job_images;
-mod response_format;
 mod robot_location;
 mod robot_tools;
 pub use interactive::InteractiveJob;
@@ -33,11 +32,11 @@ pub use hebbian_contracts::{
 pub use api::{RobotSelector, RuaApi};
 pub use connection::RunUpdate;
 pub use error::{Error, Result, http_detail};
-pub use history_tool::{HistoryTool, HistoryToolDefinition};
-pub use job_images::{JobImage, JobImageBoundary, JobImageHistory};
-pub use response_format::{
+pub use hebbian_contracts::{
     ConciseOptions, concise_output, concise_response, concise_response_with, model_response,
 };
+pub use history_tool::{HistoryTool, HistoryToolDefinition};
+pub use job_images::{JobImage, JobImageBoundary, JobImageHistory};
 pub use robot_tools::{
     RobotContext, RobotToolCall, RobotToolOutcome, RobotToolResult, RobotTools,
     normalize_robot_tool_arguments,

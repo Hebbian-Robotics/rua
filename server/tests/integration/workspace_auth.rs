@@ -199,6 +199,7 @@ async fn verify_account_token_api(
     assert_eq!(listing.tokens[0].id, created.id);
     assert_eq!(listing.tokens[0].label, "SDK automation");
     let robot = robot_url(client, base, &created.token).await?;
+    verify_mcp_robot_tools(client, base, &robot, &created.token).await?;
     assert_eq!(
         client
             .post(format!("{robot}/commands"))
@@ -249,6 +250,76 @@ async fn verify_account_token_api(
             .status(),
         StatusCode::UNAUTHORIZED,
     );
+    Ok(())
+}
+
+async fn verify_mcp_robot_tools(
+    client: &Client,
+    base: &str,
+    robot: &str,
+    read_token: &str,
+) -> anyhow::Result<()> {
+    let request = |method: &str, params: serde_json::Value| {
+        client
+            .post(format!("{base}/mcp"))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-06-18")
+            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+    };
+    let initialize = json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"}
+    });
+    assert_eq!(
+        request("initialize", initialize.clone())
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let send = async |method: &str, params: serde_json::Value| -> anyhow::Result<_> {
+        let response: serde_json::Value = request(method, params)
+            .bearer_auth(read_token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(response["result"].clone())
+    };
+    assert_eq!(
+        send("initialize", initialize).await?["serverInfo"]["name"],
+        "rua"
+    );
+    let tools = send("tools/list", json!({})).await?;
+    let names: Vec<_> = tools["tools"]
+        .as_array()
+        .context("expected tools")?
+        .iter()
+        .map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(names, [Some("list_robots"), Some("observe_robot")]);
+
+    let call = async |name: &str, arguments: serde_json::Value| {
+        send("tools/call", json!({"name": name, "arguments": arguments})).await
+    };
+    let listed = call("list_robots", json!({})).await?;
+    let listed: serde_json::Value =
+        serde_json::from_str(listed["content"][0]["text"].as_str().unwrap())?;
+    let robot_id = robot.rsplit('/').next().unwrap();
+    assert_eq!(listed["robots"][0]["id"], robot_id);
+
+    let observed = call("observe_robot", json!({"robot_id": robot_id})).await?;
+    assert_ne!(observed["isError"], true, "{observed}");
+    let state: serde_json::Value =
+        serde_json::from_str(observed["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(state["arms"][0]["arm"], "left");
+    assert_eq!(state["surface_guard"]["leeway_mm"], 10.0);
+
+    let other = "00000000-0000-4000-8000-000000000001";
+    let refused = call("observe_robot", json!({"robot_id": other})).await?;
+    assert_eq!(refused["isError"], true);
     Ok(())
 }
 

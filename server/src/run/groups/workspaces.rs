@@ -3,6 +3,7 @@ use hebbian_rua_server::workspace_catalog::{AccountTokenStore, ViewerGrantJourna
 mod catalog;
 mod identity;
 mod live;
+mod mcp;
 mod recordings;
 mod robots;
 mod session_limits;
@@ -263,6 +264,7 @@ pub(super) fn routes(
     match access {
         Access::LocalOperator { address } => account_routes(tokens::TokenIssuer::Instance)
             .merge(robot_routes(None, minimum))
+            .merge(mcp::routes(&state, None))
             .merge(recordings::download_routes())
             .with_state(state)
             .layer(Extension(Actor::Local))
