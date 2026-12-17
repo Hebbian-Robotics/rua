@@ -566,20 +566,20 @@
   },
   {
     "name": "tonic-prost",
-    "version": "0.14.10",
+    "version": "0.14.11",
     "repository": "https://github.com/grpc/grpc-rust",
-    "commit": "d58edc2d0013a5a8644209555423416ce4594202",
-    "directory": "sources/grpc-rust-d58edc2d0013",
+    "commit": "d993440cf0f035a86931e6f7dfaae35fbfe2eaa3",
+    "directory": "sources/grpc-rust-d993440cf0f0",
     "files": [
       "LICENSE"
     ]
   },
   {
     "name": "tonic-prost-build",
-    "version": "0.14.10",
+    "version": "0.14.11",
     "repository": "https://github.com/grpc/grpc-rust",
-    "commit": "d58edc2d0013a5a8644209555423416ce4594202",
-    "directory": "sources/grpc-rust-d58edc2d0013",
+    "commit": "d993440cf0f035a86931e6f7dfaae35fbfe2eaa3",
+    "directory": "sources/grpc-rust-d993440cf0f0",
     "files": [
       "LICENSE"
     ]
