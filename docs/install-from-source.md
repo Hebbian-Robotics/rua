@@ -200,6 +200,9 @@ its arms.
 
 RUA's built-in provider uses OAuth token introspection. Server integrators
 can supply a verifier through `ServerExtensions::workspace_identity`.
+Return `SignInClient::ConnectedApp` for a token issued to an app the account
+holder connected. The app can use their robots, but has no operator access and
+cannot manage API tokens, workspaces, members or recordings.
 Set `verifier` in the shared identity configuration to the name understood
 by the extension. The extension defines its provider-specific options and
 verifies account credentials. RUA applies the workspace access policy to

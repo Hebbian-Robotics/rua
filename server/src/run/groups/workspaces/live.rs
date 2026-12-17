@@ -148,6 +148,9 @@ fn session_caller(state: &Workspaces, actor: &Actor, workspace_id: String) -> Se
         }
         | Actor::Account {
             issuer, subject, ..
+        }
+        | Actor::ConnectedApp {
+            issuer, subject, ..
         } => Some(ClientAccount {
             issuer: issuer.clone(),
             subject: subject.clone(),
@@ -369,4 +372,26 @@ fn guard_stream(response: Response, access: SharedControllerAccess) -> Response 
         }
     });
     Response::from_parts(parts, Body::from_stream(ReceiverStream::new(receiver)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connected_apps_use_robots_but_cannot_delete_recordings_or_publish_cameras() {
+        let app = Actor::ConnectedApp {
+            issuer: "https://identity.example".into(),
+            subject: "ada".into(),
+            expires_at: u64::MAX,
+        };
+        let permitted = |method: Method, path: &str| {
+            RobotRequestKind::classify(path, &method)
+                .permit(&method, &app)
+                .is_ok()
+        };
+        assert!(permitted(Method::POST, "/job-runs"));
+        assert!(!permitted(Method::DELETE, "/recordings/one"));
+        assert!(!permitted(Method::POST, "/media/camera-publish-token"));
+    }
 }

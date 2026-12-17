@@ -462,6 +462,9 @@ fn account_memberships(
         }
         | Actor::ApiToken {
             issuer, subject, ..
+        }
+        | Actor::ConnectedApp {
+            issuer, subject, ..
         } => (issuer, subject),
         Actor::Local | Actor::Account { operator: true, .. } => return Ok(BTreeMap::new()),
     };

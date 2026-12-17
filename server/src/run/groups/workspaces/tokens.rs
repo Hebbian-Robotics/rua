@@ -78,7 +78,7 @@ fn owner(actor: Actor) -> Option<TokenOwner> {
         Actor::Account {
             issuer, subject, ..
         } => Some(TokenOwner { issuer, subject }),
-        Actor::Local | Actor::ApiToken { .. } => None,
+        Actor::Local | Actor::ApiToken { .. } | Actor::ConnectedApp { .. } => None,
     }
 }
 
@@ -144,6 +144,11 @@ pub(super) async fn account_status(Extension(actor): Extension<Actor>) -> Respon
             subject,
             expires_at,
             ..
+        }
+        | Actor::ConnectedApp {
+            issuer,
+            subject,
+            expires_at,
         } => AccountStatus::Session {
             issuer,
             subject,

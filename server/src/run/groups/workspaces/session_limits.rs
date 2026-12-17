@@ -51,6 +51,9 @@ impl SessionLimits {
             }
             | Actor::ApiToken {
                 issuer, subject, ..
+            }
+            | Actor::ConnectedApp {
+                issuer, subject, ..
             } => (issuer, subject),
             Actor::Local => return None,
         };

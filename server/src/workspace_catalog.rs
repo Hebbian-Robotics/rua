@@ -26,6 +26,13 @@ pub enum Actor {
         operator: bool,
         expires_at: u64,
     },
+    // INVARIANT: An app the account holder connected can use their robots. It never
+    // has operator access and cannot manage the account, its members or recordings.
+    ConnectedApp {
+        issuer: String,
+        subject: String,
+        expires_at: u64,
+    },
 }
 
 impl Actor {
@@ -35,7 +42,7 @@ impl Actor {
     }
     pub(crate) fn can_control(&self) -> bool {
         match self {
-            Self::Local | Self::Account { .. } => true,
+            Self::Local | Self::Account { .. } | Self::ConnectedApp { .. } => true,
             Self::ApiToken { scope, .. } => *scope == AccountTokenScope::Control,
         }
     }
@@ -80,9 +87,16 @@ pub struct IdentityVerifierConfiguration<'a> {
     pub options: &'a serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInClient {
+    FirstParty,
+    ConnectedApp,
+}
+
 pub struct VerifiedWorkspaceIdentity {
     pub subject: String,
     pub expires_at: u64,
+    pub client: SignInClient,
 }
 
 pub enum WorkspaceLoginProfile {
