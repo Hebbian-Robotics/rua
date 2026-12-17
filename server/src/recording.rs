@@ -429,7 +429,10 @@ impl RecordingManager {
         match &*result {
             RecordingStatus::Recording { name } => Ok(name.clone()),
             RecordingStatus::Failed { detail, .. } => Err(detail.clone()),
-            _ => Err("Recording stopped during startup".into()),
+            RecordingStatus::Idle
+            | RecordingStatus::Starting { .. }
+            | RecordingStatus::Stopping { .. }
+            | RecordingStatus::Finished { .. } => Err("Recording stopped during startup".into()),
         }
     }
 

@@ -183,7 +183,10 @@ impl RobotTools {
                 hebbian_contracts::RobotToolCapability::Job(_) => {
                     hebbian_contracts::RobotToolCapability::Job(self.job.clone())
                 }
-                other => other,
+                other @ (hebbian_contracts::RobotToolCapability::PreviewPose
+                | hebbian_contracts::RobotToolCapability::Rehome
+                | hebbian_contracts::RobotToolCapability::Stop
+                | hebbian_contracts::RobotToolCapability::Observe) => other,
             })
             .collect();
         self
@@ -806,7 +809,7 @@ fn convert_model_arguments_to_server_units(value: &mut Value) -> std::result::Re
                 convert_model_arguments_to_server_units(item)?;
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
     Ok(())
 }
@@ -825,7 +828,7 @@ fn scale_argument(value: &mut Value, factor: f64) -> std::result::Result<(), Str
                 .ok_or("model unit conversion requires finite numbers")?;
             *number = scaled;
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::String(_) | Value::Object(_) => {}
     }
     Ok(())
 }
@@ -873,7 +876,7 @@ fn normalize_arguments(value: &mut Value) -> std::result::Result<(), String> {
                 normalize_arguments(item)?;
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
     Ok(())
 }
@@ -976,7 +979,12 @@ mod outcome_tests {
                 let incomplete = match &outcome {
                     RobotToolOutcome::Returned(_) => false,
                     RobotToolOutcome::Incomplete(_) => true,
-                    actual => panic!("unexpected outcome: {actual:?}"),
+                    actual @ (RobotToolOutcome::InvalidInput(_)
+                    | RobotToolOutcome::Failed(_)
+                    | RobotToolOutcome::NotExecuted
+                    | RobotToolOutcome::Refused { .. }
+                    | RobotToolOutcome::Faulted(_)
+                    | RobotToolOutcome::Interrupted(_)) => panic!("unexpected outcome: {actual:?}"),
                 };
                 assert_eq!(incomplete, example["expected_error"]);
                 let result = super::RobotToolResult::new("test-call".into(), outcome);

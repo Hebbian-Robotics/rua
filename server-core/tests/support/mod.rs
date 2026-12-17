@@ -52,7 +52,10 @@ impl LinkClient {
             trace_context: None,
         }) {
             ControllerAnswer::Submitted(record) => *record,
-            answer => panic!("command was not accepted: {answer:?}"),
+            answer @ (ControllerAnswer::ControlHandoffReadiness(_)
+            | ControllerAnswer::CancelledCommand
+            | ControllerAnswer::ActionStep(_)
+            | ControllerAnswer::Refused { .. }) => panic!("command was not accepted: {answer:?}"),
         }
     }
 

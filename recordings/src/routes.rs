@@ -27,7 +27,12 @@ impl IntoResponse for Error {
             Self::Archive(_) | Self::ArchiveTimedOut | Self::ArchiveReadTimedOut => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::InvalidArchiveLocation
+            | Self::TraceQuotaExceeded
+            | Self::IncompleteArchive
+            | Self::Io(_)
+            | Self::Json(_)
+            | Self::Task(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let detail = if matches!(self, Self::Archive(_)) {
             "Recording storage is unavailable".to_owned()

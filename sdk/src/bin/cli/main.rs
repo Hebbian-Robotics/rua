@@ -366,7 +366,11 @@ async fn capture_observation(
                 json!({"status": "observation_captured", "state": state, "cameras": frames, "missing_optional_cameras": missing_optional_cameras}),
             )
         }
-        other => Err(Failure::Rejected {
+        other @ (ObservationAnswer::ObservationArmDisconnected { .. }
+        | ObservationAnswer::ObservationRevisionChanged { .. }
+        | ObservationAnswer::ObservationRequiredCameraUnavailable { .. }
+        | ObservationAnswer::ObservationRecoveryEnded { .. }
+        | ObservationAnswer::ObservationWaitTimedOut) => Err(Failure::Rejected {
             kind: "observation_failed".into(),
             detail: "server could not capture the observation".into(),
             record: json!(other),

@@ -105,7 +105,7 @@ impl ServerAuthentication {
                 };
                 Some(header)
             }
-            _ => None,
+            Self::Unauthenticated | Self::Bearer { .. } => None,
         };
         let request = client.request(method, url);
         Ok(if let Some(header) = header {

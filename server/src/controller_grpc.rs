@@ -883,7 +883,11 @@ mod tests {
                             *event.event, Event::State(sample) if sample.mode == ArmMode::Holding
                         );
                     }
-                    _ => {}
+                    ControllerMessage::Ready(_)
+                    | ControllerMessage::Activated(_)
+                    | ControllerMessage::Shutdown
+                    | ControllerMessage::Request { .. }
+                    | ControllerMessage::Answer { .. } => {}
                 }
             }
             remote.send_message(instance, &ControllerMessage::Shutdown)?;

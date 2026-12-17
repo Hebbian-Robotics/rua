@@ -183,7 +183,9 @@ fn session_tokens(
 ) -> Result<SessionTokens> {
     let tokens = response.map_err(|error| match error {
         RequestTokenError::Request(error) => error,
-        _ => {
+        RequestTokenError::ServerResponse(_)
+        | RequestTokenError::Parse(..)
+        | RequestTokenError::Other(_) => {
             Error::Connection("RUA authorization server returned an invalid token response".into())
         }
     })?;

@@ -45,7 +45,7 @@ fn connectable_local_address(address: SocketAddr) -> SocketAddr {
     let ip = match address.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
         IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
-        ip => ip,
+        ip @ (IpAddr::V4(_) | IpAddr::V6(_)) => ip,
     };
     SocketAddr::new(ip, address.port())
 }
@@ -443,7 +443,15 @@ async fn create_phone_invite(
         .map_err(|error| {
             let status = match error {
                 server_access::AccessError::PhoneCannotReachServer(_) => StatusCode::CONFLICT,
-                _ => StatusCode::BAD_REQUEST,
+                server_access::AccessError::MissingCredentials(_)
+                | server_access::AccessError::CliConfigurationRead(_)
+                | server_access::AccessError::InvalidCliConfiguration
+                | server_access::AccessError::MissingDefaultProject
+                | server_access::AccessError::Camera(_)
+                | server_access::AccessError::Token(_)
+                | server_access::AccessError::Room(_)
+                | server_access::AccessError::Timeout
+                | server_access::AccessError::Invite(_) => StatusCode::BAD_REQUEST,
             };
             refusal(status, error.to_string())
         })?;
@@ -599,7 +607,7 @@ pub fn mount_with_telemetry(
             executable: settings.media_executable,
             archive: settings.recording_archive,
         }),
-        _ => None,
+        MediaCapabilities::LocalOnly | MediaCapabilities::LiveKit { .. } => None,
     };
     let server_capabilities = ServerCapabilities {
         remote_cameras: capabilities.remote_cameras(),

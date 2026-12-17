@@ -717,7 +717,12 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
             {
                 enabled = true;
             }
-            _ => {}
+            ControllerMessage::Ready(_)
+            | ControllerMessage::Activated(_)
+            | ControllerMessage::Shutdown
+            | ControllerMessage::Request { .. }
+            | ControllerMessage::Answer { .. }
+            | ControllerMessage::Event(_) => {}
         }
         assert!(Instant::now() < deadline, "controller did not enable");
     }

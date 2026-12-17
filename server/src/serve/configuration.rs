@@ -417,7 +417,9 @@ impl ServerConfiguration {
                 ensure!(assigned.insert(arm), "Arm {arm} is assigned more than once");
                 let serial = match &group.deployment {
                     DeploymentConfiguration::Remote { usb_serials, .. } => usb_serials.get(arm),
-                    _ => self.arms[arm].so101_serial.as_ref(),
+                    DeploymentConfiguration::Hardware
+                    | DeploymentConfiguration::Simulator
+                    | DeploymentConfiguration::StandIn => self.arms[arm].so101_serial.as_ref(),
                 };
                 if let Some(serial) = serial {
                     let identity = hebbian_rua_so101::discovery::ControllerSerial::parse(serial)?;

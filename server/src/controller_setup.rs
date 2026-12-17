@@ -305,7 +305,11 @@ fn select_usb_port<'a>(
         {
             Some(controller.port.as_str())
         }
-        _ => None,
+        ControllerMatch::Registered { .. }
+        | ControllerMatch::Unregistered { .. }
+        | ControllerMatch::MissingSerial { .. }
+        | ControllerMatch::InvalidSerial { .. }
+        | ControllerMatch::AmbiguousSerial { .. } => None,
     });
     let port = ports
         .next()

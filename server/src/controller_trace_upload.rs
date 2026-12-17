@@ -84,7 +84,18 @@ pub(crate) async fn receive(
                 recordings::Error::TraceQuotaExceeded => {
                     Status::resource_exhausted(error.to_string())
                 }
-                error => storage_error(error),
+                error @ (recordings::Error::NotFound
+                | recordings::Error::RecordingInProgress
+                | recordings::Error::ArchiveUploadInProgress
+                | recordings::Error::ArchivedRecording
+                | recordings::Error::InvalidArchiveLocation
+                | recordings::Error::IncompleteArchive
+                | recordings::Error::ArchiveTimedOut
+                | recordings::Error::ArchiveReadTimedOut
+                | recordings::Error::Archive(_)
+                | recordings::Error::Io(_)
+                | recordings::Error::Json(_)
+                | recordings::Error::Task(_)) => storage_error(error),
             })?;
         return Ok(TraceUploadReceipt { sha256 });
     }

@@ -193,7 +193,10 @@ impl ControllerConnection for MotorSocket {
                     self.lock.write_all_at(receipt.as_bytes(), 0)?;
                     self.activation.store(true, Ordering::Release);
                 }
-                _ => return Err(io::ErrorKind::InvalidData.into()),
+                ControllerMessage::Ready(_)
+                | ControllerMessage::Request { .. }
+                | ControllerMessage::Answer { .. }
+                | ControllerMessage::Event(_) => return Err(io::ErrorKind::InvalidData.into()),
             }
         }
         self.connection.receive_message(instance)
