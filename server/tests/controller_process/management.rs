@@ -915,6 +915,92 @@ async fn the_last_client_to_leave_ends_the_session() -> Result<()> {
     Ok(())
 }
 
+fn save_recording(directory: &Path, history: &rusqlite::Connection, session: &Value) -> Result<()> {
+    history.execute(
+        "INSERT INTO sessions
+         (session_id, started_unix_nano, confirmed_unix_nano, ended_unix_nano, session, accounts)
+         SELECT ?1, started_unix_nano - 1, confirmed_unix_nano, ended_unix_nano, ?2, accounts
+         FROM sessions LIMIT 1",
+        rusqlite::params![session["id"].as_str(), session.to_string()],
+    )?;
+    let name = session["recording"].as_str().context("Missing recording")?;
+    let recording = directory.join(name);
+    std::fs::create_dir_all(&recording)?;
+    std::fs::write(recording.join("recording.mcap"), name)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_workspace_that_ran_a_session_can_download_its_recording() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let server = Server::start(temporary.path(), None).await?;
+    server.ready(&["left", "right"]).await?;
+    server.connect().await?;
+    let unrecorded = server.end_session().await?;
+    let folder = recordings_folder(temporary.path());
+    let history = rusqlite::Connection::open(folder.join("history.sqlite3"))?;
+    let saved = |id: &str, recording: &str, workspace: Option<&str>, phase: Value| {
+        let mut session = serde_json::to_value(&unrecorded)?;
+        session["id"] = json!(id);
+        session["recording"] = json!(recording);
+        session["phase"] = phase;
+        if let Some(workspace) = workspace {
+            session["workspace_id"] = json!(workspace);
+        }
+        save_recording(&folder, &history, &session)
+    };
+    let ended = serde_json::to_value(&unrecorded.phase)?;
+    let own = "10000000-0000-4000-8000-000000000001";
+    let earlier_workspace = "10000000-0000-4000-8000-000000000002";
+    let active = "10000000-0000-4000-8000-000000000003";
+    saved(own, "own", None, ended.clone())?;
+    saved(earlier_workspace, "elsewhere", Some("another-lab"), ended)?;
+    saved(active, "unfinished", None, json!({"state":"active"}))?;
+
+    let listed = server.get("session-recordings").await?;
+    let listed = listed["recordings"].as_array().context("No recordings")?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["session_id"], own);
+    assert_eq!(listed[0]["size_bytes"], 3);
+
+    let link = |session: &str| {
+        server
+            .http
+            .get(server.url(&format!("session-recordings/{session}/download-link")))
+            .send()
+    };
+    for refused in [earlier_workspace, active, unrecorded.id.as_str()] {
+        assert_eq!(link(refused).await?.status(), StatusCode::NOT_FOUND);
+    }
+    let link: Value = link(own).await?.error_for_status()?.json().await?;
+    let path = link["path"].as_str().context("Missing link")?;
+    let download = |path: &str| server.http.get(format!("{}{path}", server.root));
+
+    let named = format!("{path}?filename=left-arm-2026-12-17-1420.mcap");
+    let response = download(&named).send().await?.error_for_status()?;
+    assert_eq!(
+        response.headers()["content-disposition"],
+        "attachment; filename=\"left-arm-2026-12-17-1420.mcap\""
+    );
+    assert_eq!(response.text().await?, "own");
+    let resumed = download(path).header("range", "bytes=1-").send().await?;
+    assert_eq!(resumed.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(resumed.text().await?, "wn");
+
+    for unsafe_name in ["a%22b.mcap", "..%2Fa.mcap", "page.html"] {
+        let refused = download(&format!("{path}?filename={unsafe_name}"));
+        assert_eq!(refused.send().await?.status(), StatusCode::BAD_REQUEST);
+    }
+    let invented = format!("/v1/recording-downloads/{}", Uuid::new_v4().simple());
+    for invalid in [invented.as_str(), "/v1/recording-downloads/own"] {
+        assert_eq!(
+            download(invalid).send().await?.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn ending_a_session_lets_its_job_finish() -> Result<()> {
     let temporary = tempfile::tempdir()?;
@@ -1294,8 +1380,12 @@ fn controller_endpoint(address: std::net::SocketAddr) -> Result<tonic::transport
     )
 }
 
+fn recordings_folder(directory: &Path) -> std::path::PathBuf {
+    directory.join("recordings/api-groups/recordings/pair")
+}
+
 fn lock_history(directory: &Path) -> Result<rusqlite::Connection> {
-    let folder = directory.join("recordings/api-groups/recordings/pair");
+    let folder = recordings_folder(directory);
     std::fs::create_dir_all(&folder)?;
     let history = rusqlite::Connection::open(folder.join("history.sqlite3"))?;
     // WHY: WAL permits concurrent readers. Hold the initial schema read until

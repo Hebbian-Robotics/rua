@@ -3,6 +3,7 @@ use hebbian_rua_server::workspace_catalog::{AccountTokenStore, ViewerGrantJourna
 mod catalog;
 mod identity;
 mod live;
+mod recordings;
 mod robots;
 mod session_limits;
 mod tokens;
@@ -145,6 +146,7 @@ struct Workspaces {
     job_sessions: Arc<session_limits::SessionLimits>,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     camera_sessions: Arc<session_limits::SessionLimits>,
+    download_links: recordings::DownloadLinks,
 }
 
 impl CatalogView {
@@ -211,7 +213,9 @@ fn robot_routes(
         .route("/v1/workspaces", get(list))
         .route("/v1/workspaces/{workspace_id}/arms", get(workspace_arms))
         .merge(super::client_version::protect(
-            robots::routes().merge(live::routes(provider)),
+            robots::routes()
+                .merge(recordings::routes(provider.clone()))
+                .merge(live::routes(provider)),
             minimum,
         ))
 }
@@ -240,6 +244,7 @@ fn state(
         job_sessions: limited(limits.job_submissions),
         camera_journal,
         camera_sessions: limited(limits.camera_viewers),
+        download_links: recordings::DownloadLinks::new(),
     }
 }
 
@@ -258,6 +263,7 @@ pub(super) fn routes(
     match access {
         Access::LocalOperator { address } => account_routes(tokens::TokenIssuer::Instance)
             .merge(robot_routes(None, minimum))
+            .merge(recordings::download_routes())
             .with_state(state)
             .layer(Extension(Actor::Local))
             .route_layer(middleware::from_fn_with_state(address, local_operator)),

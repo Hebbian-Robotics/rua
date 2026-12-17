@@ -82,6 +82,29 @@ clips. It retries temporary HTTP failures twice. If the timeline still fails
 to load, choose **Retry loading** to reuse the downloaded ranges or
 **Download recording MCAP** to inspect the file locally.
 
+To inspect a recording in another tool, open the downloaded file in an MCAP
+viewer such as [Foxglove](https://docs.foxglove.dev/docs).
+
+### Share a download link
+
+A signed-in browser app can offer downloads without handling the file or
+exposing a credential:
+
+1. List finished recordings with `GET /v1/robots/{robot_id}/session-recordings`.
+   Only sessions from the robot's current workspace appear. To see older ones,
+   pass `older_before_unix_nano` from the response as `?before_unix_nano=`.
+   Continue until it is null, even if a page has no recordings.
+   `archive_unavailable` means recordings stored only in the archive are missing.
+2. Request `GET /v1/robots/{robot_id}/session-recordings/{session_id}/download-link`.
+3. Open the returned `path` on the same server. Add `?filename=name.mcap` to
+   name the file.
+
+Anyone with the link can download that recording for five minutes, so request
+it when the user chooses to download. A download that has started can finish
+after the link expires. A link also stops working when the server restarts,
+the requester's credential is revoked or expires, or the requester loses
+access to the robot.
+
 ### Export camera video
 
 Use the [MCAP Tools MP4 exporter](https://github.com/Hebbian-Robotics/mcap-tools#export-mcap-camera-video-to-mp4)

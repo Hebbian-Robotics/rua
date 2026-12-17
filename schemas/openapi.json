@@ -6570,6 +6570,28 @@
         ],
         "type": "object"
       },
+      "RecordingDownloadLink": {
+        "description": "A temporary link that downloads one recording without other credentials.",
+        "properties": {
+          "expires_unix_nano": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              }
+            ],
+            "description": "A download that starts before this time can finish after it."
+          },
+          "path": {
+            "description": "Path on this server. Add `?filename=name.mcap` to choose the file's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "expires_unix_nano"
+        ],
+        "type": "object"
+      },
       "RecordingStatus": {
         "description": "Where the server's recorder is. Recording starts and stops only on request,\nindependent of arm power and job execution.",
         "oneOf": [
@@ -8257,6 +8279,14 @@
             ],
             "description": "Only sessions that were open at or after this time."
           },
+          "session_id": {
+            "description": "Only this session.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "until_unix_nano": {
             "anyOf": [
               {
@@ -8269,6 +8299,65 @@
             "description": "Only sessions that started before this time."
           }
         },
+        "type": "object"
+      },
+      "SessionRecording": {
+        "description": "The finished recording of one session.",
+        "properties": {
+          "ended_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          },
+          "session_id": {
+            "description": "Identifies one session. Stored runs and agent events refer to it.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          }
+        },
+        "required": [
+          "session_id",
+          "started_unix_nano",
+          "ended_unix_nano",
+          "size_bytes"
+        ],
+        "type": "object"
+      },
+      "SessionRecordings": {
+        "description": "Finished recordings from the robot's current workspace, newest first.",
+        "properties": {
+          "archive_unavailable": {
+            "description": "The archive cannot be reached, so recordings stored only there are missing.",
+            "type": "boolean"
+          },
+          "older_before_unix_nano": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnixNanos"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pass this as `before_unix_nano` to list older recordings. None at the end of the\nlist. A page can be empty before the end, when its sessions have no recording."
+          },
+          "recordings": {
+            "items": {
+              "$ref": "#/components/schemas/SessionRecording"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "recordings",
+          "archive_unavailable"
+        ],
         "type": "object"
       },
       "SetRobotAliasRequest": {
@@ -10311,6 +10400,64 @@
         ],
         "summary": "Create with If-None-Match: * or replace with If-Match.",
         "x-rua-scope": "operator",
+        "x-sdk": false
+      }
+    },
+    "/v1/recording-downloads/{code}": {
+      "get": {
+        "operationId": "download_linked_recording",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Name for the downloaded file, ending in `.mcap`.",
+            "in": "query",
+            "name": "filename",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Download the recording that a temporary link names.",
+        "x-rua-scope": "root",
         "x-sdk": false
       }
     },
@@ -13067,6 +13214,119 @@
         "summary": "The robot's active or most recent session since the server started.",
         "x-rua-scope": "robot",
         "x-sdk": true
+      }
+    },
+    "/v1/robots/{robot_id}/session-recordings": {
+      "get": {
+        "operationId": "list_session_recordings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "List recordings of sessions that started before this time.",
+            "in": "query",
+            "name": "before_unix_nano",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UnixNanos"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionRecordings"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List finished recordings from the robot's current workspace, newest first.",
+        "x-rua-scope": "account",
+        "x-sdk": false
+      }
+    },
+    "/v1/robots/{robot_id}/session-recordings/{session_id}/download-link": {
+      "get": {
+        "operationId": "create_recording_download_link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingDownloadLink"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Create a temporary link that downloads a session's recording in a browser.",
+        "x-rua-scope": "account",
+        "x-sdk": false
       }
     },
     "/v1/robots/{robot_id}/session/connect": {

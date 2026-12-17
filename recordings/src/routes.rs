@@ -1,4 +1,4 @@
-use crate::{Error, RecordingArchive, RecordingLibrary};
+use crate::{ArchiveStatus, Error, RecordingArchive, RecordingLibrary};
 use axum::{
     Json, Router,
     body::Body,
@@ -42,33 +42,14 @@ impl IntoResponse for Error {
     }
 }
 async fn list(State(library): State<RecordingLibrary>) -> Result<impl IntoResponse, Error> {
-    let archive = library.archive.clone();
-    let mut listed = tokio::task::spawn_blocking(move || library.recordings()).await??;
-    let archive_status = if let Some(archive) = archive {
-        let remote = match archive.recordings().await {
-            Ok(recordings) => recordings,
-            Err(error) => {
-                tracing::warn!(%error, "Cannot list archived recordings");
-                // WHY: A useful local fallback must not pass as a healthy archive probe.
-                return Ok(([("x-rua-archive-status", "unavailable")], Json(listed)));
-            }
-        };
-        let mut by_name: std::collections::BTreeMap<_, _> = listed
-            .recordings
-            .into_iter()
-            .map(|recording| (recording.name.clone(), recording))
-            .collect();
-        for recording in remote {
-            if listed.active.as_deref() != Some(recording.name.as_str()) {
-                by_name.insert(recording.name.clone(), recording);
-            }
-        }
-        listed.recordings = by_name.into_values().rev().collect();
-        "ok"
-    } else {
-        "local"
+    let (listed, status) = library.with_archived().await?;
+    // WHY: A useful local fallback must not pass as a healthy archive probe.
+    let status = match status {
+        ArchiveStatus::Ok => "ok",
+        ArchiveStatus::Unavailable => "unavailable",
+        ArchiveStatus::NotConfigured => "local",
     };
-    Ok(([("x-rua-archive-status", archive_status)], Json(listed)))
+    Ok(([("x-rua-archive-status", status)], Json(listed)))
 }
 async fn delete(
     State(library): State<RecordingLibrary>,

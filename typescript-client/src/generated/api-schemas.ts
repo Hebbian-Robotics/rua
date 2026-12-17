@@ -3110,6 +3110,25 @@ export const recordingSchema = z
 
 export type RecordingSchemaType = z.infer<typeof recordingSchema>;
 
+export const recordingDownloadLinkSchema = z
+  .object({
+    expires_unix_nano: unixNanosSchema.describe(
+      "A download that starts before this time can finish after it.",
+    ),
+    path: z
+      .string()
+      .describe(
+        "Path on this server. Add `?filename=name.mcap` to choose the file's name.",
+      ),
+  })
+  .describe(
+    "A temporary link that downloads one recording without other credentials.",
+  );
+
+export type RecordingDownloadLinkSchemaType = z.infer<
+  typeof recordingDownloadLinkSchema
+>;
+
 export const recordingWarningSchema = z.enum(["controller_interrupted"]);
 
 export type RecordingWarningSchemaType = z.infer<typeof recordingWarningSchema>;
@@ -3736,6 +3755,11 @@ export const sessionQuerySchema = z
       .union([unixNanosSchema, z.null().nullable()])
       .optional()
       .describe("Only sessions that were open at or after this time."),
+    session_id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .nullish()
+      .describe("Only this session."),
     until_unix_nano: z
       .union([unixNanosSchema, z.null().nullable()])
       .optional()
@@ -3744,6 +3768,45 @@ export const sessionQuerySchema = z
   .describe("Select stored sessions. Every filter is optional.");
 
 export type SessionQuerySchemaType = z.infer<typeof sessionQuerySchema>;
+
+export const sessionRecordingSchema = z
+  .object({
+    ended_unix_nano: unixNanosSchema,
+    session_id: z
+      .string()
+      .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      .describe(
+        "Identifies one session. Stored runs and agent events refer to it.",
+      ),
+    size_bytes: z.int().min(0),
+    started_unix_nano: unixNanosSchema,
+  })
+  .describe("The finished recording of one session.");
+
+export type SessionRecordingSchemaType = z.infer<typeof sessionRecordingSchema>;
+
+export const sessionRecordingsSchema = z
+  .object({
+    archive_unavailable: z
+      .boolean()
+      .describe(
+        "The archive cannot be reached, so recordings stored only there are missing.",
+      ),
+    older_before_unix_nano: z
+      .union([unixNanosSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "Pass this as `before_unix_nano` to list older recordings. None at the end of the\nlist. A page can be empty before the end, when its sessions have no recording.",
+      ),
+    recordings: z.array(sessionRecordingSchema),
+  })
+  .describe(
+    "Finished recordings from the robot's current workspace, newest first.",
+  );
+
+export type SessionRecordingsSchemaType = z.infer<
+  typeof sessionRecordingsSchema
+>;
 
 export const setRobotAliasRequestSchema = z
   .strictObject({

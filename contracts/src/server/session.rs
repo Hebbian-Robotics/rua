@@ -152,6 +152,8 @@ pub struct SessionQuery {
     pub from_unix_nano: Option<UnixNanos>,
     /// Only sessions that started before this time.
     pub until_unix_nano: Option<UnixNanos>,
+    /// Only this session.
+    pub session_id: Option<SessionId>,
 }
 
 /// Stored sessions, newest first.
@@ -160,4 +162,33 @@ pub struct SessionMatches {
     pub sessions: Vec<RobotSession>,
     /// Further matches exist. Narrow the time range to retrieve them.
     pub truncated: bool,
+}
+
+/// The finished recording of one session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionRecording {
+    pub session_id: SessionId,
+    pub started_unix_nano: UnixNanos,
+    pub ended_unix_nano: UnixNanos,
+    pub size_bytes: u64,
+}
+
+/// Finished recordings from the robot's current workspace, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionRecordings {
+    pub recordings: Vec<SessionRecording>,
+    /// Pass this as `before_unix_nano` to list older recordings. None at the end of the
+    /// list. A page can be empty before the end, when its sessions have no recording.
+    pub older_before_unix_nano: Option<UnixNanos>,
+    /// The archive cannot be reached, so recordings stored only there are missing.
+    pub archive_unavailable: bool,
+}
+
+/// A temporary link that downloads one recording without other credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecordingDownloadLink {
+    /// Path on this server. Add `?filename=name.mcap` to choose the file's name.
+    pub path: String,
+    /// A download that starts before this time can finish after it.
+    pub expires_unix_nano: UnixNanos,
 }

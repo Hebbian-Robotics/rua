@@ -5,6 +5,13 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveStatus {
+    Ok,
+    Unavailable,
+    NotConfigured,
+}
+
 type ArchiveUploadGuard = dyn Fn(&str) -> bool + Send + Sync;
 
 #[derive(Clone)]
@@ -79,6 +86,53 @@ impl RecordingLibrary {
         }
         recordings.sort_by(|left, right| right.name.cmp(&left.name));
         Ok(Recordings { active, recordings })
+    }
+    pub async fn with_archived(&self) -> Result<(Recordings, ArchiveStatus), Error> {
+        let library = self.clone();
+        let mut listed = tokio::task::spawn_blocking(move || library.recordings()).await??;
+        let Some(archive) = &self.archive else {
+            return Ok((listed, ArchiveStatus::NotConfigured));
+        };
+        let remote = match archive.recordings().await {
+            Ok(recordings) => recordings,
+            Err(error) => {
+                tracing::warn!(%error, "Cannot list archived recordings");
+                return Ok((listed, ArchiveStatus::Unavailable));
+            }
+        };
+        let mut by_name: std::collections::BTreeMap<_, _> = listed
+            .recordings
+            .into_iter()
+            .map(|recording| (recording.name.clone(), recording))
+            .collect();
+        for recording in remote {
+            if listed.active.as_deref() != Some(recording.name.as_str()) {
+                by_name.insert(recording.name.clone(), recording);
+            }
+        }
+        listed.recordings = by_name.into_values().rev().collect();
+        Ok((listed, ArchiveStatus::Ok))
+    }
+    pub async fn contains(&self, name: &str) -> Result<bool, Error> {
+        let library = self.clone();
+        let path = format!("{name}/recording.mcap");
+        match tokio::task::spawn_blocking(move || library.recording_file(&path)).await? {
+            Ok(_) => return Ok(true),
+            Err(Error::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        let Some(archive) = &self.archive else {
+            return Ok(false);
+        };
+        let metadata_only = object_store::GetOptions {
+            head: true,
+            ..object_store::GetOptions::default()
+        };
+        match archive.get(name, metadata_only).await {
+            Ok(_) => Ok(true),
+            Err(Error::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
     pub fn delete_recording(&self, name: &str) -> Result<(), Error> {
         if self.active_recording().as_deref() == Some(name) {

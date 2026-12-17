@@ -54,11 +54,26 @@ import "./recordings.css";
 
 type Recordings = z.infer<typeof recordingsSchema>;
 type Recording = Recordings["recordings"][number];
-function recordingTitle(name: string): string {
+function recordingStart(name: string): Date | undefined {
   const match = /^(\d{13})-[a-f0-9]{32}$/.exec(name);
-  if (!match) return name;
+  if (!match) return undefined;
   const startedAt = new Date(Number(match[1]));
-  return Number.isNaN(startedAt.getTime()) ? name : startedAt.toLocaleString();
+  return Number.isNaN(startedAt.getTime()) ? undefined : startedAt;
+}
+function recordingTitle(name: string): string {
+  return recordingStart(name)?.toLocaleString() ?? name;
+}
+function recordingDownloadName(name: string): string {
+  const startedAt = recordingStart(name);
+  if (!startedAt) return `${name}.mcap`;
+  const twoDigits = (value: number) => String(value).padStart(2, "0");
+  const date = [
+    startedAt.getFullYear(),
+    twoDigits(startedAt.getMonth() + 1),
+    twoDigits(startedAt.getDate()),
+  ].join("-");
+  const time = `${twoDigits(startedAt.getHours())}${twoDigits(startedAt.getMinutes())}`;
+  return `recording-${date}-${time}.mcap`;
 }
 const RobotScene = lazy(() =>
   import("../robot-scene/robot-scene.js").then(({ RobotScene }) => ({
@@ -409,7 +424,7 @@ export function RecordingsApp() {
               {recording.mcapPath && (
                 <a
                   href={recordingFileUrl(recording.mcapPath)}
-                  download={`${recording.name}.mcap`}
+                  download={recordingDownloadName(recording.name)}
                 >
                   Download recording MCAP
                 </a>

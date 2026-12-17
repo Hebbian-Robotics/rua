@@ -479,7 +479,7 @@ pub(super) fn request_bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Provider {
-    async fn identify_api_credential(
+    pub(super) async fn identify_api_credential(
         &self,
         peer: SocketAddr,
         headers: &HeaderMap,
@@ -592,6 +592,22 @@ async fn authenticate(
     unauthorized()
 }
 
+// WHY: Routes without a credential skip `authenticate`, which limits all others.
+async fn limit_requests(
+    State(provider): State<Provider>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(ip) = provider.client_ip(peer, request.headers()) else {
+        return invalid_peer();
+    };
+    let Some(_request) = provider.requests.reserve(ip) else {
+        return too_many_requests();
+    };
+    next.run(request).await
+}
+
 fn too_many_requests() -> Response {
     participant_error(
         StatusCode::TOO_MANY_REQUESTS,
@@ -632,14 +648,18 @@ pub(super) fn routes(
             authenticate,
         ),
     );
-    let api = super::account_routes(provider.token_issuer)
-        .route_layer(middleware::from_fn_with_state(
-            (provider.clone(), Arc::new(ApiCredentials::SignIn)),
-            authenticate,
-        ))
-        .merge(robots)
-        .with_state(state)
-        .route("/rua-cloud.json", get(profile).with_state(provider));
+    let api =
+        super::account_routes(provider.token_issuer)
+            .route_layer(middleware::from_fn_with_state(
+                (provider.clone(), Arc::new(ApiCredentials::SignIn)),
+                authenticate,
+            ))
+            .merge(robots)
+            .merge(super::recordings::download_routes().route_layer(
+                middleware::from_fn_with_state(provider.clone(), limit_requests),
+            ))
+            .with_state(state)
+            .route("/rua-cloud.json", get(profile).with_state(provider));
     api.layer(axum::middleware::from_fn(
         |request: Request, next: Next| async move {
             let mut response = next.run(request).await;
@@ -704,9 +724,7 @@ mod tests {
         Ok(Arc::new(TestVerifier(0.into())))
     }
 
-    #[tokio::test]
-    async fn external_oidc_verification_rechecks_revocation_and_validates_gateway_identity()
-    -> Result<()> {
+    fn test_provider() -> Result<Provider> {
         let directory = tempfile::tempdir()?;
         let configuration = directory.path().join("provider.json");
         std::fs::write(
@@ -722,7 +740,39 @@ mod tests {
             })
             .to_string(),
         )?;
-        let provider = Provider::load(&configuration, Some(test_verifier_factory))?;
+        Provider::load(&configuration, Some(test_verifier_factory))
+    }
+
+    #[tokio::test]
+    async fn requests_without_a_credential_are_limited_for_each_peer() -> Result<()> {
+        use tower::ServiceExt as _;
+
+        let routes =
+            Router::new()
+                .route("/", get(|| async {}))
+                .route_layer(middleware::from_fn_with_state(
+                    test_provider()?,
+                    limit_requests,
+                ));
+        let send = async |peer: &str| -> Result<StatusCode> {
+            let mut request = Request::new(axum::body::Body::empty());
+            let address: SocketAddr = peer.parse()?;
+            request.extensions_mut().insert(ConnectInfo(address));
+            Ok(routes.clone().oneshot(request).await?.status())
+        };
+        let mut refused = false;
+        for _ in 0..1000 {
+            refused |= send("192.0.2.1:1").await? == StatusCode::TOO_MANY_REQUESTS;
+        }
+        assert!(refused);
+        assert_eq!(send("192.0.2.2:1").await?, StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn external_oidc_verification_rechecks_revocation_and_validates_gateway_identity()
+    -> Result<()> {
+        let provider = test_provider()?;
         assert_eq!(provider.public_profile["oidcIssuer"], "https://id.example");
         assert!(provider.public_profile.get("authUrl").is_none());
         assert!(matches!(

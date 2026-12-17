@@ -329,6 +329,36 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Account,
+            "list_session_recordings",
+            HttpMethod::Get,
+            "/v1/robots/{robot_id}/session-recordings",
+            "List finished recordings from the robot's current workspace, newest first.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::SessionRecordings>),
+            false,
+        ),
+        route(
+            Scope::Account,
+            "create_recording_download_link",
+            HttpMethod::Get,
+            "/v1/robots/{robot_id}/session-recordings/{session_id}/download-link",
+            "Create a temporary link that downloads a session's recording in a browser.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::RecordingDownloadLink>),
+            false,
+        ),
+        route(
+            Scope::Root,
+            "download_linked_recording",
+            HttpMethod::Get,
+            "/v1/recording-downloads/{code}",
+            "Download the recording that a temporary link names.",
+            None,
+            Reply::File(&["application/octet-stream"]),
+            false,
+        ),
+        route(
+            Scope::Account,
             "list_workspace_arms",
             HttpMethod::Get,
             "/v1/workspaces/{workspace_id}/arms",
@@ -1292,6 +1322,19 @@ fn operation_paths(routes: Vec<Route>, generator: &mut SchemaGenerator) -> Map<S
             parameters.push(json!({
                 "name": "raw", "in": "query", "required": false, "schema": {"type": "string"},
                 "description": "Send `true` to ignore corrections and relate robots by shared parts only."
+            }));
+        }
+        if route.operation == "list_session_recordings" {
+            parameters.push(json!({
+                "name": "before_unix_nano", "in": "query", "required": false,
+                "schema": generator.subschema_for::<hebbian_contracts::UnixNanos>(),
+                "description": "List recordings of sessions that started before this time."
+            }));
+        }
+        if route.operation == "download_linked_recording" {
+            parameters.push(json!({
+                "name": "filename", "in": "query", "required": false, "schema": {"type": "string"},
+                "description": "Name for the downloaded file, ending in `.mcap`."
             }));
         }
         if matches!(
