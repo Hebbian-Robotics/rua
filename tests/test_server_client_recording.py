@@ -4,6 +4,7 @@ import subprocess
 from collections.abc import Generator
 from pathlib import Path
 
+import httpx2
 import pytest
 
 from hebbian_rua import (
@@ -115,6 +116,55 @@ def test_server_can_start_without_ffmpeg(
         if not local_cameras_only:
             access = server.get("/media/access-token").json()
             assert access["server_url"] == LIVEKIT_CREDENTIALS["LIVEKIT_URL"]
+
+
+def test_required_recording_and_minimum_client_version(
+    server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RUA_RECORDING_POLICY", "required")
+    monkeypatch.setenv("RUA_MIN_CLIENT_VERSION", "0.1.0")
+    for name, value in LIVEKIT_CREDENTIALS.items():
+        monkeypatch.setenv(name, value)
+    ffmpeg = tmp_path / "ffmpeg"
+    ffmpeg.write_text("#!/bin/sh\nexit 0\n")
+    ffmpeg.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    recorder = Path(__file__).parents[1] / "server/tests/fixtures/offline-recorder.sh"
+    with server_process(
+        server_binary, "--media-executable", str(recorder), local_cameras_only=False
+    ) as process:
+        origin = process.http_server()
+        robots = f"{origin}/v1/robots"
+        assert httpx2.get(robots).status_code == 400
+        assert (
+            httpx2.get(robots, headers={"X-Rua-Client-Version": "0.0.9"}).status_code
+            == 400
+        )
+        headers = {"X-Rua-Client-Version": "0.1.0"}
+        [robot] = httpx2.get(robots, headers=headers).json()
+        endpoint = f"{robots}/{robot['id']}"
+        assert httpx2.get(f"{endpoint}/capabilities").status_code == 400
+        assert httpx2.get(f"{endpoint}/capabilities", headers=headers).json()[
+            "recording_required"
+        ]
+        denied = httpx2.post(
+            f"{endpoint}/session/connect",
+            headers=headers,
+            json={"client": "observer", "record": False},
+        )
+        assert denied.status_code == 409
+        assert "requires recording" in denied.json()["detail"]
+        assert httpx2.get(f"{endpoint}/session", headers=headers).json() is None
+
+        async def connect_with_sdk() -> None:
+            async with (
+                RuaClient(origin) as client,
+                client.session("operator") as session,
+            ):
+                assert (await client.get_server_capabilities()).recording_required
+                assert session.recording is not None
+
+        asyncio.run(connect_with_sdk())
 
 
 @pytest.fixture(scope="module")

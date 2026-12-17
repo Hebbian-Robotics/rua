@@ -63,6 +63,7 @@ from hebbian_rua.client.contract.server_api import (
     RunMessage,
     RunResync,
     RunSpanRecord,
+    ServerCapabilities,
     SessionMatches,
     SessionQuery,
     TraceFile,
@@ -486,6 +487,12 @@ class RuaClient:
             await self._native.search_sessions(
                 (query or SessionQuery()).model_dump(mode="json", exclude_none=True)
             )
+        )
+
+    async def get_server_capabilities(self) -> ServerCapabilities:
+        """Read camera availability and session recording policy."""
+        return ServerCapabilities.model_validate(
+            await self._native.get_server_capabilities()
         )
 
     async def recording_status(self) -> RecordingStatus:

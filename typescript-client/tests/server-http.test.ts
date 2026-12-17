@@ -38,7 +38,11 @@ function stubFetch(answer: (url: URL) => Response) {
 }
 
 test("robot clients use the robot URL and the API reads the version at its root", async () => {
-  const capabilities = { remote_cameras: false, recording: true };
+  const capabilities = {
+    remote_cameras: false,
+    recording: true,
+    recording_required: false,
+  };
   const version = { version: "1.2.3", commit: null, binary_commit: null };
   const apiUrl = "http://server:8792";
   const robotId = "00000000-0000-4000-8000-0000000000aa";

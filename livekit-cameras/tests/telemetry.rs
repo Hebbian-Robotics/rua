@@ -152,7 +152,7 @@ exec "$(dirname "$0")/media" "$@"
             Some("test-key".into()),
             Some("test-secret".into()),
         ])?,
-        recording: true,
+        recording: Some(hebbian_rua_server::web::RecordingPolicy::Optional),
     };
     Ok(HttpListener::start("127.0.0.1:0", |runtime, bound| {
         let job_runtime = hebbian_rua_core::runtime::JobRuntime::new(runtime, Arc::default());

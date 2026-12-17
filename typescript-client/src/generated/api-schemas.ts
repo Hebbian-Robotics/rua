@@ -3617,6 +3617,9 @@ export const serverCapabilitiesSchema = z
     recording: z
       .boolean()
       .describe("Whether the server is configured to capture new recordings."),
+    recording_required: z
+      .boolean()
+      .describe("Whether every session must be recorded."),
     remote_cameras: z
       .boolean()
       .describe("Whether the remote camera service is enabled."),

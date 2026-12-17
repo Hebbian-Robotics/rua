@@ -83,7 +83,7 @@ async fn start_api() -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn st
                 |headers: HeaderMap, RoutePath(id): RoutePath<String>| async move {
                     signed_in(&headers)?;
                     Ok::<_, StatusCode>(Json(
-                        json!({"remote_cameras": id == PICKER, "recording": id == SORTER}),
+                        json!({"recording_required":false,"remote_cameras": id == PICKER, "recording": id == SORTER}),
                     ))
                 },
             ),

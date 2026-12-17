@@ -117,8 +117,12 @@ test(
             { detail: "Test endpoint received the task" },
             { status: 409 },
           );
-        case "/api/recording/enabled":
-          return Response.json(true);
+        case "/api/capabilities":
+          return Response.json({
+            recording: true,
+            recording_required: false,
+            remote_cameras: true,
+          });
         case "/api/recording/status":
           return Response.json({ state: "idle" });
         case "/api/session":

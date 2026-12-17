@@ -198,7 +198,10 @@ fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
         .layer(DefaultBodyLimit::max(4096))
 }
 
-fn robot_routes(provider: Option<WorkspaceIdentityProvider>) -> Router<Workspaces> {
+fn robot_routes(
+    provider: Option<WorkspaceIdentityProvider>,
+    minimum: Option<semver::Version>,
+) -> Router<Workspaces> {
     Router::new()
         .route("/v1/account", get(tokens::account_status))
         .route(
@@ -207,8 +210,10 @@ fn robot_routes(provider: Option<WorkspaceIdentityProvider>) -> Router<Workspace
         )
         .route("/v1/workspaces", get(list))
         .route("/v1/workspaces/{workspace_id}/arms", get(workspace_arms))
-        .merge(robots::routes())
-        .merge(live::routes(provider))
+        .merge(super::client_version::protect(
+            robots::routes().merge(live::routes(provider)),
+            minimum,
+        ))
 }
 
 fn database() -> WorkspaceDatabase {
@@ -243,6 +248,7 @@ pub(super) fn routes(
     access: Access,
     stores: WorkspaceStores,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
+    minimum: Option<semver::Version>,
 ) -> Router {
     let limits = access.identity().map_or_else(
         Default::default,
@@ -251,11 +257,11 @@ pub(super) fn routes(
     let state = state(directory, stores, camera_journal, limits);
     match access {
         Access::LocalOperator { address } => account_routes(tokens::TokenIssuer::Instance)
-            .merge(robot_routes(None))
+            .merge(robot_routes(None, minimum))
             .with_state(state)
             .layer(Extension(Actor::Local))
             .route_layer(middleware::from_fn_with_state(address, local_operator)),
-        Access::SharedIdentity(provider) => identity::routes(*provider, state),
+        Access::SharedIdentity(provider) => identity::routes(*provider, state, minimum),
     }
 }
 

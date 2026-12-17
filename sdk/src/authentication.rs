@@ -129,7 +129,9 @@ impl ServerAuthentication {
             }
             Self::Unauthenticated | Self::Bearer { .. } => None,
         };
-        let request = client.request(method, url);
+        let request = client
+            .request(method, url)
+            .header("x-rua-client-version", env!("CARGO_PKG_VERSION"));
         Ok(if let Some(header) = header {
             request.header(AUTHORIZATION, header)
         } else {

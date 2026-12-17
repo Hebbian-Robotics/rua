@@ -2057,6 +2057,9 @@ class ServerCapabilities(BaseModel):
             description="Whether the server is configured to capture new recordings."
         ),
     ]
+    recording_required: Annotated[
+        bool, Field(description="Whether every session must be recorded.")
+    ]
     remote_cameras: Annotated[
         bool, Field(description="Whether the remote camera service is enabled.")
     ]

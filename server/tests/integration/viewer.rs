@@ -248,7 +248,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
                     Some("devkey".into()),
                     Some("a-secret-of-at-least-thirty-two-bytes".into()),
                 ])?,
-                recording: true,
+                recording: Some(hebbian_rua_server::web::RecordingPolicy::Optional),
             };
             let (routes, opened) = web::mount(runtime, bound, settings, capabilities, || true);
             mounted = Some(opened);
@@ -311,7 +311,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     assert_eq!(get_json(address, "/recording/enabled"), json!(true));
     assert_eq!(
         get_json(address, "/capabilities"),
-        json!({"remote_cameras": true, "recording": true}),
+        json!({"recording_required":false,"remote_cameras": true, "recording": true}),
     );
     assert_eq!(get_json(address, "/recordings")["recordings"], json!([]));
 

@@ -75,7 +75,7 @@ export {
 } from "./server-http.js";
 export type { RunRecord } from "./server-lifecycle.js";
 export type { BearerToken } from "./server-request.js";
-export { ruaRequest } from "./server-request.js";
+export { clientVersion, ruaRequest } from "./server-request.js";
 export type * from "./server-types.js";
 export {
   commandPlan,

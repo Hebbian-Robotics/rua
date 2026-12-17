@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
+import { clientVersion } from "hebbian-rua";
 import { type Context, Hono } from "hono";
 import { proxy } from "hono/proxy";
 import { loadOptionalDotEnvFilePreservingEnvironmentBestEffort } from "../../../agent/src/dotenv.js";
@@ -116,7 +117,7 @@ app.get("/api/media/shared-cameras", forwardServerApi);
 app.post("/api/media/phone-invites", forwardServerApi);
 app.get("/api/session", forwardServerApi);
 app.post("/api/session/search", forwardServerApi);
-app.get("/api/recording/enabled", forwardServerApi);
+app.get("/api/capabilities", forwardServerApi);
 app.get("/api/recording/status", forwardServerApi);
 app.get("/api/recordings", forwardServerApi);
 app.post("/api/history/search", forwardServerApi);
@@ -148,7 +149,7 @@ async function forwardServerRequest(
   const target = new URL(serverUrl);
   target.pathname = `${target.pathname.replace(/\/+$/, "")}${path}`;
   target.search = incoming.search;
-  const headers = new Headers();
+  const headers = new Headers({ "X-Rua-Client-Version": clientVersion });
   for (const name of [
     "accept",
     "content-type",
