@@ -119,23 +119,6 @@ async fn recording_sources(group: &Group) -> Result<(Arc<JobRuntime>, RecordingL
     ))
 }
 
-async fn stored_recordings(
-    library: &RecordingLibrary,
-) -> Result<Vec<hebbian_contracts::Recording>, Response> {
-    match library.with_archived().await {
-        Ok((_, ArchiveStatus::Unavailable)) => Err(unavailable()),
-        Ok((listed, ArchiveStatus::Ok | ArchiveStatus::NotConfigured)) => Ok(listed
-            .recordings
-            .into_iter()
-            .filter(|recording| recording.mcap_path.is_some())
-            .collect()),
-        Err(error) => {
-            tracing::error!(%error, "Cannot list recordings");
-            Err(unavailable())
-        }
-    }
-}
-
 // INVARIANT: A recording can be downloaded only after its session ends.
 fn finished_recording(session: &RobotSession) -> Option<(&str, UnixNanos)> {
     match (&session.recording, &session.phase) {
@@ -157,7 +140,9 @@ fn list_finished(
         .iter()
         .filter_map(|session| {
             let (name, ended_unix_nano) = finished_recording(session)?;
-            let recording = stored.iter().find(|recording| recording.name == name)?;
+            let recording = stored
+                .iter()
+                .find(|recording| recording.name == name && recording.mcap_path.is_some())?;
             Some(SessionRecording {
                 session_id: session.id.clone(),
                 started_unix_nano: session.started_unix_nano,
@@ -186,9 +171,13 @@ async fn list(
         ..SessionQuery::default()
     };
     let matches = search_sessions(runtime.history(), search, workspace_id).await?;
-    let stored = stored_recordings(&library).await?;
+    let (stored, archive) = library.with_archived().await.map_err(|error| {
+        tracing::error!(%error, "Cannot list recordings");
+        unavailable()
+    })?;
     Ok(Json(SessionRecordings {
-        recordings: list_finished(&matches.sessions, &stored),
+        recordings: list_finished(&matches.sessions, &stored.recordings),
+        archive_unavailable: archive == ArchiveStatus::Unavailable,
         older_before_unix_nano: matches
             .sessions
             .last()

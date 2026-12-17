@@ -3782,6 +3782,11 @@ export type SessionRecordingSchemaType = z.infer<typeof sessionRecordingSchema>;
 
 export const sessionRecordingsSchema = z
   .object({
+    archive_unavailable: z
+      .boolean()
+      .describe(
+        "The archive cannot be reached, so recordings stored only there are missing.",
+      ),
     older_before_unix_nano: z
       .union([unixNanosSchema, z.null().nullable()])
       .optional()

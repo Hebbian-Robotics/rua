@@ -179,6 +179,8 @@ pub struct SessionRecordings {
     pub recordings: Vec<SessionRecording>,
     /// Pass this as `before_unix_nano` to list older recordings. None when there are none.
     pub older_before_unix_nano: Option<UnixNanos>,
+    /// The archive cannot be reached, so recordings stored only there are missing.
+    pub archive_unavailable: bool,
 }
 
 /// A temporary link that downloads one recording without other credentials.

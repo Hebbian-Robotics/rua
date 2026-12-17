@@ -3320,6 +3320,12 @@ class SessionRecordings(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    archive_unavailable: Annotated[
+        bool,
+        Field(
+            description="The archive cannot be reached, so recordings stored only there are missing."
+        ),
+    ]
     older_before_unix_nano: Annotated[
         UnixNanos | None,
         Field(
