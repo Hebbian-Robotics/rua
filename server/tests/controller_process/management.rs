@@ -110,14 +110,14 @@ fn register_shared_camera(authority: &Path) -> Result<()> {
 }
 
 impl Server {
-    async fn start(directory: &Path, remote: Option<(std::net::SocketAddr, &str)>) -> Result<Self> {
+    async fn start(directory: &Path, remote: Option<std::net::SocketAddr>) -> Result<Self> {
         Self::configured(directory, &directory.join("configurations"), remote, false).await
     }
 
     async fn configured(
         directory: &Path,
         authority: &Path,
-        remote: Option<(std::net::SocketAddr, &str)>,
+        remote: Option<std::net::SocketAddr>,
         require_membership: bool,
     ) -> Result<Self> {
         Self::configured_with_camera_catalog(
@@ -134,7 +134,7 @@ impl Server {
     async fn configured_with_camera_catalog(
         directory: &Path,
         authority: &Path,
-        remote: Option<(std::net::SocketAddr, &str)>,
+        remote: Option<std::net::SocketAddr>,
         require_membership: bool,
         shared_camera: bool,
         reserved_media_address: Option<std::net::SocketAddr>,
@@ -164,18 +164,21 @@ impl Server {
         } else {
             server_command(&root, directory, authority)
         };
-        if let Some((address, credential)) = remote {
+        if let Some(address) = remote {
             let fixtures = root.join("server/tests/fixtures");
             std::fs::write(
                 &settings,
                 serde_json::to_vec(&json!({"files_directory": fixtures}))?,
             )?;
             controllers["pair"]["deployment"] = json!({
-                "mode":"remote", "address":address, "credential_env":"RUA_CONTROLLER_CREDENTIAL",
+                "mode":"remote", "address":address,
                 "tls_certificate":"controller-loopback-test-cert.pem",
                 "tls_key":"controller-loopback-test-key.pem"
             });
-            command.env("RUA_CONTROLLER_CREDENTIAL", credential);
+            command.env(
+                "RUA_CONTROLLER_ROOT_KEY",
+                hex::encode((0u8..32).collect::<Vec<_>>()),
+            );
         }
         crate::controller_records::write(authority, &controllers)?;
         command.arg("--config").arg(&settings);
@@ -1435,9 +1438,9 @@ async fn an_enrolled_controller_waits_for_the_first_installation() -> Result<()>
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let credential = Uuid::new_v4().to_string();
+    let credential = super::remote_credential("pair")?;
     let (server, arms) = tokio::try_join!(
-        Server::start(directory, Some((address, &credential))),
+        Server::start(directory, Some(address)),
         early_manifest(address, &credential, lock_history(directory)?),
     )?;
     assert_eq!(arms, ["left", "right"]);
@@ -1450,13 +1453,13 @@ async fn an_aborted_installation_never_gives_a_waiting_controller_its_manifest()
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let credential = Uuid::new_v4().to_string();
+    let credential = super::remote_credential("pair")?;
     let history = lock_history(directory)?;
     // WHY: A schema that cannot be mounted aborts startup after binding TLS.
     history
         .execute_batch("CREATE TABLE agent_events (unexpected INTEGER); COMMIT; BEGIN EXCLUSIVE")?;
     let (server, manifest) = tokio::join!(
-        Server::start(directory, Some((address, &credential))),
+        Server::start(directory, Some(address)),
         early_manifest(address, &credential, history),
     );
     assert!(server.is_err());
@@ -1475,14 +1478,8 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
     let other = tempfile::tempdir()?;
     let authority = temporary.path().join("configurations");
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let credential = Uuid::new_v4().to_string();
-    let _original = Server::configured(
-        temporary.path(),
-        &authority,
-        Some((address, &credential)),
-        false,
-    )
-    .await?;
+    let credential = super::remote_credential("pair")?;
+    let _original = Server::configured(temporary.path(), &authority, Some(address), false).await?;
     let endpoint = controller_endpoint(address)?;
     let manifest =
         fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
@@ -1528,8 +1525,8 @@ async fn a_controller_waiting_for_feedback_can_be_reconfigured() -> Result<()> {
 
     let temporary = tempfile::tempdir()?;
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let credential = Uuid::new_v4().to_string();
-    let server = Server::start(temporary.path(), Some((address, &credential))).await?;
+    let credential = super::remote_credential("pair")?;
+    let server = Server::start(temporary.path(), Some(address)).await?;
     let endpoint = controller_endpoint(address)?;
     let manifest =
         fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
@@ -1555,8 +1552,8 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let credential = Uuid::new_v4().to_string();
-    let server = Server::start(directory, Some((address, &credential))).await?;
+    let credential = super::remote_credential("pair")?;
+    let server = Server::start(directory, Some(address)).await?;
     server.group.verify(1, None).await?;
     let maintenance = server.group.reserve(1).await?;
     let connection_file = directory.join("connection.json");
@@ -1633,8 +1630,8 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
 {
     let temporary = tempfile::tempdir()?;
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let credential = Uuid::new_v4().to_string();
-    let server = Server::start(temporary.path(), Some((address, &credential))).await?;
+    let credential = super::remote_credential("pair")?;
+    let server = Server::start(temporary.path(), Some(address)).await?;
     let mut desired = server.group.read().await?.configuration;
     let mut parked = desired.clone();
     parked.parked = true;
@@ -1737,8 +1734,8 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
     std::fs::create_dir(&private)?;
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))?;
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let credential = Uuid::new_v4().to_string();
-    let server = Server::start(directory, Some((address, &credential))).await?;
+    let credential = super::remote_credential("pair")?;
+    let server = Server::start(directory, Some(address)).await?;
     assert!(
         server
             .group
@@ -2145,8 +2142,8 @@ async fn a_remote_controller_names_the_board_its_robot_already_ran_on() -> Resul
 
     let temporary = tempfile::tempdir()?;
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
-    let credential = Uuid::new_v4().to_string();
-    let server = Server::start(temporary.path(), Some((address, &credential))).await?;
+    let credential = super::remote_credential("pair")?;
+    let server = Server::start(temporary.path(), Some(address)).await?;
     let before = server.robot();
     let endpoint = controller_endpoint(address)?;
     let manifest =

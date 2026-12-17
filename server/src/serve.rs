@@ -1,4 +1,5 @@
 mod configuration;
+pub(crate) use configuration::controller_credential;
 
 pub(crate) use configuration::{ConfigurationDenial, check_setup};
 

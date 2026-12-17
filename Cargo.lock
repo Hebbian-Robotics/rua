@@ -1917,6 +1917,7 @@ dependencies = [
  "hebbian-rua-simulator",
  "hebbian-rua-so101",
  "hex",
+ "hmac 0.13.0",
  "mcap",
  "mimalloc",
  "moka",

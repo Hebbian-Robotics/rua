@@ -30,12 +30,15 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
         let reservation = TcpListener::bind(("127.0.0.1", 0)).await?;
         reservation.local_addr()?
     };
-    let credential = Uuid::new_v4().to_string();
+    let credential = super::remote_credential("main")?;
     let settings = write_remote_record(directory, &fixtures, &configuration, listening_address)?;
     let mut server = server_command(&root, directory, &configuration)
         .arg("--config")
         .arg(&settings)
-        .env("RUA_CONTROLLER_CREDENTIAL", &credential)
+        .env(
+            "RUA_CONTROLLER_ROOT_KEY",
+            hex::encode((0u8..32).collect::<Vec<_>>()),
+        )
         .spawn()?;
     let mut server_output = BufReader::new(server.stderr.take().unwrap()).lines();
     let api = wait_for_http_address(&mut server_output).await?;
@@ -338,7 +341,6 @@ fn write_remote_record(
             "deployment": {
                 "mode": "remote",
                 "address": listening_address,
-                "credential_env": "RUA_CONTROLLER_CREDENTIAL",
                 "tls_certificate": "controller-loopback-test-cert.pem",
                 "tls_key": "controller-loopback-test-key.pem"
             }

@@ -63,13 +63,8 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
                 )
             }
         }
-        Command::PairingCode { file } => {
-            println!(
-                "{}",
-                hebbian_rua_server::controller_pairing::issue_code(&file)?
-            );
-            Ok(())
-        }
+        Command::ControllerCredential { controller } => write_controller_credential(&controller),
+        Command::PairingCode { file } => write_pairing_code(&file),
         Command::So101Discover {
             so101_config_directory,
         } => so101::print_discovered(so101_config_directory.as_deref()),
@@ -127,4 +122,22 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
             Ok(())
         }
     }
+}
+
+fn write_controller_credential(controller: &str) -> anyhow::Result<()> {
+    use std::io::IsTerminal;
+    anyhow::ensure!(
+        !std::io::stdout().is_terminal(),
+        "Pipe the credential directly to a trusted destination"
+    );
+    println!("{}", serve::controller_credential(controller)?);
+    Ok(())
+}
+
+fn write_pairing_code(file: &std::path::Path) -> anyhow::Result<()> {
+    println!(
+        "{}",
+        hebbian_rua_server::controller_pairing::issue_code(file)?
+    );
+    Ok(())
 }

@@ -40,7 +40,6 @@ struct ExclusiveControllerResources {
     media_port: u16,
     storage_id: String,
     listener: Option<SocketAddr>,
-    credential_env: Option<String>,
     credential: Option<uuid::Uuid>,
     pairing_file: Option<PathBuf>,
     pairing_identity: Option<FileIdentity>,
@@ -176,7 +175,8 @@ impl Provisioner {
             media_address,
             &configured,
         )?;
-        let deployment = self.deployment(&provisioning.deployment, &configured, &mut resources)?;
+        let deployment =
+            self.deployment(name, &provisioning.deployment, &configured, &mut resources)?;
         let group = ControllerGroup {
             name: name.to_owned(),
             arms: configured,
@@ -300,12 +300,10 @@ impl Provisioner {
             ControllerDeploymentMode::StandIn => {}
             ControllerDeploymentMode::Remote {
                 address,
-                credential_env,
                 pairing_code_file,
                 ..
             } => {
                 resources.listener = (address.port() != 0).then_some(*address);
-                resources.credential_env = Some(credential_env.to_string());
                 if let Some(file) = pairing_code_file {
                     let (location, identity) =
                         pairing_file_location(&self.files_directory.join(file.as_str()))
@@ -341,10 +339,6 @@ impl Provisioner {
                 Some("storage ID")
             } else if held.listener.is_some() && held.listener == resources.listener {
                 Some("listener address")
-            } else if held.credential_env.is_some()
-                && held.credential_env == resources.credential_env
-            {
-                Some("credential variable")
             } else if held.credential.is_some() && held.credential == resources.credential {
                 Some("credential")
             } else if (held.pairing_file.is_some() && held.pairing_file == resources.pairing_file)
@@ -410,6 +404,7 @@ impl Provisioner {
 
     fn deployment(
         &self,
+        controller: &str,
         mode: &ControllerDeploymentMode,
         arms: &[ConfiguredArm],
         resources: &mut ExclusiveControllerResources,
@@ -424,13 +419,12 @@ impl Provisioner {
             },
             ControllerDeploymentMode::Remote {
                 address,
-                credential_env,
                 tls_certificate,
                 tls_key,
                 pairing_code_file: _,
                 pairing_issuer_credential_env,
             } => {
-                let credential = random_credential(credential_env.as_str())
+                let credential = controller_credential(controller)
                     .context("The provisioned controller credential")?;
                 resources.credential = Some(credential);
                 let pairing_issuer = pairing_issuer_credential_env
@@ -540,6 +534,35 @@ impl Provisioner {
     }
 }
 
+pub(crate) fn controller_credential(controller: &str) -> anyhow::Result<uuid::Uuid> {
+    let root = std::env::var("RUA_CONTROLLER_ROOT_KEY").context("Missing controller root key")?;
+    derive_controller_credential(controller, &root)
+}
+
+fn derive_controller_credential(controller: &str, root: &str) -> anyhow::Result<uuid::Uuid> {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let mut key = [0u8; 32];
+    hex::decode_to_slice(root, &mut key)
+        .map_err(|_| anyhow::anyhow!("Expected a 32-byte hex controller root key"))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key)
+        .map_err(|_| anyhow::anyhow!("Invalid controller root key"))?;
+    if let Ok(id) = uuid::Uuid::parse_str(controller)
+        && controller == id.to_string()
+    {
+        mac.update(b"rua/controller-credential/v1\0");
+        mac.update(id.as_bytes());
+    } else {
+        // INVARIANT: Named IDs never alias a UUID, even for alternate UUID spellings.
+        mac.update(b"rua/named-controller-credential/v1\0");
+        mac.update(controller.as_bytes());
+    }
+    let digest = mac.finalize().into_bytes();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
+}
+
 fn random_credential(variable: &str) -> anyhow::Result<uuid::Uuid> {
     let credential = std::env::var(variable)
         .with_context(|| format!("Missing credential in {variable}"))?
@@ -636,5 +659,34 @@ impl RobotStorageRoots {
             recordings: root.join("recordings"),
             default_traces: root.join("traces"),
         }
+    }
+}
+
+#[cfg(test)]
+mod managed_credentials {
+    use super::*;
+
+    #[test]
+    fn derived_credentials_are_stable_scoped_and_match_the_deployment_client() -> anyhow::Result<()>
+    {
+        let root = hex::encode((0u8..32).collect::<Vec<_>>());
+        let first = uuid::Uuid::from_u128(1).to_string();
+        let second = uuid::Uuid::from_u128(2).to_string();
+        let credential = derive_controller_credential(&first, &root)?;
+        assert_eq!(
+            credential.to_string(),
+            "3ea569b2-2e4f-4008-84fd-251edaa2791f"
+        );
+        assert_ne!(credential, derive_controller_credential(&second, &root)?);
+        assert_ne!(
+            credential,
+            derive_controller_credential(&first, &"ab".repeat(32))?
+        );
+        assert!(derive_controller_credential(&first, "bad").is_err());
+        assert_ne!(
+            credential,
+            derive_controller_credential("00000000000000000000000000000001", &root)?
+        );
+        Ok(())
     }
 }

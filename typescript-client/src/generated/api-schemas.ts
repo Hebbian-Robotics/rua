@@ -953,6 +953,9 @@ export const cameraPublisherSchema = z
       controller: z.string(),
       kind: z.enum(["external"]),
     }),
+    z.strictObject({
+      kind: z.enum(["standalone"]),
+    }),
   ])
   .describe(
     "What sends a camera's frames. Only the current publisher may publish.",
@@ -1576,11 +1579,6 @@ export const controllerDeploymentModeSchema = z
     }),
     z.strictObject({
       address: z.string(),
-      credential_env: z
-        .string()
-        .describe(
-          "Environment variable holding the controller's UUID credential.",
-        ),
       mode: z.enum(["remote"]),
       pairing_code_file: z.string().nullish(),
       pairing_issuer_credential_env: z.string().nullish(),

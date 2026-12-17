@@ -273,6 +273,14 @@ class CameraPublisher2(BaseModel):
     kind: Literal["external"] = "external"
 
 
+class CameraPublisher3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["standalone"] = "standalone"
+
+
 class CameraRecord(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -285,7 +293,7 @@ class CameraRecord(BaseModel):
         ),
     ]
     publisher: Annotated[
-        CameraPublisher1 | CameraPublisher2 | None,
+        CameraPublisher1 | CameraPublisher2 | CameraPublisher3 | None,
         Field(
             description="None while no publisher is assigned; the feed is then unavailable."
         ),
@@ -590,12 +598,6 @@ class ControllerDeploymentMode4(BaseModel):
         frozen=True,
     )
     address: str
-    credential_env: Annotated[
-        str,
-        Field(
-            description="Environment variable holding the controller's UUID credential."
-        ),
-    ]
     mode: Literal["remote"] = "remote"
     pairing_code_file: str | None = None
     pairing_issuer_credential_env: str | None = None

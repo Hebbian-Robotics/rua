@@ -789,6 +789,16 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Operator,
+            "registered_camera_publish_token",
+            HttpMethod::Post,
+            "/v1/cameras/{camera_id}/publish-token",
+            "Issue a publish-only grant for a standalone registered camera.",
+            Some(schema_of::<CameraPublishRequest>),
+            Reply::Json(schema_of::<RoomAccess>),
+            true,
+        ),
+        route(
+            Scope::Operator,
             "replace_registered_camera",
             HttpMethod::Put,
             "/v1/cameras/{camera_id}",

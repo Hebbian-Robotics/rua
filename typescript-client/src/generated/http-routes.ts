@@ -437,6 +437,22 @@ export function createAccountEffectApi(serverUrl: string | URL) {
         (payload) => schemas.cameraRevisionSchema.parse(payload),
       );
     },
+    /** Issue a publish-only grant for a standalone registered camera. */
+    registeredCameraPublishToken(
+      cameraId: string,
+      body: z.input<typeof schemas.cameraPublishRequestSchema>,
+    ) {
+      return serverParsedJsonEffect(
+        () =>
+          serverRouteUrl(
+            serverUrl,
+            `/v1/cameras/${encodeURIComponent(cameraId)}/publish-token`,
+          ),
+        "POST",
+        (payload) => schemas.roomAccessSchema.parse(payload),
+        body,
+      );
+    },
     /** One saved revision of a registered camera. */
     getRegisteredCameraRevision(cameraId: string, revision: string) {
       return serverParsedJsonEffect(

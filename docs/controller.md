@@ -38,9 +38,19 @@ server runs. Each controller must own at least one arm.
 
 The local deployment modes are `hardware`, `simulator`, and `stand_in`.
 For a separately launched controller, use `remote` with `address`,
-`tls_certificate`, `tls_key`, and `credential_env`. Give each remote group
-its own listen address and random UUID credential. Set `credential_env` to
-the name of the server environment variable holding that credential.
+`tls_certificate` and `tls_key`. Set `RUA_CONTROLLER_ROOT_KEY` on the
+origin to 32 random bytes encoded as 64 hexadecimal digits. Use a separate
+root per environment. Only the origin and trusted provisioning runner should
+have access. Adding a controller requires no server restart.
+
+**Upgrade before starting the new server.** Park remote controllers, remove
+`credential_env` from every remote deployment and replace saved credentials
+on the controller hosts. Old records are rejected. On a trusted machine,
+pipe the output of `hebbian-rua-server controller-credential main` directly
+into your secret manager for controller `main`. Give each host only its own
+credential. Alternatively use the pairing flow below. Verify each connection
+before resuming operation. Rotating the root requires repeating this process
+for all remote controllers. Retire the controller ID to revoke its binding.
 
 The server and Unix controller prefer hybrid `X25519MLKEM768` key exchange
 over TLS 1.3. The [ESP32-S3 controller](../firmware/esp32/README.md) uses
@@ -86,8 +96,7 @@ camera socket requires an unscoped deployment. The default
 
 ### Remote controller configuration and status
 
-Give each `remote` group its own TLS listen address and random UUID v4
-credential. Set `credential_env` to the server variable holding it. The
+Give each `remote` group its own TLS listen address. The
 controller needs outbound TCP access and must trust the server certificate.
 See the [deployment JSON](#launch-a-unix-controller-with-a-provisioned-credential)
 for the listener fields. Use [pairing](#enrolling-a-remote-so-101) or provision
@@ -163,7 +172,7 @@ and the independent guard can finish.
 
 ### Launch a Unix controller with a provisioned credential
 
-Set `RUA_CONTROLLER_CREDENTIAL` on both hosts to the
+Set `RUA_CONTROLLER_CREDENTIAL` on the controller host to the
 [group credential](#remote-controller-configuration-and-status). Keep it
 separate from participant API keys. Replace `ARM_A` with the adapter serial.
 
@@ -176,7 +185,6 @@ in the server's configured files directory.
   "deployment": {
     "mode": "remote",
     "address": "0.0.0.0:8793",
-    "credential_env": "RUA_CONTROLLER_CREDENTIAL",
     "tls_certificate": "fullchain.pem",
     "tls_key": "private-key.pem"
   }

@@ -1162,6 +1162,20 @@
               "controller"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A separate capture process publishes directly into the camera room.",
+            "properties": {
+              "kind": {
+                "const": "standalone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2543,10 +2557,6 @@
               "address": {
                 "type": "string"
               },
-              "credential_env": {
-                "description": "Environment variable holding the controller's UUID credential.",
-                "type": "string"
-              },
               "mode": {
                 "const": "remote",
                 "type": "string"
@@ -2574,7 +2584,6 @@
             "required": [
               "mode",
               "address",
-              "credential_env",
               "tls_certificate",
               "tls_key"
             ],
@@ -9379,6 +9388,69 @@
         "summary": "Replace a registered camera. Send its current ETag in If-Match.",
         "x-rua-scope": "operator",
         "x-sdk": false
+      }
+    },
+    "/v1/cameras/{camera_id}/publish-token": {
+      "post": {
+        "operationId": "registered_camera_publish_token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "camera_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CameraPublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoomAccess"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "security": [
+          {
+            "management": []
+          }
+        ],
+        "summary": "Issue a publish-only grant for a standalone registered camera.",
+        "x-rua-scope": "operator",
+        "x-sdk": true
       }
     },
     "/v1/cameras/{camera_id}/revisions/{revision}": {

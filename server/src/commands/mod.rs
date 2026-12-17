@@ -78,6 +78,8 @@ pub(crate) enum Command {
         #[arg(long, hide = true, requires = "directory")]
         managed_child: bool,
     },
+    /// Write one remote controller credential to a pipe on the trusted host.
+    ControllerCredential { controller: String },
     /// Issue a one-time code for a remote controller group.
     PairingCode {
         /// The `pairing_code_file` configured for the controller group.

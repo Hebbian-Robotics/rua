@@ -98,7 +98,7 @@ async fn file(
     }
 }
 
-async fn serve_archive(
+pub async fn serve_archive(
     archive: &RecordingArchive,
     name: &str,
     head: bool,

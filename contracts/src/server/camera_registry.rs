@@ -68,13 +68,16 @@ pub enum CameraPublisher {
     /// A feed published from outside the host, such as a phone invite or a
     /// separately run publisher, issued through this controller.
     External { controller: String },
+    /// A separate capture process publishes directly into the camera room.
+    Standalone,
 }
 
 impl CameraPublisher {
     #[must_use]
-    pub fn controller(&self) -> &str {
+    pub fn controller(&self) -> Option<&str> {
         match self {
-            Self::Usb { controller, .. } | Self::External { controller } => controller,
+            Self::Usb { controller, .. } | Self::External { controller } => Some(controller),
+            Self::Standalone => None,
         }
     }
 }
