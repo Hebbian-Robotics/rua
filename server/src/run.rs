@@ -562,6 +562,7 @@ pub(crate) fn run_supervised(
         workspace_catalog,
         workspace_identity,
         recording_archive,
+        shared_limits,
     } = extensions;
     let archive_routes = management
         .as_ref()
@@ -583,6 +584,7 @@ pub(crate) fn run_supervised(
                 workspace_catalog,
                 workspace_identity,
                 recording_archive,
+                shared_limits,
             },
         )?;
         Ok((
