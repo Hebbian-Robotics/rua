@@ -43,6 +43,7 @@ async fn read_recording(
     State(factory): State<Option<crate::RecordingArchiveFactory>>,
     axum::Extension(history_namespace): axum::Extension<Option<String>>,
     Path((namespace, controller, recording)): Path<(String, String, String)>,
+    method: axum::http::Method,
     headers: axum::http::HeaderMap,
 ) -> Response {
     // INVARIANT: A session in a different history namespace never resolves against this archive.
@@ -53,7 +54,7 @@ async fn read_recording(
         Ok(archive) => recordings::serve_archive(
             &archive,
             &recording,
-            false,
+            method == axum::http::Method::HEAD,
             headers.get(axum::http::header::RANGE),
         )
         .await

@@ -25,7 +25,7 @@ struct Arguments {
     camera_id: Option<hebbian_rua::contracts::CameraId>,
     /// The robot's ID, alias or location. Repeat to share the camera with several
     /// robots. Defaults to the robot `rua select` saved, else the API's only robot.
-    #[arg(long = "robot", env = "RUA_ROBOT", value_delimiter = ',')]
+    #[arg(long = "robot", value_delimiter = ',')]
     robots: Vec<String>,
     /// The RUA API URL. Defaults to the API `rua select` saved, else the local server.
     #[arg(long, alias = "server", env = "RUA_API_URL")]
@@ -46,7 +46,16 @@ pub(super) async fn run(arguments: impl Iterator<Item = OsString>) -> ExitCode {
 async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
     let target = Target::resolve(arguments.api_url.as_deref(), None).await?;
     let selections: Vec<Option<String>> = if arguments.robots.is_empty() {
-        vec![target.robot.clone()]
+        if arguments.camera_id.is_none()
+            && let Ok(robots) = std::env::var("RUA_ROBOT")
+        {
+            robots
+                .split(',')
+                .map(|robot| Some(robot.to_owned()))
+                .collect()
+        } else {
+            vec![target.robot.clone()]
+        }
     } else {
         arguments.robots.iter().cloned().map(Some).collect()
     };
