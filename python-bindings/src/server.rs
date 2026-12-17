@@ -282,6 +282,12 @@ impl NativeRuaClient {
         })
     }
 
+    fn get_server_capabilities<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.operation(py, move |server| async move {
+            server.get_server_capabilities().await
+        })
+    }
+
     fn recording_status<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.operation(
             py,

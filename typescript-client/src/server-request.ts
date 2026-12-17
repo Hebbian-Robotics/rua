@@ -8,6 +8,7 @@ import {
   type HttpMethod,
 } from "effect/http";
 import { z } from "zod";
+import metadata from "../package.json" with { type: "json" };
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import { RuaHttpError, RuaTimeoutError } from "./server-errors.js";
 import { tracedFetch, tracingEnabled } from "./telemetry.js";
@@ -62,6 +63,8 @@ function authenticatedFetch(
   };
 }
 
+export const clientVersion = metadata.version;
+
 const CONNECTION_HEADER = "X-RUA-Connection";
 
 /** Name the robot connection that a request's commands and jobs belong to. */
@@ -87,7 +90,13 @@ export function createServerTransport(
   telemetry = true,
   connectionId?: () => string | undefined,
 ) {
-  const send: typeof fetch = (input, init) => globalThis.fetch(input, init);
+  const send: typeof fetch = (input, init) => {
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+    headers.set("X-Rua-Client-Version", clientVersion);
+    return globalThis.fetch(input, { ...init, headers });
+  };
   const traced = tracingEnabled(telemetry)
     ? tracedFetch(serverUrl, send)
     : send;

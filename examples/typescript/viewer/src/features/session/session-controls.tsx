@@ -64,10 +64,12 @@ export function SessionControls({
   robotSession: { connectedToRobot, session, change },
   serverConnected,
   robotBusy,
+  recordingPolicy,
 }: {
   robotSession: ReturnType<typeof useRobotSession>;
   serverConnected: boolean;
   robotBusy: boolean;
+  recordingPolicy: RecordingPolicy;
 }) {
   const isEnding = session?.phase.state === "ending";
   const clients =
@@ -76,29 +78,10 @@ export function SessionControls({
   return (
     <section className="grid gap-2" aria-label="Robot session">
       <div className="flex flex-wrap gap-2">
-        {connectedToRobot ? (
-          <Button
-            variant="outline"
-            disabled={changeDisabled}
-            onClick={() => change.mutate("disconnect")}
-          >
-            Disconnect
-          </Button>
-        ) : (
-          <Button
-            id="connect-robot"
-            disabled={changeDisabled || isEnding}
-            onClick={() => change.mutate("connect")}
-          >
-            {change.isPending && change.variables === "connect"
-              ? "Connecting…"
-              : "Connect"}
-          </Button>
-        )}
         {clients.length > (connectedToRobot ? 1 : 0) && (
           <ConfirmationDialog
             trigger={
-              <Button variant="outline" disabled={change.isPending}>
+              <Button variant="outline" disabled={changeDisabled}>
                 End for everyone…
               </Button>
             }
@@ -114,12 +97,13 @@ export function SessionControls({
           ? "The session is ending. Wait for the running job to finish."
           : clients.length > 0
             ? `Connected: ${clients.join(", ")}`
-            : "Connect to enable arms and move the robot."}
+            : "Connect & Enable to start a session."}
       </p>
+      {recordingPolicy === "required" && <p>Recording required by server.</p>}
       {change.error && (
         <Alert role="alert" variant="destructive">
           {CHANGE_FAILURES[change.variables]}: {errorMessage(change.error)}
-          {change.variables === "connect" && (
+          {change.variables === "connect" && recordingPolicy === "optional" && (
             <>
               {" "}
               To connect without a recording, turn off recording in{" "}
@@ -132,14 +116,15 @@ export function SessionControls({
   );
 }
 
-// WHY: Assume the server records until it says otherwise, so a failed check never
-// silently turns recording off.
-export function useServerRecords(client: RuaClient): boolean {
-  return (
-    useQuery({
-      queryKey: ["recording-enabled"],
-      queryFn: () => client.recordingEnabled(),
-      retry: false,
-    }).data ?? true
-  );
+export type RecordingPolicy =
+  "required" | "optional" | "unavailable" | "unknown";
+
+export function useRecordingPolicy(client: RuaClient): RecordingPolicy {
+  const { data } = useQuery({
+    queryKey: ["server-capabilities"],
+    queryFn: () => client.getServerCapabilities(),
+  });
+  if (!data) return "unknown";
+  if (data.recording_required) return "required";
+  return data.recording ? "optional" : "unavailable";
 }

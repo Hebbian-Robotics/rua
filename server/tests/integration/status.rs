@@ -41,7 +41,7 @@ fn status_requires_published_video_only_when_requested() -> Result<(), Box<dyn s
         (
             MediaCapabilities::LiveKit {
                 credentials: credentials.clone(),
-                recording: false,
+                recording: None,
             },
             false,
             "connected, waiting for cameras",
@@ -49,7 +49,7 @@ fn status_requires_published_video_only_when_requested() -> Result<(), Box<dyn s
         (
             MediaCapabilities::LiveKit {
                 credentials,
-                recording: false,
+                recording: None,
             },
             true,
             "connected, video published",

@@ -58,6 +58,7 @@ pub(super) struct SessionService {
     sessions: RobotSessions,
     job_runtime: Arc<JobRuntime>,
     recording: RecordingManager,
+    recording_required: bool,
     group: Weak<Group>,
     // INVARIANT: Writes are serialized, so an older snapshot cannot overwrite the
     // end of a session. It names the last session whose end is stored.
@@ -76,6 +77,7 @@ impl SessionService {
             sessions: group.sessions.clone(),
             job_runtime: Arc::clone(job_runtime),
             recording: recording.clone(),
+            recording_required: group.capabilities.recording_required(),
             group: Arc::downgrade(group),
             stored_end: Arc::default(),
             started_by: Arc::default(),
@@ -88,6 +90,12 @@ impl SessionService {
         caller: Option<SessionCaller>,
         origin: SessionOrigin,
     ) -> Result<SessionConnection, String> {
+        if self.recording_required && !request.record {
+            return Err(
+                "This server requires recording. Remove --no-record or set record=true to connect."
+                    .into(),
+            );
+        }
         let (workspace_id, account) = caller
             .clone()
             .map(|caller| (caller.workspace_id, caller.account))
@@ -118,10 +126,11 @@ impl SessionService {
                     return Ok(None);
                 }
                 self.recording.start_recording().await.map(Some).map_err(|detail| {
-                    format!(
-                        "The session did not start because recording is unavailable: {detail}. \
-                         To connect without a recording, use --no-record in the CLI or record=false in the API"
-                    )
+                    if self.recording_required {
+                        format!("This server requires recording, but the recorder could not start: {detail}")
+                    } else {
+                        format!("Recording is unavailable: {detail}. To connect without recording, use --no-record or record=false")
+                    }
                 })
             })
             .await?;

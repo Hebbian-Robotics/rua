@@ -7827,6 +7827,11 @@
             "description": "Whether the server is configured to capture new recordings.",
             "type": "boolean"
           },
+          "recording_required": {
+            "default": false,
+            "description": "Whether every session must be recorded.",
+            "type": "boolean"
+          },
           "remote_cameras": {
             "description": "Whether the remote camera service is enabled.",
             "type": "boolean"

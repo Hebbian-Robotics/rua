@@ -19,12 +19,17 @@ control of its arms.
 | Python | `async with client.session():` | On leaving the block | `await client.disconnect_everyone()` |
 | TypeScript | `await client.connectToRobot()` | `await client.disconnectFromRobot()` | `await client.disconnectEveryone()` |
 | Rust | `client.connect_to_robot(&request).await?` | `client.disconnect_from_robot().await?` | `client.disconnect_everyone().await?` |
-| Viewer | **Connect** | **Disconnect** | **End for everyone…** |
+| Viewer | **Connect & Enable** | **Disable & Disconnect** | **End for everyone…** |
 
 Each program, viewer tab and computer running the CLI connects for itself.
 Python also has `connect_to_robot()` and `disconnect_from_robot()` for a
 connection that outlives one block. TypeScript has
 `client.withSession(options, run)`, which disconnects when `run` finishes.
+
+The viewer disconnects automatically after you disable the last arm only if
+every arm is confirmed off. If an arm faults or loses communication, you can
+choose **Disconnect** once no arm reports holding or moving. Disconnecting
+does not turn off arm power.
 
 A connection lasts while its client is running and online. Being idle never
 disconnects it. If a client closes, sleeps or loses its network, the server
@@ -61,9 +66,25 @@ use `rua connect --no-record`, `client.session(record=False)` in Python,
 sessions** in the viewer's **Settings**. The viewer never asks a server started
 without recording to record.
 
-The first client decides. A client that joins later keeps that choice, and its
+By default the first client decides. Set `RUA_RECORDING_POLICY=required` on
+the server to require recording for every session. Clients can check
+`recording_required` in the robot capabilities. A request to opt out is
+rejected, and a recorder startup failure prevents the session from starting.
+Unset the variable or set it to `optional` to restore client choice.
+
+On a server with optional recording, a client joining later keeps the first
+client’s choice. The
 session shows the recording's name. See [recording](recording.md) for setup
 and playback.
+
+## Require a minimum client version
+
+Set `RUA_MIN_CLIENT_VERSION=1.2.3` (example) when starting the server to
+require that release or newer for robot discovery and all robot endpoints.
+Leave it unset to accept any client. The CLI and SDKs send their package
+version automatically. Custom HTTP clients must send `X-Rua-Client-Version`
+with the RUA release they implement. This check does not replace
+authentication. Publish clients before raising the minimum.
 
 ## How a session ends
 

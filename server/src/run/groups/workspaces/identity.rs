@@ -634,15 +634,20 @@ fn unauthorized() -> Response {
     response
 }
 
-pub(super) fn routes(provider: Provider, state: Workspaces) -> Router {
-    let robots =
-        super::robot_routes(Some(provider.clone())).route_layer(middleware::from_fn_with_state(
+pub(super) fn routes(
+    provider: Provider,
+    state: Workspaces,
+    minimum: Option<semver::Version>,
+) -> Router {
+    let robots = super::robot_routes(Some(provider.clone()), minimum).route_layer(
+        middleware::from_fn_with_state(
             (
                 provider.clone(),
                 Arc::new(ApiCredentials::SignInOrApiToken(state.clone())),
             ),
             authenticate,
-        ));
+        ),
+    );
     let api =
         super::account_routes(provider.token_issuer)
             .route_layer(middleware::from_fn_with_state(

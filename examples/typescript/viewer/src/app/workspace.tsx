@@ -42,6 +42,7 @@ import {
 } from "../features/robot-scene/robot-scene.js";
 import { RunPanels } from "../features/run/run-panels.js";
 import {
+  type RecordingPolicy,
   SessionControls,
   useRobotSession,
 } from "../features/session/session-controls.js";
@@ -140,6 +141,7 @@ type WorkspaceAppProps = {
   cameras: CameraRoomState;
   navigationLinks?: readonly ViewerNavigationLink[];
   statusIndicator?: ReactNode;
+  recordingPolicy: RecordingPolicy;
   record: boolean;
 };
 
@@ -148,6 +150,7 @@ export function WorkspaceApp({
   cameras,
   navigationLinks,
   statusIndicator,
+  recordingPolicy,
   record,
 }: WorkspaceAppProps) {
   const controllerQuery = useControllerGroups();
@@ -365,6 +368,7 @@ export function WorkspaceApp({
       armControls={(stopControl, stopFeedback) => (
         <>
           <SessionControls
+            recordingPolicy={recordingPolicy}
             robotSession={robotSession}
             serverConnected={connected}
             robotBusy={changingArmPower}
@@ -372,7 +376,7 @@ export function WorkspaceApp({
           <ArmControl
             stopControl={stopControl}
             stopFeedback={stopFeedback}
-            connectedToRobot={robotSession.connectedToRobot}
+            robotSession={robotSession}
             serverState={connected ? serverState : null}
             armName={armName}
             onSelectArm={selectArm}
@@ -632,7 +636,8 @@ export function WorkspaceApp({
                 </p>
               ) : !robotSession.connectedToRobot ? (
                 <p className="manual-unavailable">
-                  Connect to the robot in the sidebar to use manual controls.
+                  Select Connect &amp; Enable in the sidebar to use manual
+                  controls.
                 </p>
               ) : (
                 <ManualControl
@@ -691,6 +696,7 @@ export function WorkspaceApp({
       </main>
       {page === "settings" && (
         <SettingsPage
+          recordingPolicy={recordingPolicy}
           focusOnMount={navigatedWithinViewer.current}
           preferences={preferences}
           update={updatePreferences}
