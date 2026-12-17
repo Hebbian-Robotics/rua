@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 semver = "1"
+rmcp = { version = "3.15.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 hebbian-rua-controller = { path = "../controller", features = ["host"] }
 hebbian-rua-simulator = { path = "../adapters/simulator" }
 hebbian-rua-so101 = { path = "../adapters/so101", features = ["host"] }
@@ -35,7 +36,7 @@ axum = "0.8.9"
 clap = { version = "4.6.9", features = ["derive", "env"] }
 hdrhistogram = { version = "7.6.0", default-features = false }
 dotenvy = "0.15"
-hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["server"] }
+hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["agent-tools"] }
 hebbian-rua-core = { path = "../server-core" }
 hebbian-rua-schema = { path = "../server-schema" }
 recordings = { path = "../recordings" }

@@ -108,6 +108,12 @@ pub enum WorkspaceLoginProfile {
 pub trait WorkspaceIdentityVerifier: Send + Sync {
     fn login_profile(&self) -> WorkspaceLoginProfile;
 
+    // WHY: The server tells MCP apps to sign in with the issuer only when the
+    // verifier can recognize them. Otherwise they use an account API token.
+    fn accepts_connected_apps(&self) -> bool {
+        false
+    }
+
     async fn verify(
         &self,
         client: &reqwest::Client,

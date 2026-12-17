@@ -86,7 +86,7 @@ impl RobotToolResult {
     /// For a custom view, compose ordinary functions over [`Self::data`].
     #[must_use]
     pub fn model_data(&self) -> Value {
-        crate::response_format::concise_response(self.data())
+        hebbian_contracts::concise_response(self.data())
     }
 }
 
@@ -255,7 +255,7 @@ impl RobotTools {
     pub async fn context(&self) -> crate::Result<RobotContext> {
         Ok(RobotContext {
             conventions: robot_tool_context(),
-            server: crate::response_format::concise_response(
+            server: hebbian_contracts::concise_response(
                 serde_json::to_value(self.server.state().await?)
                     .map_err(|error| Error::Connection(error.to_string()))?,
             ),

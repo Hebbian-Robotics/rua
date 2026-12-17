@@ -98,7 +98,7 @@ TypeScript offers `withOutputFormatter`, `fullFormatter`, `summarizeOutput`,
 
 Rust applications assemble provider messages. Use `result.data()` for raw
 outcomes, `result.model_data()` for the concise view, and the
-[formatting helpers](../sdk/src/response_format.rs) for custom presentation.
+[formatting helpers](../contracts/src/model_view.rs) for custom presentation.
 
 ## Reference: fields and unit conversion
 
@@ -107,4 +107,4 @@ and [unit-conversion fixture](../tests/fixtures/model-response.json) for exact
 output. The formatter implementations live in
 [Python](../hebbian_rua/client/llm/response_format.py),
 [TypeScript](../typescript-client/src/response-format.ts), and
-[Rust](../sdk/src/response_format.rs).
+[Rust](../contracts/src/model_view.rs).

@@ -90,7 +90,7 @@ pub(super) fn robot_unavailable() -> Response {
     participant_error(StatusCode::NOT_FOUND, "Robot unavailable")
 }
 
-async fn observe_robots(
+pub(super) async fn observe_robots(
     state: &Workspaces,
     actor: Actor,
     only: Option<Uuid>,

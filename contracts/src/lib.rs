@@ -24,3 +24,11 @@ pub use server::*;
 mod agent;
 #[cfg(feature = "agent-tools")]
 pub use agent::*;
+#[cfg(feature = "agent-tools")]
+mod mcp_tools;
+#[cfg(feature = "agent-tools")]
+pub use mcp_tools::*;
+#[cfg(feature = "agent-tools")]
+mod model_view;
+#[cfg(feature = "agent-tools")]
+pub use model_view::*;

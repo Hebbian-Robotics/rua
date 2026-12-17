@@ -9,7 +9,3 @@ deny = [
     "cameras",
     { crate = "hebbian-rua", reason = "Server implementations must not depend on client SDKs." },
 ]
-
-[[bans.features]]
-crate = "hebbian-rua-contracts"
-deny = ["agent-tools"]
