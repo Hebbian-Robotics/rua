@@ -2157,6 +2157,7 @@ class SessionPhase2(BaseModel):
     reason: Annotated[
         SessionEndReason1
         | Literal["last_client_left"]
+        | Literal["idle"]
         | Literal["requested"]
         | Literal["controller_reassigned"]
         | Literal["server_interrupted"],
@@ -3273,6 +3274,7 @@ class SessionPhase3(BaseModel):
     reason: Annotated[
         SessionEndReason1
         | Literal["last_client_left"]
+        | Literal["idle"]
         | Literal["requested"]
         | Literal["controller_reassigned"]
         | Literal["server_interrupted"],

@@ -8183,6 +8183,11 @@
             "type": "string"
           },
           {
+            "const": "idle",
+            "description": "Nobody used the robot for 30 minutes.",
+            "type": "string"
+          },
+          {
             "const": "requested",
             "description": "Someone ended the session for everyone.",
             "type": "string"

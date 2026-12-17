@@ -31,9 +31,17 @@ every arm is confirmed off. If an arm faults or loses communication, you can
 choose **Disconnect** once no arm reports holding or moving. Disconnecting
 does not turn off arm power.
 
-A connection lasts while its client is running and online. Being idle never
-disconnects it. If a client closes, sleeps or loses its network, the server
-removes it after 30 seconds. It then needs to connect again.
+A connection lasts while its client is running and online. If a client closes,
+sleeps or loses its network, the server removes it after 30 seconds. It then
+needs to connect again. An [MCP app](mcp.md) has no program running between
+messages, so it stays connected until it disconnects or the session ends.
+
+### Idle sessions
+
+A session ends after 30 minutes without use, for every client. This stops a
+forgotten session and its recording from running on. Connecting, enabling an arm
+and running a job count as use, and a running job never ends its own session.
+Watching the robot does not count. Connect again to start a new session.
 
 ### Share one CLI connection
 
@@ -92,6 +100,7 @@ A session ends when:
 
 - the last client disconnects
 - someone ends it for everyone
+- nobody uses the robot for 30 minutes
 - the robot's controller is offline for more than 15 seconds or is assigned elsewhere
 - the server shuts down
 - a hosted service stops allowing the workspace to use the robot. Commands then say why.

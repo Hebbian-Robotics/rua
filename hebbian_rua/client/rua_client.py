@@ -440,6 +440,7 @@ class RuaClient:
         starting one fails when recording is unavailable, unless `record` is false.
         An active session keeps the choice it started with. `client` is how you
         appear to others; it defaults to this program and computer.
+        The session also ends after 30 minutes without use.
         """
         request = ConnectRequest(client=client or _default_client_name(), record=record)
         return RobotSession.model_validate(

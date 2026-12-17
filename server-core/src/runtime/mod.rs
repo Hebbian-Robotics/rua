@@ -210,14 +210,18 @@ impl JobRuntime {
 
     // INVARIANT: Check behind queued admission decisions while the caller excludes new requests.
     pub async fn ready_for_maintenance(&self) -> bool {
+        self.assignment.get().is_some() && !self.has_unfinished_work().await
+    }
+
+    pub async fn has_unfinished_work(&self) -> bool {
         self.admission
-            .with_operations(|operations| !operations.has_unfinished_work())
+            .with_operations(|operations| operations.has_unfinished_work())
             .await
-            .unwrap_or(false)
-            && self
+            .unwrap_or(true)
+            || self
                 .assignment
                 .get()
-                .is_some_and(|assignment| !assignment.authority.has_reservations())
+                .is_some_and(|assignment| assignment.authority.has_reservations())
     }
 
     #[must_use]

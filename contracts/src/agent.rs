@@ -25,6 +25,8 @@ pub enum JobAction {
 pub enum JobScope {
     SingleArm,
     NamedArms(Vec<String>),
+    /// The server checks the arm names, for a tool that serves several robots.
+    AnyArm,
 }
 
 #[derive(Debug, Clone)]
@@ -587,7 +589,10 @@ fn job_description(configuration: &JobToolConfiguration) -> String {
     let mut description = String::from("Run steps in order, waiting for each to finish. ");
     if has_motion {
         description.push_str("A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. ");
-        if matches!(configuration.scope, JobScope::NamedArms(_)) {
+        if matches!(
+            configuration.scope,
+            JobScope::NamedArms(_) | JobScope::AnyArm
+        ) {
             description.push_str(
                 "Waypoints, timing, and per-move acceleration or jerk require a single-arm step. ",
             );
@@ -620,34 +625,30 @@ impl RobotToolCapability {
     /// # Errors
     /// Returns an error for invalid job configuration or missing server schema fields.
     pub fn definition(&self) -> Result<RobotToolDefinition, String> {
-        let (description, parameters) = match self {
-            Self::Job(configuration) => (
-                job_description(configuration),
-                job_tool_schema(configuration)?,
-            ),
-            Self::PreviewPose => (
-                "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the job path or clearance from workspace objects.".into(),
-                model_arguments::<PreviewPoseArguments>(),
-            ),
-            Self::Rehome => (
-                "Open the gripper at its current position, then return this arm to the joint pose and gripper opening recorded when it was enabled.".into(),
-                model_arguments::<StopArguments>(),
-            ),
-            Self::Stop => (
-                "Stop this arm's motion and hold position; this does not disable the motors or end the agent run.".into(),
-                model_arguments::<StopArguments>(),
-            ),
-            Self::Observe => (
-                "Observe without moving. source=current (default) gets fresh state and camera images; source=last_job_run retrieves sampled images from the latest job to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.".into(),
-                model_arguments::<ObserveArguments>(),
-            ),
+        let parameters = match self {
+            Self::Job(configuration) => job_tool_schema(configuration)?,
+            Self::PreviewPose => model_arguments::<PreviewPoseArguments>(),
+            Self::Rehome | Self::Stop => model_arguments::<StopArguments>(),
+            Self::Observe => model_arguments::<ObserveArguments>(),
         };
         Ok(RobotToolDefinition {
             name: self.name(),
-            description,
+            description: self.description(),
             parameters,
             operation: self.operation(),
         })
+    }
+
+    /// The model-facing description, independent of the arguments schema.
+    #[must_use]
+    pub fn description(&self) -> String {
+        match self {
+            Self::Job(configuration) => job_description(configuration),
+            Self::PreviewPose => "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the job path or clearance from workspace objects.".into(),
+            Self::Rehome => "Open the gripper at its current position, then return this arm to the joint pose and gripper opening recorded when it was enabled.".into(),
+            Self::Stop => "Stop this arm's motion and hold position; this does not disable the motors or end the agent run.".into(),
+            Self::Observe => "Observe without moving. source=current (default) gets fresh state and camera images; source=last_job_run retrieves sampled images from the latest job to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.".into(),
+        }
     }
 }
 
@@ -790,6 +791,11 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
             "properties": {"arms": {"type": "object", "minProperties": 1, "additionalProperties": false,
                 "properties": arms.iter().map(|arm| (arm.clone(), action.clone())).collect::<serde_json::Map<_,_>>()}}
         }),
+        JobScope::AnyArm => json!({
+            "type": "object", "additionalProperties": false, "required": ["arms"],
+            "properties": {"arms": {"type": "object", "minProperties": 1, "additionalProperties": action,
+                "description": "The action for each arm, keyed by arm name."}}
+        }),
     };
     Ok(
         json!({"type": "object", "additionalProperties": false, "required": ["steps", "purpose"],
@@ -857,7 +863,7 @@ pub fn parse_job_tool_arguments(
                     .collect(),
             }
         }
-        JobScope::NamedArms(_) => {
+        JobScope::NamedArms(_) | JobScope::AnyArm => {
             serde_json::from_value::<JobArguments>(arguments).map_err(|error| error.to_string())?
         }
     };
