@@ -141,15 +141,16 @@ The server checks [interlocks and command requirements](control-model.md).
   stops motion regardless of which client submitted the job.
 - **Connect** starts a [session](sessions.md) or joins the active one. Enabling
   and moving the arm need it. Stopping and disabling do not.
-- **Disable arm** attempts to open the gripper at its current
-  position, then returns the arm to its saved joint pose and gripper opening
-  before releasing torque. Use this when the gripper has a safe release
-  location, the path is clear, and the saved pose supports the arm. If the
-  gripper stops short, the return can still complete the joint move. Clear the
-  path for anything the gripper may still hold. A failed or refused release
-  command stops the return before joint travel. The command result reports any
-  jaw shortfall. Once the joints are home, restoring the saved opening is
-  best effort. If the jaw stops short, the server still releases torque.
+- **Disable arm** returns the arm home automatically before releasing torque.
+  It first tries to open the gripper at the current position, then returns to
+  the saved joint pose and restores the saved gripper opening. Use this when
+  the gripper has a safe release location, the path is clear, and the saved
+  pose supports the arm. If the gripper stops short, the joints can still
+  return home. Clear the path for anything the gripper may still hold.
+  A failed or refused release command stops the return before joint travel.
+  The command result reports any jaw shortfall. Once the joints are home,
+  restoring the saved opening is best effort. If the jaw stops short,
+  the server still releases torque.
   A failed jaw command still stops the sequence. If the arm does not get home,
   it stays powered.
   A saved joint angle just beyond its limit is clamped within the configured
@@ -160,7 +161,8 @@ The server checks [interlocks and command requirements](control-model.md).
 - **Set goal to current position** copies the measured tool position and gripper
   opening into a preview. Drag the 3D arrows, or open **Motion options** to
   enter X, Y and Z in millimetres and select **Preview coordinates**.
-  Previewing does not move the motors.
+  Dragging previews the goal by default. With **Follow target while dragging**
+  checked, the arm moves as you drag. Release to brake and hold.
 - **Approach** lets the solver choose an orientation, or holds a downward,
   forward or current approach. **Jaw yaw** sets the gripper rotation. The
   server reports unreachable yaw ranges and reasons when available.
