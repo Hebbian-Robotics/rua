@@ -16,6 +16,9 @@ fn principal(actor: &Actor) -> (&str, &str) {
         }
         | Actor::ApiToken {
             issuer, subject, ..
+        }
+        | Actor::ConnectedApp {
+            issuer, subject, ..
         } => (issuer, subject),
         Actor::Local => ("", ""),
     }

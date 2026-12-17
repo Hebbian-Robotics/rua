@@ -34,11 +34,7 @@ export type CameraRoomState = {
 };
 
 type CameraConnection =
-  | "local"
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  | { error: string };
+  "local" | "connecting" | "connected" | "reconnecting" | { error: string };
 
 function connectionMessage(
   connection: CameraConnection,

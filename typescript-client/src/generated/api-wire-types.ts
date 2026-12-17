@@ -15,14 +15,12 @@ export type JawYawReference = "world_x" | "world_y";
  */
 export type GoalComparison = {
   /**
-   * @description
    * Format: `double`
    * @minimum 0
    * @maximum 3.141592653589793
    */
   approach_error_radians: number;
   /**
-   * @description
    * Format: `double`
    * @minimum 0
    */
@@ -32,7 +30,6 @@ export type GoalComparison = {
    */
   jaw_yaw_reference: JawYawReference;
   /**
-   * @description
    * Format: `double`
    * @minimum 0
    * @maximum 3.141592653589793
@@ -49,7 +46,6 @@ export type OrientationSummary = {
   approach: number[];
   goal: GoalComparison | null;
   /**
-   * @description
    * Format: `double`
    * @minimum 0
    */
@@ -59,7 +55,6 @@ export type OrientationSummary = {
    */
   jaw_yaw_reference: JawYawReference;
   /**
-   * @description
    * Format: `double`
    * @minimum 0
    * @maximum 3.141592653589793
@@ -72,7 +67,6 @@ export type OrientationSummary = {
  */
 export type Achieved = {
   /**
-   * @description
    * Format: `double`
    * @minimum 0
    */
@@ -87,7 +81,6 @@ export type Achieved = {
    */
   orientation: OrientationSummary | null;
   /**
-   * @description
    * Format: `double`
    * @minimum 0
    */
@@ -97,14 +90,12 @@ export type Achieved = {
    */
   position: number[] | null;
   /**
-   * @description
    * Format: `double`
    * @minimum 0
    */
   position_error_meters: number | null;
   quaternion: number[] | null;
   /**
-   * @description
    * Format: `double`
    */
   sampled_at: number;
@@ -138,17 +129,14 @@ export type Checkpoint = {
 
 export type EffectiveMotionLimits = {
   /**
-   * @description
    * Format: `double`
    */
   max_joint_acceleration: number;
   /**
-   * @description
    * Format: `double`
    */
   max_joint_jerk: number;
   /**
-   * @description
    * Format: `double`
    */
   max_joint_speed: number;
@@ -167,10 +155,7 @@ export type PathLimited = {
  * @description Why a solve stopped short.
  */
 export type IkFailure =
-  | "at_joint_limit"
-  | "stalled"
-  | "iteration_limit"
-  | "out_of_reach";
+  "at_joint_limit" | "stalled" | "iteration_limit" | "out_of_reach";
 
 /**
  * @description A pose move whose target no joints reach exactly, run to the closest pose the
@@ -242,7 +227,6 @@ export type RecordedCommand =
       effective_motion_limits?: EffectiveMotionLimits | null;
       group_id: string | null;
       /**
-       * @description
        * Format: `double`
        */
       joint_speed: number;
@@ -260,7 +244,6 @@ export type RecordedCommand =
   | {
       goal_joints: number[];
       /**
-       * @description
        * Format: `double`
        */
       joint_speed: number;
@@ -275,7 +258,6 @@ export type RecordedCommand =
     }
   | {
       /**
-       * @description
        * Format: `double`
        */
       joint_speed: number;
@@ -285,7 +267,6 @@ export type RecordedCommand =
        */
       stream_command_id: string | null;
       /**
-       * @description
        * Format: `double`
        */
       target_angle_radians: number;
@@ -311,7 +292,6 @@ export type GripperResult =
   | {
       kind: "reached";
       /**
-       * @description
        * Format: `double`
        */
       measured_angle_radians: number;
@@ -319,12 +299,10 @@ export type GripperResult =
   | {
       kind: "stopped_short";
       /**
-       * @description
        * Format: `double`
        */
       measured_angle_radians: number;
       /**
-       * @description
        * Format: `double`
        */
       target_angle_radians: number;
@@ -463,13 +441,11 @@ export type Sample = {
    */
   commanded_positions: number[] | null;
   /**
-   * @description
    * Format: `uint64`
    * @minimum 0
    */
   cycle: number;
   /**
-   * @description
    * Format: `double`
    */
   cycle_seconds: number;
@@ -487,7 +463,6 @@ export type Sample = {
    */
   fault: string | null;
   /**
-   * @description
    * Format: `double`
    */
   gripper_angle: number | null;
@@ -578,20 +553,17 @@ export type Event =
     }
   | {
       /**
-       * @description
        * Format: `uint64`
        * @minimum 0
        */
       after: number;
       kind: "resync";
       /**
-       * @description
        * Format: `uint64`
        * @minimum 0
        */
       newest: number;
       /**
-       * @description
        * Format: `uint64`
        * @minimum 0
        */
