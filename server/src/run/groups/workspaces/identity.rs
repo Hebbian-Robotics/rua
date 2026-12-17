@@ -724,7 +724,7 @@ mod tests {
             provider.verify_api_credential("revocable", None).await,
             Ok(Some(Actor::Account { operator: true, .. }))
         ));
-        // The operator's own app still gets no operator access.
+        // INVARIANT: The operator's own app still gets no operator access.
         let app = provider.verify_api_credential("connected-app", None).await;
         assert!(
             matches!(&app, Ok(Some(actor @ Actor::ConnectedApp { subject, .. }))
