@@ -225,7 +225,7 @@ impl GroupManager {
         })
     }
 
-    fn camera_channel(&self, revision: &CameraRevision) -> (String, SharedRecordingNotice) {
+    fn camera_channel(&self, revision: &CameraRevision) -> Result<(String, SharedRecordingNotice)> {
         // INVARIANT: Reusing a name must never restore access to a previous publisher token.
         let key = match revision.camera.publisher {
             Some(CameraPublisher::Standalone) => {
@@ -233,13 +233,9 @@ impl GroupManager {
                 // boundary, even when an older assignment used the same name.
                 let mut assignment = revision.revision;
                 while assignment > 1 {
-                    let Ok(previous) = self
+                    let previous = self
                         .store
-                        .read_camera_revision(&revision.id, assignment - 1)
-                    else {
-                        // WHY: Fail closed with an isolated room if history is unavailable.
-                        break;
-                    };
+                        .read_camera_revision(&revision.id, assignment - 1)?;
                     if previous.camera.publisher != revision.camera.publisher
                         || previous.camera.name != revision.camera.name
                     {
@@ -255,7 +251,7 @@ impl GroupManager {
             .camera_media
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        media
+        Ok(media
             .entry(key.clone())
             .or_insert_with(|| {
                 (
@@ -263,7 +259,7 @@ impl GroupManager {
                     SharedRecordingNotice::default(),
                 )
             })
-            .clone()
+            .clone())
     }
 
     // INVARIANT: A controller publishes the cameras it is the current publisher of,
@@ -273,7 +269,7 @@ impl GroupManager {
         group: &str,
         configuration: &GroupConfiguration,
         registered: &[CameraRevision],
-    ) -> BTreeMap<CameraName, SharedCameraRoom> {
+    ) -> Result<BTreeMap<CameraName, SharedCameraRoom>> {
         registered
             .iter()
             .filter_map(|revision| {
@@ -285,15 +281,15 @@ impl GroupManager {
                     == Some(group);
                 let watches = !configuration.parked && camera.robots.contains(group);
                 SharedCameraRole::new(publishes, watches).map(|role| {
-                    let (room, recording_notice) = self.camera_channel(revision);
-                    (
+                    let (room, recording_notice) = self.camera_channel(revision)?;
+                    Ok((
                         camera.name.clone(),
                         SharedCameraRoom {
                             room,
                             role,
                             recording_notice,
                         },
-                    )
+                    ))
                 })
             })
             .collect()
@@ -567,7 +563,7 @@ impl Management for GroupManager {
                     || (!configuration.parked && configuration.cameras.contains_key(name))
             });
         } else {
-            media.shared_cameras = self.registered_cameras(group, configuration, &registered);
+            media.shared_cameras = self.registered_cameras(group, configuration, &registered)?;
         }
         web.shared_cameras.clone_from(&media.shared_cameras);
         media.cameras.retain(|name, _| {
@@ -641,7 +637,7 @@ impl Management for GroupManager {
         let MediaCapabilities::LiveKit { credentials, .. } = &self.capabilities else {
             anyhow::bail!("Remote cameras are disabled")
         };
-        let (room, _) = self.camera_channel(&revision);
+        let (room, _) = self.camera_channel(&revision)?;
         Ok(credentials.camera_access(
             &room,
             name.as_str(),
@@ -700,26 +696,24 @@ impl Management for GroupManager {
         let previous = (expected > 0)
             .then(|| self.store.read_camera(id))
             .transpose()?;
+        let revoke = if let Some(previous) = previous
+            && previous.camera.publisher == Some(CameraPublisher::Standalone)
+            && (camera.publisher != previous.camera.publisher
+                || camera.name != previous.camera.name)
+            && let MediaCapabilities::LiveKit { credentials, .. } = &self.capabilities
+        {
+            let (room, _) = self.camera_channel(&previous)?;
+            Some((room, previous.camera.name, credentials.clone()))
+        } else {
+            None
+        };
         let saved = self
             .store
             .commit_camera(id, expected, camera, operator_proof)?;
-        if let Some(previous) = previous
-            && previous.camera.publisher == Some(CameraPublisher::Standalone)
-            && (saved.camera.publisher != previous.camera.publisher
-                || saved.camera.name != previous.camera.name)
-            && let MediaCapabilities::LiveKit { credentials, .. } = &self.capabilities
-        {
-            let (room, _) = self.camera_channel(&previous);
+        if let Some((room, name, credentials)) = revoke {
             let changed_at = std::time::SystemTime::now();
-            let credentials = credentials.clone();
             tokio::spawn(async move {
-                crate::web::revoke_publisher(
-                    &credentials,
-                    &room,
-                    &previous.camera.name,
-                    changed_at,
-                )
-                .await;
+                crate::web::revoke_publisher(&credentials, &room, &name, changed_at).await;
             });
         }
         Ok(saved)
