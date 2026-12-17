@@ -26,6 +26,11 @@ Python also has `connect_to_robot()` and `disconnect_from_robot()` for a
 connection that outlives one block. TypeScript has
 `client.withSession(options, run)`, which disconnects when `run` finishes.
 
+The viewer disconnects automatically after you disable the last arm only if
+every arm is confirmed off. If an arm faults or loses communication, you can
+choose **Disconnect** once no arm reports holding or moving. Disconnecting
+does not turn off arm power.
+
 A connection lasts while its client is running and online. Being idle never
 disconnects it. If a client closes, sleeps or loses its network, the server
 removes it after 30 seconds. It then needs to connect again.

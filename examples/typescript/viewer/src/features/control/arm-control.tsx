@@ -38,6 +38,10 @@ async function waitForServerState(
   });
 }
 
+function canRequestDisable({ mode }: RobotState["arms"][number]): boolean {
+  return mode === "holding" || mode === "moving";
+}
+
 type PowerChange = "enable" | "disable" | "disableImmediately";
 
 export function ArmControl({
@@ -70,7 +74,7 @@ export function ArmControl({
     ? describeCommandOutcome(arm.last_command)
     : null;
   const powerOff = arm && isPowerOff(arm);
-  const showDisable = arm?.mode === "holding" || arm?.mode === "moving";
+  const showDisable = arm && canRequestDisable(arm);
   const otherArmsOff = serverState?.arms.every(
     (item) => item.arm === armName || isPowerOff(item),
   );
@@ -208,7 +212,7 @@ export function ArmControl({
             </Button>
           )}
         </div>
-        {connectedToRobot && !showDisable && (
+        {connectedToRobot && !serverState?.arms.some(canRequestDisable) && (
           <Button
             variant="outline"
             disabled={busy || runActive}

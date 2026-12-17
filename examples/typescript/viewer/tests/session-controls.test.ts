@@ -238,11 +238,31 @@ test(
         { by: "connect", record: false },
         { by: "run", record: false },
       ]);
+      const secondArm: RobotState["arms"][number] = {
+        ...arm,
+        arm: "second",
+        mode: "disconnected",
+      };
       await interact(() => {
-        state.arms.push({ ...arm, arm: "second", mode: "disconnected" });
+        state.arms.push(secondArm);
         publishState();
       });
       await interact(() => button("Disable arm").click());
+      for (const mode of ["holding", "moving"] as const) {
+        await interact(() => {
+          secondArm.mode = mode;
+          publishState();
+        });
+        expect(
+          Array.from(document.querySelectorAll("button")).some(
+            (control) => control.textContent === "Disconnect",
+          ),
+        ).toBe(false);
+      }
+      await interact(() => {
+        secondArm.mode = "disconnected";
+        publishState();
+      });
       expect(button("Disconnect")).toBeDefined();
       for (const mode of ["faulted", "disconnected"] as const) {
         await interact(() => {
