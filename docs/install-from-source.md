@@ -234,9 +234,19 @@ Shared viewers on LiveKit Cloud also lose their camera connection when their
 workspace access ends. The server rechecks access while the viewer is connected.
 If LiveKit cannot confirm the viewer’s presence for ten minutes, the server
 ends the session. Keep the camera viewer journal beside the workspace
-database on persistent storage. A restarted server clears previously issued
-sessions before issuing new LiveKit grants. Use a single server process per
-journal. For self-hosted LiveKit, shared viewers use authorized HTTP snapshots
+database on persistent storage. At restart the server reconciles previous
+grants in the background. It checks each room for late arrivals until the
+original tokens expire and revokes connected viewers. A failed lookup never
+counts as proof of departure. Use a single server process per journal.
+
+Dashboard clients send a random `viewer_id` UUID on camera token requests and
+reuse it for that page. A repeat request for the same account, robot and page
+signals the previous viewer to close and receives HTTP 429 until cleanup
+finishes. Retry with backoff and jitter. Separate pages use separate IDs.
+Check the server logs for pending, active and closing viewer counts, cleanup
+duration and LiveKit errors.
+
+For self-hosted LiveKit, shared viewers use authorized HTTP snapshots
 because LiveKit token revocation is a Cloud feature.
 
 ## Optional viewer

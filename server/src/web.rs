@@ -13,7 +13,7 @@ pub use controller::{ControllerScope, Membership, TelemetrySource};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -436,6 +436,8 @@ async fn watch_shared_viewer(
     // disconnecting viewers whose presence and access are still confirmed.
     let mut deadline = now + VIEWER_PRESENCE_GRACE;
     let mut next_connection_check = join_deadline;
+    let mut phase = ViewerActivity::new(&PENDING_VIEWERS);
+    let mut confirmed_absent = false;
     let mut revoked_rooms = tokio::task::JoinSet::new();
     while tokio::time::Instant::now() < deadline
         && matches!(
@@ -469,7 +471,12 @@ async fn watch_shared_viewer(
             )
             .await
             .unwrap_or(ViewerPresence::Unknown);
+            if matches!(presence, ViewerPresence::Connected) {
+                phase.transition(&ACTIVE_VIEWERS);
+            }
             let Some(next_deadline) = presence.deadline(now, deadline) else {
+                // Every room confirmed absence after the last possible join.
+                confirmed_absent = true;
                 break;
             };
             deadline = next_deadline;
@@ -480,7 +487,11 @@ async fn watch_shared_viewer(
         )
         .await;
     }
-    revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
+    phase.transition(&CLOSING_VIEWERS);
+    let cleanup_started = tokio::time::Instant::now();
+    if !confirmed_absent {
+        revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
+    }
     while let Some(result) = revoked_rooms.join_next().await {
         if let Err(error) = result {
             tracing::error!(%error, "Shared camera revocation failed");
@@ -488,6 +499,50 @@ async fn watch_shared_viewer(
         }
     }
     viewer.journal.finish(identity).await;
+    tracing::info!(
+        cleanup_ms = cleanup_started.elapsed().as_millis(),
+        confirmed_absent,
+        "Camera viewer closed"
+    );
+}
+
+static PENDING_VIEWERS: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_VIEWERS: AtomicUsize = AtomicUsize::new(0);
+static CLOSING_VIEWERS: AtomicUsize = AtomicUsize::new(0);
+
+struct ViewerActivity(&'static AtomicUsize);
+
+impl ViewerActivity {
+    fn new(counter: &'static AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self::report();
+        Self(counter)
+    }
+
+    fn transition(&mut self, next: &'static AtomicUsize) {
+        if !std::ptr::eq(self.0, next) {
+            self.0.fetch_sub(1, Ordering::Relaxed);
+            next.fetch_add(1, Ordering::Relaxed);
+            self.0 = next;
+            Self::report();
+        }
+    }
+
+    fn report() {
+        tracing::info!(
+            pending = PENDING_VIEWERS.load(Ordering::Relaxed),
+            active = ACTIVE_VIEWERS.load(Ordering::Relaxed),
+            closing = CLOSING_VIEWERS.load(Ordering::Relaxed),
+            "Camera viewer counts"
+        );
+    }
+}
+
+impl Drop for ViewerActivity {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+        Self::report();
+    }
 }
 
 const VIEWER_PRESENCE_GRACE: Duration = Duration::from_mins(10);
@@ -562,21 +617,48 @@ async fn revoke_shared_viewer(
     identity: &str,
     join_deadline: tokio::time::Instant,
 ) {
+    // Bound simultaneous cleanup requests during recovery. Release the permit
+    // before sleeping so an unavailable room cannot block the rest of the fleet.
+    static CLEANUP_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let mut failures = 0_u32;
     loop {
-        match credentials.revoke_viewer(room, identity).await {
-            Ok(ViewerRemoval::Revoked) => return,
-            Ok(ViewerRemoval::NotConnected) if tokio::time::Instant::now() >= join_deadline => {
+        let delay = {
+            let _permit = CLEANUP_REQUESTS.acquire().await;
+            if failures > 0
+                && tokio::time::Instant::now() >= join_deadline
+                && matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        credentials.viewer_connected(room, identity)
+                    )
+                    .await,
+                    Ok(Ok(false))
+                )
+            {
                 return;
             }
-            Ok(ViewerRemoval::NotConnected) => {
-                // WHY: A just-issued viewer can still join until the initial token expires.
-                tokio::time::sleep(Duration::from_secs(2)).await;
+            match credentials.revoke_viewer(room, identity).await {
+                Ok(ViewerRemoval::Revoked) => return,
+                Ok(ViewerRemoval::NotConnected) if tokio::time::Instant::now() >= join_deadline => {
+                    return;
+                }
+                Ok(ViewerRemoval::NotConnected) => {
+                    failures = 0;
+                    Duration::from_secs(2)
+                }
+                Err(error) => {
+                    failures = failures.saturating_add(1);
+                    let ceiling = (2_u64 << failures.min(6)).min(120);
+                    let retry_seconds =
+                        ceiling / 2 + u64::from(uuid::Uuid::new_v4().as_bytes()[0]) % (ceiling / 2);
+                    if failures.is_power_of_two() {
+                        tracing::warn!(%error, failures, retry_seconds, "Could not confirm LiveKit viewer removal. Retrying.");
+                    }
+                    Duration::from_secs(retry_seconds)
+                }
             }
-            Err(_) => {
-                tracing::warn!("Could not confirm LiveKit viewer removal. Retrying.");
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
-        }
+        };
+        tokio::time::sleep(delay).await;
     }
 }
 

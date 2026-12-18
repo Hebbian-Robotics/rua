@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -9,8 +9,73 @@ use rusqlite::{Connection, params};
 use server_access::Credentials;
 use tokio::runtime::Handle;
 
-use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_viewer_rooms};
+use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_shared_viewer};
 use crate::workspace_catalog::ViewerGrantJournal;
+
+// Coalesce recovery reads by room. Keep checking for late joins at the
+// same interval as individual revocation until all original tokens expire.
+struct Snapshot {
+    started: tokio::time::Instant,
+    participants: Option<BTreeSet<String>>,
+}
+
+#[derive(Default)]
+struct RoomRecovery(tokio::sync::Mutex<Option<Snapshot>>);
+
+impl RoomRecovery {
+    async fn reconcile(
+        &self,
+        credentials: &Credentials,
+        room: &str,
+        identity: &str,
+        deadline: tokio::time::Instant,
+    ) {
+        static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        const INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+        loop {
+            let mut cached = self.0.lock().await;
+            let now = tokio::time::Instant::now();
+            if cached.as_ref().is_none_or(|previous| {
+                previous.started < deadline
+                    && (now >= deadline || now.duration_since(previous.started) >= INTERVAL)
+            }) {
+                let _permit = LOOKUPS.acquire().await;
+                let started = tokio::time::Instant::now();
+                let participants = match credentials.participant_identities(room).await {
+                    Ok(present) => Some(present),
+                    Err(error) => {
+                        tracing::warn!(%error,"Could not list LiveKit participants during recovery");
+                        None
+                    }
+                };
+                *cached = Some(Snapshot {
+                    started,
+                    participants,
+                });
+            }
+            let Some(snapshot) = cached.as_ref() else {
+                continue;
+            };
+            // Unknown presence still requires revocation. Only trust an absence
+            // if the request itself began after the last possible join.
+            if snapshot
+                .participants
+                .as_ref()
+                .is_none_or(|present| present.contains(identity))
+            {
+                drop(cached);
+                revoke_shared_viewer(credentials, room, identity, deadline).await;
+                return;
+            }
+            if snapshot.started >= deadline {
+                return;
+            }
+            let next = (snapshot.started + INTERVAL).min(deadline);
+            drop(cached);
+            tokio::time::sleep_until(next).await;
+        }
+    }
+}
 
 pub struct SharedCameraJournal {
     grants: Arc<dyn ViewerGrantJournal>,
@@ -31,11 +96,28 @@ impl SharedCameraJournal {
             runtime.spawn(async move {
                 let join_deadline = tokio::time::Instant::now() + SHARED_VIEWER_JOIN_WINDOW;
                 let mut recoveries = tokio::task::JoinSet::new();
+                let mut snapshots = BTreeMap::<String, Arc<RoomRecovery>>::new();
+                let writes = Arc::new(tokio::sync::Semaphore::new(4));
+                let started = tokio::time::Instant::now();
+                let count = pending.len();
+                tracing::info!(pending = count, "Recovering camera viewer grants");
                 for (identity, rooms) in pending {
                     let credentials = credentials.clone();
                     let journal = Arc::clone(&journal);
+                    let rooms: Vec<_> = rooms
+                        .into_iter()
+                        .map(|room| {
+                            let recovery = Arc::clone(snapshots.entry(room.clone()).or_default());
+                            (room, recovery)
+                        })
+                        .collect();
+                    let writes = Arc::clone(&writes);
                     recoveries.spawn(async move {
-                        revoke_viewer_rooms(&credentials, &rooms, &identity, join_deadline).await;
+                        futures_util::future::join_all(rooms.iter().map(|(room, recovery)| {
+                            recovery.reconcile(&credentials, room, &identity, join_deadline)
+                        }))
+                        .await;
+                        let _permit = writes.acquire().await;
                         journal.finish(identity).await;
                     });
                 }
@@ -44,6 +126,12 @@ impl SharedCameraJournal {
                         tracing::error!(%error, "Camera session recovery failed");
                     }
                 }
+                tracing::info!(
+                    grants = count,
+                    rooms = snapshots.len(),
+                    cleanup_ms = started.elapsed().as_millis(),
+                    "Camera viewer recovery pass ended"
+                );
             });
         }
         Ok(journal)

@@ -8,6 +8,7 @@ mod recordings;
 mod robots;
 mod session_limits;
 mod tokens;
+mod viewers;
 
 use crate::workspace_catalog::{
     Actor, CatalogArm, CatalogView, RobotIdentity, WorkspaceCatalogFactory, workspace_unavailable,
@@ -147,6 +148,7 @@ struct Workspaces {
     job_sessions: Arc<session_limits::SessionLimits>,
     camera_journal: Option<Arc<hebbian_rua_server::web::SharedCameraJournal>>,
     camera_sessions: Arc<session_limits::SessionLimits>,
+    viewers: Arc<viewers::Viewers>,
     download_links: recordings::DownloadLinks,
 }
 
@@ -246,6 +248,7 @@ fn state(
         job_sessions: limited(limits.job_submissions),
         camera_journal,
         camera_sessions: limited(limits.camera_viewers),
+        viewers: Arc::default(),
         download_links: recordings::DownloadLinks::new(),
     }
 }
