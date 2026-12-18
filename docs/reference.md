@@ -137,8 +137,10 @@ Harnesses can save model turns and tool results through `POST /history/events`.
 Keep the event ID stable when retrying. A successful response means the event
 is in durable storage. Reusing an ID with a different payload returns HTTP 409.
 Read task events through `GET /history/tasks/{id}/events/{after}`, starting with
-cursor `0`. Job requests can carry task, turn, and tool-call IDs alongside W3C
-trace context in `trace_context`.
+cursor `0`. A newer server can return kinds of events a client does not know;
+the SDKs return those with their stored fields instead of failing. Job requests
+can carry task, turn, and tool-call IDs alongside W3C trace context in
+`trace_context`.
 
 Use `POST /history/search` to find saved tasks and jobs. Combine text with
 the task ID, model, operator role, or failure filter to narrow results.

@@ -26,6 +26,8 @@ from hebbian_rua import (
     agent_task,
 )
 from hebbian_rua.client.contract.server_api import (
+    AgentTaskFinished,
+    AgentTaskStarted,
     HistoryQuery,
     JobRunCanceled,
     JobRunRunning,
@@ -85,8 +87,8 @@ def test_cancelling_python_agent_task_stops_its_running_job(
                     break
             page = await client.read_task_history_events(task_id)
             started, finished = [entry.event for entry in page.events]
-            assert started.kind == "task_started"
-            assert finished.kind == "task_finished"
+            assert isinstance(started, AgentTaskStarted)
+            assert isinstance(finished, AgentTaskFinished)
             assert finished.outcome == "abandoned"
 
     with running_server(server_binary) as server:
@@ -115,9 +117,9 @@ def test_python_agent_records_a_task_with_an_unknown_arm(
             [saved] = matches.tasks
             page = await client.read_task_history_events(saved.task_id)
             started, finished = [item.event for item in page.events]
-            assert started.kind == "task_started"
+            assert isinstance(started, AgentTaskStarted)
             assert started.description == task
-            assert finished.kind == "task_finished"
+            assert isinstance(finished, AgentTaskFinished)
             assert finished.outcome == "failed"
 
     with running_server(server_binary) as server:

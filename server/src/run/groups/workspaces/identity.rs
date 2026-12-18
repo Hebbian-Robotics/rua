@@ -380,9 +380,10 @@ impl Provider {
                             SignInClient::FirstParty => {
                                 self.account_actor(identity.subject, identity.expires_at)
                             }
-                            SignInClient::ConnectedApp => Actor::ConnectedApp {
+                            SignInClient::ConnectedApp(app) => Actor::ConnectedApp {
                                 issuer: self.issuer.clone(),
                                 subject: identity.subject,
+                                app,
                                 expires_at: identity.expires_at,
                             },
                         }
@@ -787,7 +788,10 @@ mod tests {
                 subject: subject.into(),
                 expires_at,
                 client: if token == "connected-app" {
-                    SignInClient::ConnectedApp
+                    SignInClient::ConnectedApp(crate::workspace_catalog::ConnectedApp {
+                        client_id: "connected-app".into(),
+                        name: "Claude".into(),
+                    })
                 } else {
                     SignInClient::FirstParty
                 },

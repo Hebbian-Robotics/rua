@@ -26,6 +26,17 @@ Positions are in millimetres and angles in degrees, as in the SDK's
 access to the robot, so a removed workspace member or revoked token stops
 working immediately.
 
+## Run history
+
+The app runs its own model, so the server never sees its prompts or reasoning.
+It records each call to its tools instead. An app's calls during one
+[session](sessions.md) form one task in that robot's
+[run history](recording.md), even if it reconnects. The task holds each tool
+call with its arguments and result, without camera images or connection IDs.
+Jobs the app starts link to the call that started them, with the app's name as
+their operator. Calls made while the robot has no session belong to no task.
+The app's outcome is unknown to the server, so the task has no finish event.
+
 ## Stay safe
 
 An app with control permission can power on and move real arms. Keep the

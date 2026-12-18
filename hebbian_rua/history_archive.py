@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS history_archive_artifacts (
     sha256 TEXT NOT NULL,
     size_bytes INTEGER NOT NULL
 ) STRICT;
-CREATE VIEW IF NOT EXISTS history_archive_recordings AS
+DROP VIEW IF EXISTS history_archive_recordings;
+CREATE VIEW history_archive_recordings AS
 SELECT events.run_id, events.payload ->> '$.name' AS name,
        events.payload ->> '$.captured_unix_nano' AS captured_unix_nano,
        artifacts.relative_path, artifacts.sha256, artifacts.size_bytes
@@ -26,7 +27,8 @@ FROM job_events events
 LEFT JOIN history_archive_artifacts artifacts
     ON artifacts.name = events.payload ->> '$.name'
 WHERE events.kind = 'recording';
-CREATE VIEW IF NOT EXISTS history_archive_job_trace AS
+DROP VIEW IF EXISTS history_archive_job_trace;
+CREATE VIEW history_archive_job_trace AS
 WITH submissions AS (
     SELECT events.run_id,
            events.payload ->> '$.operator.holder' AS operator,
@@ -46,6 +48,10 @@ WITH submissions AS (
               AND result.payload ->> '$.event.turn_id' = submissions.turn_id
               AND result.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
             ORDER BY sequence DESC LIMIT 1) AS tool_result_event_id,
+           (SELECT event_id FROM agent_events call WHERE call.task_id = submissions.task_id
+              AND call.payload ->> '$.event.kind' = 'app_tool_call'
+              AND call.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
+            ORDER BY sequence DESC LIMIT 1) AS app_tool_call_event_id,
            (SELECT event_id FROM agent_events outcome WHERE outcome.task_id = submissions.task_id
               AND outcome.payload ->> '$.event.kind' = 'task_finished'
             ORDER BY sequence DESC LIMIT 1) AS task_outcome_event_id
@@ -55,6 +61,7 @@ SELECT links.*,
        CASE
            WHEN operator = 'manual' AND task_id IS NULL THEN 'manual'
            WHEN task_id IS NULL THEN 'robot_only'
+           WHEN app_tool_call_event_id IS NOT NULL THEN 'linked'
            WHEN model_event_id IS NULL OR tool_result_event_id IS NULL
                 OR task_outcome_event_id IS NULL THEN 'partial'
            ELSE 'linked'

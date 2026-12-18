@@ -846,7 +846,7 @@ mod tests {
             let (history, expected) = result?;
             assert_eq!(
                 history.task_events("task".into(), 0).await?.events,
-                vec![expected]
+                vec![expected.into()]
             );
         }
         Ok(())
@@ -901,7 +901,7 @@ mod tests {
         );
         assert_eq!(
             history.task_events("task".into(), 0).await?.events,
-            vec![task]
+            vec![task.into()]
         );
         let matches = history
             .search(

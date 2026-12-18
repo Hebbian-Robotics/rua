@@ -61,7 +61,9 @@ async def run_python_operation(
         async with RuaClient(server_url) as client, client.session(record=False):
             await client.record_agent_history_event(event)
             page = await client.read_task_history_events(event.task_id)
-            assert page.events == [event]
+            assert [stored.model_dump(mode="json") for stored in page.events] == [
+                event.model_dump(mode="json")
+            ]
         return event.event_id
     async with RuaClient(server_url) as client, client.session(record=False):
         arm = client.arm(ARM)
@@ -300,7 +302,9 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
                         events = await replacement_client.read_task_history_events(
                             turn.task_id
                         )
-                        assert events.events == [turn]
+                        assert [
+                            stored.model_dump(mode="json") for stored in events.events
+                        ] == [turn.model_dump(mode="json")]
                         saved = await replacement_client.inspect_execution_trace(
                             execution.id
                         )
