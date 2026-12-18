@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS history_archive_artifacts (
     sha256 TEXT NOT NULL,
     size_bytes INTEGER NOT NULL
 ) STRICT;
-CREATE VIEW IF NOT EXISTS history_archive_recordings AS
+DROP VIEW IF EXISTS history_archive_recordings;
+CREATE VIEW history_archive_recordings AS
 SELECT events.run_id, events.payload ->> '$.name' AS name,
        events.payload ->> '$.captured_unix_nano' AS captured_unix_nano,
        artifacts.relative_path, artifacts.sha256, artifacts.size_bytes
@@ -26,7 +27,8 @@ FROM job_events events
 LEFT JOIN history_archive_artifacts artifacts
     ON artifacts.name = events.payload ->> '$.name'
 WHERE events.kind = 'recording';
-CREATE VIEW IF NOT EXISTS history_archive_job_trace AS
+DROP VIEW IF EXISTS history_archive_job_trace;
+CREATE VIEW history_archive_job_trace AS
 WITH submissions AS (
     SELECT events.run_id,
            events.payload ->> '$.operator.holder' AS operator,

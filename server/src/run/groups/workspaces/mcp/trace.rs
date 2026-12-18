@@ -179,13 +179,14 @@ impl RobotToolServer {
         caller: &Caller,
         robot_id: Uuid,
         task_id: &str,
+        event_id: String,
         event: AgentHistoryPayload,
     ) {
         let Some(occurred_unix_nano) = now() else {
             return;
         };
         let event = AgentHistoryEvent {
-            event_id: Uuid::new_v4().to_string(),
+            event_id,
             task_id: task_id.to_owned(),
             occurred_unix_nano,
             event,
@@ -203,10 +204,14 @@ impl RobotToolServer {
             .await;
         if page.is_some_and(|page| page.events.is_empty()) {
             let description = format!("{} used the robot", CallingApp::of(&caller.actor).name);
+            // INVARIANT: One start per task. When parallel first calls both see an
+            // empty task, the history store refuses the second start's reused id.
+            let event_id = Uuid::new_v5(&TASK_NAMESPACE, format!("{task_id}\nstarted").as_bytes());
             self.record_event(
                 caller,
                 robot_id,
                 task_id,
+                event_id.to_string(),
                 AgentHistoryPayload::TaskStarted { description },
             )
             .await;
@@ -233,6 +238,7 @@ impl RobotToolServer {
             result: without_connection_ids(recorded_result(result)),
             is_error,
         };
-        self.record_event(caller, robot_id, task_id, event).await;
+        self.record_event(caller, robot_id, task_id, Uuid::new_v4().to_string(), event)
+            .await;
     }
 }

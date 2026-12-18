@@ -547,12 +547,12 @@ async fn verify_mcp_job_trace(
         "History must not hold the connection id: {recorded}"
     );
     let mut tools = Vec::new();
-    let mut started = false;
+    let mut starts = 0;
     let mut recorded_run = false;
     for stored in page.events {
         match stored.event {
             StoredAgentHistoryPayload::Known(AgentHistoryPayload::TaskStarted { .. }) => {
-                started = true;
+                starts += 1;
             }
             StoredAgentHistoryPayload::Known(AgentHistoryPayload::AppToolCall {
                 tool,
@@ -566,7 +566,7 @@ async fn verify_mcp_job_trace(
             | StoredAgentHistoryPayload::Unknown(_)) => anyhow::bail!("Unexpected event {other:?}"),
         }
     }
-    assert!(started, "The task did not start");
+    assert_eq!(starts, 1, "The task must start once");
     // WHY: The refused first call and the session it joined came from the
     // previous scenario. The slow job ended after the member lost access, so its
     // call is not recorded, nor are calls after the session ended.
