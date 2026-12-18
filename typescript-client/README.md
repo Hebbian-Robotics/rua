@@ -291,6 +291,10 @@ await runAgentTask(
 );
 ```
 
+When upgrading, move any camera that must stop motion on disconnect from
+`cameras` to `requiredCameras` in `createRobotTools`. Cameras in `cameras`
+are sampled when available, even during motion.
+
 The server waits for arm recovery and fresh required camera frames in
 `observeWhenReady()`. Tool results include `jobOutcome` for returned jobs. For direct jobs,
 `jobOutcome(run)` distinguishes refusals, confirmed stops and uncertain

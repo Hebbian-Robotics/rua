@@ -25,7 +25,10 @@ views keep the server's `stop_required_waypoint_indices` and its guidance for
 For model tools, `cameras` in Python and TypeScript and `with_cameras` in Rust
 select views to sample when available. A missing feed leaves the other views
 and arm state usable. Each observation tries the selected cameras again.
-To require a feed for observations and throughout motion, move its name to
+If you previously relied on camera loss to stop motion, update your
+configuration before upgrading. The model can respond at its next observation,
+but losing a selected feed no longer stops a running job. To require a feed
+for observations and throughout motion, move its name to
 `required_cameras` in Python, `requiredCameras` in TypeScript, or
 `with_required_cameras` in Rust.
 

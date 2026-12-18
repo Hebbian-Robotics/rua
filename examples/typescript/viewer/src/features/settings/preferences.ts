@@ -14,7 +14,7 @@ import {
   reasoningEffortSchema,
 } from "../../../shared/run-api.js";
 
-// Older preferences stored a camera mode. Preserve disabled views.
+// WHY: Keep cameras disabled when loading an older saved "off" setting.
 const cameraEnabledSchema = z.preprocess(
   (value) => (value === "off" ? false : value),
   z.boolean().catch(true),

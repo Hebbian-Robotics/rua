@@ -726,7 +726,9 @@ export function AgentControl({
                 </div>
                 <fieldset className="grid gap-2 border-0">
                   <legend className="font-medium">Cameras for the agent</legend>
-                  {cameraNames.length === 0 && (
+                  {cameraNames.length > 0 ? (
+                    <p>Robot motion continues if a camera disconnects.</p>
+                  ) : (
                     <p>No live feeds. See Cameras in Workspace.</p>
                   )}
                   {cameraNames.map((name) => (
