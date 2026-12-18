@@ -15,9 +15,6 @@ pub struct GroupConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("pattern" = "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$"))]
     pub host: Option<String>,
-    /// An intentionally inactive group does not expect hardware feedback.
-    #[serde(default)]
-    pub parked: bool,
     #[schemars(extend("minProperties" = 1, "propertyNames" = serde_json::json!({"pattern":"^[A-Za-z0-9_-]{1,64}$"})))]
     pub arms: BTreeMap<String, ArmBinding>,
     #[serde(default)]
@@ -109,8 +106,7 @@ impl ConfigurationStatus {
         let Some(applied) = applied else {
             return BTreeMap::new();
         };
-        let mut observed =
-            BTreeMap::from([("parked".into(), BindingValue::Parked(applied.parked))]);
+        let mut observed = BTreeMap::new();
         if applied.host.is_none() {
             observed.insert("host".into(), BindingValue::Absent);
         }
@@ -132,12 +128,11 @@ impl ConfigurationStatus {
             let field = format!("arms.{name}");
             let active = self.active_arms.contains(name);
             if let Some(arm) = applied.arms.get(name) {
-                if (applied.parked && !active)
-                    || (active
-                        && attached
-                        && self.feedback_age_ms.get(name).is_some_and(|age| {
-                            std::time::Duration::from_millis(*age) <= MAX_LIVE_FEEDBACK_AGE
-                        }))
+                if active
+                    && attached
+                    && self.feedback_age_ms.get(name).is_some_and(|age| {
+                        std::time::Duration::from_millis(*age) <= MAX_LIVE_FEEDBACK_AGE
+                    })
                 {
                     observed.insert(field, BindingValue::Arm(arm.clone()));
                 }
@@ -154,10 +149,7 @@ impl ConfigurationStatus {
         for name in cameras {
             let field = format!("cameras.{name}.port");
             match applied.cameras.get(name) {
-                Some(binding)
-                    if binding.port.is_none()
-                        && (applied.parked || self.cameras.contains_key(name)) =>
-                {
+                Some(binding) if binding.port.is_none() && self.cameras.contains_key(name) => {
                     observed.insert(field, BindingValue::Camera(binding.clone()));
                 }
                 None => {
@@ -170,19 +162,12 @@ impl ConfigurationStatus {
     }
 
     /// The latest live blockers, independent of any prior verification receipt.
-    /// A parked group has no expected devices and cannot be used for a run.
     #[must_use]
     pub fn readiness_issues(&self) -> Vec<String> {
         let mut issues = Vec::new();
         let configuration = &self.desired.configuration;
         if self.applied_revision != Some(self.desired.revision) {
             issues.push("The runtime has not applied the approved revision".into());
-        }
-        if configuration.parked {
-            if !self.active_arms.is_empty() {
-                issues.push("The group is parked but still reports active arms".into());
-            }
-            return issues;
         }
         let expected: std::collections::BTreeSet<_> = configuration.arms.keys().collect();
         if self
@@ -255,9 +240,7 @@ impl GroupConfiguration {
     /// Returns the conflicting binding or the first malformed value.
     pub fn validate(&self) -> Result<(), String> {
         if self.arms.is_empty() {
-            return Err(
-                "A controller needs at least one arm. Park the group to take it offline.".into(),
-            );
+            return Err("A controller needs at least one arm.".into());
         }
         if let Some(host) = &self.host
             && (!host
@@ -313,7 +296,7 @@ impl GroupConfiguration {
     /// A change to capture alone can keep an attached controller connected.
     #[must_use]
     pub fn same_controller(&self, other: &Self) -> bool {
-        self.host == other.host && self.parked == other.parked && self.arms == other.arms
+        self.host == other.host && self.arms == other.arms
     }
 }
 
@@ -343,7 +326,6 @@ pub enum BindingValue {
     Arm(ArmBinding),
     Camera(CameraBinding),
     Host(String),
-    Parked(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -359,15 +341,12 @@ impl GroupConfiguration {
     /// The keys of this map are also the field names used in a scoped plan.
     #[must_use]
     pub fn bindings(&self) -> BTreeMap<String, BindingValue> {
-        let mut values = BTreeMap::from([
-            ("parked".into(), BindingValue::Parked(self.parked)),
-            (
-                "host".into(),
-                self.host
-                    .clone()
-                    .map_or(BindingValue::Absent, BindingValue::Host),
-            ),
-        ]);
+        let mut values = BTreeMap::from([(
+            "host".into(),
+            self.host
+                .clone()
+                .map_or(BindingValue::Absent, BindingValue::Host),
+        )]);
         for (name, arm) in &self.arms {
             values.insert(format!("arms.{name}"), BindingValue::Arm(arm.clone()));
         }
@@ -609,23 +588,6 @@ mod tests {
         assert_eq!(status.readiness_issues().len(), 1);
         status.arm_modes.insert("left".into(), ArmMode::Faulted);
         assert_eq!(status.readiness_issues().len(), 2);
-        status.desired.configuration.parked = true;
-        assert_eq!(status.readiness_issues().len(), 1);
-        status.active_arms.clear();
-        assert_eq!(status.readiness_issues(), Vec::<String>::new());
-        status.applied_revision = None;
-        assert_eq!(status.readiness_issues().len(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn unpark_restarts_the_controller_without_changing_the_layout() -> Result<(), String> {
-        let mut status = live_status().map_err(|error| error.to_string())?;
-        let target = status.desired.configuration.clone();
-        status.desired.configuration.parked = true;
-        let plan = ConfigurationPlan::new(&status.desired, &status.provisioned_arms, target)?;
-        assert!(plan.replace_controller);
-        assert!(!plan.confirm_cameras);
         Ok(())
     }
 
@@ -633,13 +595,12 @@ mod tests {
     fn plan_rejects_changed_effects_or_a_later_revision_with_the_same_bindings()
     -> Result<(), String> {
         let mut status = live_status().map_err(|error| error.to_string())?;
-        let mut target = status.desired.configuration.clone();
-        target.parked = true;
+        let target = setup("first").map_err(|error| error.to_string())?;
         let plan =
             ConfigurationPlan::new(&status.desired, &status.provisioned_arms, target.clone())?;
         plan.validate_against(&status)?;
         let mut modified = plan.clone();
-        modified.replace_controller = false;
+        modified.replace_controller = !plan.replace_controller;
         assert!(modified.validate_against(&status).is_err());
         status.desired.revision = plan.target_revision()?;
         status.desired.configuration = target;

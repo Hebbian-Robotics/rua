@@ -794,7 +794,7 @@ mod tests {
         let first = store.load_or_initialize("pair", &original)?;
         store.verify("pair", first.revision, None)?;
         let mut changed = original.clone();
-        changed.parked = true;
+        changed.host = Some("new-host".into());
         let second = store.commit("pair", first.revision, &changed, None)?;
         assert!(
             store

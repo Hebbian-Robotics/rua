@@ -2758,12 +2758,6 @@ class GroupConfiguration(BaseModel):
             pattern="^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$",
         ),
     ] = None
-    parked: Annotated[
-        bool,
-        Field(
-            description="An intentionally inactive group does not expect hardware feedback."
-        ),
-    ] = False
 
 
 class HistoryQuery(BaseModel):

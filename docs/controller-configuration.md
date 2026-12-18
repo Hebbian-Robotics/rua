@@ -103,15 +103,9 @@ one adapter can belong to only one arm.
 Check the server, group, expected revision, changed fields and confirmations.
 The example uses stand-ins, so it can switch directly. For physical hardware,
 finish jobs, [end the session](sessions.md#how-a-session-ends), support the arms and disable
-them. With the existing bindings intact, first plan and apply a configuration
-with `parked` set to true. The controller can be waiting for feedback or the
-servo supplies can already be off. Verify that
-revision and confirm the devices are released before disconnecting them.
-
-After removing the old device from the working area, measure any changed
-base pose in meters and radians. Set `parked` to false in the new configuration
-and generate a fresh plan against the parked revision. An empty arm set is
-invalid even when parked.
+them. Stop the affected controller and motor runtime before unplugging
+hardware. Measure any changed base pose in meters and radians and plan the
+new bindings against the current revision. Every group needs at least one arm.
 
 ```sh
 target/debug/rua configuration --group pair apply "$HOME/.config/rua-demo/change.json"
@@ -122,7 +116,6 @@ target/debug/rua configuration --group pair status
 evidence. Missing observations are unknown. A feed alone cannot prove its
 physical USB port.
 
-Unparking alone starts the controller without issuing a motor enable command.
 Review host, arm bindings and mounts in the plan before applying.
 
 The change is committed before its runtime is replaced. Use `--confirm-cameras`
@@ -155,7 +148,6 @@ new revision even when its controller bundle is identical to an earlier one.
 | Stale proposal | Read the latest configuration and make a new plan. |
 | Desired and applied revisions differ | Inspect status and retry the reviewed proposal if the target still matches. |
 | Current revision differs from the last verified one | Verify the current revision once it is applied. Check controller and media status separately. |
-| Parked | The group is intentionally unavailable for runs. Review its bindings before returning it to service. |
 
 The [Rust SDK](../sdk/src/configuration.rs) exposes `ConfigurationClient` for
 operators. Pass the server origin, exact group and operator token separately.

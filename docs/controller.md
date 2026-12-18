@@ -43,7 +43,7 @@ origin to 32 random bytes encoded as 64 hexadecimal digits. Use a separate
 root per environment. Only the origin and trusted provisioning runner should
 have access. Adding a controller requires no server restart.
 
-**Upgrade before starting the new server.** Park remote controllers, remove
+**Upgrade before starting the new server.** Stop remote controllers, remove
 `credential_env` from every remote deployment and replace saved credentials
 on the controller hosts. Old records are rejected. On a trusted machine,
 pipe the output of `hebbian-rua-server controller-credential main` directly

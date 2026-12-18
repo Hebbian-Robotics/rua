@@ -1497,13 +1497,6 @@ export const groupConfigurationSchema = z
       .describe(
         "The host label is an inventory binding. It grants no authority.",
       ),
-    parked: z
-      .boolean()
-      .optional()
-      .default(false)
-      .describe(
-        "An intentionally inactive group does not expect hardware feedback.",
-      ),
   })
   .describe(
     "Active arms, mount positions and camera roles within one provisioned controller.",
