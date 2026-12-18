@@ -137,6 +137,10 @@ fn check_status(
         );
     });
 
+    link.handle()
+        .wait_for_fresh_sample(Duration::from_secs(5))
+        .ok_or("Simulator did not publish initial arm feedback")?;
+
     let server_address = format!("http://{}", listener.local_address());
     for require_video in [false, true] {
         let mut status = std::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
