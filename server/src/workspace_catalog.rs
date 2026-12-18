@@ -36,11 +36,9 @@ pub enum Actor {
     },
 }
 
-/// An app that registered itself with the identity provider and that the
-/// provider accepted.
+// INVARIANT: The identity provider accepted this self-registered app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectedApp {
-    /// The provider's identifier for the app.
     pub client_id: String,
     // INVARIANT: Shown in history as the app that acted. A provider derives it
     // from evidence it checked, never from a name the app chose alone.

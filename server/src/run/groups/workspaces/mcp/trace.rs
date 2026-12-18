@@ -1,8 +1,6 @@
-//! Records what a connected app did with a robot in the robot's run history.
-//!
-//! The app runs its own model, so the server sees only calls to its tools. Each
-//! connection an app makes to a robot is one task. Its tool calls, and the jobs
-//! they start, are recorded under that task.
+// WHY: An app runs its own model, so the server sees only calls to its tools.
+// Each connection an app makes to a robot is one task in the robot's run history,
+// holding its tool calls and linking the jobs they start.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -25,7 +23,6 @@ const UNIDENTIFIED_APP: &str = "AI app";
 // WHY: Fixes the derivation of task ids from connection ids.
 const TASK_NAMESPACE: Uuid = Uuid::from_u128(0x6a0d_33c1_8f2e_4b57_9d1c_2e4f_7a85_b913);
 
-/// The app behind a caller, and a key that tells one account's apps apart.
 pub(super) struct CallingApp {
     pub(super) name: String,
     key: String,
@@ -63,14 +60,12 @@ impl CallingApp {
     }
 }
 
-/// The task for one connection.
 // INVARIANT: The connection id authorizes commands, so history stores only an id
 // derived from it.
 pub(super) fn connection_task(connection_id: &str) -> String {
     Uuid::new_v5(&TASK_NAMESPACE, connection_id.as_bytes()).to_string()
 }
 
-/// Links a job an app starts to the tool call that started it.
 pub(super) fn job_trace(connection_id: &str, tool_call_id: &str) -> JobTraceContext {
     JobTraceContext {
         task_id: Some(connection_task(connection_id)),
@@ -80,15 +75,12 @@ pub(super) fn job_trace(connection_id: &str, tool_call_id: &str) -> JobTraceCont
     }
 }
 
-// WHY: An app can hold a few connections to a robot whose sessions end without
-// a disconnect, such as after going idle. Older ones are no longer recorded.
-const MAX_OPEN_TASKS_PER_ROBOT: usize = 8;
-
 // INVARIANT: Only tasks started here receive events, so a call with an unknown
 // or refused connection id cannot write to a task. Some tools act on a robot
 // without a connection id, such as stopping an arm; their calls belong to the
-// app's most recently used connection.
-/// Open task ids by app key and robot, the most recently used last.
+// app's most recently used connection, which is last. A task stays open until
+// its app disconnects or the server stops, which ends every session, so an app
+// cannot push a live connection out of history.
 type OpenTasks = HashMap<(String, Uuid), VecDeque<String>>;
 
 #[derive(Clone, Default)]
@@ -109,13 +101,10 @@ impl AppTasks {
             let open = tasks.entry((app.key.clone(), robot_id)).or_default();
             open.retain(|open_task| *open_task != task_id);
             open.push_back(task_id);
-            if open.len() > MAX_OPEN_TASKS_PER_ROBOT {
-                open.pop_front();
-            }
         });
     }
 
-    /// Make an open task the app's latest. False when it is not open.
+    // INVARIANT: False, and nothing changes, when the task is not open.
     fn resume(&self, app: &CallingApp, robot_id: Uuid, task_id: &str) -> bool {
         self.with_tasks(|tasks| {
             let Some(open) = tasks.get_mut(&(app.key.clone(), robot_id)) else {
@@ -166,7 +155,6 @@ fn without_connection_ids(value: Value) -> Value {
     }
 }
 
-/// One tool call, ready to record once it returns.
 pub(super) struct ToolCall {
     pub(super) id: String,
     tool: McpTool,
@@ -245,7 +233,6 @@ impl RobotToolServer {
         }
     }
 
-    /// Start the task for a connection the app just made.
     pub(super) async fn start_app_task(
         &self,
         caller: &Caller,
@@ -265,7 +252,6 @@ impl RobotToolServer {
         .await;
     }
 
-    /// Record a tool call under the task of the app's connection to its robot.
     pub(super) async fn record_tool_call(
         &self,
         caller: &Caller,

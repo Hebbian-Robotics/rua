@@ -174,7 +174,6 @@ def python_model_schemas() -> list[tuple[Path, str, Path]]:
 
 
 def allow_declared_extra_fields(schema_path: Path, models_path: Path) -> None:
-    """Let models keep the extra fields their OpenAPI schema admits."""
     # CONSTRAINT: datamodel-codegen applies `--extra-fields forbid` to every model,
     # even one whose schema sets `additionalProperties: true`.
     components = json.loads(schema_path.read_text())["components"]["schemas"]

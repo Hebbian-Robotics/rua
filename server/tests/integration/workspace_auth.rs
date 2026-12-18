@@ -490,7 +490,7 @@ async fn verify_mcp_robot_control(
     Ok(())
 }
 
-// The app's tool calls, including those made without a connection id, are
+// WHY: The app's tool calls, including those made without a connection id, are
 // recorded under the task its job runs link to.
 async fn verify_mcp_job_trace(
     client: &Client,
