@@ -55,6 +55,14 @@ cargo test --locked -p hebbian-rua-so101 --features host
 
 ### CI and local feedback
 
+Use ordinary Cargo commands for local edits. Leave `build.incremental` unset
+so workspace code builds incrementally in development. For optional dependency
+caching, configure `rustc-wrapper = "sccache"` under `[build]` in
+`~/.cargo/config.toml` with sccache 0.21.0 or newer. Each checkout can use
+its own `target/` directory. The [Cargo configuration](../.cargo/config.toml)
+normalizes build paths for cache reuse. If you override `CARGO_TARGET_DIR`,
+set `SCCACHE_BASEDIRS` to the same absolute path.
+
 The [Check workflow](../.github/workflows/check.yml) and
 [lane classifier](../.github/scripts/check_lanes.py) define CI coverage.
 Changes limited to the Rust SDK or Python bindings run focused Rust checks on
