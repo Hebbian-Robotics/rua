@@ -44,8 +44,51 @@ PYTHON
     install -s "$target_directory"/release/hebbian-rua-{server,media} "$image_context/"
 fi
 
+prepare_runtime_base() (
+    set -euo pipefail
+    cache_directory=$RUA_RUNTIME_BASE_CACHE
+    digest_directory=$RUA_RUNTIME_BASE_DIGEST_DIR
+    mkdir -p -- "$cache_directory"
+    umask 077
+    mkdir -p -- "$digest_directory"
+    if [[ "$cache_directory" -ef "$digest_directory" || -L "$digest_directory" || ! -O "$digest_directory" ]] ||
+        ((8#$(stat -c %a "$digest_directory") & 0022)); then
+        echo "Use a separate, owner-controlled runtime digest directory." >&2
+        exit 1
+    fi
+    base_archive="$cache_directory/$base_key.tar"
+    digest_file="$digest_directory/$base_key.sha256"
+    staging_directory=$(mktemp -d)
+    trap 'rm -rf "$staging_directory"' EXIT
+    staged_archive="$staging_directory/base.tar"
+
+    # Verify a private copy so replacing the shared file cannot change what Docker loads.
+    if [[ -f "$digest_file" && ! -L "$digest_file" && -f "$base_archive" && ! -L "$base_archive" ]] &&
+        cp -P -- "$base_archive" "$staged_archive" && [[ -f "$staged_archive" && ! -L "$staged_archive" ]] &&
+        [[ $(<"$digest_file") =~ ^[a-f0-9]{64}$ ]] &&
+        [[ $(sha256sum "$staged_archive" | cut -d' ' -f1) == "$(<"$digest_file")" ]] &&
+        docker load --input "$staged_archive"; then
+        return
+    fi
+
+    docker build --platform "$platform" --target runtime-base --build-arg SOURCE_DATE_EPOCH=0 \
+        --file "$container_directory/Dockerfile" --tag "$base_tag" "$image_context"
+    docker save "$base_tag" >"$staging_directory/created.tar"
+    sha256sum "$staging_directory/created.tar" | cut -d' ' -f1 >"$staging_directory/digest"
+    mv -fT -- "$staging_directory/created.tar" "$base_archive"
+    mv -fT -- "$staging_directory/digest" "$digest_file"
+)
+
+base_options=()
+if [[ -n ${RUA_RUNTIME_BASE_CACHE:-} && -n ${RUA_RUNTIME_BASE_DIGEST_DIR:-} ]]; then
+    base_key="${platform#linux/}-$(sha256sum "$container_directory/Dockerfile" | cut -d' ' -f1)"
+    base_tag="localhost/rua-runtime-base:$base_key"
+    prepare_runtime_base
+    base_options=(--build-context "runtime-base=docker-image://$base_tag")
+fi
+
 # A fixed epoch prevents regenerated file and directory timestamps from changing layer digests.
-time docker build --platform "$platform" --label "org.opencontainers.image.revision=$source_revision" \
+time docker build "${base_options[@]}" --platform "$platform" --label "org.opencontainers.image.revision=$source_revision" \
     --build-arg SOURCE_DATE_EPOCH=0 \
     --output type=image,oci-mediatypes=true,compression=zstd,compression-level=19,force-compression=true,rewrite-timestamp=true \
     --build-arg "RUA_DEPLOYMENT_REVISION=$source_revision" \
