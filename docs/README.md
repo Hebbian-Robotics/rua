@@ -2,7 +2,7 @@
 
 ## Get started
 
-- **Assigned arm** — [Sign in to RUA Cloud](cloud-quickstart.md) and connect with the CLI or viewer.
+- **Assigned arm** — [Sign in to Hebbian RUA Cloud](cloud-quickstart.md) and connect with the CLI or viewer.
 - **Your own arm** — [Set up an SO-101 locally](getting-started.md) and run your first agent.
 - **No hardware** — [Run the MuJoCo simulation](simulation.md) and try the Python client.
 

@@ -1,4 +1,4 @@
-# RUA Cloud Quickstart
+# Hebbian RUA Cloud Quickstart
 
 Use this guide when your organizer has set up the arm and assigned it to your
 workspace. Have your sign-in email and the cloud connection details from your
@@ -7,7 +7,7 @@ organizer.
 ## Connect with the CLI
 
 1. Install the [RUA CLI](../cli/README.md#install-and-run-the-cli).
-2. If you are new to RUA Cloud, open the dashboard from your organizer, accept
+2. If you are new to Hebbian RUA Cloud, open the dashboard from your organizer, accept
    the Beta Terms when prompted, and verify your email. The CLI sign-in page
    requires an existing account. Accept your workspace invite with the same
    account if your organizer sent one.
@@ -28,7 +28,7 @@ organizer.
    by default and prints the API URL it saved. For another deployment,
    pass its dashboard or gateway origin with
    `--cloud-url` or set `RUA_CLOUD_URL`. The origin must serve
-   `/rua-cloud.json` with `apiUrl` and `clientId`. Rua Cloud uses an
+   `/rua-cloud.json` with `apiUrl` and `clientId`. Hebbian RUA Cloud uses an
    `authUrl` field for its hosted provider. A gateway that accepts access
    tokens from another OpenID Connect provider can publish `oidcIssuer`
    in its place. See [configuring CLI sign-in for a gateway](#configure-cli-sign-in-for-a-gateway).

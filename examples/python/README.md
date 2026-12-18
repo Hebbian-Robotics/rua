@@ -1,6 +1,6 @@
 # Python examples
 
-For an assigned arm, follow the [RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
+For an assigned arm, follow the [Hebbian RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
 and use its [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent). For your own
 arm, [start a local server](../../docs/getting-started.md). Use
 [simulation](../../docs/simulation.md) for testing without hardware. The examples connect to the API at `RUA_API_URL`
@@ -60,7 +60,7 @@ Run `uv run agent_quickstart.py --help` for arm, camera, server, and model
 options. See [Write your own loop](../../docs/write-your-own-loop.md) and
 [Model output](../../docs/model-output.md) when adapting the example.
 
-For RUA Cloud, follow the [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent)
+For Hebbian RUA Cloud, follow the [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent)
 to set `RUA_API_URL` and `RUA_ROBOT` and export a fresh
 `RUA_API_TOKEN` from `rua auth token`. The example passes the
 exported token to the SDK for the run. For another authenticated API,

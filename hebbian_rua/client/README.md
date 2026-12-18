@@ -54,7 +54,7 @@ from the server by run ID. The examples use the default model view.
 Use the [motion unit converters](../../docs/write-your-own-loop.md#choose-motion-units-in-the-sdk)
 to prepare direct SDK requests in your preferred units.
 
-For RUA Cloud, get the API URL, robot and token from the
+For Hebbian RUA Cloud, get the API URL, robot and token from the
 [Cloud Quickstart](../../docs/cloud-quickstart.md#run-a-terminal-agent).
 
 For an authenticated API, pass its HTTPS URL and token explicitly as

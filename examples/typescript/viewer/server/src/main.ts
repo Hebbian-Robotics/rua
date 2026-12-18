@@ -36,7 +36,7 @@ if (values.help) {
 
 --api-url (or RUA_API_URL) defaults to the local server at http://127.0.0.1:8792, which needs no sign-in.
 Select a robot by alias, location or UUID (or RUA_ROBOT), or by one of its arm IDs. With one robot, it is used.
-Set RUA_API_TOKEN to a production Rua Cloud account token to connect directly. Use --api-url for another instance.
+Set RUA_API_TOKEN to a production Hebbian RUA Cloud account token to connect directly. Use --api-url for another instance.
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
 Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.

@@ -1,7 +1,7 @@
 # Get started with an SO-101
 
 Use the browser viewer to check your own SO-101 and run your first agent.
-For an assigned arm, follow the [RUA Cloud Quickstart](cloud-quickstart.md).
+For an assigned arm, follow the [Hebbian RUA Cloud Quickstart](cloud-quickstart.md).
 
 ## Before you start
 
