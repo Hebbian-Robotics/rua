@@ -79,16 +79,23 @@ pub struct RobotRoute {
     pub controller_id: String,
 }
 
+pub enum RobotLookup {
+    Found(RobotRoute),
+    // WHY: A catalog-backed miss already has the assignments needed to check retirement.
+    Missing(Option<CatalogView>),
+}
+
 impl CatalogView {
-    pub(crate) fn into_robot_route(self, robot: Uuid) -> Option<RobotRoute> {
+    pub(crate) fn into_robot_route(mut self, robot: Uuid) -> RobotLookup {
         let id = robot.to_string();
-        self.robots
-            .into_iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| RobotRoute {
-                workspace_id: entry.workspace_id,
-                controller_id: entry.controller_id,
-            })
+        let Some(index) = self.robots.iter().position(|entry| entry.id == id) else {
+            return RobotLookup::Missing(Some(self));
+        };
+        let entry = self.robots.swap_remove(index);
+        RobotLookup::Found(RobotRoute {
+            workspace_id: entry.workspace_id,
+            controller_id: entry.controller_id,
+        })
     }
 }
 
@@ -188,7 +195,7 @@ pub trait WorkspaceCatalog: Send + Sync {
         actor: &Actor,
         controllers: &[ControllerDescriptor],
         robot: Uuid,
-    ) -> anyhow::Result<Option<RobotRoute>> {
+    ) -> anyhow::Result<RobotLookup> {
         Ok(self.view(actor, controllers).await?.into_robot_route(robot))
     }
 

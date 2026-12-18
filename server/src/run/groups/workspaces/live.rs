@@ -1,3 +1,4 @@
+use crate::workspace_catalog::RobotLookup;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -322,13 +323,19 @@ pub(super) async fn authorized_robot(
         .robot_route(actor, &controllers, robot_id)
         .await
         .map_err(|error| catalog_failure(&error))?;
-    let Some(robot) = route else {
-        // WHY: Distinguishing a retired robot from a hidden one needs the caller's arm assignments.
-        let view = state
-            .catalog(actor.clone(), &controllers)
-            .await
-            .map_err(|error| catalog_failure(&error))?;
-        return Err(super::robots::retired_robot(state, &controllers, &view, robot_id).await);
+    let robot = match route {
+        RobotLookup::Found(robot) => robot,
+        RobotLookup::Missing(view) => {
+            return Err(
+                super::robots::retired_robot(state, &controllers, robot_id, async {
+                    match view {
+                        Some(view) => Ok(view),
+                        None => state.catalog(actor.clone(), &controllers).await,
+                    }
+                })
+                .await,
+            );
+        }
     };
     let group = state
         .directory
@@ -396,13 +403,13 @@ impl SharedControllerAccess {
             return Authorization::Unavailable;
         };
         match route {
-            Some(robot)
+            RobotLookup::Found(robot)
                 if robot.workspace_id == self.workspace
                     && self.state.directory.group(&robot.controller_id).is_some() =>
             {
                 Authorization::Authorized
             }
-            _ => Authorization::Denied,
+            RobotLookup::Found(_) | RobotLookup::Missing(_) => Authorization::Denied,
         }
     }
 }

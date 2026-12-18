@@ -50,7 +50,7 @@ async fn read(
     match observe_visible(&state, &view, can_control, Some(robot_id)).await {
         Ok(mut robots) => match robots.pop() {
             Some(robot) => Json(robot).into_response(),
-            None => retired_robot(&state, &controllers, &view, robot_id).await,
+            None => retired_robot(&state, &controllers, robot_id, async { Ok(view) }).await,
         },
         Err(response) => response,
     }
@@ -62,8 +62,8 @@ async fn read(
 pub(super) async fn retired_robot(
     state: &Workspaces,
     controllers: &[ControllerDescriptor],
-    view: &CatalogView,
     robot_id: Uuid,
+    catalog: impl Future<Output = anyhow::Result<CatalogView>>,
 ) -> Response {
     let Ok(id) = hebbian_contracts::RobotId::try_from(robot_id.to_string()) else {
         return robot_unavailable();
@@ -80,6 +80,10 @@ pub(super) async fn retired_robot(
                 "Robot records are unavailable",
             );
         }
+    };
+    let view = match catalog.await {
+        Ok(view) => view,
+        Err(error) => return catalog_failure(&error),
     };
     let reachable = controllers
         .iter()

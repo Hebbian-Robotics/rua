@@ -1,6 +1,6 @@
 mod robots;
 
-use crate::workspace_catalog::{RobotAccess, RobotRoute, WorkspaceCatalog};
+use crate::workspace_catalog::{RobotAccess, RobotLookup, WorkspaceCatalog};
 use anyhow::{Context, Result};
 use axum::Json;
 use axum::http::StatusCode;
@@ -95,7 +95,7 @@ impl Catalog {
         actor: &Actor,
         controllers: &[ControllerDescriptor],
         robot: Uuid,
-    ) -> Result<Option<RobotRoute>> {
+    ) -> Result<RobotLookup> {
         match &self.0 {
             Backend::External(catalog) => catalog.robot_route(actor, controllers, robot).await,
             Backend::BuiltIn(_) => Ok(self
