@@ -455,6 +455,7 @@ with the same enrollment. They retain files until the server confirms the
 digest. With an [object store archive](recording.md#recording-archives),
 confirmation follows upload to a separate prefix in the recording container.
 Archived traces remain available after server disk replacement.
+The server keeps every distinct segment without a storage quota. Only enroll trusted controllers. Monitor disk space or object storage costs and configure retention in your storage system.
 On managed servers, operators can list completed segments with
 `GET /v1/trace-archives/{controller}` and download one with
 `GET /v1/trace-archives/{controller}/{trace}`. Use the archive scope (the API group's `storage_id`, or its name if

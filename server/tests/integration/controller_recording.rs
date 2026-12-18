@@ -235,7 +235,8 @@ async fn exercise_recorder_cleanup(
         RecorderShutdown::Requested => manager.stop_recording(),
         RecorderShutdown::Unexpected => std::fs::write(quit, [])?,
     }
-    tokio::time::timeout(deadline, manager.wait_until_inactive()).await?;
+    // WHY: Shutdown allows 10 seconds for SIGINT and 5 for SIGTERM before forced cleanup.
+    tokio::time::timeout(Duration::from_secs(20), manager.wait_until_inactive()).await?;
     match shutdown {
         RecorderShutdown::Requested => assert!(
             matches!(manager.recording_status(), RecordingStatus::Finished { name: finished, warning: None } if name == finished)
