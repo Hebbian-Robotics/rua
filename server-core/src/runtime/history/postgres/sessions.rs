@@ -3,7 +3,7 @@ use hebbian_contracts::{
     RobotId, RobotSession, SessionClient, SessionEndReason, SessionPhase, SessionQuery, UnixNanos,
 };
 use serde_json::Value;
-use sqlx_core::acquire::Acquire;
+use sqlx_core::connection::Connection;
 use sqlx_core::query::query;
 use sqlx_core::query_as::query_as;
 use uuid::Uuid;

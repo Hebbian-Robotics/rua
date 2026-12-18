@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx_core::acquire::Acquire;
+use sqlx_core::connection::Connection;
 use sqlx_core::query::query;
 use sqlx_core::query_as::query_as;
 use sqlx_core::query_scalar::query_scalar;
@@ -23,6 +23,7 @@ mod sessions;
 #[derive(Clone)]
 pub(super) struct PostgresHistory {
     pool: PgPool,
+    group_slots: Arc<tokio::sync::Semaphore>,
     group: Arc<str>,
 }
 
@@ -45,9 +46,31 @@ pub(super) enum ReservationState {
     Unconfirmed,
 }
 
-/// One connection budget for all robot histories served by a server.
+// INVARIANT: One connection budget for all robot histories served by a server.
 #[derive(Clone)]
 pub struct PostgresHistoryPool(PgPool);
+
+const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(3);
+
+// INVARIANT: Keep the group slot until the connection goes back to the shared pool.
+struct HistoryConnection<'a> {
+    connection: sqlx_core::pool::PoolConnection<sqlx_postgres::Postgres>,
+    _slot: tokio::sync::SemaphorePermit<'a>,
+}
+
+impl std::ops::Deref for HistoryConnection<'_> {
+    type Target = PgConnection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.connection
+    }
+}
+
+impl std::ops::DerefMut for HistoryConnection<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.connection
+    }
+}
 
 impl PostgresHistoryPool {
     pub fn new(database_url: &str) -> Result<Self> {
@@ -60,9 +83,9 @@ impl PostgresHistoryPool {
             .map_err(|_| anyhow::anyhow!("Invalid Postgres history connection settings"))?
             .ssl_mode(PgSslMode::VerifyFull);
         let pool = PgPoolOptions::new()
-            .max_connections(12)
+            .max_connections(24)
             .acquire_slow_threshold(Duration::from_millis(250))
-            .acquire_timeout(Duration::from_secs(3))
+            .acquire_timeout(CHECKOUT_TIMEOUT)
             .connect_lazy_with(options);
         Ok(Self(pool))
     }
@@ -72,6 +95,7 @@ impl PostgresHistory {
     pub(super) fn new(pool: &PostgresHistoryPool, group: Arc<str>) -> Self {
         Self {
             pool: pool.0.clone(),
+            group_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             group,
         }
     }
@@ -83,8 +107,17 @@ impl PostgresHistory {
         fields(connections = self.pool.size(), idle = self.pool.num_idle()),
         err
     )]
-    async fn acquire(&self) -> Result<sqlx_core::pool::PoolConnection<sqlx_postgres::Postgres>> {
-        Ok(self.pool.acquire().await?)
+    async fn acquire(&self) -> Result<HistoryConnection<'_>> {
+        // WHY: Wait outside the pool so one group's blocked writes cannot occupy every connection.
+        tokio::time::timeout(CHECKOUT_TIMEOUT, async {
+            let slot = self.group_slots.acquire().await?;
+            Ok(HistoryConnection {
+                connection: self.pool.acquire().await?,
+                _slot: slot,
+            })
+        })
+        .await
+        .context("Timed out waiting for a history connection")?
     }
 
     pub(super) async fn persist_reservation(
@@ -591,4 +624,26 @@ fn session_uuid(session: Option<&SessionId>) -> Result<Option<Uuid>> {
 
 fn now() -> Result<i64> {
     Ok(UnixNanos::now().0.try_into()?)
+}
+
+#[tokio::test]
+#[ignore = "requires a TLS Postgres test database"]
+async fn saturated_group_leaves_connections_for_other_groups() -> Result<()> {
+    let pool = PostgresHistoryPool::new(&std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?)?;
+    let busy = PostgresHistory::new(&pool, "busy".into());
+    let another_handle = busy.clone();
+    let other = PostgresHistory::new(&pool, "other".into());
+
+    let first = busy.acquire().await?;
+    let _second = busy.acquire().await?;
+    let waiting = another_handle.acquire();
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        _ = &mut waiting => anyhow::bail!("A busy group took a third connection"),
+        result = other.acquire() => { result?; }
+    }
+    drop(first);
+    waiting.await?;
+    Ok(())
 }

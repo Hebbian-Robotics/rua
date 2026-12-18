@@ -823,8 +823,7 @@ mod tests {
         let pool =
             super::PostgresHistoryPool::new(&std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?)?;
         let mut writers = tokio::task::JoinSet::new();
-        // More groups than connections, all writing the same task and event IDs.
-        for _ in 0..23 {
+        for _ in 0..48 {
             let group = uuid::Uuid::new_v4().to_string();
             let history = JobHistory::open_postgres(
                 &pool,
