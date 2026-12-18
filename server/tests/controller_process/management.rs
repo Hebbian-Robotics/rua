@@ -1842,6 +1842,30 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
     Ok(())
 }
 
+// WHY: The server marks the controller online before the motor receives Activated
+// and replaces the previous attachment in its host receipt.
+async fn wait_for_motor_receipt(
+    path: &Path,
+    runtime: Uuid,
+    previous: Option<Uuid>,
+) -> Result<Uuid> {
+    timeout(STARTUP, async {
+        loop {
+            let contents = std::fs::read_to_string(path)?;
+            if let Some((owner, attachment)) = contents.trim().split_once(' ') {
+                assert_eq!(Uuid::parse_str(owner)?, runtime);
+                let attachment = Uuid::parse_str(attachment)?;
+                if Some(attachment) != previous {
+                    return Ok(attachment);
+                }
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .context("Waiting for the motor to publish a new attachment")?
+}
+
 #[tokio::test]
 async fn controller_update_preserves_the_supervised_pair_and_rejects_configuration_writes()
 -> Result<()> {
@@ -1861,14 +1885,9 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     server.end_session().await?;
     assert!(server.group.reserve(1).await.is_err());
-    let receipt = || -> Result<Uuid> {
-        let contents = std::fs::read_to_string(temporary.path().join("motor/motor.lock"))?;
-        let (runtime, attachment) = contents.trim().split_once(' ').context("motor receipt")?;
-        assert_eq!(Some(runtime), initial.motor_runtime_id.as_deref());
-        Ok(Uuid::parse_str(attachment)?)
-    };
-    let previous = receipt()?;
+    let receipt_path = temporary.path().join("motor/motor.lock");
     let public_id = Uuid::parse_str(initial.motor_runtime_id.as_deref().context("runtime")?)?;
+    let previous = wait_for_motor_receipt(&receipt_path, public_id, None).await?;
     assert!(
         server
             .group
@@ -1914,9 +1933,10 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
             .await
             .is_err()
     );
+    let replacement = wait_for_motor_receipt(&receipt_path, public_id, Some(previous)).await?;
     server
         .group
-        .status_for_motor_attachment(&reservation, receipt()?)
+        .status_for_motor_attachment(&reservation, replacement)
         .await?;
     assert!(motor.try_wait()?.is_none());
     set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
