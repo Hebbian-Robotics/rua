@@ -103,8 +103,11 @@ one adapter can belong to only one arm.
 Check the server, group, expected revision, changed fields and confirmations.
 The example uses stand-ins, so it can switch directly. For physical hardware,
 finish jobs, [end the session](sessions.md#how-a-session-ends), support the arms and disable
-them. Stop the affected controller and motor runtime before unplugging
-hardware. Measure any changed base pose in meters and radians and plan the
+them. For a local controller, keep the original hardware connected and
+reporting fresh feedback through apply. Connect any new adapters first.
+If the devices cannot coexist, stop the server and change the startup
+configuration offline before restarting. For a remote controller, stop its
+worker and motor runtime before rewiring and restart them after applying. Measure any changed base pose in meters and radians and plan the
 new bindings against the current revision. Every group needs at least one arm.
 
 ```sh

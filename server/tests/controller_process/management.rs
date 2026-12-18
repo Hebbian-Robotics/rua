@@ -1582,6 +1582,45 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
     Ok(())
 }
 
+#[tokio::test]
+async fn interrupted_activation_retries_the_committed_revision_without_incrementing() -> Result<()>
+{
+    let temporary = tempfile::tempdir()?;
+    let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let credential = super::remote_credential("pair")?;
+    let server = Server::start(temporary.path(), Some(address)).await?;
+    let mut desired = server.group.read().await?.configuration;
+    let folder = recordings_folder(temporary.path());
+    let saved = temporary.path().join("saved-history");
+    std::fs::rename(&folder, &saved)?;
+    std::fs::write(&folder, b"unavailable")?;
+    desired.arms.remove("right");
+    let restore = server.group.plan(desired).await?;
+    assert!(server.group.apply(&restore, CONFIRMED, None).await.is_err());
+    let blocked = server.group.status().await?;
+    assert_eq!(blocked.desired.revision, 2);
+    assert!(blocked.applied_revision.is_none());
+    assert_eq!(
+        server
+            .post_work(server.url("commands"))
+            .json(&json!({}))
+            .send()
+            .await?
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    std::fs::remove_file(&folder)?;
+    std::fs::rename(saved, &folder)?;
+    let (retry, arms) = tokio::join!(
+        server.group.apply(&restore, CONFIRMED, None),
+        early_manifest(address, &credential, lock_history(temporary.path())?),
+    );
+    assert_eq!(retry?.revision, 2);
+    assert_eq!(arms?, ["left"]);
+    assert_eq!(server.group.status().await?.applied_revision, Some(2));
+    Ok(())
+}
+
 async fn stop_service(service: &mut Child) -> Result<()> {
     let pid = service.id().context("Service has already exited")?;
     nix::sys::signal::kill(
