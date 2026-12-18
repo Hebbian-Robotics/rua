@@ -309,10 +309,6 @@ pub async fn upload_controller_trace(
 
     let mut file = tokio::fs::File::open(path).await?;
     let size_bytes = file.metadata().await?.len();
-    anyhow::ensure!(
-        (1..=crate::controller_trace_upload::MAX_TRACE_BYTES).contains(&size_bytes),
-        "Controller trace size is outside the upload limit"
-    );
     let mut client =
         ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT)).await?;
     let (sender, frames) = mpsc::channel(2);

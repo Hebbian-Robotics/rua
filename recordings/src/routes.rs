@@ -27,7 +27,6 @@ impl IntoResponse for Error {
                 StatusCode::SERVICE_UNAVAILABLE
             }
             Self::InvalidArchiveLocation
-            | Self::TraceQuotaExceeded
             | Self::IncompleteArchive
             | Self::Io(_)
             | Self::Json(_)

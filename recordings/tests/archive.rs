@@ -145,7 +145,7 @@ async fn an_unresponsive_archive_leaves_local_recordings_listed()
 }
 
 #[tokio::test]
-async fn trace_archive_quota_is_scoped_and_preserves_retry_receipts()
+async fn large_trace_archives_accept_new_segments_and_preserve_retries()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let objects = tempfile::tempdir()?;
     let spool = tempfile::tempdir()?;
@@ -156,15 +156,13 @@ async fn trace_archive_quota_is_scoped_and_preserves_retry_receipts()
     let existing = "a".repeat(64);
     let incoming = "b".repeat(64);
     std::fs::File::create(full_arm.join(format!("controller-{existing}-trace.jsonl")))?
-        .set_len(recordings::TRACE_QUOTA_BYTES)?;
+        .set_len(1024 * 1024 * 1024)?;
     let segment = spool.path().join("controller-trace.jsonl");
     std::fs::write(&segment, b"{\"cycle\":1}\n")?;
-    assert!(matches!(
-        archive.upload("arm", &incoming, &segment).await,
-        Err(Error::TraceQuotaExceeded)
-    ));
+    archive.upload("arm", &incoming, &segment).await?;
+    archive.upload("arm", &incoming, &segment).await?;
     archive.upload("arm", &existing, &segment).await?;
     archive.upload("other-arm", &incoming, &segment).await?;
-    assert_eq!(archive.files().await?.len(), 2);
+    assert_eq!(archive.files().await?.len(), 3);
     Ok(())
 }

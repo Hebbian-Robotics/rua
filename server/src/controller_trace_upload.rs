@@ -11,15 +11,7 @@ use hebbian_rua_controller_cloud::wire::{
     TraceUploadFrame, TraceUploadReceipt, trace_upload_frame::Message,
 };
 
-pub(crate) const MAX_TRACE_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_CHUNK_BYTES: usize = 256 * 1024;
-
-use recordings::TRACE_QUOTA_BYTES;
-
-enum LocalPublication {
-    Stored,
-    QuotaExceeded,
-}
 
 pub(crate) async fn receive(
     mut stream: Streaming<TraceUploadFrame>,
@@ -35,11 +27,6 @@ pub(crate) async fn receive(
     let directory = directories
         .get(&header.arm)
         .ok_or_else(|| Status::permission_denied("Arm is not assigned to this trace receiver"))?;
-    if !(1..=MAX_TRACE_BYTES).contains(&header.size_bytes) {
-        return Err(Status::invalid_argument(
-            "Controller trace size is outside the upload limit",
-        ));
-    }
     let staging_directory = directory.clone();
     let staged = tokio::task::spawn_blocking(move || {
         std::fs::create_dir_all(&staging_directory)?;
@@ -80,113 +67,33 @@ pub(crate) async fn receive(
         archive
             .upload(&header.arm, &sha256, staged.path())
             .await
-            .map_err(|error| match error {
-                recordings::Error::TraceQuotaExceeded => {
-                    Status::resource_exhausted(error.to_string())
-                }
-                error @ (recordings::Error::NotFound
-                | recordings::Error::RecordingInProgress
-                | recordings::Error::ArchiveUploadInProgress
-                | recordings::Error::ArchivedRecording
-                | recordings::Error::InvalidArchiveLocation
-                | recordings::Error::IncompleteArchive
-                | recordings::Error::ArchiveTimedOut
-                | recordings::Error::ArchiveReadTimedOut
-                | recordings::Error::Archive(_)
-                | recordings::Error::Io(_)
-                | recordings::Error::Json(_)
-                | recordings::Error::Task(_)) => storage_error(error),
-            })?;
+            .map_err(storage_error)?;
         return Ok(TraceUploadReceipt { sha256 });
     }
     let directory = directory.clone();
     let name = format!("controller-{sha256}-trace.jsonl");
-    let publication = tokio::task::spawn_blocking(move || {
-        publish_local(&directory, &name, header.size_bytes, staged)
-    })
-    .await
-    .map_err(storage_error)?
-    .map_err(storage_error)?;
-    match publication {
-        LocalPublication::Stored => Ok(TraceUploadReceipt { sha256 }),
-        LocalPublication::QuotaExceeded => Err(Status::resource_exhausted(
-            "Local controller trace storage is full",
-        )),
-    }
+    tokio::task::spawn_blocking(move || publish_local(&directory, &name, staged))
+        .await
+        .map_err(storage_error)?
+        .map_err(storage_error)?;
+    Ok(TraceUploadReceipt { sha256 })
 }
 
 fn publish_local(
     directory: &Path,
     name: &str,
-    size: u64,
     staged: tempfile::NamedTempFile,
-) -> std::io::Result<LocalPublication> {
-    let destination = directory.join(name);
-    if !destination.try_exists()? {
-        let mut stored = 0_u64;
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let entry_name = entry.file_name();
-            let is_received_trace = entry_name.to_str().is_some_and(|name| {
-                name.strip_prefix("controller-")
-                    .and_then(|suffix| suffix.strip_suffix("-trace.jsonl"))
-                    .is_some_and(|digest| {
-                        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-            });
-            if is_received_trace && entry.file_type()?.is_file() {
-                stored = stored.saturating_add(entry.metadata()?.len());
-            }
-        }
-        if stored.saturating_add(size) > TRACE_QUOTA_BYTES {
-            return Ok(LocalPublication::QuotaExceeded);
-        }
-        // INVARIANT: Retries are idempotent and cannot overwrite a published segment.
-        match staged.persist_noclobber(destination) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.error),
-        }
+) -> std::io::Result<()> {
+    // INVARIANT: Retries cannot overwrite a published segment.
+    match staged.persist_noclobber(directory.join(name)) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.error),
     }
-    // INVARIANT: The controller can discard its copy after this acknowledgement.
-    std::fs::File::open(directory)?.sync_all()?;
-    Ok(LocalPublication::Stored)
+    std::fs::File::open(directory)?.sync_all()
 }
 
 fn storage_error(error: impl std::fmt::Display) -> Status {
     tracing::warn!(%error, "Cannot store controller trace");
     Status::unavailable("Controller trace storage is unavailable")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_full_trace_directory_refuses_new_files_but_acknowledges_retries() -> std::io::Result<()> {
-        let directory = tempfile::tempdir()?;
-        let existing = format!("controller-{}-trace.jsonl", "a".repeat(64));
-        std::fs::File::create(directory.path().join(&existing))?.set_len(TRACE_QUOTA_BYTES)?;
-        let incoming = format!("controller-{}-trace.jsonl", "b".repeat(64));
-        assert!(matches!(
-            publish_local(
-                directory.path(),
-                &incoming,
-                1,
-                tempfile::NamedTempFile::new_in(directory.path())?
-            )?,
-            LocalPublication::QuotaExceeded
-        ));
-        assert!(!directory.path().join(incoming).exists());
-        assert!(matches!(
-            publish_local(
-                directory.path(),
-                &existing,
-                1,
-                tempfile::NamedTempFile::new_in(directory.path())?
-            )?,
-            LocalPublication::Stored
-        ));
-        Ok(())
-    }
 }
