@@ -49,8 +49,8 @@ pub use jobs::JobError;
 pub use previews::PosePreviewBatchError;
 pub use required_cameras::CameraInventorySource;
 pub use session::{
-    CONNECTION_REQUIRED, ClientAccount, ClientConnection, ClientIdentity, RobotSessions,
-    SessionOrigin, SessionRecord,
+    CONNECTION_REQUIRED, ClientAccount, ClientConnection, ClientIdentity, IDLE_LIMIT,
+    RobotSessions, SessionOrigin, SessionRecord,
 };
 pub use state::{arm_state, server_state};
 pub use submissions::{CommandOutcomeUnknown, RequestError};

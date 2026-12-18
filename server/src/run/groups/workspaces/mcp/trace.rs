@@ -2,14 +2,15 @@
 // Each connection an app makes to a robot is one task in the robot's run history,
 // holding its tool calls and linking the jobs they start.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use hebbian_contracts::{
     AgentHistoryEvent, AgentHistoryPayload, ClientName, JobTraceContext, McpTool, TaskOutcome,
     UnixNanos,
 };
+use hebbian_rua_core::runtime::IDLE_LIMIT;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -75,63 +76,63 @@ pub(super) fn job_trace(connection_id: &str, tool_call_id: &str) -> JobTraceCont
     }
 }
 
-// INVARIANT: Only tasks started here receive events, so a call with an unknown
-// or refused connection id cannot write to a task. Some tools act on a robot
-// without a connection id, such as stopping an arm; their calls belong to the
-// app's most recently used connection, which is last. A task stays open until
-// its app disconnects or the server stops, which ends every session, so an app
-// cannot push a live connection out of history.
-type OpenTasks = HashMap<(String, Uuid), VecDeque<String>>;
+// INVARIANT: A call with a connection id is recorded under that connection's
+// task when the task is open or the call succeeded, which proves the robot
+// accepted the connection. So a refused call with an unknown connection id
+// writes nothing, and an app cannot act through a live connection unrecorded.
+// Calls without a connection id, such as stopping an arm, belong to the app's
+// most recently used connection, which is last.
+// WHY: Sessions also end without a disconnect, such as after going idle. A task
+// unused for the idle limit is dropped, and reopens if its connection succeeds.
+type OpenTasks = HashMap<(String, Uuid), Vec<(String, Instant)>>;
 
 #[derive(Clone, Default)]
 pub(super) struct AppTasks(Arc<Mutex<OpenTasks>>);
 
 impl AppTasks {
     fn with_tasks<T>(&self, operate: impl FnOnce(&mut OpenTasks) -> T) -> T {
-        operate(
-            &mut self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        let mut tasks = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tasks.retain(|_, open| {
+            open.retain(|(_, last_used)| last_used.elapsed() < IDLE_LIMIT);
+            !open.is_empty()
+        });
+        operate(&mut tasks)
     }
 
-    fn start(&self, app: &CallingApp, robot_id: Uuid, task_id: String) {
+    // INVARIANT: Returns false, and changes nothing, unless the task is open or
+    // `open_if_closed` is set.
+    fn use_task(
+        &self,
+        app: &CallingApp,
+        robot_id: Uuid,
+        task_id: &str,
+        open_if_closed: bool,
+    ) -> bool {
         self.with_tasks(|tasks| {
             let open = tasks.entry((app.key.clone(), robot_id)).or_default();
-            open.retain(|open_task| *open_task != task_id);
-            open.push_back(task_id);
-        });
-    }
-
-    // INVARIANT: False, and nothing changes, when the task is not open.
-    fn resume(&self, app: &CallingApp, robot_id: Uuid, task_id: &str) -> bool {
-        self.with_tasks(|tasks| {
-            let Some(open) = tasks.get_mut(&(app.key.clone(), robot_id)) else {
-                return false;
-            };
-            let Some(position) = open.iter().position(|open_task| open_task == task_id) else {
-                return false;
-            };
-            if let Some(task) = open.remove(position) {
-                open.push_back(task);
+            let known = open.iter().any(|(open_task, _)| open_task == task_id);
+            if known || open_if_closed {
+                open.retain(|(open_task, _)| open_task != task_id);
+                open.push((task_id.to_owned(), Instant::now()));
             }
-            true
+            known || open_if_closed
         })
     }
 
     fn latest(&self, app: &CallingApp, robot_id: Uuid) -> Option<String> {
-        self.with_tasks(|tasks| tasks.get(&(app.key.clone(), robot_id))?.back().cloned())
+        self.with_tasks(|tasks| {
+            let (task_id, _) = tasks.get_mut(&(app.key.clone(), robot_id))?.last_mut()?;
+            Some(task_id.clone())
+        })
     }
 
     fn finish(&self, app: &CallingApp, robot_id: Uuid, task_id: &str) {
         self.with_tasks(|tasks| {
-            let key = (app.key.clone(), robot_id);
-            if let Some(open) = tasks.get_mut(&key) {
-                open.retain(|open_task| open_task != task_id);
-                if open.is_empty() {
-                    tasks.remove(&key);
-                }
+            if let Some(open) = tasks.get_mut(&(app.key.clone(), robot_id)) {
+                open.retain(|(open_task, _)| open_task != task_id);
             }
         });
     }
@@ -241,7 +242,7 @@ impl RobotToolServer {
     ) {
         let app = CallingApp::of(&caller.actor);
         let task_id = connection_task(connection_id);
-        self.app_tasks.start(&app, robot_id, task_id.clone());
+        self.app_tasks.use_task(&app, robot_id, &task_id, true);
         let description = format!("{} connected to the robot", app.name);
         self.record_event(
             caller,
@@ -265,10 +266,11 @@ impl RobotToolServer {
             return;
         };
         let app = CallingApp::of(&caller.actor);
+        let is_error = result.is_error == Some(true);
         let task_id = match call.argument("connection_id") {
             Some(connection_id) => {
                 let task_id = connection_task(connection_id);
-                if !self.app_tasks.resume(&app, robot_id, &task_id) {
+                if !self.app_tasks.use_task(&app, robot_id, &task_id, !is_error) {
                     return;
                 }
                 task_id
@@ -279,7 +281,6 @@ impl RobotToolServer {
                 None => return,
             },
         };
-        let is_error = result.is_error == Some(true);
         let event = AgentHistoryPayload::AppToolCall {
             app: app.name.clone(),
             tool_call_id: call.id.clone(),
