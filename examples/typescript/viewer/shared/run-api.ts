@@ -45,7 +45,6 @@ export const runRequestSchema = z.object({
     .optional(),
   task: z.string().min(1),
   cameras: z.array(z.string().min(1)).default([]),
-  optionalCameras: z.array(z.string().min(1)).default([]),
   promptImages: z.array(promptImageSchema).optional(),
   settings: z.object({
     provider: providerSchema,

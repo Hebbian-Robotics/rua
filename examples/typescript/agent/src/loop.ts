@@ -52,7 +52,6 @@ export interface LoopConfig {
 
   cameras: string[];
 
-  optionalCameras: string[];
   provider: Provider;
 
   model: string;
@@ -214,7 +213,6 @@ async function driveTask(
         ? { jobScope: { kind: "named", arms: config.arms } as const }
         : {}),
       cameras: config.cameras,
-      optionalCameras: config.optionalCameras,
       ...(config.motionLimits === undefined
         ? {}
         : { motionLimits: config.motionLimits }),
@@ -302,10 +300,6 @@ async function runLoop(
     provider: config.provider,
     model: config.model,
     cameras: config.cameras.length > 0 ? config.cameras.join(",") : null,
-    optional_cameras:
-      config.optionalCameras.length > 0
-        ? config.optionalCameras.join(",")
-        : null,
     speed_limit: null,
   });
   const first = await observe(

@@ -16,7 +16,6 @@ const loopConfig: LoopConfig = {
   arm: "follower",
   task: "Touch the block",
   cameras: ["cam"],
-  optionalCameras: [],
   provider: "anthropic",
   model: "claude-fable-5-2",
   reasoningEffort: "high",

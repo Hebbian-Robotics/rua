@@ -14,7 +14,11 @@ import {
   reasoningEffortSchema,
 } from "../../../shared/run-api.js";
 
-export const cameraModeSchema = z.enum(["required", "optional", "off"]);
+// Older preferences stored a camera mode. Preserve disabled views.
+const cameraEnabledSchema = z.preprocess(
+  (value) => (value === "off" ? false : value),
+  z.boolean().catch(true),
+);
 
 const agentRunOptionsSchema = z.object({
   reasoning: reasoningEffortSchema
@@ -23,10 +27,7 @@ const agentRunOptionsSchema = z.object({
   preferredInferenceMode: inferenceModeSchema
     .catch(DEFAULT_INFERENCE_MODE)
     .default(DEFAULT_INFERENCE_MODE),
-  cameras: z
-    .record(z.string(), cameraModeSchema.catch("required"))
-    .catch({})
-    .default({}),
+  cameras: z.record(z.string(), cameraEnabledSchema).catch({}).default({}),
 });
 
 const VIEWER_PREFERENCES_KEY = "hebbian-viewer-preferences";

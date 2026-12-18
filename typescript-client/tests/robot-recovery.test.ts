@@ -119,7 +119,7 @@ test("an observation carries the note and extra lines above the state, and names
   const robot = createRobotTools({
     connection,
     arm: "follower",
-    optionalCameras: ["phone"],
+    cameras: ["phone"],
   });
   const observation = await robot.observe({
     note: "After the tools ran.",

@@ -92,7 +92,7 @@ function AgentControlWithPreferences({
           })),
         }
       : serverState,
-    cameraNames: [],
+    cameraNames: ["front", "wrist"],
     agent,
     startingRun: false,
     onStartRun,
@@ -211,13 +211,13 @@ test("clicking the single disabled arm reveals Enable and leaves it unchecked", 
     "fieldset button[data-reveal-enable-arm]",
   );
   expect(
-    view.querySelector('fieldset input[type="checkbox"]:checked'),
+    enable.closest("fieldset")?.querySelector('input[type="checkbox"]:checked'),
   ).toBeNull();
   await act(async () => enable.click());
 
   expect(requestedArms).toEqual(["follower"]);
   expect(
-    view.querySelector('fieldset input[type="checkbox"]:checked'),
+    enable.closest("fieldset")?.querySelector('input[type="checkbox"]:checked'),
   ).toBeNull();
 });
 
@@ -247,6 +247,29 @@ test("a disabled arm offers a direct link to Enable without submitting", async (
   });
   expect(document.activeElement).toBe(blocker);
   expect(requests).toHaveLength(0);
+});
+
+test("camera switches preserve old exclusions and send only enabled views", async () => {
+  localStorage.setItem(
+    "hebbian-viewer-preferences",
+    JSON.stringify({
+      version: 1,
+      agentRunOptions: { cameras: { front: "off", wrist: "required" } },
+    }),
+  );
+  const requests: RunRequest[] = [];
+  await mountAgentControl(requests);
+  const front = requireControl<HTMLInputElement>("#agent-camera-front");
+  const wrist = requireControl<HTMLInputElement>("#agent-camera-wrist");
+  expect(front.checked).toBe(false);
+  expect(wrist.checked).toBe(true);
+  await act(async () => front.click());
+  await act(async () => wrist.click());
+  await selectOption(providerSelect(), "OpenAI");
+  await selectOption(modelSelect(), "GPT-6 Sol");
+  await enterText(requireControl<HTMLTextAreaElement>("textarea"), "Inspect");
+  await act(async () => startButton().click());
+  expect(requests[0]?.cameras).toEqual(["front"]);
 });
 
 test("a custom model is saved, restored on reload, and submitted by ID", async () => {
@@ -283,8 +306,7 @@ test("a custom model is saved, restored on reload, and submitted by ID", async (
     {
       arm: "follower",
       task: "Inspect the work area",
-      cameras: [],
-      optionalCameras: [],
+      cameras: ["front", "wrist"],
       settings: {
         provider: "openai",
         model: "gpt-custom-preview",

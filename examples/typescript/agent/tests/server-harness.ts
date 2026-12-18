@@ -198,7 +198,10 @@ export class ScriptedServer {
           mode: this.armMode,
         });
       }
-      const names = (body["required_cameras"] ?? []) as string[];
+      const names = [
+        ...((body["required_cameras"] ?? []) as string[]),
+        ...((body["optional_cameras"] ?? []) as string[]),
+      ];
       return Response.json({
         status: "observation_captured",
         state: this.serverStateMessage().state,
@@ -212,7 +215,7 @@ export class ScriptedServer {
             },
           ]),
         ),
-        missing_optional_cameras: body["optional_cameras"] ?? [],
+        missing_optional_cameras: [],
       });
     }
     if (path === "/commands") {

@@ -131,7 +131,7 @@ def test_unresponsive_optional_camera_does_not_stall_observation(
                     client.session(record=False),
                 ):
                     assert (await client.arm(ARM).enable()).completed
-                    robot = RobotTools(client, ARM, optional_cameras=["front"])
+                    robot = RobotTools(client, ARM, cameras=["front"])
                     observation = await asyncio.wait_for(robot.observe(), timeout=3)
                     assert requested.is_set()
                     assert "Arm state:" in observation.text

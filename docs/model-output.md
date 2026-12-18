@@ -22,6 +22,13 @@ views keep the server's `stop_required_waypoint_indices` and its guidance for
 
 ## Images during jobs
 
+For model tools, `cameras` in Python and TypeScript and `with_cameras` in Rust
+select views to sample when available. A missing feed leaves the other views
+and arm state usable. Each observation tries the selected cameras again.
+To require a feed for observations and throughout motion, move its name to
+`required_cameras` in Python, `requiredCameras` in TypeScript, or
+`with_required_cameras` in Rust.
+
 Model jobs sample configured cameras during motion, independently of
 recording. The server timestamps retrieval. Slow or unavailable cameras
 can leave gaps without delaying motion.
