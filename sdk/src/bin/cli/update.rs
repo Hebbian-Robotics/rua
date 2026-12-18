@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use self_update::backends::github::Update;
@@ -148,18 +148,21 @@ fn lock_due_check(install_root: &Path) -> Option<File> {
         .open(install_root.join(".update-check.lock"))
         .ok()?;
     lock.try_lock().ok()?;
+    check_due(install_root, SystemTime::now()).then_some(lock)
+}
+
+fn check_due(install_root: &Path, now: SystemTime) -> bool {
     let stamp = install_root.join(".last-update-check");
     let interval = if fs::read_to_string(&stamp).is_ok_and(|status| status == "complete") {
         CHECK_INTERVAL
     } else {
         RETRY_INTERVAL
     };
-    let recently_checked = fs::metadata(stamp)
+    fs::metadata(stamp)
         .and_then(|metadata| metadata.modified())
         .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|age| age < interval);
-    (!recently_checked).then_some(lock)
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_none_or(|age| age >= interval)
 }
 
 fn record_check(install_root: &Path, completed: bool) {
@@ -389,19 +392,6 @@ mod tests {
     fn automatic_checks_are_exclusive_and_throttled() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         let install_root = temporary.path();
-        let age_stamp = |age: Duration| -> io::Result<()> {
-            let stamp = OpenOptions::new()
-                .write(true)
-                .open(install_root.join(".last-update-check"))?;
-            stamp.set_times(
-                std::fs::FileTimes::new().set_modified(
-                    std::time::SystemTime::now()
-                        .checked_sub(age)
-                        .expect("a positive age"),
-                ),
-            )
-        };
-
         let first_check = lock_due_check(install_root);
         assert!(
             first_check.is_some(),
@@ -413,40 +403,17 @@ mod tests {
         );
         drop(first_check);
 
-        record_check(install_root, true);
-        assert!(
-            lock_due_check(install_root).is_none(),
-            "a completed check snoozes immediate rechecks"
-        );
-        age_stamp(Duration::from_hours(6))?;
-        assert!(
-            lock_due_check(install_root).is_none(),
-            "a six-hour-old completion is still inside the day-long cooldown"
-        );
-        age_stamp(Duration::from_hours(25))?;
-        let due = lock_due_check(install_root);
-        assert!(
-            due.is_some(),
-            "a day-old completion makes the check due again"
-        );
-        drop(due);
-
-        record_check(install_root, false);
-        assert!(
-            lock_due_check(install_root).is_none(),
-            "a failed check snoozes immediate rechecks"
-        );
-        age_stamp(Duration::from_hours(6))?;
-        assert!(
-            lock_due_check(install_root).is_some(),
-            "a six-hour-old failure is past the five-minute retry cooldown"
-        );
-        record_check(install_root, false);
-        age_stamp(Duration::from_mins(4))?;
-        assert!(
-            lock_due_check(install_root).is_none(),
-            "a four-minute-old failure is still inside the retry cooldown"
-        );
+        for (completed, cooldown) in [
+            (true, Duration::from_hours(24)),
+            (false, Duration::from_mins(5)),
+        ] {
+            record_check(install_root, completed);
+            let recorded = fs::metadata(install_root.join(".last-update-check"))?.modified()?;
+            assert!(!check_due(install_root, recorded));
+            let deadline = recorded + cooldown;
+            assert!(!check_due(install_root, deadline - Duration::from_secs(1)));
+            assert!(check_due(install_root, deadline));
+        }
         Ok(())
     }
 
