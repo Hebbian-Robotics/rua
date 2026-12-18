@@ -449,22 +449,37 @@ mod event_http_tests {
         (link, endpoint)
     }
 
-    async fn next_event(response: &mut reqwest::Response) -> String {
-        let mut buffer = Vec::new();
-        loop {
-            let chunk = tokio::time::timeout(Duration::from_secs(2), response.chunk())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            buffer.extend_from_slice(&chunk);
-            if buffer.windows(2).any(|window| {
-                window
-                    == b"
+    // INVARIANT: Exactly one event per call; unconsumed bytes survive for the next call.
+    struct EventStream {
+        response: reqwest::Response,
+        buffered: Vec<u8>,
+    }
 
-"
-            }) {
-                return String::from_utf8(buffer).unwrap();
+    impl EventStream {
+        fn new(response: reqwest::Response) -> Self {
+            Self {
+                response,
+                buffered: Vec::new(),
+            }
+        }
+
+        async fn next_event(&mut self) -> String {
+            loop {
+                if let Some(boundary) = self
+                    .buffered
+                    .windows(2)
+                    .position(|window| window == b"\n\n")
+                {
+                    let event = self.buffered[..boundary].to_vec();
+                    self.buffered.drain(..boundary + 2);
+                    return String::from_utf8(event).unwrap();
+                }
+                let chunk = tokio::time::timeout(Duration::from_secs(2), self.response.chunk())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                self.buffered.extend_from_slice(&chunk);
             }
         }
     }
@@ -524,31 +539,35 @@ mod event_http_tests {
             .unwrap();
         runtime.block_on(async {
             wait_for_event_stream(&client, &url).await;
-            let mut first = client
-                .get(&url)
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-            let snapshot = next_event(&mut first).await;
+            let mut first = EventStream::new(
+                client
+                    .get(&url)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap(),
+            );
+            let snapshot = first.next_event().await;
             let (kind, cursor, _) = parse_event(&snapshot);
             assert_eq!(kind, "snapshot");
             let mut previous_sequence = event_sequence(&cursor);
             drop(first);
 
             link.take().unwrap().close();
-            let mut resumed = client
-                .get(&url)
-                .header("Last-Event-ID", cursor)
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
+            let mut resumed = EventStream::new(
+                client
+                    .get(&url)
+                    .header("Last-Event-ID", cursor)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap(),
+            );
             let mut saw_replayed_resync = false;
             for _ in 0..32 {
-                let raw = next_event(&mut resumed).await;
+                let raw = resumed.next_event().await;
                 let (kind, id, data) = parse_event(&raw);
                 if kind != "server" {
                     continue;
@@ -591,8 +610,8 @@ mod event_http_tests {
                 for (name, value) in headers {
                     request = request.header(name, value);
                 }
-                let mut response = request.send().await.unwrap().error_for_status().unwrap();
-                let raw = next_event(&mut response).await;
+                let response = request.send().await.unwrap().error_for_status().unwrap();
+                let raw = EventStream::new(response).next_event().await;
                 let (kind, _, snapshot) = parse_event(&raw);
                 assert_eq!(kind, "snapshot");
                 assert_eq!(
@@ -617,15 +636,31 @@ mod event_http_tests {
                 );
             }
 
-            server.job_runtime().events.invalidate_server_state();
-            for cursor in [None, Some("old-instance:1")] {
-                let mut request = client.get(&url);
-                if let Some(cursor) = cursor {
-                    request = request.header("Last-Event-ID", cursor);
+            // WHY: The publisher legitimately restores availability within one 100 ms
+            // cycle, so a single 503 assertion races the republish. An observed 503 is
+            // only possible once invalidation removed the snapshot, so each cursor is
+            // proven the first time it surfaces; re-invalidating converges without
+            // ever admitting a false pass.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut unproven = vec![None, Some("old-instance:1")];
+            while !unproven.is_empty() {
+                server.job_runtime().events.invalidate_server_state();
+                let mut remaining = Vec::new();
+                for cursor in unproven {
+                    let mut request = client.get(&url);
+                    if let Some(cursor) = cursor {
+                        request = request.header("Last-Event-ID", cursor);
+                    }
+                    if request.send().await.unwrap().status()
+                        != reqwest::StatusCode::SERVICE_UNAVAILABLE
+                    {
+                        remaining.push(cursor);
+                    }
                 }
-                assert_eq!(
-                    request.send().await.unwrap().status(),
-                    reqwest::StatusCode::SERVICE_UNAVAILABLE
+                unproven = remaining;
+                assert!(
+                    unproven.is_empty() || tokio::time::Instant::now() < deadline,
+                    "invalidation never made the event stream unavailable"
                 );
             }
             link.close();
