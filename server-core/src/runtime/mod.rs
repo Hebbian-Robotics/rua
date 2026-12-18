@@ -43,7 +43,7 @@ pub use command_service::CommandError;
 pub use compiled_jobs::{JobCompilation, RetainedJobArtifact};
 pub use events::{EventSubscription, ServerEvent, StreamNotice, StreamPayload};
 pub use execution_registry::ExecutionRefusal;
-pub use history::{AgentEventReceipt, HistorySources, JobHistory};
+pub use history::{AgentEventReceipt, HistorySources, JobHistory, PostgresHistoryPool};
 pub use job_images::JobCameraSource;
 pub use jobs::JobError;
 pub use previews::PosePreviewBatchError;
@@ -312,12 +312,12 @@ impl JobRuntime {
 
     pub fn attach_postgres_job_history(
         &self,
-        database_url: &str,
+        pool: &PostgresHistoryPool,
         group: Arc<str>,
         sources: HistorySources,
     ) -> anyhow::Result<()> {
         self.job_history
-            .set(JobHistory::open_postgres(database_url, group, sources)?)
+            .set(JobHistory::open_postgres(pool, group, sources))
             .map_err(|_| anyhow::anyhow!("Job history is already attached"))
     }
 

@@ -380,7 +380,39 @@ type CurrentRobot = Arc<dyn Fn() -> Option<hebbian_contracts::RobotId> + Send + 
 
 type CurrentSession = Arc<dyn Fn() -> Option<hebbian_contracts::SessionId> + Send + Sync>;
 
+#[derive(Clone)]
+struct ServerHistory {
+    pool: hebbian_rua_core::runtime::PostgresHistoryPool,
+    namespace: String,
+}
+
+impl ServerHistory {
+    fn from_environment(runtime: &tokio::runtime::Handle) -> anyhow::Result<Option<Self>> {
+        let Some(database_url) = std::env::var_os("RUA_HISTORY_DATABASE_URL") else {
+            return Ok(None);
+        };
+        let database_url = database_url
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("Invalid Postgres history connection settings"))?;
+        let namespace = std::env::var("RUA_HISTORY_NAMESPACE")
+            .context("Set RUA_HISTORY_NAMESPACE for Postgres history")?;
+        ensure!(
+            !namespace.is_empty()
+                && namespace
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+            "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
+        );
+        let _runtime = runtime.enter();
+        Ok(Some(Self {
+            pool: hebbian_rua_core::runtime::PostgresHistoryPool::new(&database_url)?,
+            namespace,
+        }))
+    }
+}
+
 struct RunningApi {
+    history: Option<ServerHistory>,
     storage_id: String,
     trace_directories: Vec<PathBuf>,
     controllers: ControllerGroups,
@@ -394,6 +426,7 @@ struct RunningApi {
 impl RunningApi {
     fn start(
         mut deployment: ApiDeployment,
+        history: Option<ServerHistory>,
         parked: bool,
         activation: Option<&ControllerActivation>,
         archive: Option<&crate::RecordingArchiveFactory>,
@@ -409,6 +442,7 @@ impl RunningApi {
                 .map(|arm| (arm.name.as_str(), &arm.config)),
         );
         Ok(Self {
+            history,
             storage_id: deployment.storage_id,
             trace_directories: server_api::trace_directories(
                 trace_directories.iter().map(PathBuf::as_path),
@@ -428,7 +462,6 @@ impl RunningApi {
 
     fn attach_history(
         &self,
-        runtime: &tokio::runtime::Handle,
         job_runtime: &JobRuntime,
         mounted: &web::Mounted,
         current_robot: CurrentRobot,
@@ -440,26 +473,9 @@ impl RunningApi {
             current_robot,
             current_session,
         };
-        if let Some(database_url) = std::env::var_os("RUA_HISTORY_DATABASE_URL") {
-            let database_url = database_url
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("Invalid Postgres history connection settings"))?;
-            let namespace = std::env::var("RUA_HISTORY_NAMESPACE")
-                .context("Set RUA_HISTORY_NAMESPACE for Postgres history")?;
-            ensure!(
-                !namespace.is_empty()
-                    && namespace
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-                "RUA_HISTORY_NAMESPACE must contain only letters, digits, or hyphens",
-            );
-            let namespace = format!("{namespace}/groups/{}", self.storage_id);
-            let _runtime = runtime.enter();
-            job_runtime.attach_postgres_job_history(
-                &database_url,
-                Arc::from(namespace),
-                sources(),
-            )?;
+        if let Some(history) = &self.history {
+            let group = format!("{}/groups/{}", history.namespace, self.storage_id);
+            job_runtime.attach_postgres_job_history(&history.pool, Arc::from(group), sources())?;
         } else {
             job_runtime.attach_job_history(
                 &self.web.recordings_directory.join("history.sqlite3"),
@@ -525,13 +541,7 @@ impl RunningApi {
             assignment.cloned(),
             move || availability.iter().all(|available| available()),
         );
-        self.attach_history(
-            runtime,
-            &job_runtime,
-            &mounted,
-            current_robot,
-            current_session,
-        )?;
+        self.attach_history(&job_runtime, &mounted, current_robot, current_session)?;
         if let Some(days) = history_retention_days()? {
             spawn_history_retention(runtime, Arc::downgrade(&job_runtime), days);
         }
