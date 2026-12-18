@@ -248,3 +248,30 @@ target and advance it once for a new target. Verification records the exact
 current revision and configuration. Report access denial as SQLSTATE
 `42501`, a stale revision as `40001`, an invalid binding as `22023` and an
 occupied device as `23505`.
+
+## Upgrade saved controller configurations
+
+Before upgrading from a version that wrote `parked`, stop the server and
+back up the configuration directory. Remove any retired groups from the
+startup configuration first. Removing `parked: true` makes a retained group
+expect hardware again.
+
+For local storage, run this in the directory passed to
+`--configuration-directory`. It updates each group and its saved revisions,
+including the verification and provisioning baselines.
+
+```bash
+set -eu
+shopt -s globstar nullglob
+for file in ./**/*.json; do
+  temporary=$(mktemp "$file.XXXXXX")
+  jq 'del(.configuration.parked, .verified_configuration.parked, .provisioning.parked)' \
+    "$file" > "$temporary"
+  mv "$temporary" "$file"
+done
+```
+
+For Postgres, apply the configuration store migration before starting the
+new server. Remove the `parked` property from every stored group revision,
+including revisions referenced by verification. Remove it from any saved
+configuration inputs and regenerate pending plans.
