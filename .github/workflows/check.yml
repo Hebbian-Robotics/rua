@@ -27,7 +27,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       documentation: ${{ steps.classify.outputs.documentation }}
-      comments: ${{ steps.classify.outputs.comments }}
+      # The Python validation lane already runs source-doc-lint.
+      comments: ${{ steps.classify.outputs.comments == 'true' && steps.classify.outputs.python != 'true' }}
       release_workflow: ${{ steps.classify.outputs.release_workflow }}
       python: ${{ steps.classify.outputs.python }}
       typescript: ${{ steps.classify.outputs.typescript }}
@@ -199,24 +200,24 @@ jobs:
         if: needs.changes.outputs.rust_full == 'true'
         shell: bash
         run: |
-          # Cargo serializes builds in the shared target directory but releases
-          # the lock while tests run, so Clippy can use that time.
-          HEBBIAN_RUA_TEST_CLI="$GITHUB_WORKSPACE/target/debug/rua" cargo test --locked --workspace --all-features &
-          workspace_tests_pid=$!
-          clippy_status=0
-          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings || clippy_status=$?
-          wait "$workspace_tests_pid"
-          exit "$clippy_status"
-      - run: cargo test --locked -p hebbian-rua-controller --no-default-features
-        if: needs.changes.outputs.rust_full == 'true'
-      - run: cargo test --locked -p hebbian-rua-core --no-default-features
-        if: needs.changes.outputs.rust_full == 'true'
-      - run: cargo check --locked -p hebbian-rua-so101 --no-default-features
-        if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust_full == 'true'
-      - run: cargo test --locked -p hebbian-rua-so101 --features host
-        if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust_full == 'true'
-      - run: cargo test --locked -p hebbian-rua-compiler
-        if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust_full == 'true'
+          # Cargo releases its build lock while tests run. Keep the other
+          # builds sequential so they share the cache without competing for it.
+          (
+            cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+            cargo test --locked -p hebbian-rua-controller --no-default-features
+            cargo test --locked -p hebbian-rua-core --no-default-features
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              cargo check --locked -p hebbian-rua-so101 --no-default-features
+              cargo test --locked -p hebbian-rua-so101 --features host
+              cargo test --locked -p hebbian-rua-compiler
+            fi
+          ) &
+          additional_checks_pid=$!
+          workspace_status=0
+          # Bash ignores SIGINT in background jobs. Recorder tests need it for shutdown.
+          HEBBIAN_RUA_TEST_CLI="$GITHUB_WORKSPACE/target/debug/rua" cargo test --locked --workspace --all-features || workspace_status=$?
+          wait "$additional_checks_pid"
+          exit "$workspace_status"
       - run: cargo clippy --locked --all-targets --all-features -p hebbian-rua -p hebbian-rua-python -- -D warnings
         if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
       - run: cargo clippy --locked -p hebbian-rua-server --test sdk --all-features -- -D warnings
