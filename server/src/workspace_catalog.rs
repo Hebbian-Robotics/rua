@@ -67,6 +67,25 @@ pub struct CatalogView {
 }
 
 #[derive(serde::Deserialize)]
+pub struct RobotRoute {
+    pub workspace_id: String,
+    pub controller_id: String,
+}
+
+impl CatalogView {
+    pub(crate) fn into_robot_route(self, robot: Uuid) -> Option<RobotRoute> {
+        let id = robot.to_string();
+        self.robots
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| RobotRoute {
+                workspace_id: entry.workspace_id,
+                controller_id: entry.controller_id,
+            })
+    }
+}
+
+#[derive(serde::Deserialize)]
 pub struct RobotIdentity {
     pub id: String,
     pub workspace_id: String,
@@ -155,6 +174,16 @@ pub trait WorkspaceCatalog: Send + Sync {
         actor: &Actor,
         controllers: &[ControllerDescriptor],
     ) -> anyhow::Result<CatalogView>;
+
+    // INVARIANT: Return only a robot that would be visible in this actor's catalog.
+    async fn robot_route(
+        &self,
+        actor: &Actor,
+        controllers: &[ControllerDescriptor],
+        robot: Uuid,
+    ) -> anyhow::Result<Option<RobotRoute>> {
+        Ok(self.view(actor, controllers).await?.into_robot_route(robot))
+    }
 
     async fn set_alias(
         &self,

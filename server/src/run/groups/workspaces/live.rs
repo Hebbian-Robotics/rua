@@ -317,18 +317,24 @@ pub(super) async fn authorized_robot(
     robot_id: uuid::Uuid,
 ) -> Result<(Arc<Group>, String), Response> {
     let controllers = state.directory.workspace_topology();
-    let view = state
-        .catalog(actor.clone(), &controllers)
+    let route = state
+        .catalog
+        .robot_route(actor, &controllers, robot_id)
         .await
         .map_err(|error| catalog_failure(&error))?;
-    let Some(robot) = view.robot(robot_id) else {
+    let Some(robot) = route else {
+        // WHY: Distinguishing a retired robot from a hidden one needs the caller's arm assignments.
+        let view = state
+            .catalog(actor.clone(), &controllers)
+            .await
+            .map_err(|error| catalog_failure(&error))?;
         return Err(super::robots::retired_robot(state, &controllers, &view, robot_id).await);
     };
     let group = state
         .directory
         .group(&robot.controller_id)
         .ok_or_else(robot_unavailable)?;
-    Ok((group, robot.workspace_id.clone()))
+    Ok((group, robot.workspace_id))
 }
 
 #[derive(Clone)]
@@ -381,10 +387,15 @@ impl SharedControllerAccess {
             Err(_) => return Authorization::Unavailable,
         };
         let controllers = self.state.directory.workspace_topology();
-        let Ok(view) = self.state.catalog(actor, &controllers).await else {
+        let Ok(route) = self
+            .state
+            .catalog
+            .robot_route(&actor, &controllers, self.robot_id)
+            .await
+        else {
             return Authorization::Unavailable;
         };
-        match view.robot(self.robot_id) {
+        match route {
             Some(robot)
                 if robot.workspace_id == self.workspace
                     && self.state.directory.group(&robot.controller_id).is_some() =>

@@ -1,6 +1,6 @@
 mod robots;
 
-use crate::workspace_catalog::{RobotAccess, WorkspaceCatalog};
+use crate::workspace_catalog::{RobotAccess, RobotRoute, WorkspaceCatalog};
 use anyhow::{Context, Result};
 use axum::Json;
 use axum::http::StatusCode;
@@ -87,6 +87,21 @@ impl Catalog {
         match &self.0 {
             Backend::External(catalog) => catalog.can_create(actor),
             Backend::BuiltIn(_) => actor.is_operator(),
+        }
+    }
+
+    pub(super) async fn robot_route(
+        &self,
+        actor: &Actor,
+        controllers: &[ControllerDescriptor],
+        robot: Uuid,
+    ) -> Result<Option<RobotRoute>> {
+        match &self.0 {
+            Backend::External(catalog) => catalog.robot_route(actor, controllers, robot).await,
+            Backend::BuiltIn(_) => Ok(self
+                .view(actor.clone(), controllers)
+                .await?
+                .into_robot_route(robot)),
         }
     }
 
