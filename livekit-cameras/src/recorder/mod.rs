@@ -146,9 +146,70 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         .and_then(|()| archive.check_startup());
     let interruption_marker_exists = interruption_marker.try_exists()?;
     let controller_interrupted = archive.controller_interrupted()? || interruption_marker_exists;
-    if interruption_marker_exists {
-        archive.json("/server/recording_errors", &json!({"source": "controller", "detail": "Motor controller unavailable during recording"}), unix_nanoseconds())?;
+    finalize_recording(
+        &archive,
+        interruption_marker_exists,
+        server_exited,
+        result,
+        state_result,
+        flush_result,
+        controller_interrupted,
+    )
+}
+
+trait RecordingFinalizer {
+    fn write_interruption_marker(&self) -> Result<(), RecorderError>;
+    fn write_status(&self, status: &serde_json::Value) -> Result<(), RecorderError>;
+    fn finish(&self) -> Result<(), RecorderError>;
+}
+
+impl RecordingFinalizer for RecordingArchive {
+    fn write_interruption_marker(&self) -> Result<(), RecorderError> {
+        self.json("/server/recording_errors", &json!({"source": "controller", "detail": "Motor controller unavailable during recording"}), unix_nanoseconds())
     }
+
+    fn write_status(&self, status: &serde_json::Value) -> Result<(), RecorderError> {
+        self.json("/recording/status", status, unix_nanoseconds())
+    }
+
+    fn finish(&self) -> Result<(), RecorderError> {
+        RecordingArchive::finish(self)
+    }
+}
+
+fn finalize_recording<A: RecordingFinalizer>(
+    archive: &A,
+    interruption_marker_exists: bool,
+    server_exited: bool,
+    result: Result<(), RecorderError>,
+    state_result: Result<(), RecorderError>,
+    flush_result: Result<(), RecorderError>,
+    controller_interrupted: bool,
+) -> Result<Option<RecordingWarning>, RecorderError> {
+    let interruption_marker_result = if interruption_marker_exists {
+        archive.write_interruption_marker()
+    } else {
+        Ok(())
+    };
+    if let Err(flush_error) = flush_result {
+        let status = recording_verdict(
+            server_exited,
+            result
+                .as_ref()
+                .err()
+                .or(state_result.as_ref().err())
+                .or(Some(&flush_error)),
+            controller_interrupted,
+        );
+        // INVARIANT: Written last, so a reader sees how the recording ended; a file without it was killed.
+        let _status_result = archive.write_status(&status);
+        let _finish_result = archive.finish();
+        // A failed periodic flush poisons GroupedWriter. Preserve its I/O error
+        // even when every later write and finish reports AttemptedWriteAfterFailure.
+        return Err(flush_error);
+    }
+
+    interruption_marker_result?;
     let status = recording_verdict(
         server_exited,
         result
@@ -159,7 +220,7 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         controller_interrupted,
     );
     // INVARIANT: Written last, so a reader sees how the recording ended; a file without it was killed.
-    let status_result = archive.json("/recording/status", &status, unix_nanoseconds());
+    let status_result = archive.write_status(&status);
     let finish_result = archive.finish();
     finish_result?;
     status_result?;
@@ -169,7 +230,6 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     }
     result?;
     state_result?;
-    flush_result?;
     Ok(controller_interrupted.then_some(RecordingWarning::ControllerInterrupted))
 }
 
