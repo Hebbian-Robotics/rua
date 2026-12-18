@@ -290,7 +290,7 @@ async fn connected_viewer_survives_original_deadline_but_lost_presence_expires()
         BTreeMap::new(),
     ));
     started.notified().await;
-    // Advance only between network calls. The first check renews access until
+    // WHY: Advance only between network calls. The first check renews access until
     // minute 19. The failed check at minute 11 must not extend it to minute 21.
     for (minutes, expected) in [(9, StatusCode::OK), (2, StatusCode::SERVICE_UNAVAILABLE)] {
         tokio::time::pause();
@@ -300,7 +300,7 @@ async fn connected_viewer_survives_original_deadline_but_lost_presence_expires()
             tokio::time::timeout(Duration::from_secs(5), checks.recv()).await?,
             Some(expected)
         );
-        // Wait for the watcher to process the response and recheck authorization.
+        // WHY: Wait for the watcher to process the response and recheck authorization.
         let _ = started.notified().now_or_never();
         tokio::time::timeout(Duration::from_secs(6), started.notified()).await?;
     }
