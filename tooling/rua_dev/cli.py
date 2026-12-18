@@ -30,10 +30,10 @@ def contracts(
     generate_contracts(frozenset(targets) or available_sdk_targets(), check=check)
 
 
-def test_rust() -> None:
+def test_rust(*packages: str) -> None:
     from rua_dev.validation import run_workspace_tests
 
-    run_workspace_tests()
+    run_workspace_tests(packages)
 
 
 def check_architecture() -> None:

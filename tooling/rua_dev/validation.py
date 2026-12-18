@@ -143,8 +143,9 @@ def check_rust() -> None:
     run_workspace_tests()
 
 
-def run_workspace_tests() -> None:
-    workspace = ["--locked", "--workspace", "--all-features"]
+def run_workspace_tests(packages: tuple[str, ...] = ()) -> None:
+    selection = [f"--package={package}" for package in packages] or ["--workspace"]
+    workspace = ["--locked", *selection, "--all-features"]
     environment = os.environ.copy()
     # WHY: PyO3 links against uv's Python outside the system library search path.
     if library_directory := sysconfig.get_config_var("LIBDIR"):

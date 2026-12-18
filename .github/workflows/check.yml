@@ -168,6 +168,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.rust == 'true'
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: ./.github/actions/setup-check-server
         if: needs.changes.outputs.rust == 'true'
@@ -219,14 +220,25 @@ jobs:
           echo "$checksum  $directory/nextest.tar.gz" | shasum -a 256 -c -
           tar -xzf "$directory/nextest.tar.gz" -C "$directory" cargo-nextest
           echo "$directory" >> "$GITHUB_PATH"
-      - name: Test and lint the Rust workspace
+      - name: Select affected Rust packages
+        id: packages
+        if: needs.changes.outputs.rust_full == 'true'
+        run: python3 .github/scripts/rust_packages.py
+      - name: Test and lint the selected Rust packages
+        env:
+          RUST_PACKAGES: ${{ steps.packages.outputs.names }}
         if: needs.changes.outputs.rust_full == 'true'
         shell: bash
         run: |
+          read -ra packages <<< "$RUST_PACKAGES"
+          selection=(--workspace)
+          if (( ${#packages[@]} )); then
+            selection=("${packages[@]/#/--package=}")
+          fi
           # Cargo releases its build lock while tests run. Keep the other
           # builds sequential so they share the cache without competing for it.
           (
-            cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+            cargo clippy --locked "${selection[@]}" --all-targets --all-features -- -D warnings
             cargo test --locked -p hebbian-rua-controller --no-default-features
             cargo test --locked -p hebbian-rua-core --no-default-features
             if [[ "$RUNNER_OS" == Linux ]]; then
@@ -238,7 +250,7 @@ jobs:
           additional_checks_pid=$!
           workspace_status=0
           # Bash ignores SIGINT in background jobs. Recorder tests need it for shutdown.
-          uv run --no-sync rua-dev test-rust || workspace_status=$?
+          uv run --no-sync rua-dev test-rust "${packages[@]}" || workspace_status=$?
           wait "$additional_checks_pid"
           exit "$workspace_status"
       - run: cargo clippy --locked --all-targets --all-features -p hebbian-rua -p hebbian-rua-python -- -D warnings
