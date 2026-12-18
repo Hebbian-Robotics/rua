@@ -554,7 +554,7 @@ impl Group {
         }
         match store.record_robot(id, &composition, recording.adopt.as_ref()) {
             Ok(robot) => {
-                // The catalog ID is offered until the first record exists.
+                // INVARIANT: The catalog ID is offered until the first record exists.
                 recording.adopt = None;
                 *self
                     .robot
