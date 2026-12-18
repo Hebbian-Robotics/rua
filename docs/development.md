@@ -70,8 +70,13 @@ The server and full lanes build the server once and run Python server tests
 with four workers. The full lane includes TypeScript integration tests and
 requires `pnpm install --frozen-lockfile`. To run server tests directly, build
 the server, set `HEBBIAN_RUA_SERVER` to its absolute path, and run
-`uv run --no-sync pytest -m server -n 4`. Rust tests default to eight threads.
-Set `RUST_TEST_THREADS` for constrained machines.
+`uv run --no-sync pytest -m server -n 4`.
+
+Run `uv run rua-dev test-rust` for the full Rust workspace. It uses
+[cargo-nextest](https://nexte.st/docs/installation/) for unit and integration
+tests and Cargo for doctests. The server and full validation lanes use the same
+command. Both runners default to eight test threads. On constrained machines,
+set `NEXTEST_TEST_THREADS` for nextest and `RUST_TEST_THREADS` for Cargo.
 
 To measure build feedback, warm the build, make a representative edit, and run
 `cargo build --locked -p hebbian-rua-server --timings`. Open

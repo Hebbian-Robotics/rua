@@ -47,14 +47,15 @@ pnpm check
 
 Install the [media prerequisites](docs/install-from-source.md#build-the-media-companion) and the
 Cargo tools pinned in the [Check workflow](.github/workflows/check.yml) for
-workspace-wide validation. Use a focused Cargo test while iterating.
+workspace-wide validation, including [cargo-nextest](https://nexte.st/docs/installation/).
+Use a focused Cargo test while iterating.
 
 ```sh
 cargo fmt
 cargo machete --with-metadata --skip-target-dir
 uv run rua-dev check-architecture
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo test --locked --workspace --all-features
+uv run rua-dev test-rust
 ```
 
 ### Python

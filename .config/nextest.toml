@@ -1,0 +1,12 @@
+[profile.default]
+test-threads = 8
+
+# Start the long-poll cancellation scenario early so shorter tests can overlap it.
+[[profile.default.overrides]]
+filter = 'test(=workspace_auth::account_tokens_enforce_scope_and_revoke_control)'
+priority = 100
+
+# Controller subprocesses briefly retain output pipes as their server exits.
+[[profile.default.overrides]]
+filter = 'package(hebbian-rua-server) & binary(=integration)'
+leak-timeout = '2s'

@@ -196,6 +196,28 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust == 'true' && needs.changes.outputs.rust_full == 'false'
       - run: cargo machete --with-metadata --skip-target-dir
         if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust == 'true'
+      - name: Install cargo-nextest
+        if: needs.changes.outputs.rust_full == 'true'
+        shell: bash
+        run: |
+          version=0.9.148
+          case "$RUNNER_OS" in
+            Linux)
+              target=x86_64-unknown-linux-gnu
+              checksum=223ba936714cc861a9cdedad5a8eb664dfdd69d6fbdf6cea6aa8184f523290dc
+              ;;
+            macOS)
+              target=universal-apple-darwin
+              checksum=6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b
+              ;;
+            *) exit 1 ;;
+          esac
+          directory="$(mktemp -d "$RUNNER_TEMP/nextest.XXXXXX")"
+          curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$directory/nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-$target.tar.gz"
+          echo "$checksum  $directory/nextest.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$directory/nextest.tar.gz" -C "$directory" cargo-nextest
+          echo "$directory" >> "$GITHUB_PATH"
       - name: Test and lint the Rust workspace
         if: needs.changes.outputs.rust_full == 'true'
         shell: bash
@@ -215,7 +237,7 @@ jobs:
           additional_checks_pid=$!
           workspace_status=0
           # Bash ignores SIGINT in background jobs. Recorder tests need it for shutdown.
-          HEBBIAN_RUA_TEST_CLI="$GITHUB_WORKSPACE/target/debug/rua" cargo test --locked --workspace --all-features || workspace_status=$?
+          uv run --no-sync rua-dev test-rust || workspace_status=$?
           wait "$additional_checks_pid"
           exit "$workspace_status"
       - run: cargo clippy --locked --all-targets --all-features -p hebbian-rua -p hebbian-rua-python -- -D warnings

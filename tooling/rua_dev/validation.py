@@ -4,7 +4,7 @@ import tomllib
 from pathlib import Path
 
 from rua_dev.models import ValidationLane
-from rua_dev.native_build import build_server
+from rua_dev.native_build import build_server, debug_binary_path
 from rua_dev.robot_assets import prepare_robot_assets
 from rua_dev.versions import check_example_pins
 
@@ -136,9 +136,20 @@ def check_rust() -> None:
             "-D",
             "warnings",
         ],
-        ["cargo", "test", "--locked", "--workspace", "--all-features"],
     ):
         subprocess.run(arguments, check=True)
+    run_workspace_tests()
+
+
+def run_workspace_tests() -> None:
+    workspace = ["--locked", "--workspace", "--all-features"]
+    # WHY: Each nextest process would otherwise build the CLI independently.
+    subprocess.run(
+        ["cargo", "nextest", "run", *workspace],
+        env={**os.environ, "HEBBIAN_RUA_TEST_CLI": str(debug_binary_path("rua"))},
+        check=True,
+    )
+    subprocess.run(["cargo", "test", *workspace, "--doc"], check=True)
 
 
 def check_python_tests(lane: ValidationLane, *, server: bool) -> None:
