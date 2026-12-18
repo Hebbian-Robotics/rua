@@ -31,7 +31,7 @@ jobs:
           - platform: linux-amd64
             runner: nscloud-ubuntu-24.04-amd64-4x16-with-cache
           - platform: linux-arm64
-            runner: nscloud-ubuntu-24.04-arm64-4x8-with-cache
+            runner: nscloud-ubuntu-24.04-arm64-16x32-with-cache
     runs-on:
       - ${{ matrix.runner }}
       - nscloud-cache-tag-rua-artifacts-${{ matrix.platform }}
@@ -76,7 +76,7 @@ jobs:
           - platform: linux-amd64
             runner: nscloud-ubuntu-24.04-amd64-4x16-with-cache
           - platform: linux-arm64
-            runner: nscloud-ubuntu-24.04-arm64-4x8-with-cache
+            runner: nscloud-ubuntu-24.04-arm64-8x16-with-cache
           - platform: macos-arm64
             runner: nscloud-macos-sequoia-arm64-6x14-with-cache
     runs-on:
