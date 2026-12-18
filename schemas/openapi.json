@@ -8863,6 +8863,28 @@
         ],
         "type": "object"
       },
+      "WorkspaceAssignments": {
+        "description": "All visible workspace memberships, including empty workspaces, and their assigned arms.",
+        "properties": {
+          "arms": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceArm"
+            },
+            "type": "array"
+          },
+          "workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceMembership"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "workspaces",
+          "arms"
+        ],
+        "type": "object"
+      },
       "WorkspaceMembership": {
         "description": "A workspace together with the current operator's role.",
         "properties": {
@@ -14065,6 +14087,44 @@
         "summary": "Create a workspace.",
         "x-rua-scope": "account",
         "x-sdk": false
+      }
+    },
+    "/v1/workspaces/assignments": {
+      "get": {
+        "operationId": "list_workspace_assignments",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceAssignments"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "List all visible workspace memberships and assigned arms together, including workspaces without arms.",
+        "x-rua-scope": "account",
+        "x-sdk": true
       }
     },
     "/v1/workspaces/{workspace_id}/arms": {

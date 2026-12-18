@@ -88,20 +88,13 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
                 )
             }
             ArmsCommand::List { workspace, .. } => {
-                let workspaces = match workspace {
-                    Some(workspace) => vec![resolve_workspace(api, &workspace).await?.to_string()],
-                    None => api
-                        .list_workspaces()
-                        .await?
-                        .workspaces
-                        .into_iter()
-                        .map(|membership| membership.workspace.id)
-                        .collect(),
+                let arms = match workspace {
+                    Some(workspace) => {
+                        let workspace_id = resolve_workspace(api, &workspace).await?.to_string();
+                        api.list_workspace_arms(&workspace_id).await?.arms
+                    }
+                    None => api.list_workspace_assignments().await?.arms,
                 };
-                let mut arms = Vec::new();
-                for workspace in workspaces {
-                    arms.extend(api.list_workspace_arms(&workspace).await?.arms);
-                }
                 json_value(&arms)
             }
         })

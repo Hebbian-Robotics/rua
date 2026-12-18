@@ -204,6 +204,13 @@ impl NativeRuaClient {
         self.api_operation(py, |api| async move { api.list_workspaces().await })
     }
 
+    fn list_workspace_assignments<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.api_operation(
+            py,
+            |api| async move { api.list_workspace_assignments().await },
+        )
+    }
+
     fn list_robots<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         self.api_operation(py, |api| async move { api.list_robots().await })
     }

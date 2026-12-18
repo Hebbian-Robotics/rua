@@ -68,6 +68,7 @@ from hebbian_rua.client.contract.server_api import (
     SessionQuery,
     TraceFile,
     WorkspaceArms,
+    WorkspaceAssignments,
     WorkspaceMemberships,
 )
 from hebbian_rua.client.contract.trace_spans import TraceSpan
@@ -330,6 +331,12 @@ class RuaClient:
     async def list_workspaces(self) -> WorkspaceMemberships:
         """List the workspaces available at the API."""
         return WorkspaceMemberships.model_validate(await self._native.list_workspaces())
+
+    async def list_workspace_assignments(self) -> WorkspaceAssignments:
+        """Read visible workspace memberships and assigned arms together."""
+        return WorkspaceAssignments.model_validate(
+            await self._native.list_workspace_assignments()
+        )
 
     async def list_robots(self) -> list[Robot]:
         """Observe every robot you can use at the API."""

@@ -147,6 +147,49 @@ async fn set_workspace_member(
     Ok(())
 }
 
+async fn workspace_assignments(
+    client: &Client,
+    base: &str,
+) -> anyhow::Result<hebbian_contracts::WorkspaceAssignments> {
+    Ok(client
+        .get(format!("{base}/v1/workspaces/assignments"))
+        .bearer_auth("teammate-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+async fn verify_workspace_revocation(
+    client: &Client,
+    base: &str,
+    workspace_id: &str,
+    robot: &str,
+    token: &str,
+) -> anyhow::Result<()> {
+    let visible = workspace_assignments(client, base).await?;
+    assert!(!visible.arms.is_empty());
+    assert!(
+        visible
+            .arms
+            .iter()
+            .all(|arm| arm.workspace_id == workspace_id)
+    );
+    let mut events = open_several_controller_events(robot, token).await?;
+    set_workspace_member(client, base, workspace_id, "remove").await?;
+    let revoked = workspace_assignments(client, base).await?;
+    assert!(revoked.workspaces.is_empty());
+    assert!(revoked.arms.is_empty());
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while events.chunk().await?.is_some() {}
+        anyhow::Ok(())
+    })
+    .await??;
+    set_workspace_member(client, base, workspace_id, "admin").await?;
+    Ok(())
+}
+
 async fn verify_account_token_api(
     client: &Client,
     base: &str,
@@ -211,14 +254,7 @@ async fn verify_account_token_api(
             .status(),
         StatusCode::FORBIDDEN,
     );
-    let mut events = open_several_controller_events(&robot, &created.token).await?;
-    set_workspace_member(client, base, workspace_id, "remove").await?;
-    tokio::time::timeout(Duration::from_secs(8), async {
-        while events.chunk().await?.is_some() {}
-        anyhow::Ok(())
-    })
-    .await??;
-    set_workspace_member(client, base, workspace_id, "admin").await?;
+    verify_workspace_revocation(client, base, workspace_id, &robot, &created.token).await?;
     let workspaces = format!("{base}/v1/workspaces");
     client
         .get(&workspaces)

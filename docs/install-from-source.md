@@ -105,6 +105,10 @@ A signed-in workspace administrator can change access with
 account ID issued by the identity provider. Instances supporting email
 invitations also accept `rua workspaces invite <workspace> <email>`.
 
+Use `GET /v1/workspaces/assignments` to read memberships and assigned
+arms together. The response includes an empty `arms` array if none are assigned.
+Workspaces with no arms still appear in `workspaces`.
+
 API clients can use `GET /v1/workspaces`, `GET /v1/robots`,
 `GET /v1/workspaces/{workspace_id}/arms`, `POST /v1/workspaces` with a JSON
 `name`, and `POST /v1/workspaces/{workspace_id}/arms` with a JSON `arm_id`.

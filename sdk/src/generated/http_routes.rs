@@ -11,7 +11,8 @@ use hebbian_contracts::{
     RevokeAccountTokenResponse, Robot, RobotAlias, RobotCorrectionRequest, RobotDescription,
     RobotSession, RobotState, RoomAccess, RunEvent, RunSpansRequest, ServerCapabilities,
     ServerInstance, ServerVersion, SessionConnection, SessionMatches, SessionQuery,
-    SetRobotAliasRequest, SubmitJobRunRequest, TraceFile, WorkspaceArms, WorkspaceMemberships,
+    SetRobotAliasRequest, SubmitJobRunRequest, TraceFile, WorkspaceArms, WorkspaceAssignments,
+    WorkspaceMemberships,
 };
 use reqwest::{Method, Response};
 
@@ -741,6 +742,22 @@ impl RuaApi {
     pub async fn list_workspaces(&self) -> Result<WorkspaceMemberships> {
         Ok(self
             .request(Method::GET, &["v1", "workspaces"], None::<&()>)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// List all visible workspace memberships and assigned arms together, including workspaces without arms.
+    ///
+    /// # Errors
+    /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
+    pub async fn list_workspace_assignments(&self) -> Result<WorkspaceAssignments> {
+        Ok(self
+            .request(
+                Method::GET,
+                &["v1", "workspaces", "assignments"],
+                None::<&()>,
+            )
             .await?
             .json()
             .await?)

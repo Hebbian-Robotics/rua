@@ -3985,6 +3985,15 @@ class SessionMatches(BaseModel):
     ]
 
 
+class WorkspaceAssignments(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: list[WorkspaceArm]
+    workspaces: list[WorkspaceMembership]
+
+
 class ArmRecord(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

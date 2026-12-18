@@ -744,27 +744,18 @@ fn account_api(
     };
     axum::Router::new()
         .route(
-            "/v1/workspaces",
+            "/v1/workspaces/assignments",
             axum::routing::get(move |headers: HeaderMap| async move {
                 match authorized(&headers).as_deref() {
                     Some("Bearer account-test-token") => axum::Json(serde_json::json!({
-                        "workspaces": [{"workspace": {"id": workspace, "name": "Lab"}, "role": "member"}]
+                        "workspaces": [{"workspace": {"id": workspace, "name": "Lab"}, "role": "member"}],
+                        "arms": reply
                     }))
                     .into_response(),
                     Some("Bearer account-redirect-test") => {
                         Redirect::temporary("/destination").into_response()
                     }
                     _ => StatusCode::UNAUTHORIZED.into_response(),
-                }
-            }),
-        )
-        .route(
-            "/v1/workspaces/{workspace}/arms",
-            axum::routing::get(move |headers: HeaderMap| async move {
-                if authorized(&headers).as_deref() == Some("Bearer account-test-token") {
-                    axum::Json(serde_json::json!({ "arms": reply })).into_response()
-                } else {
-                    StatusCode::UNAUTHORIZED.into_response()
                 }
             }),
         )
@@ -928,7 +919,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
             ),
         )
         .route(
-            "/v1/workspaces",
+            "/v1/workspaces/assignments",
             axum::routing::get(|headers: HeaderMap| async move {
                 if headers
                     .get(header::AUTHORIZATION)
@@ -938,21 +929,13 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
                     axum::Json(serde_json::json!({"workspaces": [{
                         "workspace": {"id": "5cff7626-815b-41f8-9720-bc8045913d13", "name": "Lab"},
                         "role": "member"
-                    }]}))
+                    }], "arms": [{"id":"arm","name":"Test arm","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13","robot_id":null}]}))
                     .into_response()
                 } else if headers.contains_key(header::AUTHORIZATION) {
                     StatusCode::FORBIDDEN.into_response()
                 } else {
                     StatusCode::UNAUTHORIZED.into_response()
                 }
-            }),
-        )
-        .route(
-            "/v1/workspaces/{workspace}/arms",
-            axum::routing::get(|| async {
-                axum::Json(serde_json::json!({
-                    "arms": [{"id":"arm","name":"Test arm","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13","robot_id":null}]
-                }))
             }),
         );
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
@@ -1094,7 +1077,11 @@ async fn installed_cli_uses_the_sign_in_origin_only_for_account_commands() -> Te
         })),
     );
     let dashboard_saw_token = Arc::new(AtomicBool::new(false));
-    let dashboard = bearer_probe("/v1/workspaces", Arc::clone(&dashboard_saw_token), None);
+    let dashboard = bearer_probe(
+        "/v1/workspaces/assignments",
+        Arc::clone(&dashboard_saw_token),
+        None,
+    );
     let api_server = tokio::spawn(async move { axum::serve(api_listener, api).await });
     let dashboard_server =
         tokio::spawn(async move { axum::serve(dashboard_listener, dashboard).await });
