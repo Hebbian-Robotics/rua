@@ -32,6 +32,7 @@ use super::identity::{Provider, request_bearer};
 use super::{Actor, Workspaces, live, robots};
 
 mod control;
+mod trace;
 
 pub(super) const PATH: &str = "/mcp";
 
@@ -66,6 +67,7 @@ struct RobotToolServer {
     provider: Option<Provider>,
     // INVARIANT: Robot requests pass the same access checks as the HTTP API.
     robots: Router,
+    app_tasks: trace::AppTasks,
 }
 
 // WHY: The model reads this text when a tool returns no result.
@@ -332,6 +334,7 @@ impl RobotToolServer {
         tool: McpTool,
         caller: Caller,
         arguments: Option<Map<String, Value>>,
+        tool_call_id: &str,
     ) -> Result<CallToolResult, ToolRefusal> {
         match tool {
             McpTool::ListRobots => {
@@ -361,8 +364,11 @@ impl RobotToolServer {
                     .await
             }
             McpTool::PreviewPose => self.preview_pose(&caller, arguments).await,
-            McpTool::RunJob => self.run_job(&caller, arguments).await,
-            McpTool::RehomeArm => self.rehome(&caller, parse_arguments(arguments)?).await,
+            McpTool::RunJob => self.run_job(&caller, arguments, tool_call_id).await,
+            McpTool::RehomeArm => {
+                self.rehome(&caller, parse_arguments(arguments)?, tool_call_id)
+                    .await
+            }
             McpTool::GetJob => self.get_job(&caller, parse_arguments(arguments)?).await,
             McpTool::CancelJob => self.cancel_job(&caller, parse_arguments(arguments)?).await,
         }
@@ -404,14 +410,17 @@ impl ServerHandler for RobotToolServer {
             .get::<Parts>()
             .and_then(Caller::from_request)
             .ok_or_else(|| ErrorData::internal_error("The caller was not identified", None))?;
-        let outcome = self.run_tool(tool, caller, request.arguments).await;
-        Ok(outcome
+        let call = trace::ToolCall::new(tool, request.arguments.as_ref());
+        let result = self
+            .run_tool(tool, caller.clone(), request.arguments, &call.id)
+            .await
             .unwrap_or_else(|ToolRefusal(detail)| {
                 // WHY: Shared refusals name the CLI command, which an app cannot run.
                 let detail = detail.replace("rua connect", "call connect_robot");
                 CallToolResult::error(vec![ContentBlock::text(detail)])
-            })
-            .into())
+            });
+        self.record_tool_call(&caller, call, &result).await;
+        Ok(result.into())
     }
 }
 
@@ -421,6 +430,7 @@ pub(super) fn routes(state: &Workspaces, provider: Option<Provider>) -> Router<W
         state: state.clone(),
         provider: provider.clone(),
         robots: live::routes(provider).with_state(state.clone()),
+        app_tasks: trace::AppTasks::default(),
     };
     // WHY: Without sessions, replacing the server never interrupts a connected app.
     // The surrounding authentication already checks the caller, and for a local

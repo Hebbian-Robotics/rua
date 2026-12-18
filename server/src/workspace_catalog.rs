@@ -31,8 +31,20 @@ pub enum Actor {
     ConnectedApp {
         issuer: String,
         subject: String,
+        app: ConnectedApp,
         expires_at: u64,
     },
+}
+
+/// An app that registered itself with the identity provider and that the
+/// provider accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectedApp {
+    /// The provider's identifier for the app.
+    pub client_id: String,
+    // INVARIANT: Shown in history as the app that acted. A provider derives it
+    // from evidence it checked, never from a name the app chose alone.
+    pub name: String,
 }
 
 impl Actor {
@@ -87,10 +99,10 @@ pub struct IdentityVerifierConfiguration<'a> {
     pub options: &'a serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInClient {
     FirstParty,
-    ConnectedApp,
+    ConnectedApp(ConnectedApp),
 }
 
 pub struct VerifiedWorkspaceIdentity {

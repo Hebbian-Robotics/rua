@@ -450,6 +450,8 @@ async fn verify_mcp_robot_control(
 
     let (completed, detail) = call("run_job", gripper_job(connection, &[0.4, 0.6], 60.0)).await?;
     assert!(completed, "{detail}");
+    let run: serde_json::Value = serde_json::from_str(&detail)?;
+    verify_mcp_job_trace(client, &robot, &run["job_run_id"]).await?;
 
     let long: Vec<f64> = (0..40)
         .map(|step| if step % 2 == 0 { 0.1 } else { 0.9 })
@@ -485,6 +487,69 @@ async fn verify_mcp_robot_control(
         let (done, detail) = call(tool, target.clone()).await?;
         assert!(done, "{tool} after disconnecting: {detail}");
     }
+    Ok(())
+}
+
+// The app's tool calls, including those made without a connection id, are
+// recorded under the task its job runs link to.
+async fn verify_mcp_job_trace(
+    client: &Client,
+    robot: &str,
+    job_run_id: &serde_json::Value,
+) -> anyhow::Result<()> {
+    use hebbian_contracts::{AgentHistoryPayload, StoredAgentHistoryPayload};
+    let matches: hebbian_contracts::HistoryMatches = client
+        .post(format!("{robot}/history/search"))
+        .bearer_auth("teammate-cli")
+        .json(&json!({"operator": "agent"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let job = matches
+        .jobs
+        .iter()
+        .find(|job| json!(job.run_id) == *job_run_id)
+        .with_context(|| format!("{job_run_id} is not in {matches:?}"))?;
+    let task_id = job
+        .task_id
+        .as_deref()
+        .context("The app's job has no task")?;
+    let page: hebbian_contracts::AgentHistoryPage = client
+        .get(format!("{robot}/history/tasks/{task_id}/events/0"))
+        .bearer_auth("teammate-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let mut tools = Vec::new();
+    let mut started = false;
+    let mut recorded_run = false;
+    for stored in page.events {
+        match stored.event {
+            StoredAgentHistoryPayload::Known(AgentHistoryPayload::TaskStarted { .. }) => {
+                started = true;
+            }
+            StoredAgentHistoryPayload::Known(AgentHistoryPayload::AppToolCall {
+                tool,
+                result,
+                ..
+            }) => {
+                recorded_run |= result[0]["job_run_id"] == *job_run_id;
+                tools.push(tool);
+            }
+            other @ (StoredAgentHistoryPayload::Known(_)
+            | StoredAgentHistoryPayload::Unknown(_)) => anyhow::bail!("Unexpected event {other:?}"),
+        }
+    }
+    assert!(started, "The task did not start");
+    assert_eq!(
+        tools,
+        ["connect_robot", "power_off_arm", "power_on_arm", "run_job"]
+    );
+    assert!(recorded_run, "The run_job call does not name its job");
     Ok(())
 }
 

@@ -46,6 +46,10 @@ WITH submissions AS (
               AND result.payload ->> '$.event.turn_id' = submissions.turn_id
               AND result.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
             ORDER BY sequence DESC LIMIT 1) AS tool_result_event_id,
+           (SELECT event_id FROM agent_events call WHERE call.task_id = submissions.task_id
+              AND call.payload ->> '$.event.kind' = 'app_tool_call'
+              AND call.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
+            ORDER BY sequence DESC LIMIT 1) AS app_tool_call_event_id,
            (SELECT event_id FROM agent_events outcome WHERE outcome.task_id = submissions.task_id
               AND outcome.payload ->> '$.event.kind' = 'task_finished'
             ORDER BY sequence DESC LIMIT 1) AS task_outcome_event_id
@@ -55,8 +59,9 @@ SELECT links.*,
        CASE
            WHEN operator = 'manual' AND task_id IS NULL THEN 'manual'
            WHEN task_id IS NULL THEN 'robot_only'
-           WHEN model_event_id IS NULL OR tool_result_event_id IS NULL
-                OR task_outcome_event_id IS NULL THEN 'partial'
+           WHEN task_outcome_event_id IS NULL THEN 'partial'
+           WHEN app_tool_call_event_id IS NOT NULL THEN 'linked'
+           WHEN model_event_id IS NULL OR tool_result_event_id IS NULL THEN 'partial'
            ELSE 'linked'
        END AS capture
 FROM links;

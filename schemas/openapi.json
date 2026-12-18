@@ -234,7 +234,7 @@
         "properties": {
           "events": {
             "items": {
-              "$ref": "#/components/schemas/AgentHistoryEvent"
+              "$ref": "#/components/schemas/StoredAgentHistoryEvent"
             },
             "type": "array"
           },
@@ -268,6 +268,7 @@
               "kind",
               "description"
             ],
+            "title": "AgentTaskStarted",
             "type": "object"
           },
           {
@@ -317,6 +318,7 @@
               "input",
               "output"
             ],
+            "title": "AgentModelTurn",
             "type": "object"
           },
           {
@@ -339,6 +341,7 @@
               "tool_call_id",
               "result"
             ],
+            "title": "AgentToolResult",
             "type": "object"
           },
           {
@@ -361,6 +364,42 @@
               "kind",
               "outcome"
             ],
+            "title": "AgentTaskFinished",
+            "type": "object"
+          },
+          {
+            "description": "An app such as Claude called one of this server's tools. The app runs its\nown model, so the server records each call and its result without a turn.",
+            "properties": {
+              "app": {
+                "description": "The app's name: its product for a recognized hosted app, otherwise the\nname it registered with.",
+                "type": "string"
+              },
+              "arguments": true,
+              "is_error": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "app_tool_call",
+                "type": "string"
+              },
+              "result": true,
+              "tool": {
+                "type": "string"
+              },
+              "tool_call_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "app",
+              "tool_call_id",
+              "tool",
+              "arguments",
+              "result",
+              "is_error"
+            ],
+            "title": "AppToolCall",
             "type": "object"
           }
         ]
@@ -8498,6 +8537,41 @@
         ],
         "type": "string"
       },
+      "StoredAgentHistoryEvent": {
+        "additionalProperties": false,
+        "description": "An event read back from history. Servers can record kinds this client does\nnot know yet; those keep their stored payload.",
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/StoredAgentHistoryPayload"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "occurred_unix_nano": {
+            "$ref": "#/components/schemas/UnixNanos"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "task_id",
+          "occurred_unix_nano",
+          "event"
+        ],
+        "type": "object"
+      },
+      "StoredAgentHistoryPayload": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/AgentHistoryPayload"
+          },
+          {
+            "$ref": "#/components/schemas/UnknownAgentHistoryPayload"
+          }
+        ]
+      },
       "SubmitJobRunRequest": {
         "additionalProperties": false,
         "description": "Submit a source or retained program under the current server instance.",
@@ -8750,6 +8824,19 @@
       "UnixNanos": {
         "pattern": "^[0-9]+$",
         "type": "string"
+      },
+      "UnknownAgentHistoryPayload": {
+        "additionalProperties": true,
+        "description": "A kind of agent event this client does not know, with its stored fields.",
+        "properties": {
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
       },
       "UpdateWorkspaceMemberRequest": {
         "additionalProperties": false,

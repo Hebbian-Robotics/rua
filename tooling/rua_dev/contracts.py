@@ -173,6 +173,30 @@ def python_model_schemas() -> list[tuple[Path, str, Path]]:
     return schemas
 
 
+def allow_declared_extra_fields(schema_path: Path, models_path: Path) -> None:
+    """Let models keep the extra fields their OpenAPI schema admits."""
+    # CONSTRAINT: datamodel-codegen applies `--extra-fields forbid` to every model,
+    # even one whose schema sets `additionalProperties: true`.
+    components = json.loads(schema_path.read_text())["components"]["schemas"]
+    open_models = [
+        name
+        for name, schema in components.items()
+        if schema.get("additionalProperties") is True and schema.get("properties")
+    ]
+    models = models_path.read_text()
+    for name in open_models:
+        forbidden = (
+            f"class {name}(BaseModel):\n    model_config = ConfigDict(\n"
+            '        extra="forbid",\n'
+        )
+        if models.count(forbidden) != 1:
+            raise RuntimeError(
+                f"Expected one generated model {name} forbidding extra fields"
+            )
+        models = models.replace(forbidden, forbidden.replace('"forbid"', '"allow"'))
+    models_path.write_text(models)
+
+
 def generate_python_models() -> None:
     for schema_path, input_format, output_path in python_model_schemas():
         subprocess.run(
@@ -213,6 +237,7 @@ def generate_python_models() -> None:
             ],
             check=True,
         )
+    allow_declared_extra_fields(OPENAPI_PATH, PYTHON_MODELS_PATH)
     python_outputs = [str(commands.PYTHON_PATH)]
     subprocess.run(["ruff", "check", "--fix", *python_outputs], check=True)
     subprocess.run(["ruff", "format", *python_outputs], check=True)

@@ -13,11 +13,16 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::trace::{CallingApp, job_trace};
 use super::{
     Caller, RobotCall, RobotToolServer, ToolRefusal, parse_answer, parse_arguments, parse_robot_id,
 };
 
-const APP_NAME: &str = "AI app";
+struct JobSubmission<'call> {
+    purpose: String,
+    job: Job,
+    tool_call_id: &'call str,
+}
 
 fn model_content(value: &impl Serialize) -> Result<Vec<ContentBlock>, ToolRefusal> {
     let value = serde_json::to_value(value)
@@ -86,7 +91,10 @@ impl RobotToolServer {
     ) -> Result<CallToolResult, ToolRefusal> {
         let robot_id = parse_robot_id(&arguments.robot_id)?;
         let request = ConnectRequest {
-            client: APP_NAME.to_owned().try_into().map_err(ToolRefusal)?,
+            client: CallingApp::of(&caller.actor)
+                .name
+                .try_into()
+                .map_err(ToolRefusal)?,
             record: arguments.record,
         };
         let connection: SessionConnection = parse_answer(
@@ -96,6 +104,8 @@ impl RobotToolServer {
             )
             .await?,
         )?;
+        self.start_app_task(caller, robot_id, connection.connection_id.as_str())
+            .await;
         Ok(CallToolResult::success(vec![ContentBlock::text(
             json!(connection).to_string(),
         )]))
@@ -247,6 +257,7 @@ impl RobotToolServer {
         &self,
         caller: &Caller,
         arguments: Option<Map<String, Value>>,
+        tool_call_id: &str,
     ) -> Result<CallToolResult, ToolRefusal> {
         let mut arguments = normalized(arguments)?.unwrap_or_default();
         let target = ["robot_id", "connection_id"]
@@ -256,14 +267,19 @@ impl RobotToolServer {
         let target: McpJobTarget = parse_arguments(Some(target))?;
         let job = parse_job_tool_arguments(Value::Object(arguments), &mcp_job_configuration(), "")
             .map_err(|error| ToolRefusal(format!("Invalid arguments: {error}")))?;
-        self.submit_job(caller, &target, job.purpose, Job { steps: job.steps })
-            .await
+        let job_run = JobSubmission {
+            purpose: job.purpose,
+            job: Job { steps: job.steps },
+            tool_call_id,
+        };
+        self.submit_job(caller, &target, job_run).await
     }
 
     pub(super) async fn rehome(
         &self,
         caller: &Caller,
         arguments: McpConnectedArmArguments,
+        tool_call_id: &str,
     ) -> Result<CallToolResult, ToolRefusal> {
         let target = McpJobTarget {
             robot_id: arguments.robot_id,
@@ -272,16 +288,23 @@ impl RobotToolServer {
         let job = Job {
             steps: vec![JobStep::single(&arguments.arm, ArmCommand::Rehome)],
         };
-        self.submit_job(caller, &target, "Return the arm home".into(), job)
-            .await
+        let job_run = JobSubmission {
+            purpose: "Return the arm home".into(),
+            job,
+            tool_call_id,
+        };
+        self.submit_job(caller, &target, job_run).await
     }
 
     async fn submit_job(
         &self,
         caller: &Caller,
         target: &McpJobTarget,
-        purpose: String,
-        job: Job,
+        JobSubmission {
+            purpose,
+            job,
+            tool_call_id,
+        }: JobSubmission<'_>,
     ) -> Result<CallToolResult, ToolRefusal> {
         let robot_id = parse_robot_id(&target.robot_id)?;
         let instance = self.server_instance(caller, robot_id).await?;
@@ -293,10 +316,10 @@ impl RobotToolServer {
             expected_revisions: std::collections::BTreeMap::new(),
             operator: Some(JobOperator {
                 holder: OperatorRole::Agent,
-                label: APP_NAME.into(),
+                label: CallingApp::of(&caller.actor).name,
             }),
             demonstration_label: None,
-            trace_context: None,
+            trace_context: Some(job_trace(&target.connection_id, tool_call_id)),
             await_first_admission: false,
             capture_cameras: Vec::new(),
             required_cameras: Vec::new(),
