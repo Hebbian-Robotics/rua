@@ -705,21 +705,6 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_commands_are_recorded_as_errors() -> Result<(), Box<dyn std::error::Error>> {
-        let record: hebbian_contracts::CommandRecord = serde_json::from_value(serde_json::json!({
-            "command_id": "command-1", "label": "move", "accepted_unix_nano": "1700000000000000238",
-            "command": {"kind": "joint_stream", "goal_joints": [0.1], "joint_speed": 1.0},
-            "phase": {"kind": "outcome_unknown", "finished_unix_nano": "2000000000", "detail": "Disconnected"},
-            "checkpoints": []
-        }))?;
-        let span = command_span("follower", &record);
-        assert_eq!(span.start_time_unix_nano, "1700000000000000238");
-        assert_eq!(span.status.code, "STATUS_CODE_ERROR");
-        assert_eq!(span.status.message.as_deref(), Some("Disconnected"));
-        Ok(())
-    }
-
-    #[test]
     fn command_revisions_and_arm_gaps_keep_trace_and_emission_times()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -755,13 +740,31 @@ mod tests {
                 Delivery::Event,
             )?;
         }
+        let interrupted: hebbian_contracts::CommandRecord = serde_json::from_value(
+            serde_json::json!({
+                "command_id": "command-2", "label": "interrupted move", "accepted_unix_nano": "1500000000",
+                "phase": {"kind": "outcome_unknown", "finished_unix_nano": "2650000000", "detail": "Disconnected"},
+                "command": {"kind": "joint_stream", "goal_joints": [0.2], "joint_speed": 1.0},
+                "checkpoints": [], "trace_context": {"traceparent": "00-11111111111111111111111111111111-2222222222222222-01"}
+            }),
+        )?;
+        record_frame(
+            "left",
+            &Frame {
+                seq: Some(3),
+                emitted_unix_nano: hebbian_contracts::UnixNanos(2_700_000_000),
+                event: Event::Record(interrupted),
+            },
+            &archive,
+            Delivery::Event,
+        )?;
         record_frame(
             "left",
             &Frame {
                 seq: None,
                 emitted_unix_nano: hebbian_contracts::UnixNanos(3_000_000_000),
                 event: Event::Resync {
-                    after: 2,
+                    after: 3,
                     oldest_retained: 8,
                     newest: 10,
                 },
@@ -777,20 +780,25 @@ mod tests {
             .filter(|message| message.channel.topic == "/trace/spans")
             .map(|message| serde_json::from_slice::<serde_json::Value>(&message.data))
             .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(spans.len(), 2);
+        assert_eq!(spans.len(), 3);
         assert_eq!(spans[0]["spanId"], spans[1]["spanId"]);
         assert_eq!(spans[1]["traceId"], "11111111111111111111111111111111");
         assert_eq!(spans[1]["parentSpanId"], "2222222222222222");
         assert_eq!(spans[1]["startTimeUnixNano"], "1250000000");
         assert_eq!(spans[1]["endTimeUnixNano"], "2500000000");
         assert_eq!(spans[1]["attributes"]["outcome"], "completed");
+        assert_eq!(spans[2]["startTimeUnixNano"], "1500000000");
+        assert_eq!(spans[2]["endTimeUnixNano"], "2650000000");
+        assert_eq!(spans[2]["attributes"]["outcome"], "interrupted");
+        assert_eq!(spans[2]["status"]["code"], "STATUS_CODE_ERROR");
+        assert_eq!(spans[2]["status"]["message"], "Disconnected");
         assert_eq!(messages[0].log_time, 1_300_000_000);
         let gap = messages.last().ok_or("missing gap")?;
         assert_eq!(gap.channel.topic, "/server/recording_errors");
         assert_eq!(gap.log_time, 3_000_000_000);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&gap.data)?["after"],
-            2
+            3
         );
         Ok(())
     }

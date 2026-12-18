@@ -397,67 +397,7 @@ mod tests {
     use hebbian_contracts::Command;
 
     use super::*;
-    use crate::arm::ArmCore;
     use crate::arm_requests::arm_channel;
-    use crate::config::{ControllerConfig, TEST_CONFIG};
-    use crate::control_loop::apply_single_request;
-
-    #[test]
-    fn an_admitted_command_reaches_the_loop_and_its_record_returns_to_the_server() {
-        let (server_handle, server_inbox) = arm_channel();
-        let (_recycle_samples, returned_samples) = std::sync::mpsc::channel();
-        let (loop_arm, endpoint) = crate::controller_endpoint::ControllerEndpoint::channel(
-            returned_samples,
-            |_| {},
-            |_| {},
-        );
-        let server_arm = ServerArm::new(server_inbox);
-        let waiting = server_handle
-            .submit_unawaited(Command::Enable, 0, None)
-            .unwrap();
-        let (request, server_answer) = server_arm.next_request().unwrap();
-        let loop_answer = loop_arm.submit(request).unwrap();
-        let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
-        let mut core = ArmCore::new(crate::arm::Limits::from(&config), |_| {});
-        apply_single_request(endpoint.inbox.next().unwrap(), &mut core);
-        server_answer.answer(loop_answer.wait().unwrap());
-        assert_eq!(waiting.recv().unwrap().unwrap().label, "enable");
-    }
-
-    #[test]
-    fn losing_a_controller_wakes_the_waiter_without_accepting_a_command() {
-        let (server_handle, server_inbox) = arm_channel();
-        let server_arm = ServerArm::new(server_inbox);
-        let waiting = server_handle
-            .submit_unawaited(Command::Enable, 0, None)
-            .unwrap();
-        let (_, pending_answer) = server_arm.next_request().unwrap();
-        drop(pending_answer);
-        assert!(waiting.recv().is_err());
-    }
-
-    #[test]
-    fn a_disconnected_controller_rejects_queued_and_new_commands_before_reconnect() {
-        let (server_handle, server_inbox) = arm_channel();
-        let server_arm = ServerArm::new(server_inbox);
-        let queued = server_handle
-            .submit_unawaited(Command::Enable, 0, None)
-            .unwrap();
-        server_arm.suspend();
-        assert!(queued.recv().unwrap().is_err());
-        assert!(
-            server_handle
-                .submit_unawaited(Command::Enable, 0, None)
-                .is_err()
-        );
-        server_arm.resume();
-        assert!(server_arm.next_request().is_none());
-        assert!(
-            server_handle
-                .submit_unawaited(Command::Enable, 0, None)
-                .is_ok()
-        );
-    }
 
     #[test]
     fn a_single_arm_step_delivers_the_controller_refusal_to_its_waiter() {

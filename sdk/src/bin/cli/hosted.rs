@@ -494,25 +494,70 @@ fn select_workspace(workspaces: &WorkspaceMemberships, selection: &str) -> Resul
 
 #[cfg(test)]
 mod workspace_selection_tests {
-    use super::{WorkspaceMemberships, select_workspace};
-    use hebbian_rua::contracts::{WorkspaceMembership, WorkspaceRole, WorkspaceSummary};
+    use super::resolve_workspace;
+    use hebbian_rua::RuaApi;
     use uuid::Uuid;
 
-    #[test]
-    fn duplicate_workspace_names_require_the_uuid() {
-        let workspaces = WorkspaceMemberships {
-            workspaces: ["Lab", "lab"]
-                .into_iter()
-                .map(|name| WorkspaceMembership {
-                    workspace: WorkspaceSummary {
-                        id: Uuid::new_v4().to_string(),
-                        name: name.into(),
-                    },
-                    role: WorkspaceRole::Member,
-                })
-                .collect(),
-        };
-        assert!(select_workspace(&workspaces, "LAB").is_err());
-        assert!(select_workspace(&workspaces, "missing").is_err());
+    #[tokio::test]
+    async fn workspace_resolution_prefers_uuids_and_rejects_ambiguous_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use axum::{Json, Router, routing::get};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let unique = Uuid::new_v4();
+        let memberships = serde_json::json!({
+            "workspaces": [
+                {"workspace": {"id": first.to_string(), "name": "Lab"}, "role": "member"},
+                {"workspace": {"id": second.to_string(), "name": "lab"}, "role": "member"},
+                {"workspace": {"id": unique.to_string(), "name": "Observatory"}, "role": "member"},
+            ]
+        });
+        let lookups = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&lookups);
+        let app = Router::new().route(
+            "/v1/workspaces",
+            get(move || {
+                let counted = std::sync::Arc::clone(&counted);
+                async move {
+                    counted.fetch_add(1, Ordering::AcqRel);
+                    Json(memberships)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let api_url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let api = RuaApi::open(&api_url, Some("account-token"))?;
+
+        let bypass = Uuid::new_v4();
+        assert_eq!(
+            resolve_workspace(&api, &bypass.to_string()).await.unwrap(),
+            bypass
+        );
+        assert_eq!(
+            lookups.load(Ordering::Acquire),
+            0,
+            "an exact UUID never needs the name lookup"
+        );
+
+        assert_eq!(
+            resolve_workspace(&api, "observatory").await.unwrap(),
+            unique
+        );
+        let ambiguous = resolve_workspace(&api, "LAB")
+            .await
+            .expect_err("duplicate names cannot select a workspace");
+        assert!(
+            format!("{ambiguous:?}").contains("ambiguous"),
+            "{ambiguous:?}"
+        );
+        let missing = resolve_workspace(&api, "missing")
+            .await
+            .expect_err("an unknown name cannot select a workspace");
+        assert!(format!("{missing:?}").contains("not found"), "{missing:?}");
+        server.abort();
+        Ok(())
     }
 }

@@ -686,51 +686,23 @@ fn single_command_outcome(
         }
         Err(error) => return Err(error),
     };
-    command_records_outcome(
-        &[ArmRecord {
-            arm: arm.to_owned(),
-            record,
-        }],
-        false,
-    )
+    command_record_outcome(&ArmRecord {
+        arm: arm.to_owned(),
+        record,
+    })
 }
 
-fn command_records_outcome(
-    records: &[ArmRecord],
-    grouped: bool,
-) -> crate::Result<RobotToolOutcome> {
-    let mut payloads = Vec::with_capacity(records.len());
-    let mut targets = Vec::with_capacity(records.len());
-    let group_id = records
-        .first()
-        .and_then(|record| record.record.group_id())
-        .map(str::to_owned);
-    for record in records {
-        let class = record
-            .record
-            .outcome()
-            .map_or(ModelOutcome::Incomplete, ModelOutcome::from);
-        targets.push(class.goal_status(record.record.was_limited()));
-        payloads.push(serde_json::to_value(&record.record).map_err(|error| {
-            Error::Connection(format!("cannot serialize tool result: {error}"))
-        })?);
-    }
-    let status = hebbian_contracts::MODEL_GROUP_STATUSES
-        .into_iter()
-        .rev()
-        .find(|status| targets.contains(status))
-        .unwrap_or(hebbian_contracts::GoalStatus::Partial);
-    let incomplete = status != hebbian_contracts::GoalStatus::Reached;
-    let value = if grouped {
-        serde_json::json!({ "group_id": group_id, "status": status, "commands": payloads })
-    } else {
-        payloads
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::Connection("missing command record".into()))?
-    };
+fn command_record_outcome(record: &ArmRecord) -> crate::Result<RobotToolOutcome> {
+    let class = record
+        .record
+        .outcome()
+        .map_or(ModelOutcome::Incomplete, ModelOutcome::from);
+    let incomplete =
+        class.goal_status(record.record.was_limited()) != hebbian_contracts::GoalStatus::Reached;
+    let value = serde_json::to_value(&record.record)
+        .map_err(|error| Error::Connection(format!("cannot serialize tool result: {error}")))?;
     Ok(classify_motion_outcome(
-        records.iter().filter_map(|record| record.record.outcome()),
+        record.record.outcome().into_iter(),
         incomplete,
         value,
     ))
@@ -759,13 +731,13 @@ fn classify_motion_outcome(
 
 #[cfg(test)]
 mod outcome_tests {
-    use super::{RobotToolOutcome, command_records_outcome};
+    use super::{RobotToolOutcome, command_record_outcome};
     use hebbian_contracts::ArmRecord;
 
     #[test]
-    fn grouped_motion_distinguishes_faults_from_interruptions() {
+    fn motion_outcomes_distinguish_faults_from_interruptions() {
         let examples: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/model-command-outcomes.json"
+            "../tests/fixtures/model-command-outcomes.json"
         ))
         .unwrap();
         let record_with_outcome = |outcome: &str| {
@@ -784,88 +756,76 @@ mod outcome_tests {
             }
         };
         assert!(matches!(
-            command_records_outcome(&[record_with_outcome("interrupted")], true).unwrap(),
+            command_record_outcome(&record_with_outcome("interrupted")).unwrap(),
             RobotToolOutcome::Interrupted(_)
         ));
         assert!(matches!(
-            command_records_outcome(
-                &[
-                    record_with_outcome("interrupted"),
-                    record_with_outcome("faulted")
-                ],
-                true,
-            )
-            .unwrap(),
+            command_record_outcome(&record_with_outcome("faulted")).unwrap(),
             RobotToolOutcome::Faulted(_)
         ));
     }
 
     #[test]
-    fn group_outcomes_match_the_shared_examples() {
+    fn faulted_motion_outcomes_take_precedence_over_interruptions() {
+        use super::classify_motion_outcome;
+        use hebbian_contracts::CommandOutcome;
+        assert!(matches!(
+            classify_motion_outcome(
+                [CommandOutcome::Interrupted, CommandOutcome::Faulted].into_iter(),
+                false,
+                serde_json::Value::Null,
+            ),
+            RobotToolOutcome::Faulted(_)
+        ));
+    }
+
+    #[test]
+    fn command_outcomes_match_the_shared_examples() {
         let examples: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-            "../../tests/fixtures/model-command-outcomes.json"
+            "../tests/fixtures/model-command-outcomes.json"
         ))
         .unwrap();
         for example in examples {
-            for grouped in [true, false] {
-                let mut record_data = example["record"].clone();
-                record_data["command"]["destination_joints"] = serde_json::json!([0.123_456_789]);
-                record_data["command"]["joint_speed"] = serde_json::json!(0.123_456_789);
-                let record: hebbian_contracts::CommandRecord =
-                    serde_json::from_value(record_data.clone()).unwrap();
-                assert_eq!(
-                    serde_json::to_value(record.goal_status()).unwrap(),
-                    example["expected_status"],
-                );
-                let outcome = command_records_outcome(
-                    &[ArmRecord {
-                        arm: "follower".into(),
-                        record,
-                    }],
-                    grouped,
-                )
-                .unwrap();
-                let incomplete = match &outcome {
-                    RobotToolOutcome::Returned(_) => false,
-                    RobotToolOutcome::Incomplete(_) => true,
-                    actual @ (RobotToolOutcome::InvalidInput(_)
-                    | RobotToolOutcome::Failed(_)
-                    | RobotToolOutcome::NotExecuted
-                    | RobotToolOutcome::Refused { .. }
-                    | RobotToolOutcome::Faulted(_)
-                    | RobotToolOutcome::Interrupted(_)) => panic!("unexpected outcome: {actual:?}"),
-                };
-                assert_eq!(incomplete, example["expected_error"]);
-                let result = super::RobotToolResult::new("test-call".into(), outcome);
-                let value = result.data();
-                let raw_record = if grouped {
-                    &value["commands"][0]
-                } else {
-                    &value
-                };
-                assert_eq!(raw_record, &record_data);
-                let model = result.model_data();
-                let model_record = if grouped {
-                    &model["commands"][0]
-                } else {
-                    &model
-                };
-                assert!(model_record.get("checkpoints").is_none());
-                assert!(model_record.get("accepted_unix_nano").is_none());
-                assert_eq!(
-                    model_record["destination_joints_degrees"],
-                    serde_json::json!([7.1])
-                );
-                assert_eq!(model_record["joint_speed_degrees_per_second"], 7.1);
-                if grouped {
-                    assert_eq!(value["status"], example["expected_status"]);
-                } else {
-                    assert_eq!(
-                        value["phase"]["completion"]["outcome"],
-                        example["record"]["phase"]["completion"]["outcome"]
-                    );
-                }
-            }
+            let mut record_data = example["record"].clone();
+            record_data["command"]["destination_joints"] = serde_json::json!([0.123_456_789]);
+            record_data["command"]["joint_speed"] = serde_json::json!(0.123_456_789);
+            let record: hebbian_contracts::CommandRecord =
+                serde_json::from_value(record_data.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(record.goal_status()).unwrap(),
+                example["expected_status"],
+            );
+            let outcome = command_record_outcome(&ArmRecord {
+                arm: "follower".into(),
+                record,
+            })
+            .unwrap();
+            let incomplete = match &outcome {
+                RobotToolOutcome::Returned(_) => false,
+                RobotToolOutcome::Incomplete(_) => true,
+                actual @ (RobotToolOutcome::InvalidInput(_)
+                | RobotToolOutcome::Failed(_)
+                | RobotToolOutcome::NotExecuted
+                | RobotToolOutcome::Refused { .. }
+                | RobotToolOutcome::Faulted(_)
+                | RobotToolOutcome::Interrupted(_)) => panic!("unexpected outcome: {actual:?}"),
+            };
+            assert_eq!(incomplete, example["expected_error"]);
+            let result = super::RobotToolResult::new("test-call".into(), outcome);
+            let value = result.data();
+            assert_eq!(&value, &record_data);
+            let model = result.model_data();
+            assert!(model.get("checkpoints").is_none());
+            assert!(model.get("accepted_unix_nano").is_none());
+            assert_eq!(
+                model["destination_joints_degrees"],
+                serde_json::json!([7.1])
+            );
+            assert_eq!(model["joint_speed_degrees_per_second"], 7.1);
+            assert_eq!(
+                value["phase"]["completion"]["outcome"],
+                example["record"]["phase"]["completion"]["outcome"]
+            );
         }
     }
 }

@@ -5,7 +5,6 @@ import { expect, test, vi } from "vitest";
 import { claudeTurn, claudeUsage } from "../src/providers/claude.js";
 import {
   GeminiInteractionError,
-  isProviderError,
   OpenAIResponseError,
 } from "../src/providers/errors.js";
 import {
@@ -236,12 +235,6 @@ test("Gemini output tokens add the thought tokens, which are the reasoning token
   expect(() => geminiTurn("m", { id: "i2", status: "failed" })).toThrow(
     GeminiInteractionError,
   );
-});
-
-test("provider failures are recognised so the loop can stop the arm", () => {
-  expect(isProviderError(new OpenAIResponseError("x"))).toBe(true);
-  expect(isProviderError(new GeminiInteractionError("x"))).toBe(true);
-  expect(isProviderError(new Error("x"))).toBe(false);
 });
 
 test.each(["completed", "poll error", "aborted"] as const)(

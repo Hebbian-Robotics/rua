@@ -784,9 +784,23 @@ fn a_shutdown_not_requested_or_an_unpowered_arm_does_nothing() {
     let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &calls);
     let link = test_link(&config);
     let mut runner = powered_runner(&mut plant, &config, &link);
-    assert!(!runner.shutdown_step(Now::current()));
+    let now = Now::current();
+    assert!(!runner.shutdown_step(now));
     assert!(runner.state.powered());
     assert_eq!(count(&calls.release), 0);
+
+    runner.state.arm().submit(Command::Shutdown, now).unwrap();
+    assert!(runner.shutdown_step(now));
+    assert!(!runner.state.powered());
+    assert_eq!(runner.state.arm().mode(), ArmMode::Disabled);
+    assert_eq!(count(&calls.release), 1);
+    assert_eq!(count(&calls.position_writes), 0);
+
+    assert!(!runner.shutdown_step(now));
+    assert!(!runner.state.powered());
+    assert_eq!(runner.state.arm().mode(), ArmMode::Disabled);
+    assert_eq!(count(&calls.release), 1);
+    assert_eq!(count(&calls.position_writes), 0);
 }
 
 #[test]

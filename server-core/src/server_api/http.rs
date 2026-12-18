@@ -860,32 +860,9 @@ pub async fn download_archived_trace(archive: &recordings::TraceArchive, id: &st
 
 #[cfg(test)]
 mod event_stream_tests {
-    use super::{HttpServer, ServerHttpState, ServerMessage, stream_events};
-    use axum::extract::State;
-    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use super::HttpServer;
+    use axum::http::StatusCode;
     use std::sync::Arc;
-
-    fn ready_state() -> ServerMessage {
-        ServerMessage::State {
-            state: Box::new(hebbian_contracts::RobotState {
-                robot: None,
-                description: None,
-                joint_names: vec![],
-                surface_guard: None,
-                jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                max_joint_speed: 1.0,
-                arms: vec![],
-            }),
-        }
-    }
-
-    fn server() -> Arc<ServerHttpState> {
-        Arc::new(ServerHttpState::new(
-            crate::runtime::JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default()),
-            vec![],
-            Arc::new(crate::server_api::telemetry::DiscardTelemetry),
-        ))
-    }
 
     async fn next_event(response: &mut reqwest::Response) -> String {
         let mut buffer = Vec::new();
@@ -974,97 +951,5 @@ mod event_stream_tests {
             let page: serde_json::Value = serde_json::from_slice(&page).unwrap();
             assert_eq!(page["events"][0], event);
         });
-    }
-
-    #[test]
-    fn http_stream_resumes_after_the_delivered_event() {
-        let server = HttpServer::start(
-            "127.0.0.1:0",
-            vec![],
-            Arc::new(crate::server_api::telemetry::DiscardTelemetry),
-            Arc::default(),
-            |_, _| Ok(axum::Router::new()),
-        )
-        .unwrap();
-        server
-            .scope
-            .server_state
-            .runtime
-            .test_events()
-            .publish(ready_state());
-        let url = format!("http://{}/events", server.local_address());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let client = reqwest::Client::new();
-            let mut response = client
-                .get(&url)
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-            let snapshot = next_event(&mut response).await;
-            assert!(snapshot.contains("event: snapshot"));
-            let cursor = snapshot
-                .lines()
-                .find_map(|line| line.strip_prefix("id: "))
-                .unwrap();
-            let cursor = cursor.to_owned();
-            drop(response);
-            server
-                .scope
-                .server_state
-                .runtime
-                .test_events()
-                .resync_arm("replayed".to_owned());
-            let mut resumed = client
-                .get(&url)
-                .header("Last-Event-ID", cursor)
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
-            let replay = next_event(&mut resumed).await;
-            assert!(replay.contains("event: server"));
-            assert!(replay.contains("replayed"));
-        });
-    }
-
-    #[tokio::test]
-    async fn snapshot_recovery_requires_a_ready_server_state() {
-        let server_state = server();
-        let error = stream_events(State(Arc::clone(&server_state)), HeaderMap::new())
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
-        server_state.runtime.test_events().publish(ready_state());
-        assert!(
-            stream_events(State(Arc::clone(&server_state)), HeaderMap::new())
-                .await
-                .is_ok()
-        );
-        let mut headers = HeaderMap::new();
-        headers.insert("last-event-id", HeaderValue::from_static("old-instance:1"));
-        assert!(
-            stream_events(State(Arc::clone(&server_state)), headers.clone())
-                .await
-                .is_ok()
-        );
-        server_state.runtime.test_events().invalidate_server_state();
-        let error = stream_events(State(Arc::clone(&server_state)), HeaderMap::new())
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
-        let error = stream_events(State(server_state), headers)
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 }

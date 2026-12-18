@@ -182,16 +182,56 @@ fn a_wrong_joint_count_is_refused() {
     let mut preview = Preview::new(&config(&assets)).unwrap().unwrap();
     let mut asked = request(goal_near_start([0.0, 0.0, 0.0]));
     asked.joints.pop();
-    assert!(preview.reach(&asked).is_err());
+    let error = preview.reach(&asked).unwrap_err();
+    assert_eq!(error.to_string(), "Expected 5 joints, got 4", "{error:#}");
 }
 
 #[test]
 #[ignore = "requires a private SO-101 policy checkpoint and ORT_DYLIB_PATH"]
 fn a_rehearsal_over_the_link_leaves_the_arm_and_its_records_alone() {
+    use hebbian_rua_controller::control_loop::run;
+    use hebbian_rua_controller::plant::NoPhysicsStandIn;
+    use std::sync::atomic::AtomicBool;
     let assets = policy_assets();
-    let (link, _endpoint) = Link::new(&config(&assets), control()).unwrap();
+    let config = config(&assets);
+    let (link, link_endpoint) = Link::new(&config, control()).unwrap();
+    let mut link_endpoint = Some(link_endpoint);
     let handle = link.handle();
+    let stop = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::clone(&stop);
+    let loop_thread = std::thread::spawn(move || {
+        let mut plant = NoPhysicsStandIn::at(START.to_vec(), 0.05).with_gripper(0.0);
+        let report = run(
+            &mut plant,
+            &mut link_endpoint,
+            &config,
+            Some(Duration::from_secs(30)),
+            &shutdown,
+        );
+        link.close();
+        report
+    });
     let mut client = LinkClient::connect(&handle);
+    client.command(hebbian_contracts::Command::Enable);
+    client.read_until(
+        |event| matches!(event, Event::State(sample) if sample.mode == ArmMode::Holding),
+    );
+
+    client.snapshot();
+    let Event::Snapshot {
+        records: before_records,
+        sample: before_sample,
+        ..
+    } = client.read_until(|event| matches!(event, Event::Snapshot { .. }))
+    else {
+        unreachable!()
+    };
+    let before_positions = before_sample.unwrap().positions;
+    let before_ids: Vec<_> = before_records
+        .iter()
+        .map(|record| record.command_id.clone())
+        .collect();
+
     let goal = goal_near_start([0.06, 0.0, 0.0]);
     let outcome = handle
         .project(
@@ -215,15 +255,33 @@ fn a_rehearsal_over_the_link_leaves_the_arm_and_its_records_alone() {
         "the policy settles on a goal 6 cm from the start: {outcome:?}"
     );
 
+    std::thread::sleep(Duration::from_millis(300));
     client.snapshot();
-    let Event::Snapshot { mode, records, .. } =
-        client.read_until(|event| matches!(event, Event::Snapshot { .. }))
+    let Event::Snapshot {
+        mode,
+        records,
+        sample,
+        ..
+    } = client.read_until(|event| matches!(event, Event::Snapshot { .. }))
     else {
         unreachable!()
     };
-    assert_eq!(mode, ArmMode::Disabled);
-    assert!(records.is_empty(), "{records:?}");
-    link.close();
+    assert_eq!(mode, ArmMode::Holding);
+    let after_ids: Vec<_> = records
+        .iter()
+        .map(|record| record.command_id.clone())
+        .collect();
+    assert_eq!(after_ids, before_ids, "the rehearsal created records");
+    let after_positions = sample.unwrap().positions;
+    for (after, before) in after_positions.iter().zip(&before_positions) {
+        assert!(
+            (after - before).abs() < 1e-9,
+            "the rehearsal moved the arm: {before_positions:?} -> {after_positions:?}"
+        );
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let report = loop_thread.join().unwrap();
+    assert!(report.trip.is_none(), "{:?}", report.trip);
 }
 
 #[test]

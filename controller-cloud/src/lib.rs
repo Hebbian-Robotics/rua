@@ -501,3 +501,47 @@ pub async fn attach_controller(
         .into_inner();
     Ok(ControllerStream { incoming, outgoing })
 }
+
+#[cfg(test)]
+mod tests {
+    use hebbian_rua_controller::controller_transport::ControllerRequest;
+
+    use super::*;
+
+    fn action_step_frame(gripper: &serde_json::Value) -> ServerFrame {
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "ActionStep": {
+                "fencing_tokens": {"left": 0},
+                "trace_context": null,
+                "actions": [{"arm": "left", "kind": "gripper", "gripper": gripper}],
+            }
+        }))
+        .unwrap();
+        ServerFrame {
+            message: Some(server_frame::Message::Request(wire::Request {
+                request_id: 3,
+                arm: "left".into(),
+                payload,
+            })),
+        }
+    }
+
+    #[test]
+    fn an_action_step_rejects_an_arm_without_a_target_at_the_frame_boundary() {
+        let target = serde_json::json!({"angle": 0.2, "joint_speed": null});
+        assert!(matches!(
+            ControllerMessage::try_from(action_step_frame(&target)).unwrap(),
+            ControllerMessage::Request {
+                request_id: ControllerRequestId(3),
+                request: ControllerRequest::ActionStep { ref actions, .. },
+                ..
+            } if actions.len() == 1 && actions[0].arm() == "left"
+        ));
+        assert_eq!(
+            ControllerMessage::try_from(action_step_frame(&serde_json::Value::Null))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData,
+        );
+    }
+}

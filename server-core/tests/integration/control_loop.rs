@@ -666,10 +666,30 @@ fn a_signal_returns_the_arm_to_rest_and_releases_it_before_the_run_ends() {
     let mut client = LinkClient::connect(&handle);
     client.command(Command::Enable);
     client.read_until(in_mode(ArmMode::Holding));
+    let away = client.command(Command::Move {
+        label: "away_from_rest".into(),
+        plan: straight_plan("away_from_rest", [0.0, 0.0], [0.5, 0.0]),
+        joint_speed: hebbian_contracts::JointSpeed::new(1.0).unwrap(),
+        path_limited: None,
+        pose_limited: None,
+    });
+    client.read_until(|event| {
+        matches!(event, Event::Record(record) if record.command_id == away.command_id && record.outcome() == Some(CommandOutcome::Completed))
+    });
+    client.read_until(|event| {
+        matches!(event, Event::State(sample) if sample.positions[0] > 0.3 && matches!(sample.mode, ArmMode::Moving | ArmMode::Holding))
+    });
 
     let started = Instant::now();
     signalled.store(true, Ordering::Relaxed);
     loop_thread.join().unwrap();
+    let returned = client.read_until(|event| {
+        matches!(event, Event::State(sample) if sample.positions[0].abs() < 0.05 && matches!(sample.mode, ArmMode::Moving | ArmMode::Holding))
+    });
+    assert!(
+        matches!(returned, Event::State(ref sample) if sample.positions[0].abs() < 0.05),
+        "{returned:?}"
+    );
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(released.load(Ordering::Relaxed));
 }

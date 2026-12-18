@@ -877,22 +877,52 @@ mod tests {
 
     #[test]
     fn a_group_is_refused_when_either_arm_lacks_collision_geometry() {
-        let mut left = holding_core();
-        let mut right = holding_core();
-        let cores = BTreeMap::from([("left", &mut left), ("right", &mut right)]);
-        let refusal = admit_group(
-            cores,
-            "together",
-            vec![part("left", [0.5, 0.0]), part("right", [0.0, 0.5])],
-            Now::current(),
-        )
-        .unwrap_err();
-        assert!(
-            refusal
-                .detail
-                .contains("needs a base pose and collision geometry")
-        );
-        assert!(left.next_job().is_none() && right.next_job().is_none());
+        use crate::self_collision::GroupCollisionArm;
+        use nalgebra::Isometry3;
+
+        for (left_geometry, right_geometry, missing_arm) in [
+            (true, true, None),
+            (false, true, Some("left")),
+            (true, false, Some("right")),
+        ] {
+            let mut left = holding_core();
+            let mut right = holding_core();
+            if left_geometry {
+                left.group_collision = Some(GroupCollisionArm {
+                    guard: synthetic_sibling_guard(),
+                    base: Isometry3::identity(),
+                    gripper_angle: None,
+                });
+            }
+            if right_geometry {
+                right.group_collision = Some(GroupCollisionArm {
+                    guard: synthetic_sibling_guard(),
+                    base: Isometry3::translation(4.0, 0.0, 0.0),
+                    gripper_angle: None,
+                });
+            }
+            let cores = BTreeMap::from([("left", &mut left), ("right", &mut right)]);
+            let outcome = admit_group(
+                cores,
+                "together",
+                vec![part("left", [0.5, 0.0]), part("right", [0.0, 0.5])],
+                Now::current(),
+            );
+            if let Some(missing_arm) = missing_arm {
+                let refusal = outcome.unwrap_err();
+                assert!(
+                    refusal.detail.contains(&format!(
+                        "Arm {missing_arm} needs a base pose and collision geometry"
+                    )),
+                    "{}",
+                    refusal.detail
+                );
+                assert!(left.next_job().is_none() && right.next_job().is_none());
+            } else {
+                assert!(outcome.is_ok());
+                assert!(left.next_job().is_some() && right.next_job().is_some());
+            }
+        }
     }
 
     fn synthetic_sibling_guard() -> Arc<crate::self_collision::SelfCollisionGuard> {

@@ -596,4 +596,141 @@ mod tests {
             .fold(0.0, f64::max);
         assert!(furthest_outside < 0.005, "{furthest_outside}");
     }
+
+    const CUBES_URDF: &str = r#"<robot name="cubes">
+      <link name="world"><collision><geometry><box size="0.2 0.2 0.2"/></geometry></collision></link>
+      <link name="swinger"><collision><origin xyz="-0.3 0 0"/><geometry><box size="0.2 0.2 0.2"/></geometry></collision></link>
+      <link name="mid"/>
+      <joint name="base_mount" type="fixed"><parent link="world"/><child link="mid"/>
+        <origin xyz="0.3 0 0"/></joint>
+      <joint name="pivot" type="revolute"><parent link="mid"/><child link="swinger"/>
+        <axis xyz="0 1 0"/><limit lower="-3" upper="3" effort="1" velocity="1"/></joint>
+      <link name="far"><collision><origin xyz="0 0 0.3"/><geometry><box size="0.2 0.2 0.2"/></geometry></collision></link>
+      <joint name="far_pivot" type="revolute"><parent link="swinger"/><child link="far"/>
+        <axis xyz="0 1 0"/><limit lower="-3" upper="3" effort="1" velocity="1"/></joint>
+    </robot>"#;
+
+    const QUARTER_TURN_DOWN: f64 = -std::f64::consts::FRAC_PI_2;
+
+    fn collision_model(name: &str, urdf: &str) -> SelfCollisionModel {
+        let path = std::env::temp_dir().join(format!("{name}-{}.urdf", std::process::id()));
+        std::fs::write(&path, urdf).unwrap();
+        let robot =
+            Arc::new(Robot::load(&path, &["pivot".to_owned(), "far_pivot".to_owned()]).unwrap());
+        let _ = std::fs::remove_file(path);
+        SelfCollisionModel::new(robot, 0.0).unwrap()
+    }
+
+    fn cubes_model(name: &str) -> SelfCollisionModel {
+        collision_model(name, CUBES_URDF)
+    }
+
+    fn sweep_between(
+        model: &SelfCollisionModel,
+        start: [f64; 2],
+        goal: [f64; 2],
+    ) -> anyhow::Result<Option<(f64, String)>> {
+        let speeds = [(goal[0] - start[0]).abs(), (goal[1] - start[1]).abs()];
+        model.swept_prefix(&speeds, |fraction, joints| {
+            for ((joint, start), goal) in joints.iter_mut().zip(start).zip(goal) {
+                *joint = start + (goal - start) * fraction;
+            }
+        })
+    }
+
+    #[test]
+    fn swept_prefix_stops_for_a_collision_between_clear_samples() {
+        let model = collision_model(
+            "geometry-sweep-between-samples",
+            r#"<robot name="narrow">
+            <link name="base"><collision><origin xyz="1.0005 0.0005 0"/><geometry><box size="0.01 0.002 0.01"/></geometry></collision></link>
+            <link name="arm"/>
+            <link name="tip"><collision><origin xyz="1 0 0"/><geometry><box size="0.01 0.002 0.01"/></geometry></collision></link>
+            <joint name="pivot" type="continuous"><parent link="base"/><child link="arm"/><axis xyz="0 0 1"/></joint>
+            <joint name="far_pivot" type="continuous"><parent link="arm"/><child link="tip"/><axis xyz="0 0 1"/></joint>
+            </robot>"#,
+        );
+        let start = [-0.009, 0.0];
+        let goal = [0.009, 0.0];
+        assert!(model.collision(&start).unwrap().is_none());
+        assert!(model.collision(&goal).unwrap().is_none());
+        assert!(model.collision(&[0.0, 0.0]).unwrap().is_some());
+        let Some((fraction, reason)) = sweep_between(&model, start, goal).unwrap() else {
+            panic!("Expected the sweep to stop between the start and goal");
+        };
+        assert!(0.0 < fraction && fraction < 0.5, "{fraction}");
+        let last_safe = [
+            start[0] + (goal[0] - start[0]) * fraction,
+            start[1] + (goal[1] - start[1]) * fraction,
+        ];
+        assert!(model.collision(&last_safe).unwrap().is_none());
+        assert!(reason.contains("base") && reason.contains("tip"));
+        assert!(sweep_between(&model, goal, [0.02, 0.0]).unwrap().is_none());
+    }
+
+    #[test]
+    fn neighbouring_links_may_overlap_by_design() {
+        assert!(
+            cubes_model("geometry-neighbours")
+                .collision(&[0.0, 0.0])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_distant_link_swinging_into_the_base_is_refused() {
+        let reason = cubes_model("geometry-swing")
+            .collision(&[QUARTER_TURN_DOWN, 0.0])
+            .unwrap();
+        assert!(reason.is_some_and(|text| text.contains("far") && text.contains("world")));
+    }
+
+    #[test]
+    fn an_allowed_contact_does_not_disable_other_collision_checks() {
+        let model = cubes_model("geometry-allowed-contact")
+            .with_allowed_collisions(&[["world".to_owned(), "swinger".to_owned()]])
+            .unwrap();
+        assert!(
+            model
+                .collision(&[QUARTER_TURN_DOWN, 0.0])
+                .unwrap()
+                .is_some()
+        );
+        let model = model
+            .with_allowed_collisions(&[["far".to_owned(), "world".to_owned()]])
+            .unwrap();
+        assert!(
+            model
+                .collision(&[QUARTER_TURN_DOWN, 0.0])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            sweep_between(&model, [0.0, 0.0], [QUARTER_TURN_DOWN, 0.0])
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn invalid_collision_allowances_fail_instead_of_silently_changing_protection() {
+        let missing = cubes_model("geometry-invalid-allowance")
+            .with_allowed_collisions(&[["world".to_owned(), "missing".to_owned()]])
+            .err()
+            .expect("a missing collision link is refused");
+        assert!(
+            format!("{missing:#}")
+                .contains("Collision allowance names link missing without collision geometry"),
+            "{missing:#}"
+        );
+        let same = cubes_model("geometry-same-allowance")
+            .with_allowed_collisions(&[["world".to_owned(), "world".to_owned()]])
+            .err()
+            .expect("a self-collision allowance is refused");
+        assert!(
+            format!("{same:#}").contains("A collision allowance needs two different links"),
+            "{same:#}"
+        );
+    }
 }

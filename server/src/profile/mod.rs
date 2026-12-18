@@ -23,22 +23,6 @@ pub struct RestReference {
     pub joint_tolerances_radians: Vec<f64>,
 }
 
-impl RestReference {
-    // CONSTRAINT: Compare joint feedback only; this cannot establish physical support.
-    #[must_use]
-    pub fn matches(&self, positions: &[f64]) -> bool {
-        positions.len() == self.joint_positions_radians.len()
-            && positions.len() == self.joint_tolerances_radians.len()
-            && positions
-                .iter()
-                .zip(&self.joint_positions_radians)
-                .zip(&self.joint_tolerances_radians)
-                .all(|((position, expected), tolerance)| {
-                    position.is_finite() && (position - expected).abs() <= *tolerance
-                })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlTiming {

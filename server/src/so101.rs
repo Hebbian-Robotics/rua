@@ -2,9 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use hebbian_rua_server::profile::discovery::load_registered_profile;
-use hebbian_rua_server::profile::{
-    RobotProfile, load_robot_profile, load_robot_profile_with_fragments,
-};
+use hebbian_rua_server::profile::{RobotProfile, load_robot_profile};
 use hebbian_rua_so101::calibration::{calibrated_joint_limits, lerobot_calibration_root};
 use hebbian_rua_so101::discovery::{self, ControllerSerial};
 use hebbian_rua_so101::registry::{CalibrationInstallation, install_calibration};
@@ -38,43 +36,17 @@ impl SelectionArguments {
         Ok(())
     }
 
-    fn apply_policy_onnx(profile: &mut RobotProfile, onnx: &Path) -> anyhow::Result<()> {
-        let resolved = if onnx.is_absolute() {
-            onnx.to_path_buf()
-        } else {
-            std::env::current_dir()?.join(onnx)
-        };
-        let policy = profile
-            .policy
-            .as_mut()
-            .context("Selected profile has no [policy] settings")?;
-        policy.onnx = Some(resolved);
-        Ok(())
-    }
-
     pub(crate) fn load_profile(
         &self,
         name: &str,
         profile_directory: &Path,
-        no_physics_stand_in: bool,
-        policy_onnx: Option<&Path>,
     ) -> anyhow::Result<RobotProfile> {
         if name != "auto" {
-            let mut profile = load_robot_profile(profile_directory, name)?;
+            let profile = load_robot_profile(profile_directory, name)?;
             // WHY: On a stand-in or a simulator, `--so101-serial` names the registered arm to
             // mirror, not a controller to select.
-            if !no_physics_stand_in && profile.feetech().is_some() {
+            if profile.feetech().is_some() {
                 self.require_explicit_profile()?;
-            }
-            if let Some(onnx) = policy_onnx {
-                if profile.policy.is_none() {
-                    profile = load_robot_profile_with_fragments(
-                        profile_directory,
-                        name,
-                        &["so101-policy-settings"],
-                    )?;
-                }
-                Self::apply_policy_onnx(&mut profile, onnx)?;
             }
             return Ok(profile);
         }
@@ -85,15 +57,7 @@ impl SelectionArguments {
             .map(ControllerSerial::parse)
             .transpose()?;
         let selected = discovery::select_controller(&matches, requested.as_ref())?;
-        let extra_fragments: &[&str] = if policy_onnx.is_some() {
-            &["so101-policy-settings"]
-        } else {
-            &[]
-        };
-        let mut profile = load_registered_profile(&selected, profile_directory, extra_fragments)?;
-        if let Some(onnx) = policy_onnx {
-            Self::apply_policy_onnx(&mut profile, onnx)?;
-        }
+        let profile = load_registered_profile(&selected, profile_directory)?;
         let settings = profile
             .feetech()
             .context("Selected SO-101 profile has no Feetech settings")?;
@@ -143,7 +107,7 @@ impl SelectionArguments {
             },
             directory,
         };
-        let profile = load_registered_profile(&registered, profile_directory, &[])?;
+        let profile = load_registered_profile(&registered, profile_directory)?;
         let calibration_root = tempfile::tempdir()?;
         let settings = profile
             .feetech()
@@ -337,40 +301,5 @@ mod tests {
             .mirrored_arm_joint_limits(&profile, &profiles())
             .unwrap_err();
         assert!(error.to_string().contains("is set up as"), "{error:#}");
-    }
-
-    #[test]
-    fn policy_onnx_flag_layers_so101_policy_settings_and_sets_checkpoint_path() {
-        let checkpoint = PathBuf::from("/tmp/custom-policy.onnx");
-        let profile = SelectionArguments::default()
-            .load_profile(
-                "so101-sim-only-no-real-arm",
-                &profiles(),
-                true,
-                Some(&checkpoint),
-            )
-            .unwrap();
-        let policy = profile.policy.as_ref().unwrap();
-        assert_eq!(policy.onnx.as_deref(), Some(checkpoint.as_path()));
-        assert!((policy.stall_seconds - 0.25).abs() < 1e-12);
-        assert!((profile.control.frequency_hertz - 50.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn registered_arm_can_layer_policy_settings_fragment() {
-        let registry = Registry::with_arm("policy", "soft-gripper-camera");
-        let registered = super::discovery::RegisteredController {
-            controller: super::discovery::UsbController {
-                serial: super::ControllerSerial::parse("ARM_A").unwrap(),
-                port: "/dev/null".into(),
-            },
-            directory: registry.0.join("arms").join("ARM_A"),
-        };
-        let profile =
-            super::load_registered_profile(&registered, &profiles(), &["so101-policy-settings"])
-                .unwrap();
-        assert!(profile.policy.is_some());
-        assert!(profile.feetech().is_some());
-        assert!((profile.control.frequency_hertz - 50.0).abs() < 1e-12);
     }
 }

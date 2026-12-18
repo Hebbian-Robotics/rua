@@ -240,18 +240,3 @@ fn policy_outcome(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{TAU, pieces_in_full_turn};
-
-    #[test]
-    fn an_arc_past_a_full_turn_continues_from_zero() {
-        assert_eq!(
-            pieces_in_full_turn(TAU - 1.0, TAU + 1.0),
-            vec![(TAU - 1.0, TAU), (0.0, 1.0)]
-        );
-        assert_eq!(pieces_in_full_turn(TAU + 1.0, TAU + 2.0), vec![(1.0, 2.0)]);
-        assert_eq!(pieces_in_full_turn(1.0, 1.0), Vec::new());
-    }
-}

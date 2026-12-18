@@ -7,7 +7,12 @@ import httpx2
 import pytest
 
 from examples.mujoco_sim.arm_config import load_server_arms
-from hebbian_rua.simulator import PlantConnection, PlantDisconnected, SimState
+from hebbian_rua.simulator import (
+    PlantConnection,
+    PlantDisconnected,
+    SimState,
+    SimStep,
+)
 from tests.fixture_server import (
     MUJOCO_PROFILE,
     ServerProcess,
@@ -31,12 +36,23 @@ def exchange_plant_messages(socket_directory: Path) -> None:
             with server, server.makefile("rwb") as lines:
                 state = SimState(positions=[0.1], velocities=[0.0], efforts=[0.0])
                 connection.send_hello(["joint"], state)
-                assert b'"protocol_version":1' in lines.readline()
+                hello = json.loads(lines.readline())
+                assert set(hello) == {"joint_names", "protocol_version", "state"}
+                assert hello["protocol_version"] == 1
+                assert hello["joint_names"] == ["joint"]
+                hello_state = hello["state"]
+                assert (
+                    {"positions", "velocities", "efforts"}
+                    <= set(hello_state)
+                    <= {"positions", "velocities", "efforts", "gripper_angle"}
+                )
+                assert hello_state["positions"] == [0.1]
+                assert hello_state["velocities"] == [0.0]
+                assert hello_state["efforts"] == [0.0]
                 lines.write(b'{"positions":[0.2],"seconds":0.01,"powered":true}\n')
                 lines.flush()
                 step = connection.read_step()
-                assert step.positions == [0.2]
-                assert step.powered
+                assert step == SimStep(positions=[0.2], seconds=0.01, powered=True)
                 connection.send_state(state)
                 assert SimState.model_validate_json(lines.readline()) == state
                 server.shutdown(socket.SHUT_RDWR)

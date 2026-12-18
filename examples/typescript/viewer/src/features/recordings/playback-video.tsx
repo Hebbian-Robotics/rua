@@ -70,8 +70,6 @@ function PlaybackSegment({
     let objectUrl: string | null = null;
     let cancelled = false;
     let currentLoadState: ClipLoadState = "loading";
-    setLoadState(currentLoadState);
-    setIdle(true);
 
     function onLoadedData() {
       if (currentLoadState !== "loading") return;

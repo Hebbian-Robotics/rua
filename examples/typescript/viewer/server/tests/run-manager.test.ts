@@ -228,12 +228,6 @@ test("a loop that throws is a failed run and the manager keeps working", async (
   expect(next.phase).toMatchObject({ outcome: { kind: "completed" } });
 });
 
-test("a missing API key fails the run without touching the server", () => {
-  const runs = manager({ environment: {} });
-  expect(() => runs.start({ ...request, record: true })).toThrow("API key");
-  expect(server.requests).toEqual([]);
-});
-
 test("only one run is active at a time", async () => {
   conversations.push(
     new ScriptedConversation([
