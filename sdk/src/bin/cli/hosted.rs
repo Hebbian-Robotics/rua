@@ -162,7 +162,11 @@ pub(super) async fn run_select(matches: &clap::ArgMatches, target: &Target) -> E
 }
 
 #[derive(Parser)]
-#[command(name = "auth", bin_name = "rua auth", about = "Sign in to Hebbian RUA Cloud")]
+#[command(
+    name = "auth",
+    bin_name = "rua auth",
+    about = "Sign in to Hebbian RUA Cloud"
+)]
 struct HostedAuth {
     #[command(subcommand)]
     command: AuthCommand,
