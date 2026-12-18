@@ -304,12 +304,6 @@ impl GroupConfiguration {
         Ok(())
     }
 
-    /// A different physical setup must be confirmed before activating it.
-    #[must_use]
-    pub fn requires_layout_confirmation(&self, target: &Self) -> bool {
-        self.host != target.host || self.arms != target.arms || (self.parked && !target.parked)
-    }
-
     /// Inventory aliases cannot establish the physical identity of a camera.
     #[must_use]
     pub fn requires_camera_confirmation(&self, target: &Self) -> bool {
@@ -440,7 +434,6 @@ pub struct ConfigurationPlan {
     pub target: GroupConfiguration,
     pub changed_fields: Vec<String>,
     pub replace_controller: bool,
-    pub confirm_layout: bool,
     pub confirm_cameras: bool,
 }
 
@@ -486,7 +479,6 @@ impl ConfigurationPlan {
             previous: previous.clone(),
             changed_fields,
             replace_controller: !previous.same_controller(&target),
-            confirm_layout: previous.requires_layout_confirmation(&target),
             confirm_cameras: previous.requires_camera_confirmation(&target),
             target,
         })
@@ -623,6 +615,17 @@ mod tests {
         assert_eq!(status.readiness_issues(), Vec::<String>::new());
         status.applied_revision = None;
         assert_eq!(status.readiness_issues().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn unpark_restarts_the_controller_without_changing_the_layout() -> Result<(), String> {
+        let mut status = live_status().map_err(|error| error.to_string())?;
+        let target = status.desired.configuration.clone();
+        status.desired.configuration.parked = true;
+        let plan = ConfigurationPlan::new(&status.desired, &status.provisioned_arms, target)?;
+        assert!(plan.replace_controller);
+        assert!(!plan.confirm_cameras);
         Ok(())
     }
 

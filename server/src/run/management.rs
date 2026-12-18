@@ -286,7 +286,6 @@ pub(super) async fn authorize(
 struct Conditions {
     expected: u64,
     operator_proof: Option<String>,
-    layout: bool,
     cameras: bool,
     maintenance: Option<uuid::Uuid>,
 }
@@ -316,7 +315,6 @@ impl Conditions {
         Ok(Self {
             expected,
             operator_proof: single(headers, "x-rua-operator-proof")?.map(str::to_owned),
-            layout: single(headers, "x-rua-confirm-layout")? == Some("true"),
             cameras: single(headers, "x-rua-confirm-cameras")? == Some("true"),
             maintenance: maintenance_id(headers)?,
         })
@@ -327,11 +325,6 @@ impl Conditions {
         base: &GroupConfiguration,
         target: &GroupConfiguration,
     ) -> Result<()> {
-        if base.requires_layout_confirmation(target) && !self.layout {
-            return Err(Problem::blocked(
-                "Confirm the physical arm layout before applying this configuration",
-            ));
-        }
         if base.requires_camera_confirmation(target) && !self.cameras {
             return Err(Problem::blocked(
                 "Confirm the camera bindings before applying this configuration",

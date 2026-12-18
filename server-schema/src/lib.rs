@@ -1180,21 +1180,11 @@ fn management_contract(operation: &mut Value, responses: &mut Value, method: &st
             }));
         }
         if method == "put" {
-            for (name, description) in [
-                (
-                    "X-RUA-Confirm-Layout",
-                    "Required when changing arms, mounts or host, and when returning from parking.",
-                ),
-                (
-                    "X-RUA-Confirm-Cameras",
-                    "Required when changing the camera mapping.",
-                ),
-            ] {
-                parameters.push(json!({
-                    "name": name, "in": "header", "required": false, "description": description,
-                    "schema": {"type": "boolean"}
-                }));
-            }
+            parameters.push(json!({
+                "name": "X-RUA-Confirm-Cameras", "in": "header", "required": false,
+                "description": "Required when changing the camera mapping.",
+                "schema": {"type": "boolean"}
+            }));
         }
     }
     if matches!(

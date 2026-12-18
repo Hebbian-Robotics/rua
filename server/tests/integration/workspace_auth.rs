@@ -162,14 +162,7 @@ async fn verify_robot_retirement(
     let pause = introspection.resume.lock().await;
     tokio::time::timeout(Duration::from_secs(6), introspection.waiting.notified()).await?;
     controller
-        .apply(
-            &plan,
-            Confirmations {
-                layout: true,
-                cameras: true,
-            },
-            None,
-        )
+        .apply(&plan, Confirmations { cameras: true }, None)
         .await?;
 
     drop(pause);

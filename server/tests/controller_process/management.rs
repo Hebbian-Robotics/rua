@@ -17,10 +17,7 @@ use uuid::Uuid;
 
 use super::{server_command, server_command_with_media, tls::wait_for_http_address};
 
-const CONFIRMED: Confirmations = Confirmations {
-    layout: true,
-    cameras: true,
-};
+const CONFIRMED: Confirmations = Confirmations { cameras: true };
 const STARTUP: Duration = Duration::from_secs(15);
 
 struct Server {
@@ -756,7 +753,6 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
         (Some("W/\"1\""), StatusCode::BAD_REQUEST),
         (Some("*"), StatusCode::BAD_REQUEST),
         (Some("\"9\""), StatusCode::PRECONDITION_FAILED),
-        (Some("\"1\""), StatusCode::CONFLICT),
     ] {
         let mut edit = put().bearer_auth(&server.token);
         if let Some(etag) = etag {

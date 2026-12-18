@@ -12,10 +12,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{Error, Result, transport};
 
-/// The operator must confirm the physical changes separately from generating a plan.
+/// The operator must confirm camera bindings separately from generating a plan.
 #[derive(Default, Clone, Copy)]
 pub struct Confirmations {
-    pub layout: bool,
     pub cameras: bool,
 }
 
@@ -279,9 +278,6 @@ impl ConfigurationClient {
         let status = self.check_status(reservation).await?;
         plan.validate_against(&status)
             .map_err(|body| Error::Http { status: 412, body })?;
-        if plan.confirm_layout && !confirmed.layout {
-            return Err(invalid("Confirm the physical arm layout before applying"));
-        }
         if plan.confirm_cameras && !confirmed.cameras {
             return Err(invalid(
                 "Confirm the camera roles and connections before applying",
@@ -290,9 +286,6 @@ impl ConfigurationClient {
         let mut request = self
             .mutation(Method::PUT, &[], status.desired.revision, reservation)?
             .json(&plan.target);
-        if confirmed.layout {
-            request = request.header("X-Rua-Confirm-Layout", "true");
-        }
         if confirmed.cameras {
             request = request.header("X-Rua-Confirm-Cameras", "true");
         }

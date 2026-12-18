@@ -114,13 +114,16 @@ and generate a fresh plan against the parked revision. An empty arm set is
 invalid even when parked.
 
 ```sh
-target/debug/rua configuration --group pair apply "$HOME/.config/rua-demo/change.json" --confirm-layout
+target/debug/rua configuration --group pair apply "$HOME/.config/rua-demo/change.json"
 target/debug/rua configuration --group pair status
 ```
 
 `diff` compares the approved revision with the last verified settings and live
 evidence. Missing observations are unknown. A feed alone cannot prove its
 physical USB port.
+
+Unparking alone starts the controller without issuing a motor enable command.
+Review host, arm bindings and mounts in the plan before applying.
 
 The change is committed before its runtime is replaced. Use `--confirm-cameras`
 when changing camera roles or ports. Fixed camera devices come from the
