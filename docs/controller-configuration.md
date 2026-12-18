@@ -122,6 +122,9 @@ target/debug/rua configuration --group pair status
 evidence. Missing observations are unknown. A feed alone cannot prove its
 physical USB port.
 
+Unparking alone starts the controller without issuing a motor enable command.
+Use `--confirm-layout` when changing hosts, arm bindings or mounts.
+
 The change is committed before its runtime is replaced. Use `--confirm-cameras`
 when changing camera roles or ports. Fixed camera devices come from the
 server setup. External publishers must be configured on their host. Shared
