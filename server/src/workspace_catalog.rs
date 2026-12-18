@@ -66,7 +66,14 @@ pub struct CatalogView {
     pub robots: Vec<RobotIdentity>,
 }
 
-#[derive(serde::Deserialize)]
+// WHY: Spread the first periodic recheck across a burst without delaying revocation.
+#[must_use]
+pub fn first_recheck_delay() -> std::time::Duration {
+    let offset = Uuid::new_v4().as_u64_pair().1 % 1501;
+    std::time::Duration::from_millis(500 + offset)
+}
+
+#[derive(Clone, serde::Deserialize)]
 pub struct RobotRoute {
     pub workspace_id: String,
     pub controller_id: String,

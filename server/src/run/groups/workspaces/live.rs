@@ -413,7 +413,8 @@ fn guard_stream(response: Response, access: SharedControllerAccess) -> Response 
     let mut body = body.into_data_stream();
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
-        let mut next_check = tokio::time::Instant::now() + AUTHORIZATION_INTERVAL;
+        let mut next_check = tokio::time::Instant::now()
+            + hebbian_rua_server::workspace_catalog::first_recheck_delay();
         loop {
             tokio::select! {
                 biased;
