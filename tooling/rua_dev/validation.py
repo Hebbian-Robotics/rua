@@ -1,5 +1,7 @@
 import os
 import subprocess
+import sys
+import sysconfig
 import tomllib
 from pathlib import Path
 
@@ -143,13 +145,20 @@ def check_rust() -> None:
 
 def run_workspace_tests() -> None:
     workspace = ["--locked", "--workspace", "--all-features"]
+    environment = os.environ.copy()
+    # WHY: PyO3 links against uv's Python outside the system library search path.
+    if library_directory := sysconfig.get_config_var("LIBDIR"):
+        search_path = (
+            "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+        )
+        directories = [str(library_directory)]
+        if existing := environment.get(search_path):
+            directories.append(existing)
+        environment[search_path] = os.pathsep.join(directories)
     # WHY: Each nextest process would otherwise build the CLI independently.
-    subprocess.run(
-        ["cargo", "nextest", "run", *workspace],
-        env={**os.environ, "HEBBIAN_RUA_TEST_CLI": str(debug_binary_path("rua"))},
-        check=True,
-    )
-    subprocess.run(["cargo", "test", *workspace, "--doc"], check=True)
+    environment["HEBBIAN_RUA_TEST_CLI"] = str(debug_binary_path("rua"))
+    subprocess.run(["cargo", "nextest", "run", *workspace], env=environment, check=True)
+    subprocess.run(["cargo", "test", *workspace, "--doc"], env=environment, check=True)
 
 
 def check_python_tests(lane: ValidationLane, *, server: bool) -> None:
