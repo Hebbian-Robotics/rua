@@ -1,7 +1,7 @@
 use hebbian_contracts::{
     ArmCommand, ArmRecord, CommandAnswer, CommandOutcome, CommandSubmissionRequest, ConnectRequest,
     ControlCommand, DisconnectRequest, Job, JobOperator, JobProgram, JobRun, JobRunPhase, JobStep,
-    McpArmArguments, McpConnectRobotArguments, McpConnectedArmArguments,
+    JobTraceContext, McpArmArguments, McpConnectRobotArguments, McpConnectedArmArguments,
     McpDisconnectRobotArguments, McpJobRunArguments, McpJobTarget, McpPreviewPoseArguments,
     OperationCompletion, OperatorRole, PosePreviewBatchRequest, PosePreviewBatchResponse,
     PosePreviewCandidate, RobotSession, ServerInstance, SessionConnection, SubmitJobRunRequest,
@@ -13,15 +13,15 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::trace::{CallingApp, job_trace};
+use super::trace::CallingApp;
 use super::{
     Caller, RobotCall, RobotToolServer, ToolRefusal, parse_answer, parse_arguments, parse_robot_id,
 };
 
-struct JobSubmission<'call> {
+struct JobSubmission {
     purpose: String,
     job: Job,
-    tool_call_id: &'call str,
+    trace: Option<JobTraceContext>,
 }
 
 fn model_content(value: &impl Serialize) -> Result<Vec<ContentBlock>, ToolRefusal> {
@@ -104,8 +104,6 @@ impl RobotToolServer {
             )
             .await?,
         )?;
-        self.start_app_task(caller, robot_id, connection.connection_id.as_str())
-            .await;
         Ok(CallToolResult::success(vec![ContentBlock::text(
             json!(connection).to_string(),
         )]))
@@ -257,7 +255,7 @@ impl RobotToolServer {
         &self,
         caller: &Caller,
         arguments: Option<Map<String, Value>>,
-        tool_call_id: &str,
+        job_trace: Option<JobTraceContext>,
     ) -> Result<CallToolResult, ToolRefusal> {
         let mut arguments = normalized(arguments)?.unwrap_or_default();
         let target = ["robot_id", "connection_id"]
@@ -270,7 +268,7 @@ impl RobotToolServer {
         let job_run = JobSubmission {
             purpose: job.purpose,
             job: Job { steps: job.steps },
-            tool_call_id,
+            trace: job_trace,
         };
         self.submit_job(caller, &target, job_run).await
     }
@@ -279,7 +277,7 @@ impl RobotToolServer {
         &self,
         caller: &Caller,
         arguments: McpConnectedArmArguments,
-        tool_call_id: &str,
+        job_trace: Option<JobTraceContext>,
     ) -> Result<CallToolResult, ToolRefusal> {
         let target = McpJobTarget {
             robot_id: arguments.robot_id,
@@ -291,7 +289,7 @@ impl RobotToolServer {
         let job_run = JobSubmission {
             purpose: "Return the arm home".into(),
             job,
-            tool_call_id,
+            trace: job_trace,
         };
         self.submit_job(caller, &target, job_run).await
     }
@@ -303,8 +301,8 @@ impl RobotToolServer {
         JobSubmission {
             purpose,
             job,
-            tool_call_id,
-        }: JobSubmission<'_>,
+            trace: job_trace,
+        }: JobSubmission,
     ) -> Result<CallToolResult, ToolRefusal> {
         let robot_id = parse_robot_id(&target.robot_id)?;
         let instance = self.server_instance(caller, robot_id).await?;
@@ -319,7 +317,7 @@ impl RobotToolServer {
                 label: CallingApp::of(&caller.actor).name,
             }),
             demonstration_label: None,
-            trace_context: Some(job_trace(&target.connection_id, tool_call_id)),
+            trace_context: job_trace,
             await_first_admission: false,
             capture_cameras: Vec::new(),
             required_cameras: Vec::new(),

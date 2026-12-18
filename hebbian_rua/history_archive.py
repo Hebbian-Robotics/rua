@@ -59,9 +59,9 @@ SELECT links.*,
        CASE
            WHEN operator = 'manual' AND task_id IS NULL THEN 'manual'
            WHEN task_id IS NULL THEN 'robot_only'
-           WHEN task_outcome_event_id IS NULL THEN 'partial'
            WHEN app_tool_call_event_id IS NOT NULL THEN 'linked'
-           WHEN model_event_id IS NULL OR tool_result_event_id IS NULL THEN 'partial'
+           WHEN model_event_id IS NULL OR tool_result_event_id IS NULL
+                OR task_outcome_event_id IS NULL THEN 'partial'
            ELSE 'linked'
        END AS capture
 FROM links;

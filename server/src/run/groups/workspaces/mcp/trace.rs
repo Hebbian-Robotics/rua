@@ -1,27 +1,25 @@
 // WHY: An app runs its own model, so the server sees only calls to its tools.
-// Each connection an app makes to a robot is one task in the robot's run history,
-// holding its tool calls and linking the jobs they start.
+// One app's calls during one robot session form a task in the robot's run
+// history, which also links the jobs they start. The robot owns its sessions, so
+// the task comes from the session it reports, and this module keeps no state.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use hebbian_contracts::{
-    AgentHistoryEvent, AgentHistoryPayload, ClientName, JobTraceContext, McpTool, TaskOutcome,
-    UnixNanos,
+    AgentHistoryEvent, AgentHistoryPage, AgentHistoryPayload, ClientName, JobTraceContext, McpTool,
+    RobotSession, SessionPhase, UnixNanos,
 };
-use hebbian_rua_core::runtime::IDLE_LIMIT;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{Caller, RobotCall, RobotToolServer, parse_robot_id};
+use super::{Caller, RobotCall, RobotToolServer, ToolRefusal, parse_answer, parse_robot_id};
 use crate::workspace_catalog::Actor;
 
 // WHY: A token from our own clients does not say which app holds it.
 const UNIDENTIFIED_APP: &str = "AI app";
 
-// WHY: Fixes the derivation of task ids from connection ids.
+// WHY: Fixes the derivation of task ids from apps and sessions.
 const TASK_NAMESPACE: Uuid = Uuid::from_u128(0x6a0d_33c1_8f2e_4b57_9d1c_2e4f_7a85_b913);
 
 pub(super) struct CallingApp {
@@ -61,80 +59,19 @@ impl CallingApp {
     }
 }
 
-// INVARIANT: The connection id authorizes commands, so history stores only an id
-// derived from it.
-pub(super) fn connection_task(connection_id: &str) -> String {
-    Uuid::new_v5(&TASK_NAMESPACE, connection_id.as_bytes()).to_string()
+// INVARIANT: The task id names one app's work in one session without revealing
+// the account behind it.
+fn session_task(app: &CallingApp, session: &RobotSession) -> String {
+    let name = format!("{}\n{}", app.key, session.id.as_str());
+    Uuid::new_v5(&TASK_NAMESPACE, name.as_bytes()).to_string()
 }
 
-pub(super) fn job_trace(connection_id: &str, tool_call_id: &str) -> JobTraceContext {
+pub(super) fn job_trace(task_id: &str, tool_call_id: &str) -> JobTraceContext {
     JobTraceContext {
-        task_id: Some(connection_task(connection_id)),
+        task_id: Some(task_id.to_owned()),
         turn_id: None,
         tool_call_id: Some(tool_call_id.to_owned()),
         trace: None,
-    }
-}
-
-// INVARIANT: A call with a connection id is recorded under that connection's
-// task when the task is open or the call succeeded, which proves the robot
-// accepted the connection. So a refused call with an unknown connection id
-// writes nothing, and an app cannot act through a live connection unrecorded.
-// Calls without a connection id, such as stopping an arm, belong to the app's
-// most recently used connection, which is last.
-// WHY: Sessions also end without a disconnect, such as after going idle. A task
-// unused for the idle limit is dropped, and reopens if its connection succeeds.
-type OpenTasks = HashMap<(String, Uuid), Vec<(String, Instant)>>;
-
-#[derive(Clone, Default)]
-pub(super) struct AppTasks(Arc<Mutex<OpenTasks>>);
-
-impl AppTasks {
-    fn with_tasks<T>(&self, operate: impl FnOnce(&mut OpenTasks) -> T) -> T {
-        let mut tasks = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        tasks.retain(|_, open| {
-            open.retain(|(_, last_used)| last_used.elapsed() < IDLE_LIMIT);
-            !open.is_empty()
-        });
-        operate(&mut tasks)
-    }
-
-    // INVARIANT: Returns false, and changes nothing, unless the task is open or
-    // `open_if_closed` is set.
-    fn use_task(
-        &self,
-        app: &CallingApp,
-        robot_id: Uuid,
-        task_id: &str,
-        open_if_closed: bool,
-    ) -> bool {
-        self.with_tasks(|tasks| {
-            let open = tasks.entry((app.key.clone(), robot_id)).or_default();
-            let known = open.iter().any(|(open_task, _)| open_task == task_id);
-            if known || open_if_closed {
-                open.retain(|(open_task, _)| open_task != task_id);
-                open.push((task_id.to_owned(), Instant::now()));
-            }
-            known || open_if_closed
-        })
-    }
-
-    fn latest(&self, app: &CallingApp, robot_id: Uuid) -> Option<String> {
-        self.with_tasks(|tasks| {
-            let (task_id, _) = tasks.get_mut(&(app.key.clone(), robot_id))?.last_mut()?;
-            Some(task_id.clone())
-        })
-    }
-
-    fn finish(&self, app: &CallingApp, robot_id: Uuid, task_id: &str) {
-        self.with_tasks(|tasks| {
-            if let Some(open) = tasks.get_mut(&(app.key.clone(), robot_id)) {
-                open.retain(|(open_task, _)| open_task != task_id);
-            }
-        });
     }
 }
 
@@ -171,8 +108,8 @@ impl ToolCall {
         }
     }
 
-    fn argument(&self, name: &str) -> Option<&str> {
-        self.arguments.get(name)?.as_str()
+    pub(super) fn robot_id(&self) -> Option<Uuid> {
+        parse_robot_id(self.arguments.get("robot_id")?.as_str()?).ok()
     }
 }
 
@@ -205,6 +142,38 @@ fn now() -> Option<UnixNanos> {
 }
 
 impl RobotToolServer {
+    // INVARIANT: Recording never changes what the app is told, so failures are
+    // only logged.
+    async fn recording_answer<T: serde::de::DeserializeOwned>(
+        &self,
+        caller: &Caller,
+        call: Result<RobotCall, ToolRefusal>,
+    ) -> Option<T> {
+        let answer = async { parse_answer(self.robot_request(caller, call?).await?) };
+        match answer.await {
+            Ok(answer) => Some(answer),
+            Err(ToolRefusal(detail)) => {
+                tracing::warn!(%detail, "Could not record an app's tool call");
+                None
+            }
+        }
+    }
+
+    // INVARIANT: None when the robot has no session accepting work or finishing
+    // it, so calls outside a session belong to no task.
+    pub(super) async fn app_task(&self, caller: &Caller, robot_id: Uuid) -> Option<String> {
+        let session: Option<RobotSession> = self
+            .recording_answer(caller, RobotCall::get(robot_id, "/session"))
+            .await?;
+        let session = session?;
+        match session.phase {
+            SessionPhase::Active | SessionPhase::Ending { .. } => {
+                Some(session_task(&CallingApp::of(&caller.actor), &session))
+            }
+            SessionPhase::Ended { .. } => None,
+        }
+    }
+
     async fn record_event(
         &self,
         caller: &Caller,
@@ -221,83 +190,49 @@ impl RobotToolServer {
             occurred_unix_nano,
             event,
         };
-        let request = match RobotCall::post(robot_id, "/history/events", &event) {
-            Ok(request) => request,
-            Err(super::ToolRefusal(detail)) => {
-                tracing::warn!(%detail, "Could not prepare an app history event");
-                return;
-            }
-        };
-        // INVARIANT: Recording never changes what the app is told.
-        if let Err(super::ToolRefusal(detail)) = self.robot_request(caller, request).await {
-            tracing::warn!(%detail, %robot_id, "Could not record an app history event");
-        }
+        let _: Option<Value> = self
+            .recording_answer(caller, RobotCall::post(robot_id, "/history/events", &event))
+            .await;
     }
 
-    pub(super) async fn start_app_task(
-        &self,
-        caller: &Caller,
-        robot_id: Uuid,
-        connection_id: &str,
-    ) {
-        let app = CallingApp::of(&caller.actor);
-        let task_id = connection_task(connection_id);
-        self.app_tasks.use_task(&app, robot_id, &task_id, true);
-        let description = format!("{} connected to the robot", app.name);
-        self.record_event(
-            caller,
-            robot_id,
-            &task_id,
-            AgentHistoryPayload::TaskStarted { description },
-        )
-        .await;
+    // WHY: The task starts at the app's first recorded call in the session.
+    async fn start_app_task(&self, caller: &Caller, robot_id: Uuid, task_id: &str) {
+        let path = format!("/history/tasks/{task_id}/events/0");
+        let page: Option<AgentHistoryPage> = self
+            .recording_answer(caller, RobotCall::get(robot_id, &path))
+            .await;
+        if page.is_some_and(|page| page.events.is_empty()) {
+            let description = format!("{} used the robot", CallingApp::of(&caller.actor).name);
+            self.record_event(
+                caller,
+                robot_id,
+                task_id,
+                AgentHistoryPayload::TaskStarted { description },
+            )
+            .await;
+        }
     }
 
     pub(super) async fn record_tool_call(
         &self,
         caller: &Caller,
         call: ToolCall,
+        task_id: &str,
         result: &CallToolResult,
     ) {
-        let Some(robot_id) = call
-            .argument("robot_id")
-            .and_then(|id| parse_robot_id(id).ok())
-        else {
+        let Some(robot_id) = call.robot_id() else {
             return;
         };
-        let app = CallingApp::of(&caller.actor);
         let is_error = result.is_error == Some(true);
-        let task_id = match call.argument("connection_id") {
-            Some(connection_id) => {
-                let task_id = connection_task(connection_id);
-                if !self.app_tasks.use_task(&app, robot_id, &task_id, !is_error) {
-                    return;
-                }
-                task_id
-            }
-            // WHY: A call before the app connects belongs to no task.
-            None => match self.app_tasks.latest(&app, robot_id) {
-                Some(task_id) => task_id,
-                None => return,
-            },
-        };
+        self.start_app_task(caller, robot_id, task_id).await;
         let event = AgentHistoryPayload::AppToolCall {
-            app: app.name.clone(),
+            app: CallingApp::of(&caller.actor).name,
             tool_call_id: call.id.clone(),
             tool: call.tool.name().to_owned(),
-            arguments: without_connection_ids(call.arguments.clone()),
+            arguments: without_connection_ids(call.arguments),
             result: without_connection_ids(recorded_result(result)),
             is_error,
         };
-        self.record_event(caller, robot_id, &task_id, event).await;
-        if call.tool == McpTool::DisconnectRobot && !is_error {
-            self.app_tasks.finish(&app, robot_id, &task_id);
-            let finished = AgentHistoryPayload::TaskFinished {
-                outcome: TaskOutcome::Unknown,
-                detail: Some(format!("{} disconnected", app.name)),
-            };
-            self.record_event(caller, robot_id, &task_id, finished)
-                .await;
-        }
+        self.record_event(caller, robot_id, task_id, event).await;
     }
 }

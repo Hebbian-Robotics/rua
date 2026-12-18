@@ -8,9 +8,9 @@ use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, header, request::Parts};
 use axum::response::Response;
 use hebbian_contracts::{
-    CameraListing, ControlCommand, MCP_MAX_OBSERVATION_WAIT_SECONDS, McpListRobotsArguments,
-    McpObserveRobotArguments, McpTool, McpToolEffect, ObservationAnswer, ObservationRequest, Robot,
-    SnapshotName, concise_response, robot_tool_context,
+    CameraListing, ControlCommand, JobTraceContext, MCP_MAX_OBSERVATION_WAIT_SECONDS,
+    McpListRobotsArguments, McpObserveRobotArguments, McpTool, McpToolEffect, ObservationAnswer,
+    ObservationRequest, Robot, SnapshotName, concise_response, robot_tool_context,
 };
 use hebbian_rua_core::server_api::CONNECTION_HEADER;
 use rmcp::model::{
@@ -67,7 +67,6 @@ struct RobotToolServer {
     provider: Option<Provider>,
     // INVARIANT: Robot requests pass the same access checks as the HTTP API.
     robots: Router,
-    app_tasks: trace::AppTasks,
 }
 
 // WHY: The model reads this text when a tool returns no result.
@@ -334,7 +333,7 @@ impl RobotToolServer {
         tool: McpTool,
         caller: Caller,
         arguments: Option<Map<String, Value>>,
-        tool_call_id: &str,
+        job_trace: Option<JobTraceContext>,
     ) -> Result<CallToolResult, ToolRefusal> {
         match tool {
             McpTool::ListRobots => {
@@ -364,9 +363,9 @@ impl RobotToolServer {
                     .await
             }
             McpTool::PreviewPose => self.preview_pose(&caller, arguments).await,
-            McpTool::RunJob => self.run_job(&caller, arguments, tool_call_id).await,
+            McpTool::RunJob => self.run_job(&caller, arguments, job_trace).await,
             McpTool::RehomeArm => {
-                self.rehome(&caller, parse_arguments(arguments)?, tool_call_id)
+                self.rehome(&caller, parse_arguments(arguments)?, job_trace)
                     .await
             }
             McpTool::GetJob => self.get_job(&caller, parse_arguments(arguments)?).await,
@@ -411,15 +410,31 @@ impl ServerHandler for RobotToolServer {
             .and_then(Caller::from_request)
             .ok_or_else(|| ErrorData::internal_error("The caller was not identified", None))?;
         let call = trace::ToolCall::new(tool, request.arguments.as_ref());
+        // WHY: Connecting can start the session the call belongs to.
+        let task_before = match (tool, call.robot_id()) {
+            (McpTool::ConnectRobot, _) | (_, None) => None,
+            (_, Some(robot_id)) => self.app_task(&caller, robot_id).await,
+        };
+        let job_trace = task_before
+            .as_deref()
+            .map(|task_id| trace::job_trace(task_id, &call.id));
         let result = self
-            .run_tool(tool, caller.clone(), request.arguments, &call.id)
+            .run_tool(tool, caller.clone(), request.arguments, job_trace)
             .await
             .unwrap_or_else(|ToolRefusal(detail)| {
                 // WHY: Shared refusals name the CLI command, which an app cannot run.
                 let detail = detail.replace("rua connect", "call connect_robot");
                 CallToolResult::error(vec![ContentBlock::text(detail)])
             });
-        self.record_tool_call(&caller, call, &result).await;
+        let task = match (tool, call.robot_id()) {
+            (McpTool::ConnectRobot, Some(robot_id)) => self.app_task(&caller, robot_id).await,
+            (McpTool::ConnectRobot, None) => None,
+            _ => task_before,
+        };
+        if let Some(task_id) = task {
+            self.record_tool_call(&caller, call, &task_id, &result)
+                .await;
+        }
         Ok(result.into())
     }
 }
@@ -430,7 +445,6 @@ pub(super) fn routes(state: &Workspaces, provider: Option<Provider>) -> Router<W
         state: state.clone(),
         provider: provider.clone(),
         robots: live::routes(provider).with_state(state.clone()),
-        app_tasks: trace::AppTasks::default(),
     };
     // WHY: Without sessions, replacing the server never interrupts a connected app.
     // The surrounding authentication already checks the caller, and for a local

@@ -450,8 +450,14 @@ async fn verify_mcp_robot_control(
 
     let (completed, detail) = call("run_job", gripper_job(connection, &[0.4, 0.6], 60.0)).await?;
     assert!(completed, "{detail}");
-    let run: serde_json::Value = serde_json::from_str(&detail)?;
-    verify_mcp_job_trace(client, &robot, &run["job_run_id"], connection).await?;
+    let first_run: serde_json::Value = serde_json::from_str(&detail)?;
+    // WHY: Disconnecting an unknown connection succeeds without starting a task.
+    let (_, detail) = call(
+        "disconnect_robot",
+        json!({"robot_id": robot_id, "connection_id": unknown}),
+    )
+    .await?;
+    assert!(detail.contains("disconnected"), "{detail}");
 
     let long: Vec<f64> = (0..40)
         .map(|step| if step % 2 == 0 { 0.1 } else { 0.9 })
@@ -483,15 +489,18 @@ async fn verify_mcp_robot_control(
     )
     .await?;
     assert!(disconnected, "{detail}");
+    end_session(client, &robot).await?;
     for tool in ["stop_arm", "power_off_arm"] {
         let (done, detail) = call(tool, target.clone()).await?;
         assert!(done, "{tool} after disconnecting: {detail}");
     }
+    verify_mcp_job_trace(client, &robot, &first_run["job_run_id"], connection).await?;
     Ok(())
 }
 
-// WHY: The app's tool calls, including those made without a connection id, are
-// recorded under the task its job runs link to.
+// WHY: The app's calls during the session, including those made without a
+// connection id, are recorded under the task its job runs link to. Calls after
+// the session ended belong to no task.
 async fn verify_mcp_job_trace(
     client: &Client,
     robot: &str,
@@ -558,12 +567,59 @@ async fn verify_mcp_job_trace(
         }
     }
     assert!(started, "The task did not start");
+    // WHY: The refused first call and the session it joined came from the
+    // previous scenario. The slow job ended after the member lost access, so its
+    // call is not recorded, nor are calls after the session ended.
     assert_eq!(
         tools,
-        ["connect_robot", "power_off_arm", "power_on_arm", "run_job"]
+        [
+            "run_job",
+            "connect_robot",
+            "power_off_arm",
+            "power_on_arm",
+            "run_job",
+            "disconnect_robot",
+            "run_job",
+            "cancel_job",
+            "get_job",
+            "disconnect_robot",
+        ]
     );
     assert!(recorded_run, "The run_job call does not name its job");
     Ok(())
+}
+
+async fn end_session(client: &Client, robot: &str) -> anyhow::Result<()> {
+    let session: hebbian_contracts::RobotSession = client
+        .get(format!("{robot}/session"))
+        .bearer_auth("teammate-cli")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    client
+        .post(format!("{robot}/session/end"))
+        .bearer_auth("teammate-cli")
+        .json(&json!({"session_id": session.id}))
+        .send()
+        .await?
+        .error_for_status()?;
+    for _ in 0..100 {
+        let current: hebbian_contracts::RobotSession = client
+            .get(format!("{robot}/session"))
+            .bearer_auth("teammate-cli")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if matches!(current.phase, hebbian_contracts::SessionPhase::Ended { .. }) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("The session did not end")
 }
 
 async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
