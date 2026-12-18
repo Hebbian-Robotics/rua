@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use super::submissions::OperationId;
 
 mod postgres;
+pub use postgres::PostgresHistoryPool;
 mod sessions;
 
 #[derive(Clone)]
@@ -127,20 +128,17 @@ impl JobHistory {
     }
 
     pub(super) fn open_postgres(
-        database_url: &str,
+        pool: &PostgresHistoryPool,
         group: Arc<str>,
         sources: HistorySources,
-    ) -> Result<Self> {
-        Ok(Self {
-            storage: HistoryStorage::Postgres(postgres::PostgresHistory::open(
-                database_url,
-                group,
-            )?),
+    ) -> Self {
+        Self {
+            storage: HistoryStorage::Postgres(postgres::PostgresHistory::new(pool, group)),
             active_recording: sources.active_recording,
             current_robot: sources.current_robot,
             current_session: sources.current_session,
             changes: watch::channel(()).0,
-        })
+        }
     }
 
     #[must_use]
@@ -818,6 +816,44 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the history migrations"]
+    async fn concurrent_groups_can_reuse_task_and_event_ids() -> anyhow::Result<()> {
+        use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, UnixNanos};
+
+        let pool =
+            super::PostgresHistoryPool::new(&std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?)?;
+        let mut writers = tokio::task::JoinSet::new();
+        // More groups than connections, all writing the same task and event IDs.
+        for _ in 0..23 {
+            let group = uuid::Uuid::new_v4().to_string();
+            let history = JobHistory::open_postgres(
+                &pool,
+                group.clone().into(),
+                crate::runtime::HistorySources::none(),
+            );
+            writers.spawn(async move {
+                let event = AgentHistoryEvent {
+                    event_id: "event".into(),
+                    task_id: "task".into(),
+                    occurred_unix_nano: UnixNanos::now(),
+                    event: AgentHistoryPayload::TaskStarted { description: group },
+                };
+                history.append_agent_event(event.clone()).await?;
+                Ok::<_, anyhow::Error>((history, event))
+            });
+        }
+        let histories = writers.join_all().await;
+        for result in histories {
+            let (history, expected) = result?;
+            assert_eq!(
+                history.task_events("task".into(), 0).await?.events,
+                vec![expected]
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
     async fn postgres_history_survives_reconnect_and_isolates_groups() -> anyhow::Result<()> {
         use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, UnixNanos};
@@ -828,13 +864,14 @@ mod tests {
         let separate_group = Arc::from(uuid::Uuid::new_v4().to_string());
         let original = uuid::Uuid::new_v4().to_string();
         let replacement = uuid::Uuid::new_v4().to_string();
+        let pool = super::PostgresHistoryPool::new(&url)?;
         let history =
-            JobHistory::open_postgres(&url, group.clone(), crate::runtime::HistorySources::none())?;
+            JobHistory::open_postgres(&pool, group.clone(), crate::runtime::HistorySources::none());
         let isolated_history = JobHistory::open_postgres(
-            &url,
+            &pool,
             separate_group,
             crate::runtime::HistorySources::none(),
-        )?;
+        );
         let id = reserve_job(&history, &original).await?;
         let task = AgentHistoryEvent {
             event_id: "event".into(),
@@ -858,8 +895,11 @@ mod tests {
         );
         drop(history);
 
-        let history =
-            JobHistory::open_postgres(&url, group, crate::runtime::HistorySources::none())?;
+        let history = JobHistory::open_postgres(
+            &super::PostgresHistoryPool::new(&url)?,
+            group,
+            crate::runtime::HistorySources::none(),
+        );
         assert_eq!(
             history.task_events("task".into(), 0).await?.events,
             vec![task]
@@ -895,8 +935,11 @@ mod tests {
 
         let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
-        let history =
-            JobHistory::open_postgres(&url, group, crate::runtime::HistorySources::none())?;
+        let history = JobHistory::open_postgres(
+            &super::PostgresHistoryPool::new(&url)?,
+            group,
+            crate::runtime::HistorySources::none(),
+        );
         let turn = AgentHistoryEvent {
             event_id: "event".into(),
             task_id: "task".into(),
@@ -941,8 +984,11 @@ mod tests {
         let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         let instance = uuid::Uuid::new_v4().to_string();
         let group = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
-        let history =
-            JobHistory::open_postgres(&url, group, crate::runtime::HistorySources::none())?;
+        let history = JobHistory::open_postgres(
+            &super::PostgresHistoryPool::new(&url)?,
+            group,
+            crate::runtime::HistorySources::none(),
+        );
         let committed_id = uuid::Uuid::new_v4().to_string();
         let attempt_id = uuid::Uuid::new_v4();
         let rolled_back_id = uuid::Uuid::new_v4().to_string();
@@ -1018,8 +1064,11 @@ mod tests {
         let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
         let instance = uuid::Uuid::new_v4().to_string();
         let group: std::sync::Arc<str> = std::sync::Arc::from(uuid::Uuid::new_v4().to_string());
-        let history =
-            JobHistory::open_postgres(&url, group.clone(), crate::runtime::HistorySources::none())?;
+        let history = JobHistory::open_postgres(
+            &super::PostgresHistoryPool::new(&url)?,
+            group.clone(),
+            crate::runtime::HistorySources::none(),
+        );
         let id = reserve_job(&history, &instance).await?;
         let lock_pool = sqlx_postgres::PgPool::connect(&url).await?;
         let mut locked = lock_pool.begin().await?;

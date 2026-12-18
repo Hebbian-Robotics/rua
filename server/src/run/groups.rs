@@ -45,6 +45,7 @@ pub(super) struct Group {
     draining: tokio::sync::watch::Sender<()>,
     telemetry: web::TelemetrySource,
     capabilities: web::MediaCapabilities,
+    history: Option<super::ServerHistory>,
     recording_archive: Option<crate::RecordingArchiveFactory>,
 }
 
@@ -200,6 +201,7 @@ impl Installed {
         });
         let api = RunningApi::start(
             deployment,
+            group.history.clone(),
             parked,
             activation.as_ref(),
             group.recording_archive.as_ref(),
@@ -1028,6 +1030,7 @@ pub(super) struct ControllerLifecycleManager {
     capabilities: web::MediaCapabilities,
     management: Option<Arc<dyn Management>>,
     require_controller_membership: bool,
+    history: Option<super::ServerHistory>,
     recording_archive: Option<crate::RecordingArchiveFactory>,
     adoption: workspaces::Adoption,
 }
@@ -1079,6 +1082,7 @@ impl ControllerLifecycleManager {
             draining: tokio::sync::watch::Sender::new(()),
             telemetry,
             capabilities: self.capabilities.clone(),
+            history: self.history.clone(),
             recording_archive: self.recording_archive.clone(),
         });
         let composition = deployment.composition.clone();
@@ -1169,6 +1173,7 @@ pub(super) fn mount(
         management: management.cloned(),
         require_controller_membership,
         recording_archive,
+        history: super::ServerHistory::from_environment(runtime)?,
         adoption: workspace_stores.adoption(),
     });
     let listener = health_routes().merge(

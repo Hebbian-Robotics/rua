@@ -3,6 +3,7 @@ use hebbian_contracts::{
     RobotId, RobotSession, SessionClient, SessionEndReason, SessionPhase, SessionQuery, UnixNanos,
 };
 use serde_json::Value;
+use sqlx_core::acquire::Acquire;
 use sqlx_core::query::query;
 use sqlx_core::query_as::query_as;
 use uuid::Uuid;
@@ -45,7 +46,8 @@ impl PostgresHistory {
     ) -> Result<()> {
         let session_id = Uuid::parse_str(record.id.as_str())?;
         let ended = ended_at(&record.phase);
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         query(
             "INSERT INTO rua_history.sessions
              (api_group, session_id, robot_id, workspace_id, devices, recording,
@@ -94,7 +96,8 @@ impl PostgresHistory {
     }
 
     pub(in crate::runtime::history) async fn close_interrupted_sessions(&self) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         query(
             "UPDATE rua_history.session_clients client
              SET disconnected_unix_nano =
@@ -127,7 +130,8 @@ impl PostgresHistory {
         filters: &SessionQuery,
         workspace_id: Option<&str>,
     ) -> Result<Vec<RobotSession>> {
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *transaction)
             .await?;

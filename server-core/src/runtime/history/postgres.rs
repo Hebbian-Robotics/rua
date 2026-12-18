@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sqlx_core::acquire::Acquire;
 use sqlx_core::query::query;
 use sqlx_core::query_as::query_as;
 use sqlx_core::query_scalar::query_scalar;
@@ -44,8 +45,12 @@ pub(super) enum ReservationState {
     Unconfirmed,
 }
 
-impl PostgresHistory {
-    pub(super) fn open(database_url: &str, group: Arc<str>) -> Result<Self> {
+/// One connection budget for all robot histories served by a server.
+#[derive(Clone)]
+pub struct PostgresHistoryPool(PgPool);
+
+impl PostgresHistoryPool {
+    pub fn new(database_url: &str) -> Result<Self> {
         // INVARIANT: The Postgres driver gets its TLS backend from sqlx-core.
         // Detect a build without it before creating the lazy pool.
         sqlx_core::net::tls::error_if_unavailable()
@@ -55,10 +60,31 @@ impl PostgresHistory {
             .map_err(|_| anyhow::anyhow!("Invalid Postgres history connection settings"))?
             .ssl_mode(PgSslMode::VerifyFull);
         let pool = PgPoolOptions::new()
-            .max_connections(2)
+            .max_connections(12)
+            .acquire_slow_threshold(Duration::from_millis(250))
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy_with(options);
-        Ok(Self { pool, group })
+        Ok(Self(pool))
+    }
+}
+
+impl PostgresHistory {
+    pub(super) fn new(pool: &PostgresHistoryPool, group: Arc<str>) -> Self {
+        Self {
+            pool: pool.0.clone(),
+            group,
+        }
+    }
+
+    #[tracing::instrument(
+        target = "rua::jobs",
+        name = "history.pool.acquire",
+        skip_all,
+        fields(connections = self.pool.size(), idle = self.pool.num_idle()),
+        err
+    )]
+    async fn acquire(&self) -> Result<sqlx_core::pool::PoolConnection<sqlx_postgres::Postgres>> {
+        Ok(self.pool.acquire().await?)
     }
 
     pub(super) async fn persist_reservation(
@@ -71,7 +97,8 @@ impl PostgresHistory {
         state: ReservationState,
     ) -> Result<bool> {
         let instance = Uuid::parse_str(instance)?;
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         let inserted = query(
             "INSERT INTO rua_history.job_submissions
              (api_group, run_id, server_instance_id, submitted_unix_nano, robot_id, session_id)
@@ -154,7 +181,7 @@ impl PostgresHistory {
     }
 
     pub(super) async fn append(&self, id: &str, event: JobEvent) -> Result<()> {
-        self.insert_event(&mut *self.pool.acquire().await?, id, event)
+        self.insert_event(&mut *self.acquire().await?, id, event)
             .await
     }
 
@@ -163,7 +190,8 @@ impl PostgresHistory {
         run: JobRun,
         recording: Option<JobRecordingReference>,
     ) -> Result<()> {
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         let id = run.id.clone();
         if let Some(recording) = recording {
             self.insert_event(&mut transaction, &id, JobEvent::Recording(recording))
@@ -181,7 +209,8 @@ impl PostgresHistory {
         robot: Option<&RobotId>,
         session: Option<&SessionId>,
     ) -> Result<AgentEventReceipt> {
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         // INVARIANT: Serialize same-task inserts so a later cursor cannot skip an earlier uncommitted row.
         query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))")
             .bind(self.group.as_ref())
@@ -233,7 +262,7 @@ impl PostgresHistory {
         .bind(self.group.as_ref())
         .bind(task_id)
         .bind(after)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.acquire().await?)
         .await?;
         let next_after = if rows.len() > LIMIT {
             rows.truncate(LIMIT);
@@ -274,7 +303,7 @@ impl PostgresHistory {
         id: &str,
         current_instance: &str,
     ) -> Result<Option<JobRun>> {
-        self.inspect_run_with_connection(&mut *self.pool.acquire().await?, id, current_instance)
+        self.inspect_run_with_connection(&mut *self.acquire().await?, id, current_instance)
             .await
     }
 
@@ -313,7 +342,8 @@ impl PostgresHistory {
         id: String,
         current_instance: &str,
     ) -> Result<Option<ExecutionTrace>> {
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *transaction)
             .await?;
@@ -374,7 +404,8 @@ impl PostgresHistory {
     ) -> Result<u64> {
         let cutoff = i64::try_from(cutoff.0)?;
         let current_instance = Uuid::parse_str(current_instance)?;
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         // INVARIANT: A submission is always written with its first event, so a
         // submission left without events is one whose finished run was deleted.
         query(
@@ -444,7 +475,8 @@ impl PostgresHistory {
             OperatorRole::Agent => "agent",
             OperatorRole::Manual => "manual",
         });
-        let mut transaction = self.pool.begin().await?;
+        let mut connection = self.acquire().await?;
+        let mut transaction = connection.begin().await?;
         query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *transaction)
             .await?;

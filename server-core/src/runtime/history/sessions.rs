@@ -399,7 +399,15 @@ mod tests {
         ) -> Result<()> {
             let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
             let group: Arc<str> = Arc::from(uuid::Uuid::new_v4().to_string());
-            check(&|sources| JobHistory::open_postgres(&url, Arc::clone(&group), sources)).await
+            let pool = crate::runtime::PostgresHistoryPool::new(&url)?;
+            check(&|sources| {
+                Ok(JobHistory::open_postgres(
+                    &pool,
+                    Arc::clone(&group),
+                    sources,
+                ))
+            })
+            .await
         }
         check_with_postgres(check_interrupted_sessions).await?;
         check_with_postgres(check_time_range).await?;
