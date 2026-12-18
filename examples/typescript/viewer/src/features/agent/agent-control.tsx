@@ -16,6 +16,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from "@/components/ui/native-select.js";
+import { Switch } from "@/components/ui/switch.js";
 import { Tooltip } from "@/components/ui/tooltip.js";
 import {
   browserStorageIfAvailable,
@@ -45,10 +46,9 @@ import {
   runStatusLine,
 } from "../../run-logic.js";
 import type { TraceSpan } from "../../span-time.js";
-import {
-  type AgentModelSelection,
-  type AgentRunOptions,
-  cameraModeSchema,
+import type {
+  AgentModelSelection,
+  AgentRunOptions,
 } from "../settings/preferences.js";
 import {
   JPEG_DATA_URL_PREFIX,
@@ -167,12 +167,7 @@ export function AgentControl({
     task,
     arm: runArms[0] ?? "",
     ...(runArms.length > 1 ? { arms: runArms } : {}),
-    cameras: cameraNames
-      .filter((name) => (cameras[name] ?? "required") === "required")
-      .join(","),
-    optionalCameras: cameraNames
-      .filter((name) => cameras[name] === "optional")
-      .join(","),
+    cameras: cameraNames.filter((name) => cameras[name] ?? true).join(","),
     provider: selectedProvider ?? "",
     model,
     reasoningEffort: reasoning,
@@ -731,7 +726,9 @@ export function AgentControl({
                 </div>
                 <fieldset className="grid gap-2 border-0">
                   <legend className="font-medium">Cameras for the agent</legend>
-                  {cameraNames.length === 0 && (
+                  {cameraNames.length > 0 ? (
+                    <p>Robot motion continues if a camera disconnects.</p>
+                  ) : (
                     <p>No live feeds. See Cameras in Workspace.</p>
                   )}
                   {cameraNames.map((name) => (
@@ -741,27 +738,16 @@ export function AgentControl({
                       htmlFor={`agent-camera-${encodeURIComponent(name)}`}
                     >
                       {name}
-                      <NativeSelect
+                      <Switch
                         id={`agent-camera-${encodeURIComponent(name)}`}
-                        value={cameras[name] ?? "required"}
-                        onChange={(event) => {
-                          const mode = cameraModeSchema.parse(
-                            event.currentTarget.value,
-                          );
+                        checked={cameras[name] ?? true}
+                        onCheckedChange={(enabled) =>
                           onRunOptionsChange({
                             ...runOptions,
-                            cameras: { ...cameras, [name]: mode },
-                          });
-                        }}
-                      >
-                        <NativeSelectOption value="required">
-                          Required
-                        </NativeSelectOption>
-                        <NativeSelectOption value="optional">
-                          Optional
-                        </NativeSelectOption>
-                        <NativeSelectOption value="off">Off</NativeSelectOption>
-                      </NativeSelect>
+                            cameras: { ...cameras, [name]: enabled },
+                          })
+                        }
+                      />
                     </label>
                   ))}
                 </fieldset>

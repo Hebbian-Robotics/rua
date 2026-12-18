@@ -239,8 +239,7 @@ function RunRequestDetails({ run }: { run: Run }) {
               request.arms ? "Arms" : "Arm",
               request.arms?.join(", ") ?? request.arm,
             ],
-            ["Required cameras", request.cameras.join(", ") || "None"],
-            ["Optional cameras", request.optionalCameras.join(", ") || "None"],
+            ["Cameras", request.cameras.join(", ") || "None"],
           ].map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>

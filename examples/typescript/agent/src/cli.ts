@@ -43,10 +43,9 @@ function createCommand(): Command {
       "--robot <robot>",
       "Robot ID, alias or location. Defaults to RUA_ROBOT, else the API's only robot.",
     )
-    .option("--camera <names>", "Comma-separated cameras to show the model.")
     .option(
-      "--optional-camera <names>",
-      "Comma-separated cameras that may be unavailable.",
+      "--camera <names>",
+      "Comma-separated cameras to show the model when available.",
     )
     .addOption(
       new Option("--provider <name>", "Model provider.")
@@ -84,7 +83,6 @@ interface CommandOptions {
   apiUrl?: string;
   robot?: string;
   camera?: string;
-  optionalCamera?: string;
   provider: Provider;
   model?: string;
   reasoningEffort: ReasoningEffort;
@@ -125,10 +123,6 @@ export function parseCommandLine(
     values.arm ?? (taskForNamedArm === undefined ? undefined : armOrTask);
   const task = taskForNamedArm ?? armOrTask;
   if (!task.trim()) throw new Error("Pass a nonempty task");
-  const required = cameraNames(values.camera);
-  const optional = cameraNames(values.optionalCamera);
-  if (required.some((name) => optional.includes(name)))
-    throw new Error("Camera names must be unique");
   const { provider } = values;
   const model =
     values.model?.trim() ??
@@ -145,8 +139,7 @@ export function parseCommandLine(
     config: {
       ...(arm === undefined ? {} : { arm }),
       task,
-      cameras: required,
-      optionalCameras: optional,
+      cameras: cameraNames(values.camera),
       provider,
       model,
       reasoningEffort,

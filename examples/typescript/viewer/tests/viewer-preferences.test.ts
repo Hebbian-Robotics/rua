@@ -49,7 +49,7 @@ test("saved preferences are shared and invalid or missing values get safe defaul
     agentRunOptions: {
       reasoning: "low" as const,
       preferredInferenceMode: "fast" as const,
-      cameras: { overhead: "optional" as const, wrist: "off" as const },
+      cameras: { overhead: true, wrist: false },
     },
     motionLimits: {
       max_joint_speed: 0.55,
@@ -88,7 +88,7 @@ test("saved preferences are shared and invalid or missing values get safe defaul
     agentRunOptions: {
       reasoning: "low",
       preferredInferenceMode: "fast",
-      cameras: { overhead: "optional" },
+      cameras: { overhead: true },
     },
     motionLimits: { max_joint_speed: 0.55 },
     recordWithControl: false,

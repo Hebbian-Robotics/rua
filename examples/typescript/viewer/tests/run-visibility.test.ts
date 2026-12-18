@@ -25,7 +25,6 @@ test("clearing dismisses every part of a run and its later updates while admitti
       task: "Pick up the block",
       record: true,
       cameras: [],
-      optionalCameras: [],
       settings: {
         provider: "openai",
         model: "gpt-6.2-astra",

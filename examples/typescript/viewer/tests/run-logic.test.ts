@@ -19,7 +19,6 @@ function runIn(phase: Run["phase"]): Run {
       task: "stack the cups",
       record: true,
       cameras: [],
-      optionalCameras: [],
       settings: {
         provider: "openai",
         model: "gpt-6.2-astra",
@@ -45,7 +44,6 @@ const form = {
   task: "  stack the cups  ",
   arm: "follower",
   cameras: "  chest,wrist_r ",
-  optionalCameras: "",
   provider: "openai",
   model: "gpt-6.2-astra",
   reasoningEffort: "high",

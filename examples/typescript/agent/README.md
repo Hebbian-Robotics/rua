@@ -41,6 +41,10 @@ Reasoning effort defaults to High. On GPT-6.3 Astra, pass
 polls OpenAI in background mode and includes the hosted clock on each turn.
 The deadline is 24 hours and includes time spent waiting on robot tools.
 
+Use `--camera wrist,overhead` to select views. The model receives available
+frames and the names of missing feeds on each observation. Losing a feed
+does not stop a running job.
+
 Run `pnpm --filter @hebbian/agent start --help` for arm, server, provider,
 model, camera, and recording options.
 

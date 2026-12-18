@@ -53,9 +53,9 @@ CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 Set a model-provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY).
 Connect to a server with a real arm whenever available. Reserve simulation
 for testing without hardware.
-Select required cameras with --camera wrist and optional cameras with
---optional-camera phone_overhead. A server phone invite labeled overhead
-publishes as phone_overhead. Configure LiveKit on the server to watch in Room
+Select available views with --camera wrist --camera phone_overhead.
+A server phone invite labeled overhead publishes as phone_overhead.
+Configure LiveKit on the server to watch in Room
 viewer at https://hebbian-robotics.github.io/livekit-cameras/.
 If LiveKit Cloud is unavailable, run a local LiveKit server or restart the
 server with --local-only-no-remote-cameras, then open the RUA example viewer.
@@ -666,7 +666,6 @@ async def run_task(
     arm_name: str,
     cameras: list[str],
     *,
-    optional_cameras: Sequence[str] = (),
     tracer_provider: trace.TracerProvider,
     persistent_reasoning: bool = False,
 ) -> None:
@@ -674,9 +673,9 @@ async def run_task(
         server, task, report_error=lambda message: print(message, file=sys.stderr)
     ) as lifecycle:
         robot = lifecycle.robot_tools(
-            AgentRobotTools(
-                server, arm_name, cameras, optional_cameras=optional_cameras
-            ).map_tools(filter_job_actions(lambda action: action != "joints"))
+            AgentRobotTools(server, arm_name, optional_cameras=cameras).map_tools(
+                filter_job_actions(lambda action: action != "joints")
+            )
         )
         robot.tracer_provider = tracer_provider
         robot.task = lifecycle
@@ -756,14 +755,7 @@ async def main(
     camera: Annotated[
         tuple[str, ...],
         Parameter(
-            help="Required server camera name. Repeat for multiple cameras.",
-            negative=False,
-        ),
-    ] = (),
-    optional_camera: Annotated[
-        tuple[str, ...],
-        Parameter(
-            help="Server camera that may be unavailable. Repeat for multiple cameras.",
+            help="Server camera to show when available. Repeat for multiple cameras.",
             negative=False,
         ),
     ] = (),
@@ -831,7 +823,6 @@ async def main(
                     task,
                     arm_name,
                     list(camera),
-                    optional_cameras=optional_camera,
                     tracer_provider=tracer_provider,
                     persistent_reasoning=persistent_reasoning,
                 )

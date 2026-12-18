@@ -212,7 +212,6 @@ export class RunManager {
               }
             : {}),
           cameras: request.cameras,
-          optionalCameras: request.optionalCameras,
           ...(request.motionLimits === undefined
             ? {}
             : { motionLimits: request.motionLimits }),

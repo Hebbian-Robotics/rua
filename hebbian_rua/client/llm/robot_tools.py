@@ -89,18 +89,20 @@ class RobotTools:
         arm: str,
         cameras: Sequence[str] = (),
         *,
+        required_cameras: Sequence[str] = (),
         optional_cameras: Sequence[str] = (),
         descriptions: Mapping[str, str] | None = None,
         configuration: RobotToolConfiguration | None = None,
     ) -> None:
-        names = [*cameras, *optional_cameras]
+        names = [*cameras, *optional_cameras, *required_cameras]
         if len(set(names)) != len(names):
             raise ValueError(f"Camera names repeat: {names}")
         self._output_formatter: OutputFormatter = default_formatter
         self.server = server
         self.arm = arm
         self.cameras = list(cameras)
-        self.optional_cameras = list(optional_cameras)
+        self.optional_cameras = [*cameras, *optional_cameras]
+        self.required_cameras = list(required_cameras)
         self.descriptions = dict(descriptions or {})
         self.configuration = (
             configuration
@@ -111,7 +113,7 @@ class RobotTools:
         )
         self._catalog = create_robot_tool_catalog(self.configuration)
         self._native = _native.NativeTools(
-            server._native, arm, self.cameras, self.optional_cameras
+            server._native, arm, self.required_cameras, self.optional_cameras
         ).configured(native_configuration(self.configuration))
 
     async def cancel_active_jobs(self) -> None:
@@ -190,7 +192,7 @@ class RobotTools:
         wait_milliseconds: int | None = None,
     ) -> tuple[RobotOutput, dict[str, CameraJpeg], dict[str, int]]:
         selection = ObservationRequest(
-            required_cameras=list(self.cameras),
+            required_cameras=list(self.required_cameras),
             optional_cameras=list(self.optional_cameras),
         )
         answer = (

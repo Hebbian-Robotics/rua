@@ -8,7 +8,7 @@ from threading import Thread
 import pytest
 
 from hebbian_rua.client.llm.response_format import render_output, select_output_cameras
-from hebbian_rua.client.llm.robot_tools import RobotTools
+from hebbian_rua.client.llm.robot_tools import RequiredCameraUnavailable, RobotTools
 from hebbian_rua.client.llm.types import (
     ModelContent,
     RobotOutput,
@@ -20,6 +20,8 @@ from tests.fixture_server_http import ROBOT_LISTING, ROBOT_PREFIX
 
 
 class CameraHandler(BaseHTTPRequestHandler):
+    missing_camera_available = False
+
     def do_GET(self) -> None:
         path = self.path.removeprefix(ROBOT_PREFIX)
         if path == "/v1/robots":
@@ -30,7 +32,7 @@ class CameraHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if path == "/cameras/missing":
+        if path == "/cameras/missing" and not self.missing_camera_available:
             self.send_error(404)
             return
         self.send_response(200)
@@ -52,7 +54,10 @@ class CameraHandler(BaseHTTPRequestHandler):
 def test_missing_camera_does_not_change_job_outcome_or_drop_other_images(
     server_binary: Path,
 ) -> None:
-    camera_server = ThreadingHTTPServer(("127.0.0.1", 0), CameraHandler)
+    class RecoveringCameraHandler(CameraHandler):
+        pass
+
+    camera_server = ThreadingHTTPServer(("127.0.0.1", 0), RecoveringCameraHandler)
     thread = Thread(target=camera_server.serve_forever, daemon=True)
     thread.start()
 
@@ -61,7 +66,13 @@ def test_missing_camera_does_not_change_job_outcome_or_drop_other_images(
             RuaClient(server_url) as server,
             server.session(record=False),
         ):
-            robot = RobotTools(server, ARM, optional_cameras=["missing", "front"])
+            robot = RobotTools(server, ARM, cameras=["missing", "front"])
+            observation = await robot.observe()
+            assert set(observation.cameras) == {"front"}
+            assert "Optional cameras unavailable: missing" in observation.text
+            required = RobotTools(server, ARM, required_cameras=["missing"])
+            with pytest.raises(RequiredCameraUnavailable, match="missing"):
+                await required.observe()
             missing = await robot.execute_one(
                 RobotToolCall(
                     "missing-history", "observe_robot", {"source": "last_job_run"}
@@ -85,6 +96,10 @@ def test_missing_camera_does_not_change_job_outcome_or_drop_other_images(
             assert history.missed_samples > 0
             assert any(image.camera == "front" for image in history.images)
             assert history.images[-1].boundary == "end"
+            RecoveringCameraHandler.missing_camera_available = True
+            recovered = await robot.observe()
+            assert set(recovered.cameras) == {"missing", "front"}
+            assert "Optional cameras unavailable" not in recovered.text
             mapped = robot.with_output_formatter(
                 lambda output: render_output(select_output_cameras(output, ["front"]))
             )
