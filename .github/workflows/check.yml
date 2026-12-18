@@ -104,6 +104,7 @@ jobs:
             .github/workflows/check.yml .github/workflows/publish.yml .github/workflows/build-artifacts.yml
           shellcheck .github/scripts/install_mold.sh tooling/build-native-executable.sh deploy/container/build-image.sh \
             scripts/build-standalone-cli.sh scripts/find-release-cli-artifacts.sh
+          docker build --check --file deploy/container/Dockerfile deploy/container
 
   python:
     needs: changes

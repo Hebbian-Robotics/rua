@@ -59,6 +59,7 @@ FILE_LANES = {
     ".github/workflows/publish.yml": {"release_workflow", "wheel"},
     "tooling/build-native-executable.sh": {"release_workflow"},
     "deploy/container/build-image.sh": {"release_workflow"},
+    "deploy/container/Dockerfile": {"release_workflow"},
     "THIRD_PARTY_NOTICES.md": {"documentation", "wheel"},
     "licenses/media-notices.md": {"documentation", "wheel"},
     "server/Cargo.toml": SERVER_LANES | {"contracts"},
