@@ -389,35 +389,31 @@ mod tests {
     }
 
     #[test]
-    fn automatic_checks_are_exclusive() -> io::Result<()> {
+    fn automatic_checks_are_exclusive_and_throttled() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         let install_root = temporary.path();
-        let _first_check = lock_due_check(install_root).expect("the first check is due");
-        assert!(lock_due_check(install_root).is_none());
-        Ok(())
-    }
+        let first_check = lock_due_check(install_root);
+        assert!(
+            first_check.is_some(),
+            "with no recorded check an update check is due"
+        );
+        assert!(
+            lock_due_check(install_root).is_none(),
+            "the held lock excludes a concurrent check"
+        );
+        drop(first_check);
 
-    #[test]
-    fn automatic_checks_use_the_last_result_to_schedule_retries() -> io::Result<()> {
-        let temporary = tempfile::tempdir()?;
-        let install_root = temporary.path();
-        let stamp = install_root.join(".last-update-check");
-
-        record_check(install_root, true);
-        let completed_at = fs::metadata(&stamp)?.modified()?;
-        assert!(!check_due(
-            install_root,
-            completed_at + Duration::from_hours(6)
-        ));
-        assert!(check_due(
-            install_root,
-            completed_at + Duration::from_hours(24)
-        ));
-
-        record_check(install_root, false);
-        let failed_at = fs::metadata(&stamp)?.modified()?;
-        assert!(!check_due(install_root, failed_at + Duration::from_mins(4)));
-        assert!(check_due(install_root, failed_at + Duration::from_mins(5)));
+        for (completed, cooldown) in [
+            (true, Duration::from_hours(24)),
+            (false, Duration::from_mins(5)),
+        ] {
+            record_check(install_root, completed);
+            let recorded = fs::metadata(install_root.join(".last-update-check"))?.modified()?;
+            assert!(!check_due(install_root, recorded));
+            let deadline = recorded + cooldown;
+            assert!(!check_due(install_root, deadline - Duration::from_secs(1)));
+            assert!(check_due(install_root, deadline));
+        }
         Ok(())
     }
 
