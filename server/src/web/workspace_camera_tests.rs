@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::FutureExt;
 use prost::Message;
 
 #[derive(prost::Message)]
@@ -235,21 +236,80 @@ fn losing_a_role_revokes_exactly_what_that_role_granted() -> anyhow::Result<()> 
     Ok(())
 }
 
-#[test]
-fn only_confirmed_presence_extends_the_viewer_deadline() {
-    let joined = tokio::time::Instant::now();
-    let initial = joined + VIEWER_PRESENCE_GRACE;
-    let check = initial - Duration::from_secs(15);
-    let Some(renewed) = ViewerPresence::Connected.deadline(check, initial) else {
-        panic!("connected viewer lost access");
-    };
-    assert!(renewed > initial);
-    assert_eq!(
-        ViewerPresence::Unknown.deadline(initial, renewed),
-        Some(renewed)
+#[tokio::test]
+async fn connected_viewer_survives_original_deadline_but_lost_presence_expires()
+-> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let credentials = Credentials::from_values([
+        Some(format!("http://{}", listener.local_addr()?)),
+        Some("fixture-key".into()),
+        Some("fixture-secret".into()),
+    ])?;
+    let (sender, mut removals) = tokio::sync::mpsc::unbounded_channel();
+    let connected = Arc::new(AtomicBool::new(true));
+    let (checked, mut checks) = tokio::sync::mpsc::unbounded_channel();
+    let routes = removal_service(sender, Arc::new(tokio::sync::Notify::new())).route(
+        "/twirp/livekit.RoomService/GetParticipant",
+        post(move || {
+            let status = if connected.swap(false, Ordering::Relaxed) {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            let _ = checked.send(status);
+            async move { (status, Vec::<u8>::new()) }
+        }),
     );
-    assert_eq!(
-        ViewerPresence::Disconnected.deadline(initial, renewed),
-        None
-    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    let database = tempfile::tempdir()?;
+    let journal = SharedCameraJournal::recover(
+        &tokio::runtime::Handle::current(),
+        Arc::new(LocalViewerGrants::open(
+            &database.path().join("workspaces.sqlite3"),
+        )?),
+        credentials.clone(),
+    )
+    .await?;
+    let rooms = BTreeSet::from(["test-controller".into()]);
+    let identity = "workspace-viewer-presence";
+    journal.record(identity.into(), rooms.clone()).await?;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let authorization = SessionAuthorization::new({
+        let started = started.clone();
+        move || {
+            started.notify_one();
+            std::future::ready(true)
+        }
+    });
+    let viewer = SharedCameraSession::new(authorization, Arc::new([]), journal);
+    let watcher = tokio::spawn(watch_shared_viewer(
+        credentials,
+        viewer,
+        rooms,
+        identity.into(),
+        BTreeMap::new(),
+    ));
+    started.notified().await;
+    // Advance only between network calls. The first check renews access until
+    // minute 19. The failed check at minute 11 must not extend it to minute 21.
+    for (minutes, expected) in [(9, StatusCode::OK), (2, StatusCode::SERVICE_UNAVAILABLE)] {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_mins(minutes)).await;
+        tokio::time::resume();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), checks.recv()).await?,
+            Some(expected)
+        );
+        // Wait for the watcher to process the response and recheck authorization.
+        let _ = started.notified().now_or_never();
+        tokio::time::timeout(Duration::from_secs(6), started.notified()).await?;
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_mins(9)).await;
+    tokio::time::resume();
+    let removed = next_removal(&mut removals, "Unconfirmed viewer remained connected").await?;
+    assert_eq!(removed.identity, identity);
+    watcher.await?;
+    server.abort();
+    Ok(())
 }
