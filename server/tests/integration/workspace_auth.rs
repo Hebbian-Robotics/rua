@@ -6,6 +6,7 @@
 use anyhow::Context;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::{Form, Json, Router, routing};
@@ -34,16 +35,28 @@ async fn a_custom_catalog_requires_a_server_extension() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn account_tokens_enforce_scope_and_revoke_control() -> anyhow::Result<()> {
-    exercise_workspace_auth(false).await
+    exercise_workspace_auth(Scenario::AccountTokens).await
 }
 
 #[tokio::test]
 async fn shared_routes_coexist_with_protected_controller_management() -> anyhow::Result<()> {
-    exercise_workspace_auth(true).await
+    exercise_workspace_auth(Scenario::HostedManagement).await
 }
 
-async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> {
-    let (fixture, expiration) = identity_provider().await?;
+#[tokio::test]
+async fn retiring_a_robot_closes_its_stream_without_revoking_membership() -> anyhow::Result<()> {
+    exercise_workspace_auth(Scenario::RobotRetirement).await
+}
+
+enum Scenario {
+    AccountTokens,
+    HostedManagement,
+    RobotRetirement,
+}
+
+async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
+    let introspection = Arc::new(IntrospectionGate::default());
+    let (fixture, expiration) = identity_provider(introspection.clone()).await?;
     let instance = tempfile::tempdir()?;
     let config = instance.path().join("configuration");
     let provider_config = instance.path().join("oidc.json");
@@ -70,13 +83,14 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut command =
         super::controller_process::server_command(&checkout, instance.path(), &config);
-    if hosted_management {
-        command
-            .env(
-                "RUA_MANAGEMENT_TOKEN",
-                "management-fixture-token-for-local-tests",
-            )
-            .env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
+    if !matches!(scenario, Scenario::AccountTokens) {
+        command.env(
+            "RUA_MANAGEMENT_TOKEN",
+            "management-fixture-token-for-local-tests",
+        );
+    }
+    if matches!(scenario, Scenario::HostedManagement) {
+        command.env("RUA_REQUIRE_CONTROLLER_MEMBERSHIP", "true");
     }
     let mut server = command
         .env(
@@ -103,17 +117,84 @@ async fn exercise_workspace_auth(hosted_management: bool) -> anyhow::Result<()> 
     })
     .await??;
 
-    if hosted_management {
-        verify_management_auth(&base).await?;
-        server.kill().await?;
-        return Ok(());
-    }
     let client = workspace_client("192.0.2.55")?;
-    let workspace_id = add_workspace_member(&client, &base).await?;
-    verify_account_token_api(&client, &base, &workspace_id, &fixture, expiration).await?;
-    verify_revoked_control_token_cancels_job(&client, &base).await?;
-    verify_mcp_robot_control(&client, &base, &workspace_id).await?;
+    match scenario {
+        Scenario::HostedManagement => verify_management_auth(&base).await?,
+        Scenario::RobotRetirement => {
+            verify_robot_retirement(&client, &base, &introspection).await?;
+        }
+        Scenario::AccountTokens => {
+            let workspace_id = add_workspace_member(&client, &base).await?;
+            verify_account_token_api(&client, &base, &workspace_id, &fixture, expiration).await?;
+            verify_revoked_control_token_cancels_job(&client, &base).await?;
+            verify_mcp_robot_control(&client, &base, &workspace_id).await?;
+        }
+    }
     server.kill().await?;
+    Ok(())
+}
+
+async fn verify_robot_retirement(
+    client: &Client,
+    base: &str,
+    introspection: &IntrospectionGate,
+) -> anyhow::Result<()> {
+    use hebbian_rua::configuration::{ConfigurationClient, Confirmations};
+
+    let workspace_id = add_workspace_member(client, base).await?;
+    let token = "teammate-cli";
+    let robot = robot_url(client, base, token).await?;
+    let controller =
+        ConfigurationClient::new(base, "main", "management-fixture-token-for-local-tests")?;
+    let mut configuration = controller.read().await?.configuration;
+    configuration
+        .arms
+        .get_mut("left")
+        .context("Missing left arm")?
+        .base_pose = Some(hebbian_contracts::BasePose {
+        position_meters: [0.0, 0.35, 0.0],
+        yaw_radians: 0.0,
+    });
+    let plan = controller.plan(configuration).await?;
+    let mut events = open_controller_events(client, &robot, token).await?;
+    // WHY: A layout change also stops the old event producer. Retire the robot during
+    // revalidation so producer shutdown alone cannot make this check pass.
+    let pause = introspection.resume.lock().await;
+    tokio::time::timeout(Duration::from_secs(6), introspection.waiting.notified()).await?;
+    controller
+        .apply(
+            &plan,
+            Confirmations {
+                layout: true,
+                cameras: true,
+            },
+            None,
+        )
+        .await?;
+
+    drop(pause);
+    // WHY: A retired robot must close the stream before the temporary failure retry deadline.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while events.chunk().await?.is_some() {}
+        anyhow::Ok(())
+    })
+    .await
+    .context("Retired robot kept its event stream open")??;
+    assert_eq!(
+        client.get(&robot).bearer_auth(token).send().await?.status(),
+        StatusCode::GONE
+    );
+    let successor = robot_url(client, base, token).await?;
+    assert_ne!(successor, robot);
+    let current: hebbian_contracts::Robot = client
+        .get(successor)
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(current.workspace_id, workspace_id);
     Ok(())
 }
 
@@ -810,6 +891,7 @@ async fn open_controller_events(
     let url = format!("{robot}/events");
     let mut stream = client
         .get(url)
+        .timeout(Duration::from_secs(20))
         .bearer_auth(token)
         .send()
         .await?
@@ -852,7 +934,13 @@ async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Re
     Ok(())
 }
 
-async fn identity_provider() -> anyhow::Result<(String, u64)> {
+#[derive(Default)]
+struct IntrospectionGate {
+    waiting: tokio::sync::Notify,
+    resume: tokio::sync::Mutex<()>,
+}
+
+async fn identity_provider(introspection: Arc<IntrospectionGate>) -> anyhow::Result<(String, u64)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let issuer = format!("http://{}", listener.local_addr()?);
     let introspection_issuer = issuer.clone();
@@ -863,6 +951,10 @@ async fn identity_provider() -> anyhow::Result<(String, u64)> {
             move |Form(form): Form<HashMap<String, String>>| async move {
                 let operator = form["token"] == "operator-cli";
                 let teammate = form["token"] == "teammate-cli";
+                if teammate && introspection.resume.try_lock().is_err() {
+                    introspection.waiting.notify_one();
+                    drop(introspection.resume.lock().await);
+                }
                 Json(json!({
                     "active": operator || teammate, "iss": introspection_issuer, "aud": "rua-api",
                     "sub": if operator { "operator" } else { "teammate" },
