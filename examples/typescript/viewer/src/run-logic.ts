@@ -46,7 +46,6 @@ export interface RunFormValues {
   arm: string;
   arms?: string[];
   cameras: string;
-  optionalCameras: string;
   provider: Provider | "";
   model: string;
   reasoningEffort: ReasoningEffort;
@@ -133,7 +132,6 @@ function buildRunRequest(
     ...(form.arms ? { arms: form.arms } : {}),
     task: form.task.trim(),
     cameras: splitNames(form.cameras),
-    optionalCameras: splitNames(form.optionalCameras),
     settings: {
       provider: form.provider,
       model: form.model.trim(),

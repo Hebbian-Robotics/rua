@@ -2146,8 +2146,6 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
     );
     assert!(result.cameras.is_empty());
     let current = tools
-        .clone()
-        .with_cameras(vec!["front".into()])
         .execute(
             observe_call("current", json!({})),
             CommandOptions::default(),

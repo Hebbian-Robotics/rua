@@ -17,6 +17,7 @@ import {
   errorsForHistory,
   HistoryEvent,
   HistoryJob,
+  knownHistoryEvent,
   TimelineJob,
 } from "./history-entries.js";
 import {
@@ -315,15 +316,19 @@ function TaskTimeline({ taskId, open }: { taskId: string; open: boolean }) {
   });
   const capturedEvents =
     events.data?.pages.flatMap((page) => page.events) ?? [];
+  const knownEvents = capturedEvents.flatMap(({ event }) => {
+    const known = knownHistoryEvent(event);
+    return known == null ? [] : [known];
+  });
   const capturedToolResults = new Set(
-    capturedEvents.flatMap(({ event }) =>
+    knownEvents.flatMap((event) =>
       event.kind === "tool_result"
         ? [JSON.stringify([event.turn_id, event.tool_call_id])]
         : [],
     ),
   );
-  const missingToolResults = capturedEvents.some(
-    ({ event }) =>
+  const missingToolResults = knownEvents.some(
+    (event) =>
       event.kind === "model_turn" &&
       event.tool_calls.some(
         (call) =>
@@ -336,7 +341,7 @@ function TaskTimeline({ taskId, open }: { taskId: string; open: boolean }) {
     ...capturedEvents.map((event) => ({
       key: `event-${event.event_id}`,
       time: BigInt(event.occurred_unix_nano),
-      content: <HistoryEvent entry={event} />,
+      content: <HistoryEvent stored={event.event} />,
     })),
     ...(jobs.data?.jobs.map((job) => ({
       key: `job-${job.run_id}`,

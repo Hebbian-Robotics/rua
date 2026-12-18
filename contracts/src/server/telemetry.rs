@@ -149,9 +149,9 @@ pub struct AgentHistoryEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentHistoryPayload {
-    TaskStarted {
-        description: String,
-    },
+    #[schemars(title = "AgentTaskStarted")]
+    TaskStarted { description: String },
+    #[schemars(title = "AgentModelTurn")]
     ModelTurn {
         turn_id: String,
         provider: String,
@@ -164,15 +164,67 @@ pub enum AgentHistoryPayload {
         #[serde(default)]
         tool_calls: Vec<AgentToolCall>,
     },
+    #[schemars(title = "AgentToolResult")]
     ToolResult {
         turn_id: String,
         tool_call_id: String,
         result: serde_json::Value,
     },
+    #[schemars(title = "AgentTaskFinished")]
     TaskFinished {
         outcome: TaskOutcome,
         detail: Option<String>,
     },
+    /// An app such as Claude called one of this server's tools. The app runs its
+    /// own model, so the server records each call and its result without a turn.
+    #[schemars(title = "AppToolCall")]
+    AppToolCall {
+        /// The app's name: its product for a recognized hosted app, otherwise the
+        /// name it registered with.
+        app: String,
+        tool_call_id: String,
+        tool: String,
+        arguments: serde_json::Value,
+        result: serde_json::Value,
+        is_error: bool,
+    },
+}
+
+/// An event read back from history. Servers can record kinds this client does
+/// not know yet; those keep their stored payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoredAgentHistoryEvent {
+    pub event_id: String,
+    pub task_id: String,
+    pub occurred_unix_nano: UnixNanos,
+    pub event: StoredAgentHistoryPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum StoredAgentHistoryPayload {
+    Known(AgentHistoryPayload),
+    Unknown(UnknownAgentHistoryPayload),
+}
+
+/// A kind of agent event this client does not know, with its stored fields.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UnknownAgentHistoryPayload {
+    pub kind: String,
+    #[serde(flatten)]
+    pub fields: serde_json::Map<String, serde_json::Value>,
+}
+
+impl From<AgentHistoryEvent> for StoredAgentHistoryEvent {
+    fn from(event: AgentHistoryEvent) -> Self {
+        Self {
+            event_id: event.event_id,
+            task_id: event.task_id,
+            occurred_unix_nano: event.occurred_unix_nano,
+            event: StoredAgentHistoryPayload::Known(event.event),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -193,7 +245,7 @@ pub enum TaskOutcome {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AgentHistoryPage {
-    pub events: Vec<AgentHistoryEvent>,
+    pub events: Vec<StoredAgentHistoryEvent>,
     /// Pass this cursor as the next page's after value.
     pub next_after: Option<String>,
 }

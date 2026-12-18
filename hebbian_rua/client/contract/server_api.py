@@ -35,7 +35,7 @@ class AccountTokenScope(StrEnum):
     control = "control"
 
 
-class AgentHistoryPayload1(BaseModel):
+class AgentTaskStarted(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -44,7 +44,7 @@ class AgentHistoryPayload1(BaseModel):
     kind: Literal["task_started"] = "task_started"
 
 
-class AgentHistoryPayload3(BaseModel):
+class AgentToolResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -53,6 +53,25 @@ class AgentHistoryPayload3(BaseModel):
     result: Any
     tool_call_id: str
     turn_id: str
+
+
+class AppToolCall(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    app: Annotated[
+        str,
+        Field(
+            description="The app's name: its product for a recognized hosted app, otherwise the\nname it registered with."
+        ),
+    ]
+    arguments: Any
+    is_error: bool
+    kind: Literal["app_tool_call"] = "app_tool_call"
+    result: Any
+    tool: str
+    tool_call_id: str
 
 
 class AgentToolCall(BaseModel):
@@ -2309,6 +2328,14 @@ class UnixNanos(RootModel[str]):
     root: Annotated[str, Field(pattern="^[0-9]+$")]
 
 
+class UnknownAgentHistoryPayload(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+        frozen=True,
+    )
+    kind: str
+
+
 class UpdateWorkspaceMemberRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -2405,7 +2432,7 @@ class AccountTokens(BaseModel):
     tokens: list[AccountTokenMetadata]
 
 
-class AgentHistoryPayload2(BaseModel):
+class AgentModelTurn(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2422,7 +2449,7 @@ class AgentHistoryPayload2(BaseModel):
     turn_id: str
 
 
-class AgentHistoryPayload4(BaseModel):
+class AgentTaskFinished(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3435,10 +3462,11 @@ class AgentHistoryEvent(BaseModel):
         frozen=True,
     )
     event: Annotated[
-        AgentHistoryPayload1
-        | AgentHistoryPayload2
-        | AgentHistoryPayload3
-        | AgentHistoryPayload4,
+        AgentTaskStarted
+        | AgentModelTurn
+        | AgentToolResult
+        | AgentTaskFinished
+        | AppToolCall,
         Field(
             description="Stored task starts can carry a `record` choice from before sessions owned\nrecording, so unknown fields are ignored."
         ),
@@ -3446,18 +3474,6 @@ class AgentHistoryEvent(BaseModel):
     event_id: str
     occurred_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
     task_id: str
-
-
-class AgentHistoryPage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    events: list[AgentHistoryEvent]
-    next_after: Annotated[
-        str | None,
-        Field(description="Pass this cursor as the next page's after value."),
-    ] = None
 
 
 class FinishedCommand(BaseModel):
@@ -3985,6 +4001,24 @@ class SessionMatches(BaseModel):
     ]
 
 
+class StoredAgentHistoryEvent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    event: (
+        UnknownAgentHistoryPayload
+        | AgentTaskStarted
+        | AgentModelTurn
+        | AgentToolResult
+        | AgentTaskFinished
+        | AppToolCall
+    )
+    event_id: str
+    occurred_unix_nano: Annotated[str, Field(pattern="^[0-9]+$")]
+    task_id: str
+
+
 class WorkspaceAssignments(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3992,6 +4026,18 @@ class WorkspaceAssignments(BaseModel):
     )
     arms: list[WorkspaceArm]
     workspaces: list[WorkspaceMembership]
+
+
+class AgentHistoryPage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    events: list[StoredAgentHistoryEvent]
+    next_after: Annotated[
+        str | None,
+        Field(description="Pass this cursor as the next page's after value."),
+    ] = None
 
 
 class ArmRecord(BaseModel):

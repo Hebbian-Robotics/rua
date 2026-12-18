@@ -130,7 +130,7 @@ impl RobotTools {
         }
     }
 
-    /// Select cameras sampled during model jobs, independently of recording.
+    /// Sample available cameras during observations and jobs without requiring them.
     #[must_use]
     pub fn with_cameras(mut self, cameras: Vec<String>) -> Self {
         self.cameras = cameras
@@ -148,7 +148,23 @@ impl RobotTools {
         self
     }
 
-    /// Require these cameras during motion jobs.
+    fn best_effort_cameras(&self) -> crate::Result<Vec<hebbian_contracts::SnapshotName>> {
+        let mut names = BTreeSet::new();
+        self.cameras
+            .iter()
+            .chain(&self.optional_cameras)
+            .filter(|name| {
+                names.insert(name.as_str())
+                    && !self
+                        .required_cameras
+                        .iter()
+                        .any(|required| required.as_str() == name.as_str())
+            })
+            .map(|name| Ok(hebbian_contracts::SnapshotName::try_from(name.clone())?))
+            .collect()
+    }
+
+    /// Require these cameras for observations and throughout motion jobs.
     #[must_use]
     pub fn with_required_cameras(mut self, cameras: Vec<hebbian_contracts::SnapshotName>) -> Self {
         self.required_cameras = cameras;
@@ -351,17 +367,8 @@ impl RobotTools {
             .capture_observation_http(&ObservationRequest {
                 arms: Vec::new(),
                 wait: None,
-                required_cameras: self
-                    .cameras
-                    .iter()
-                    .map(|name| hebbian_contracts::SnapshotName::try_from(name.clone()))
-                    .collect::<Result<_, _>>()?,
-                optional_cameras: self
-                    .optional_cameras
-                    .iter()
-                    .cloned()
-                    .map(hebbian_contracts::SnapshotName::try_from)
-                    .collect::<Result<_, _>>()?,
+                required_cameras: self.required_cameras.clone(),
+                optional_cameras: self.best_effort_cameras()?,
             })
             .await?
         {
@@ -488,13 +495,8 @@ impl RobotTools {
                 });
         trace_context.tool_call_id = Some(call_id.to_owned());
         trace_context.trace = trace_context.trace.or(options.trace_context);
-        let cameras = self
-            .cameras
-            .iter()
-            .chain(&self.optional_cameras)
-            .cloned()
-            .map(hebbian_contracts::SnapshotName::try_from)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut cameras = self.best_effort_cameras()?;
+        cameras.extend(self.required_cameras.iter().cloned());
         let capture = !cameras.is_empty();
         let submission = self.job_images.begin_submission(call_id);
         let execution = match self

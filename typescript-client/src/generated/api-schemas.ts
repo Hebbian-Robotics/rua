@@ -167,6 +167,19 @@ export const agentHistoryPayloadSchema = z
       kind: z.enum(["task_finished"]),
       outcome: taskOutcomeSchema,
     }),
+    z.object({
+      app: z
+        .string()
+        .describe(
+          "The app's name: its product for a recognized hosted app, otherwise the\nname it registered with.",
+        ),
+      arguments: z.unknown(),
+      is_error: z.boolean(),
+      kind: z.enum(["app_tool_call"]),
+      result: z.unknown(),
+      tool: z.string(),
+      tool_call_id: z.string(),
+    }),
   ])
   .describe(
     "Stored task starts can carry a `record` choice from before sessions owned\nrecording, so unknown fields are ignored.",
@@ -193,8 +206,44 @@ export type AgentHistoryEventSchemaType = z.infer<
   typeof agentHistoryEventSchema
 >;
 
+export const unknownAgentHistoryPayloadSchema = z
+  .looseObject({
+    kind: z.string(),
+  })
+  .describe(
+    "A kind of agent event this client does not know, with its stored fields.",
+  );
+
+export type UnknownAgentHistoryPayloadSchemaType = z.infer<
+  typeof unknownAgentHistoryPayloadSchema
+>;
+
+export const storedAgentHistoryPayloadSchema = z.union([
+  agentHistoryPayloadSchema,
+  unknownAgentHistoryPayloadSchema,
+]);
+
+export type StoredAgentHistoryPayloadSchemaType = z.infer<
+  typeof storedAgentHistoryPayloadSchema
+>;
+
+export const storedAgentHistoryEventSchema = z
+  .strictObject({
+    event: storedAgentHistoryPayloadSchema,
+    event_id: z.string(),
+    occurred_unix_nano: unixNanosSchema,
+    task_id: z.string(),
+  })
+  .describe(
+    "An event read back from history. Servers can record kinds this client does\nnot know yet; those keep their stored payload.",
+  );
+
+export type StoredAgentHistoryEventSchemaType = z.infer<
+  typeof storedAgentHistoryEventSchema
+>;
+
 export const agentHistoryPageSchema = z.object({
-  events: z.array(agentHistoryEventSchema),
+  events: z.array(storedAgentHistoryEventSchema),
   next_after: z
     .string()
     .nullish()

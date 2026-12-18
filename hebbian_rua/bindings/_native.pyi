@@ -128,7 +128,7 @@ class NativeTools:
         self,
         server: NativeRuaClient,
         arm: str,
-        cameras: list[str],
+        required_cameras: list[str],
         optional_cameras: list[str],
     ) -> None: ...
     def configured(self, configuration: object) -> NativeTools: ...

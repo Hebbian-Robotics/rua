@@ -115,6 +115,13 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
             export_history(recordings, archive)
         archives.append(archive)
 
+    # WHY: An archive from an older release keeps its own view definition, which
+    # the merged archive must replace.
+    with closing(sqlite3.connect(archives[0] / "history.sqlite3")) as older:
+        older.executescript(
+            "DROP VIEW history_archive_job_trace;"
+            "CREATE VIEW history_archive_job_trace AS SELECT run_id FROM job_events;"
+        )
     merged = tmp_path / "merged"
     merge_history([*archives, archives[0]], merged)
 

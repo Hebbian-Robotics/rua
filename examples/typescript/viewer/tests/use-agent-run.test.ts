@@ -17,7 +17,6 @@ const run: Run = {
     task: "stack the cups",
     record: true,
     cameras: [],
-    optionalCameras: [],
     settings: {
       provider: "openai",
       model: "gpt-6.2-astra",

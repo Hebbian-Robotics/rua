@@ -195,7 +195,11 @@ export type RobotToolsOptions = {
   readonly connection: RuaClient;
   readonly arm: string;
 
+  /** Sample available images without blocking observations or motion. */
   readonly cameras?: readonly string[];
+  /** Require these feeds for observations and throughout motion. */
+  readonly requiredCameras?: readonly string[];
+  /** Additional best-effort cameras. */
   readonly optionalCameras?: readonly string[];
   readonly signal?: AbortSignal;
   readonly taskId?: string;
@@ -264,14 +268,14 @@ function createRobotToolsCore(
   const availableToolNames = new Map(
     catalog.tools.map(({ name }) => [name, name]),
   );
-  const cameras = options.cameras ?? [];
-  const optionalCameras = options.optionalCameras ?? [];
-  if (
-    new Set([...cameras, ...optionalCameras]).size !==
-    cameras.length + optionalCameras.length
-  )
+  const requiredCameras = options.requiredCameras ?? [];
+  const optionalCameras = [
+    ...(options.cameras ?? []),
+    ...(options.optionalCameras ?? []),
+  ];
+  const captureCameras = [...requiredCameras, ...optionalCameras];
+  if (new Set(captureCameras).size !== captureCameras.length)
     throw new Error("Camera names must be unique");
-  const captureCameras = [...cameras, ...optionalCameras];
   function refreshJobImages(selection: JobImageSelection) {
     return fromPromise(async (requestSignal) =>
       connection.getJobCameraHistory?.(selection.executionId, requestSignal),
@@ -318,7 +322,7 @@ function createRobotToolsCore(
       const selection = {
         arms:
           catalog.jobScope.kind === "named" ? [...catalog.jobScope.arms] : [],
-        required_cameras: [...cameras],
+        required_cameras: [...requiredCameras],
         optional_cameras: [...optionalCameras],
       };
       const capture = yield* fromPromise((signal) =>
@@ -450,7 +454,7 @@ function createRobotToolsCore(
         operationId,
         onSubmission: (cancel) => tracking.pendingJobs.set(operationId, cancel),
         signal,
-        requiredCameras: cameras,
+        requiredCameras,
       })
       .catch((error: unknown) => {
         if (error instanceof CommandRefusedError)

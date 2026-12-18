@@ -149,6 +149,7 @@ pub(super) async fn account_status(Extension(actor): Extension<Actor>) -> Respon
             issuer,
             subject,
             expires_at,
+            app: _,
         } => AccountStatus::Session {
             issuer,
             subject,

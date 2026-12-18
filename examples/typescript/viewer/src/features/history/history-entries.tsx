@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import {
-  type AgentHistoryEventSchemaType,
+  type AgentHistoryPayloadSchemaType,
+  agentHistoryPayloadSchema,
   executionTraceSchema,
+  type StoredAgentHistoryPayloadSchemaType,
 } from "hebbian-rua";
 import { useState } from "react";
 import { serverJson } from "../../api.js";
@@ -21,12 +23,25 @@ function Payload({ label, value }: { label: string; value: unknown }) {
   );
 }
 
+// WHY: A newer server can record kinds of events this viewer does not know.
+export function knownHistoryEvent(
+  stored: StoredAgentHistoryPayloadSchemaType,
+): AgentHistoryPayloadSchemaType | null {
+  const known = agentHistoryPayloadSchema.safeParse(stored);
+  return known.success ? known.data : null;
+}
+
 export function HistoryEvent({
-  entry,
+  stored,
 }: {
-  entry: AgentHistoryEventSchemaType;
+  stored: StoredAgentHistoryPayloadSchemaType;
 }) {
-  const { event } = entry;
+  const event = knownHistoryEvent(stored);
+  if (event == null) {
+    return (
+      <Payload label={`Unrecognized event · ${stored.kind}`} value={stored} />
+    );
+  }
   switch (event.kind) {
     case "task_started":
       return <p>Task started · {event.description}</p>;
@@ -43,6 +58,20 @@ export function HistoryEvent({
           label={`Tool result · ${event.tool_call_id}`}
           value={event.result}
         />
+      );
+    case "app_tool_call":
+      return (
+        <div>
+          <p>
+            {event.app} called {event.tool}
+            {event.is_error && " · refused or failed"}
+          </p>
+          <Payload label="Arguments" value={event.arguments} />
+          <Payload
+            label={`Result · ${event.tool_call_id}`}
+            value={event.result}
+          />
+        </div>
       );
     case "model_turn":
       return (

@@ -390,6 +390,10 @@ mod tests {
         let app = Actor::ConnectedApp {
             issuer: "https://identity.example".into(),
             subject: "ada".into(),
+            app: crate::workspace_catalog::ConnectedApp {
+                client_id: "app".into(),
+                name: "Claude".into(),
+            },
             expires_at: u64::MAX,
         };
         let permitted = |method: Method, path: &str| {

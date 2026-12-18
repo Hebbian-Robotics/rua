@@ -75,20 +75,18 @@ impl NativeTools {
     fn new(
         server: &NativeRuaClient,
         arm: String,
-        cameras: Vec<String>,
+        required_cameras: Vec<String>,
         optional_cameras: Vec<String>,
     ) -> PyResult<Self> {
-        let required_cameras = cameras
-            .iter()
-            .cloned()
+        let required_cameras = required_cameras
+            .into_iter()
             .map(hebbian_rua::contracts::SnapshotName::try_from)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self {
             tools: RobotTools::new(server.current()?, arm)
                 .with_required_cameras(required_cameras)
-                .with_cameras(cameras)
-                .with_optional_cameras(optional_cameras),
+                .with_cameras(optional_cameras),
         })
     }
 
