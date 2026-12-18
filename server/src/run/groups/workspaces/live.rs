@@ -272,7 +272,7 @@ pub(super) async fn authorized_robot(
         .await
         .map_err(|error| catalog_failure(&error))?;
     let Some(robot) = view.robot(robot_id) else {
-        return Err(super::robots::retired_robot(state, actor, robot_id).await);
+        return Err(super::robots::retired_robot(state, &controllers, &view, robot_id).await);
     };
     let group = state
         .directory
@@ -330,11 +330,18 @@ impl SharedControllerAccess {
             Ok(_) => return Authorization::Denied,
             Err(_) => return Authorization::Unavailable,
         };
-        match authorized_robot(&self.state, &actor, self.robot_id).await {
-            Ok((_, workspace)) if workspace == self.workspace => Authorization::Authorized,
-            Ok(_) => Authorization::Denied,
-            Err(response) if response.status() == StatusCode::NOT_FOUND => Authorization::Denied,
-            Err(_) => Authorization::Unavailable,
+        let controllers = self.state.directory.workspace_topology();
+        let Ok(view) = self.state.catalog(actor, &controllers).await else {
+            return Authorization::Unavailable;
+        };
+        match view.robot(self.robot_id) {
+            Some(robot)
+                if robot.workspace_id == self.workspace
+                    && self.state.directory.group(&robot.controller_id).is_some() =>
+            {
+                Authorization::Authorized
+            }
+            _ => Authorization::Denied,
         }
     }
 }

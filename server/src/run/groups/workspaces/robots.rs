@@ -15,7 +15,9 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::super::Group;
-use super::{Actor, Workspaces, catalog_failure, participant_error};
+use super::{
+    Actor, CatalogView, ControllerDescriptor, Workspaces, catalog_failure, participant_error,
+};
 
 // WHY: A stalled media source must not prevent selection of a different robot.
 const OBSERVATION_BUDGET: Duration = Duration::from_millis(350);
@@ -39,11 +41,16 @@ async fn read(
     Extension(actor): Extension<Actor>,
     Path(robot_id): Path<Uuid>,
 ) -> Response {
-    let actor_for_retired = actor.clone();
-    match observe_robots(&state, actor, Some(robot_id)).await {
+    let controllers = state.directory.workspace_topology();
+    let can_control = actor.can_control();
+    let view = match state.catalog(actor, &controllers).await {
+        Ok(view) => view,
+        Err(error) => return catalog_failure(&error),
+    };
+    match observe_visible(&state, &view, can_control, Some(robot_id)).await {
         Ok(mut robots) => match robots.pop() {
             Some(robot) => Json(robot).into_response(),
-            None => retired_robot(&state, &actor_for_retired, robot_id).await,
+            None => retired_robot(&state, &controllers, &view, robot_id).await,
         },
         Err(response) => response,
     }
@@ -52,11 +59,15 @@ async fn read(
 // INVARIANT: A robot whose setup changed answers 410 with its record and no
 // successor, to anyone who can reach its controller. Moving on to the new robot
 // is a deliberate choice.
-pub(super) async fn retired_robot(state: &Workspaces, actor: &Actor, robot_id: Uuid) -> Response {
+pub(super) async fn retired_robot(
+    state: &Workspaces,
+    controllers: &[ControllerDescriptor],
+    view: &CatalogView,
+    robot_id: Uuid,
+) -> Response {
     let Ok(id) = hebbian_contracts::RobotId::try_from(robot_id.to_string()) else {
         return robot_unavailable();
     };
-    let controllers = state.directory.workspace_topology();
     let Some(group) = state.directory.any_group() else {
         return robot_unavailable();
     };
@@ -69,12 +80,6 @@ pub(super) async fn retired_robot(state: &Workspaces, actor: &Actor, robot_id: U
                 "Robot records are unavailable",
             );
         }
-    };
-    let Ok(view) = state.catalog(actor.clone(), &controllers).await else {
-        return participant_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Robot records are unavailable",
-        );
     };
     let reachable = controllers
         .iter()
@@ -101,6 +106,15 @@ pub(super) async fn observe_robots(
         .catalog(actor, &controllers)
         .await
         .map_err(|error| catalog_failure(&error))?;
+    observe_visible(state, &view, can_control, only).await
+}
+
+async fn observe_visible(
+    state: &Workspaces,
+    view: &CatalogView,
+    can_control: bool,
+    only: Option<Uuid>,
+) -> Result<Vec<Robot>, Response> {
     let only = only.map(|id| id.to_string());
     let mut observations = JoinSet::new();
     for identity in &view.robots {
