@@ -15,7 +15,7 @@ outside the example's scope.
 
 ## Run the agent
 
-For an assigned arm, follow the [RUA Cloud Quickstart](../../../docs/cloud-quickstart.md)
+For an assigned arm, follow the [Hebbian RUA Cloud Quickstart](../../../docs/cloud-quickstart.md)
 and use its [terminal agent connection steps](../../../docs/cloud-quickstart.md#run-a-terminal-agent). For local development, start
 a [server from this checkout](../../../docs/install-from-source.md#start-the-server)
 with a real arm whenever available. Reserve [MuJoCo simulation](../../../docs/simulation.md) for
@@ -48,7 +48,7 @@ The agent connects to the robot for the length of the task. If it starts the
 [session](../../../docs/sessions.md), the session is recorded. Pass `--no-record` to
 opt out.
 
-For RUA Cloud, follow the [terminal agent connection steps](../../../docs/cloud-quickstart.md#run-a-terminal-agent)
+For Hebbian RUA Cloud, follow the [terminal agent connection steps](../../../docs/cloud-quickstart.md#run-a-terminal-agent)
 to set `RUA_API_URL` and `RUA_ROBOT` (or pass `--api-url` and `--robot`) and
 export a fresh `RUA_API_TOKEN` from `rua auth token`. The example uses that token
 for the run. For another authenticated API, use its HTTPS URL and the

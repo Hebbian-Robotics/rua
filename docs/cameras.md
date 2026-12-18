@@ -264,7 +264,7 @@ code instead of refreshing. The camera page removes the invite credentials from
 the address bar and keeps the connection settings in memory.
 
 For a local server, run the viewer backend on the server host and connect it
-over loopback. For RUA Cloud, connect the viewer with an account session or
+over loopback. For Hebbian RUA Cloud, connect the viewer with an account session or
 control API key for the assigned robot. In **Workspace**, open
 **Camera setup**.
 Under **Remote camera**, enter a camera location and select

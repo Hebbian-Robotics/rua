@@ -125,7 +125,7 @@ coding-agent help with this SDK. It comes with the
 
 ## Connect through an authenticated gateway
 
-For RUA Cloud, get the API URL, robot and token from the
+For Hebbian RUA Cloud, get the API URL, robot and token from the
 [Cloud Quickstart](../docs/cloud-quickstart.md#run-a-terminal-agent).
 
 Pass the token to `RuaClient::connect_with_token` and use the API's HTTPS URL. The SDK

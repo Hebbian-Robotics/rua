@@ -162,7 +162,11 @@ pub(super) async fn run_select(matches: &clap::ArgMatches, target: &Target) -> E
 }
 
 #[derive(Parser)]
-#[command(name = "auth", bin_name = "rua auth", about = "Sign in to RUA Cloud")]
+#[command(
+    name = "auth",
+    bin_name = "rua auth",
+    about = "Sign in to Hebbian RUA Cloud"
+)]
 struct HostedAuth {
     #[command(subcommand)]
     command: AuthCommand,
@@ -170,9 +174,9 @@ struct HostedAuth {
 
 #[derive(Subcommand)]
 enum AuthCommand {
-    /// Open the browser and remember this RUA Cloud account.
+    /// Open the browser and remember this Hebbian RUA Cloud account.
     Login {
-        /// The dashboard or gateway origin that publishes the RUA Cloud profile.
+        /// The dashboard or gateway origin that publishes the Hebbian RUA Cloud profile.
         #[arg(
             long,
             env = "RUA_CLOUD_URL",
@@ -188,7 +192,7 @@ enum AuthCommand {
         #[arg(long, env = "RUA_API_URL")]
         api_url: String,
     },
-    /// Remove this computer's saved RUA Cloud session.
+    /// Remove this computer's saved Hebbian RUA Cloud session.
     Logout,
     /// Manage your account API tokens.
     Keys {

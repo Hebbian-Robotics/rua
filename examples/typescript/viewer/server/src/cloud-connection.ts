@@ -4,11 +4,11 @@ const RUA_CLOUD_ISSUER = "https://mybtjxwounfbatvdperz.supabase.co/auth/v1";
 export function defaultApiUrlForToken(token: string): string {
   if (/^rua_cloud_account_[0-9A-Fa-f]{64}$/.test(token))
     return RUA_CLOUD_API_URL;
-  // CONSTRAINT: This claim only routes the credential. Rua Cloud verifies its signature.
+  // CONSTRAINT: This claim only routes the credential. Hebbian RUA Cloud verifies its signature.
   const claims = decodeJwtClaimsIfWellFormed(token);
   if (claims?.["iss"] === RUA_CLOUD_ISSUER) return RUA_CLOUD_API_URL;
   throw new Error(
-    "Set --api-url or RUA_API_URL for this token. Only production Rua Cloud account tokens select Rua Cloud automatically.",
+    "Set --api-url or RUA_API_URL for this token. Only production Hebbian RUA Cloud account tokens select Hebbian RUA Cloud automatically.",
   );
 }
 

@@ -3,7 +3,7 @@
 ![RUA viewer workspace](viewer-preview.png)
 
 For an assigned arm, start with the
-[RUA Cloud Quickstart](../../../docs/cloud-quickstart.md#open-the-viewer) to launch
+[Hebbian RUA Cloud Quickstart](../../../docs/cloud-quickstart.md#open-the-viewer) to launch
 and sign in to the viewer.
 
 The example Node server hosts the React viewer and agent loop. For a local

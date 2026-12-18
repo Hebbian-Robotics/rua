@@ -189,7 +189,7 @@ awaited state and every HTTP request. The local API is `http://127.0.0.1:8792`.
 
 ### Connect through an authenticated gateway
 
-For RUA Cloud, get the API URL, robot and token from the
+For Hebbian RUA Cloud, get the API URL, robot and token from the
 [Cloud Quickstart](../docs/cloud-quickstart.md#run-a-terminal-agent).
 
 Use the API's HTTPS URL and pass its token as `bearerToken`. The SDK

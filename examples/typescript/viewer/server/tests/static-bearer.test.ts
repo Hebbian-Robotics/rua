@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { defaultApiUrlForToken } from "../src/cloud-connection.js";
 
-test("only a production account issuer selects Rua Cloud implicitly", () => {
+test("only a production account issuer selects Hebbian RUA Cloud implicitly", () => {
   const tokenWithIssuer = (iss: string) =>
     `header.${Buffer.from(JSON.stringify({ iss })).toString("base64url")}.signature`;
   expect(
@@ -31,7 +31,7 @@ test("only a production account issuer selects Rua Cloud implicitly", () => {
   }
 });
 
-test("the viewer uses a token from .env without calling the Rua CLI", async () => {
+test("the viewer uses a token from .env without calling the RUA CLI", async () => {
   const token = "test-viewer-token";
   const requests: {
     path: string | undefined;
