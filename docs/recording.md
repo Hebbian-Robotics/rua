@@ -62,6 +62,11 @@ Check `GET /recording/status`, or `rua debug recording`, for state and warnings.
 | Server shutdown | The session ends. The server finishes the active recording and waits for a final LiveKit announcement or timeout. |
 | Unexpected server exit | The recorder marks the file incomplete when possible. |
 
+While recording, the recorder flushes buffered MCAP records to the file once
+per second. A process crash can still leave the file without its final index
+and status message. This flush does not guarantee persistence through an OS or
+power failure.
+
 After a controller interruption, a successful save reports `finished` with
 `controller_interrupted`. The MCAP `/recording/status` channel marks the data
 `incomplete`. Clip tools can also check for the `.controller-interrupted` file.

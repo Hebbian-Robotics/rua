@@ -4,9 +4,13 @@ use hebbian_mcap::messages::CompressedVideo;
 use livekit::webrtc::video_frame::VideoRotation;
 use livekit_camera_recorder::CameraWriter;
 use prost::Message;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::{fs, path::Path, process::Command};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::flush_periodically;
 
 fn probe(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     let output = Command::new("ffprobe")
@@ -58,6 +62,71 @@ fn recording_preserves_irregular_timestamps_and_rotates_segments()
     archive.finish()?;
 
     check_archive(directory.path(), first_at)?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn periodic_flush_persists_messages_and_empty_ticks_leave_the_archive_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let archive = RecordingArchive::create(directory.path(), false)?;
+    archive.json(
+        "/test/payload",
+        &json!({"marker": "flushed before finish"}),
+        1_700_000_000_000_000_000,
+    )?;
+
+    let stopped = CancellationToken::new();
+    let (flush_sender, mut completed_flushes) = mpsc::unbounded_channel();
+    let flush_task = tokio::spawn(flush_periodically(
+        archive.clone(),
+        stopped.clone(),
+        std::time::Duration::from_secs(1),
+        move || {
+            flush_sender
+                .send(())
+                .expect("flush observer remains connected");
+        },
+    ));
+
+    let path = directory.path().join("recording.mcap");
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), completed_flushes.recv())
+        .await?
+        .ok_or("periodic flush task ended before the first tick")?;
+
+    let partial = fs::read(&path)?;
+    let mut messages = mcap::MessageStream::new(&partial)?;
+    let message = messages.next().ok_or("missing flushed message")??;
+    assert_eq!(message.channel.topic, "/test/payload");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&message.data)?["marker"],
+        "flushed before finish"
+    );
+    assert!(matches!(
+        messages.next(),
+        Some(Err(mcap::McapError::UnexpectedEof))
+    ));
+
+    let flushed_size = partial.len();
+    for _ in 0..3 {
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), completed_flushes.recv())
+            .await?
+            .ok_or("periodic flush task ended before an empty tick")?;
+        assert_eq!(fs::metadata(&path)?.len(), flushed_size as u64);
+    }
+
+    stopped.cancel();
+    flush_task.await??;
+    archive.finish()?;
+
+    let finished = fs::read(&path)?;
+    let summary = mcap::Summary::read(&finished)?.ok_or("missing MCAP summary")?;
+    assert_eq!(summary.chunk_indexes.len(), 1);
+    let messages = mcap::MessageStream::new(&finished)?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].channel.topic, "/test/payload");
     Ok(())
 }
 

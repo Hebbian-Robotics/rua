@@ -46,6 +46,7 @@ hebbian-rua-core = { path = "../server-core" }
 # The run telemetry buffer lives in the server; the recorder test needs a real one.
 hebbian-rua-server = { path = "../server" }
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
 
 [lints]
 workspace = true

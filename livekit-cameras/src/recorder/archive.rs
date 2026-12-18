@@ -182,6 +182,12 @@ impl RecordingArchive {
         Ok(())
     }
 
+    pub fn flush(&self) -> Result<(), RecorderError> {
+        let mut archive = self.0.lock().map_err(|_| RecorderError::WriterPoisoned)?;
+        archive.writer.flush()?;
+        Ok(())
+    }
+
     pub fn check_startup(&self) -> Result<(), RecorderError> {
         let archive = self.0.lock().map_err(|_| RecorderError::WriterPoisoned)?;
         if archive.notify_ready {
