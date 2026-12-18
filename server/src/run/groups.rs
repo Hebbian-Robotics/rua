@@ -179,9 +179,6 @@ impl Installed {
         }
         let authority = Arc::new(Authority::default());
         let (publication, published) = watch::channel(false);
-        let parked = revision
-            .as_ref()
-            .is_some_and(|current| current.configuration.parked);
         let activation = revision.as_ref().map(|current| {
             let assigned = Arc::clone(&authority);
             let group = Arc::downgrade(group);
@@ -189,9 +186,6 @@ impl Installed {
                 revision: current.revision,
                 published,
                 check: Arc::new(move || {
-                    if parked {
-                        return Err("The controller is intentionally parked");
-                    }
                     group
                         .upgrade()
                         .ok_or(ASSIGNMENT_UNAVAILABLE)?
@@ -202,7 +196,6 @@ impl Installed {
         let api = RunningApi::start(
             deployment,
             group.history.clone(),
-            parked,
             activation.as_ref(),
             group.recording_archive.as_ref(),
         )?;
@@ -270,12 +263,7 @@ impl Installed {
     }
 
     fn ensure_media(&mut self, group: &Group) {
-        if self.media.is_none()
-            && !self
-                .revision
-                .as_ref()
-                .is_some_and(|active| active.configuration.parked)
-        {
+        if self.media.is_none() {
             self.media = Some(MediaSupervisor::start(
                 &group.runtime,
                 &self.api.media,
@@ -566,8 +554,7 @@ impl Group {
         }
         match store.record_robot(id, &composition, recording.adopt.as_ref()) {
             Ok(robot) => {
-                // INVARIANT: The catalog's ID is offered until a record exists,
-                // even if the controller starts parked.
+                // INVARIANT: The catalog ID is offered until the first record exists.
                 recording.adopt = None;
                 *self
                     .robot
@@ -622,8 +609,7 @@ impl Group {
     ) -> Result<()> {
         let mut retained = None;
         if let Some(mut old) = current.take() {
-            let keep_media = !target.configuration.parked
-                && self.keeps_media(&old, &deployment.media, &target.configuration);
+            let keep_media = self.keeps_media(&old, &deployment.media, &target.configuration);
             // INVARIANT: A missed transition can restore identical bindings at a
             // later revision. Only an uninterrupted camera edit can keep a session.
             if old.can_retain_controller(previous, &target.configuration) {

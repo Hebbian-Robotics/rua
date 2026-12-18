@@ -108,7 +108,6 @@ fn start_controller_groups(
     groups: Vec<ControllerGroup>,
     archive: Option<&recordings::RecordingArchive>,
     shutdown: &Arc<AtomicBool>,
-    parked: bool,
     activation: Option<&ControllerActivation>,
 ) -> anyhow::Result<ControllerGroups> {
     let motion_authority = Arc::new(MotionAuthority::for_controller_groups(
@@ -122,13 +121,6 @@ fn start_controller_groups(
         shutdown: Arc::clone(shutdown),
     };
     for mut group in groups {
-        if parked {
-            running.supervisors.insert(
-                group.name,
-                controller_supervisor::ControllerSupervisor::parked(),
-            );
-            continue;
-        }
         let name: Arc<str> = Arc::from(group.name.as_str());
         let mut links = BTreeMap::new();
         let mut handoffs = BTreeMap::new();
@@ -427,7 +419,6 @@ impl RunningApi {
     fn start(
         mut deployment: ApiDeployment,
         history: Option<ServerHistory>,
-        parked: bool,
         activation: Option<&ControllerActivation>,
         archive: Option<&crate::RecordingArchiveFactory>,
     ) -> anyhow::Result<Self> {
@@ -451,7 +442,6 @@ impl RunningApi {
                 vec![deployment.group],
                 deployment.web.recording_archive.as_ref(),
                 &Arc::new(AtomicBool::new(false)),
-                parked,
                 activation,
             )?,
             web: deployment.web,

@@ -3770,11 +3770,6 @@
               "string",
               "null"
             ]
-          },
-          "parked": {
-            "default": false,
-            "description": "An intentionally inactive group does not expect hardware feedback.",
-            "type": "boolean"
           }
         },
         "required": [

@@ -1066,8 +1066,7 @@ fn live_camera_routes(
             .merge(crate::camera_proxy::observation_router(arms, proxy.clone()))
             .merge(crate::camera_proxy::router(proxy))
     };
-    // WHY: A parked group keeps its room assignment and historical data. Only
-    // a current assignment may issue new grants or expose live captures.
+    // INVARIANT: Only a current assignment may issue new grants or expose live captures.
     match assignment {
         Some(check) => camera_routes.route_layer(axum::middleware::from_fn_with_state(
             check,

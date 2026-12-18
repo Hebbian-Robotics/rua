@@ -436,10 +436,9 @@ async fn reserve_for(
         api.group.maintenance.check(conditions.maintenance)?;
         let current = api.reserve()?;
         if scope == MaintenanceScope::ControllerUpdate
-            && (desired.configuration.parked
-                || !current
-                    .as_ref()
-                    .is_some_and(|active| installed_matches(active, &desired)))
+            && !current
+                .as_ref()
+                .is_some_and(|active| installed_matches(active, &desired))
         {
             return Err(Problem::blocked(
                 "Apply the active configuration before updating the controller",
@@ -789,13 +788,7 @@ impl OperatorApi {
         {
             return Ok(attachment);
         }
-        if scope == MaintenanceScope::ControllerUpdate
-            || (!installed
-                .revision
-                .as_ref()
-                .is_some_and(|applied| applied.configuration.parked)
-                && !supervisor.awaiting_remote_connection())
-        {
+        if scope == MaintenanceScope::ControllerUpdate || !supervisor.awaiting_remote_connection() {
             self.group
                 .runtime
                 .block_on(require_idle_feedback(installed, supervisor, scope))?;
@@ -833,16 +826,10 @@ impl OperatorApi {
             .as_ref()
             .map(|revision| revision.revision);
         report.active_arms = installed.api.controllers.links.keys().cloned().collect();
-        if !installed
-            .revision
-            .as_ref()
-            .is_some_and(|revision| revision.configuration.parked)
-        {
-            report.cameras = installed
-                .mounted
-                .camera_health(&report.desired.configuration.cameras)
-                .await;
-        }
+        report.cameras = installed
+            .mounted
+            .camera_health(&report.desired.configuration.cameras)
+            .await;
         let deadline = tokio::time::Instant::now() + MAX_LIVE_FEEDBACK_AGE;
         for (name, link) in &installed.api.controllers.links {
             if let Ok(Some(view)) = tokio::time::timeout_at(deadline, link.handle().view()).await {

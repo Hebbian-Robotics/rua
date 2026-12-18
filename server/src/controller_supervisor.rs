@@ -31,7 +31,6 @@ const CONTROLLER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 enum ControllerPhase {
     Unmanaged,
-    Parked,
     Starting,
     StartingWithIssue {
         reason: String,
@@ -95,7 +94,6 @@ impl ControllerPhase {
                 Err("Start the assigned controller on the arm host")
             }
             Self::Unmanaged => Err("The server does not supervise a controller"),
-            Self::Parked => Err("The controller is intentionally parked"),
             Self::Stopping => Err("The controller is stopping"),
             Self::Starting | Self::StartingWithIssue { .. } | Self::WaitingForGuard { .. } => {
                 Err("Controller startup or recovery is already in progress")
@@ -135,7 +133,6 @@ impl ControllerPhase {
             | Self::StartingWithIssue { .. }
             | Self::Stopping
             | Self::Unmanaged
-            | Self::Parked
             | Self::AwaitingInitialRemote
             | Self::AwaitingRemote { .. } => LaunchDecision::Wait,
         }
@@ -144,11 +141,6 @@ impl ControllerPhase {
     fn status(&self) -> ControllerStatus {
         match self {
             Self::Unmanaged => ControllerStatus::Unmanaged,
-            Self::Parked => ControllerStatus::Unavailable {
-                reason: "The controller is intentionally parked".into(),
-                guard_released: true,
-                reports: Vec::new(),
-            },
             Self::Starting => ControllerStatus::Starting { reason: None },
             Self::StartingWithIssue { reason } => ControllerStatus::Starting {
                 reason: Some(reason.clone()),
@@ -194,14 +186,6 @@ pub struct ControllerSupervisor {
 }
 
 impl ControllerSupervisor {
-    #[must_use]
-    pub fn parked() -> Self {
-        Self {
-            phase: Arc::new(Mutex::new(ControllerPhase::Parked)),
-            ..Self::unmanaged()
-        }
-    }
-
     #[must_use]
     pub fn awaiting_remote_connection(&self) -> bool {
         self.remote
@@ -254,7 +238,6 @@ impl ControllerSupervisor {
                     .map(|id| uuid::Uuid::from_bytes(id.0)),
             ),
             ControllerPhase::Unmanaged
-            | ControllerPhase::Parked
             | ControllerPhase::Starting
             | ControllerPhase::StartingWithIssue { .. }
             | ControllerPhase::AwaitingInitialRemote

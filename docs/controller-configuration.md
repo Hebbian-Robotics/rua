@@ -103,15 +103,12 @@ one adapter can belong to only one arm.
 Check the server, group, expected revision, changed fields and confirmations.
 The example uses stand-ins, so it can switch directly. For physical hardware,
 finish jobs, [end the session](sessions.md#how-a-session-ends), support the arms and disable
-them. With the existing bindings intact, first plan and apply a configuration
-with `parked` set to true. The controller can be waiting for feedback or the
-servo supplies can already be off. Verify that
-revision and confirm the devices are released before disconnecting them.
-
-After removing the old device from the working area, measure any changed
-base pose in meters and radians. Set `parked` to false in the new configuration
-and generate a fresh plan against the parked revision. An empty arm set is
-invalid even when parked.
+them. For a local controller, keep the original hardware connected and
+reporting fresh feedback through apply. Connect any new adapters first.
+If the devices cannot coexist, stop the server and change the startup
+configuration offline before restarting. For a remote controller, stop its
+worker and motor runtime before rewiring and restart them after applying. Measure any changed base pose in meters and radians and plan the
+new bindings against the current revision. Every group needs at least one arm.
 
 ```sh
 target/debug/rua configuration --group pair apply "$HOME/.config/rua-demo/change.json"
@@ -122,7 +119,6 @@ target/debug/rua configuration --group pair status
 evidence. Missing observations are unknown. A feed alone cannot prove its
 physical USB port.
 
-Unparking alone starts the controller without issuing a motor enable command.
 Review host, arm bindings and mounts in the plan before applying.
 
 The change is committed before its runtime is replaced. Use `--confirm-cameras`
@@ -155,7 +151,6 @@ new revision even when its controller bundle is identical to an earlier one.
 | Stale proposal | Read the latest configuration and make a new plan. |
 | Desired and applied revisions differ | Inspect status and retry the reviewed proposal if the target still matches. |
 | Current revision differs from the last verified one | Verify the current revision once it is applied. Check controller and media status separately. |
-| Parked | The group is intentionally unavailable for runs. Review its bindings before returning it to service. |
 
 The [Rust SDK](../sdk/src/configuration.rs) exposes `ConfigurationClient` for
 operators. Pass the server origin, exact group and operator token separately.
@@ -253,3 +248,30 @@ target and advance it once for a new target. Verification records the exact
 current revision and configuration. Report access denial as SQLSTATE
 `42501`, a stale revision as `40001`, an invalid binding as `22023` and an
 occupied device as `23505`.
+
+## Upgrade saved controller configurations
+
+Before upgrading from a version that wrote `parked`, stop the server and
+back up the configuration directory. Remove any retired groups from the
+startup configuration first. Removing `parked: true` makes a retained group
+expect hardware again.
+
+For local storage, run this in the directory passed to
+`--configuration-directory`. It updates each group and its saved revisions,
+including the verification and provisioning baselines.
+
+```bash
+set -eu
+shopt -s globstar nullglob
+for file in ./**/*.json; do
+  temporary=$(mktemp "$file.XXXXXX")
+  jq 'del(.configuration.parked, .verified_configuration.parked, .provisioning.parked)' \
+    "$file" > "$temporary"
+  mv "$temporary" "$file"
+done
+```
+
+For Postgres, apply the configuration store migration before starting the
+new server. Remove the `parked` property from every stored group revision,
+including revisions referenced by verification. Remove it from any saved
+configuration inputs and regenerate pending plans.

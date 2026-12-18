@@ -520,12 +520,6 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
     assert_single_arm_discovery(&server).await?;
     let verified = server.group.verify(2, None).await?;
     assert_eq!(verified.verified_revision, Some(2));
-    let mut parked = changed.configuration;
-    parked.parked = true;
-    let plan = server.group.plan(parked).await?;
-    server.group.apply(&plan, CONFIRMED, None).await?;
-    server.group.verify(3, None).await?;
-    assert_parked(&server).await?;
     let history: Value = server
         .http
         .post(server.url("history/search"))
@@ -552,38 +546,6 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
             .await?,
         bench_instance
     );
-    Ok(())
-}
-
-async fn assert_parked(server: &Server) -> Result<()> {
-    let status = server.group.status().await?;
-    assert_eq!(status.desired.verified_revision, Some(3));
-    assert!(status.configuration_id.is_none());
-    assert_eq!(status.active_arms, Vec::<String>::new());
-    assert!(status.feedback_age_ms.is_empty());
-    let instance = server.get("instance").await?;
-    assert_eq!(
-        server.control("enable", &instance).await?.status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    for request in [
-        server.rehome(&instance, &[]),
-        server.http.get(server.url("media/access-token")),
-        server.http.post(server.url("media/phone-invites")),
-        server.http.post(server.url("media/camera-publish-token")),
-        server.http.get(server.url("cameras")),
-        server.http.get(server.url("cameras/wrist")),
-    ] {
-        let response = request.send().await?;
-        assert_eq!(
-            response.status(),
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{}",
-            response.url()
-        );
-        assert!(response.text().await?.contains("parked"));
-    }
-    server.get("recordings").await?;
     Ok(())
 }
 
@@ -625,7 +587,6 @@ async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
             "verified_configuration": null,
             "configuration": {
                 "host": "camera-host",
-                "parked": false,
                 "arms": {"spare": {}},
                 "cameras": {"overview": {"port": "usb-overview"}}
             }
@@ -1629,16 +1590,15 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     let credential = super::remote_credential("pair")?;
     let server = Server::start(temporary.path(), Some(address)).await?;
     let mut desired = server.group.read().await?.configuration;
-    let mut parked = desired.clone();
-    parked.parked = true;
-    let park = server.group.plan(parked).await?;
-    server.group.apply(&park, CONFIRMED, None).await?;
-    let obstruction = TcpListener::bind(address).await?;
+    let folder = recordings_folder(temporary.path());
+    let saved = temporary.path().join("saved-history");
+    std::fs::rename(&folder, &saved)?;
+    std::fs::write(&folder, b"unavailable")?;
     desired.arms.remove("right");
     let restore = server.group.plan(desired).await?;
     assert!(server.group.apply(&restore, CONFIRMED, None).await.is_err());
     let blocked = server.group.status().await?;
-    assert_eq!(blocked.desired.revision, 3);
+    assert_eq!(blocked.desired.revision, 2);
     assert!(blocked.applied_revision.is_none());
     assert_eq!(
         server
@@ -1649,14 +1609,15 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
             .status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    drop(obstruction);
+    std::fs::remove_file(&folder)?;
+    std::fs::rename(saved, &folder)?;
     let (retry, arms) = tokio::join!(
         server.group.apply(&restore, CONFIRMED, None),
         early_manifest(address, &credential, lock_history(temporary.path())?),
     );
-    assert_eq!(retry?.revision, 3);
+    assert_eq!(retry?.revision, 2);
     assert_eq!(arms?, ["left"]);
-    assert_eq!(server.group.status().await?.applied_revision, Some(3));
+    assert_eq!(server.group.status().await?.applied_revision, Some(2));
     Ok(())
 }
 

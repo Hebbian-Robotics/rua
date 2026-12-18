@@ -88,7 +88,6 @@ pub(super) fn defaults<'a>(
 fn configuration_for_arms(arms: &[ConfiguredArm]) -> GroupConfiguration {
     GroupConfiguration {
         host: None,
-        parked: false,
         arms: arms
             .iter()
             .map(|arm| {
@@ -263,11 +262,10 @@ impl GroupManager {
     }
 
     // INVARIANT: A controller publishes the cameras it is the current publisher of,
-    // and, unless parked, watches the cameras linked to its robot.
+    // and watches the cameras linked to its robot.
     fn registered_cameras(
         &self,
         group: &str,
-        configuration: &GroupConfiguration,
         registered: &[CameraRevision],
     ) -> Result<BTreeMap<CameraName, SharedCameraRoom>> {
         registered
@@ -279,7 +277,7 @@ impl GroupManager {
                     .as_ref()
                     .and_then(CameraPublisher::controller)
                     == Some(group);
-                let watches = !configuration.parked && camera.robots.contains(group);
+                let watches = camera.robots.contains(group);
                 SharedCameraRole::new(publishes, watches).map(|role| {
                     let (room, recording_notice) = self.camera_channel(revision)?;
                     Ok((
@@ -559,25 +557,20 @@ impl Management for GroupManager {
         if registered.is_empty() {
             // WHY: Publisher ownership is provisioned independently of viewer assignment.
             media.shared_cameras.retain(|name, camera| {
-                camera.role.publishes()
-                    || (!configuration.parked && configuration.cameras.contains_key(name))
+                camera.role.publishes() || configuration.cameras.contains_key(name)
             });
         } else {
-            media.shared_cameras = self.registered_cameras(group, configuration, &registered)?;
+            media.shared_cameras = self.registered_cameras(group, &registered)?;
         }
         web.shared_cameras.clone_from(&media.shared_cameras);
-        media.cameras.retain(|name, _| {
-            !configuration.parked && configuration.cameras.contains_key(name.as_str())
-        });
-        media.usb_cameras.retain(|name, _| {
-            !configuration.parked && configuration.cameras.contains_key(name.as_str())
-        });
-        // WHY: A parked controller runs no robot, so parking never mints one.
-        let composition = if configuration.parked {
-            None
-        } else {
-            Some(self.composition(group, &deployment, &arms, configuration, &media)?)
-        };
+        media
+            .cameras
+            .retain(|name, _| configuration.cameras.contains_key(name.as_str()));
+        media
+            .usb_cameras
+            .retain(|name, _| configuration.cameras.contains_key(name.as_str()));
+        let composition =
+            Some(self.composition(group, &deployment, &arms, configuration, &media)?);
         Ok(ApiDeployment {
             composition,
             activation_directory: Some(Arc::new(activation_directory)),
