@@ -4,6 +4,9 @@ inputs:
   namespace-cache:
     description: Attach the Namespace cache volume on Namespace runners
     default: 'true'
+  install-python-dev-dependencies:
+    description: Install the full development environment instead of just rua-dev and its dependencies
+    default: 'true'
   install-python-sdk:
     description: Build and install the Python SDK from the checkout
     default: 'true'
@@ -54,9 +57,13 @@ runs:
     - name: Sync the Python environment
       shell: bash
       env:
+        INSTALL_PYTHON_DEV_DEPENDENCIES: ${{ inputs.install-python-dev-dependencies }}
         INSTALL_PYTHON_SDK: ${{ inputs.install-python-sdk }}
       run: |
         sync_arguments=(--locked)
+        if [[ "$INSTALL_PYTHON_DEV_DEPENDENCIES" == false ]]; then
+          sync_arguments+=(--package rua-dev --no-dev)
+        fi
         if [[ "$INSTALL_PYTHON_SDK" == false ]]; then
           sync_arguments+=(--no-install-package hebbian-rua)
         fi
