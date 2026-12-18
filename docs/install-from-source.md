@@ -231,8 +231,9 @@ recheck their credential and workspace membership. When access ends, the server
 closes the stream and requests cancellation of that job.
 
 Shared viewers on LiveKit Cloud also lose their camera connection when their
-workspace access ends. Camera sessions require reauthorization at least once
-every ten minutes. Keep the camera viewer journal beside the workspace
+workspace access ends. The server rechecks access while the viewer is connected.
+If LiveKit cannot confirm the viewer’s presence for ten minutes, the server
+ends the session. Keep the camera viewer journal beside the workspace
 database on persistent storage. A restarted server clears previously issued
 sessions before issuing new LiveKit grants. Use a single server process per
 journal. For self-hosted LiveKit, shared viewers use authorized HTTP snapshots

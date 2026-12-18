@@ -234,3 +234,22 @@ fn losing_a_role_revokes_exactly_what_that_role_granted() -> anyhow::Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn only_confirmed_presence_extends_the_viewer_deadline() {
+    let joined = tokio::time::Instant::now();
+    let initial = joined + VIEWER_PRESENCE_GRACE;
+    let check = initial - Duration::from_secs(15);
+    let Some(renewed) = ViewerPresence::Connected.deadline(check, initial) else {
+        panic!("connected viewer lost access");
+    };
+    assert!(renewed > initial);
+    assert_eq!(
+        ViewerPresence::Unknown.deadline(initial, renewed),
+        Some(renewed)
+    );
+    assert_eq!(
+        ViewerPresence::Disconnected.deadline(initial, renewed),
+        None
+    );
+}

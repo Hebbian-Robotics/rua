@@ -432,13 +432,17 @@ async fn watch_shared_viewer(
 ) {
     let now = tokio::time::Instant::now();
     let join_deadline = now + SHARED_VIEWER_JOIN_WINDOW;
-    let deadline = now + Duration::from_mins(10);
+    // WHY: Bound orphaned watchers during a room service outage without
+    // disconnecting viewers whose presence and access are still confirmed.
+    let mut deadline = now + VIEWER_PRESENCE_GRACE;
     let mut next_connection_check = join_deadline;
     let mut revoked_rooms = tokio::task::JoinSet::new();
-    while matches!(
-        tokio::time::timeout_at(deadline, viewer.authorization.is_valid()).await,
-        Ok(true)
-    ) {
+    while tokio::time::Instant::now() < deadline
+        && matches!(
+            tokio::time::timeout_at(deadline, viewer.authorization.is_valid()).await,
+            Ok(true)
+        )
+    {
         shared_grants.retain(|room, revoked| {
             if !revoked.load(Ordering::Acquire) {
                 return true;
@@ -459,16 +463,16 @@ async fn watch_shared_viewer(
         });
         let now = tokio::time::Instant::now();
         if now >= next_connection_check {
-            if matches!(
-                tokio::time::timeout(
-                    Duration::from_secs(5),
-                    all_viewer_rooms_disconnected(&credentials, &rooms, &identity),
-                )
-                .await,
-                Ok(true)
-            ) {
+            let presence = tokio::time::timeout(
+                Duration::from_secs(5),
+                viewer_present(&credentials, &rooms, &identity),
+            )
+            .await
+            .unwrap_or(ViewerPresence::Unknown);
+            let Some(next_deadline) = presence.deadline(now, deadline) else {
                 break;
-            }
+            };
+            deadline = next_deadline;
             next_connection_check = now + Duration::from_secs(15);
         }
         tokio::time::sleep_until(
@@ -486,20 +490,42 @@ async fn watch_shared_viewer(
     viewer.journal.finish(identity).await;
 }
 
-async fn all_viewer_rooms_disconnected(
+const VIEWER_PRESENCE_GRACE: Duration = Duration::from_mins(10);
+
+enum ViewerPresence {
+    Connected,
+    Disconnected,
+    Unknown,
+}
+
+impl ViewerPresence {
+    fn deadline(
+        self,
+        now: tokio::time::Instant,
+        previous: tokio::time::Instant,
+    ) -> Option<tokio::time::Instant> {
+        match self {
+            Self::Connected => Some(now + VIEWER_PRESENCE_GRACE),
+            Self::Disconnected => None,
+            Self::Unknown => Some(previous),
+        }
+    }
+}
+
+async fn viewer_present(
     credentials: &Credentials,
     rooms: &BTreeSet<String>,
     identity: &str,
-) -> bool {
+) -> ViewerPresence {
+    let mut presence = ViewerPresence::Disconnected;
     for room in rooms {
-        if !matches!(
-            credentials.viewer_connected(room, identity).await,
-            Ok(false)
-        ) {
-            return false;
+        match credentials.viewer_connected(room, identity).await {
+            Ok(true) => return ViewerPresence::Connected,
+            Ok(false) => {}
+            Err(_) => presence = ViewerPresence::Unknown,
         }
     }
-    true
+    presence
 }
 
 async fn revoke_viewer_rooms(
