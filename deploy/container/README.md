@@ -15,13 +15,19 @@ deploy/container/build-image.sh rua:local
 docker run --rm rua:local --help
 ```
 
-On ephemeral Linux runners using Docker's default builder, set
-`RUA_RUNTIME_BASE_CACHE` to an absolute path in a trusted cache directory.
-Persist that directory between runs. The script saves and loads the
-`runtime-base` image by architecture and Dockerfile digest. It contains
-FFmpeg and the runtime libraries. Each build adds the current RUA binaries,
-assets and notices and keeps the encoder check in the final stage.
-Leave the variable unset to use Docker's normal layer cache.
+On ephemeral Linux runners using Docker's default builder, persist two
+absolute paths between builds. Set `RUA_RUNTIME_BASE_CACHE` to the archive
+directory and `RUA_RUNTIME_BASE_DIGEST_DIR` to a separate trusted directory
+for SHA-256 digests. The build user must own the digest directory. Group and
+other users must have no write access. Only trusted builds may restore it.
+Do not share that directory with untrusted jobs. Anyone who can replace
+both files can change the resulting image.
+
+The script checks a private copy of the archive before loading it. A missing
+or mismatched digest triggers a rebuild. Both files are keyed by architecture
+and Dockerfile digest. The base contains FFmpeg and runtime libraries. The
+final stage checks the encoder and adds the current binaries, assets and
+notices. If either variable is unset, Docker uses its normal layer cache.
 
 ## Run the server
 
