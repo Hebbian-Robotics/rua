@@ -289,6 +289,16 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Account,
+            "list_workspace_assignments",
+            HttpMethod::Get,
+            "/v1/workspaces/assignments",
+            "List all visible workspace memberships and assigned arms together, including workspaces without arms.",
+            None,
+            Reply::Json(schema_of::<hebbian_contracts::WorkspaceAssignments>),
+            true,
+        ),
+        route(
+            Scope::Account,
             "list_workspaces",
             HttpMethod::Get,
             "/v1/workspaces",

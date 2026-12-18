@@ -563,6 +563,14 @@ export function createAccountEffectApi(serverUrl: string | URL) {
         (payload) => schemas.workspaceMembershipsSchema.parse(payload),
       );
     },
+    /** List all visible workspace memberships and assigned arms together, including workspaces without arms. */
+    listWorkspaceAssignments() {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/v1/workspaces/assignments`),
+        "GET",
+        (payload) => schemas.workspaceAssignmentsSchema.parse(payload),
+      );
+    },
     /** List the workspace's arms and the robots that serve them. */
     listWorkspaceArms(workspaceId: string) {
       return serverParsedJsonEffect(

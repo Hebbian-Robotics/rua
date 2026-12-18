@@ -15,7 +15,7 @@ use crate::workspace_catalog::{
 pub(super) use catalog::Catalog;
 use identity::Provider as WorkspaceIdentityProvider;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
@@ -30,8 +30,8 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
     AssignWorkspaceArmRequest, ControllerDescriptor, CreateWorkspaceRequest, MembershipChange,
-    UpdateWorkspaceMemberRequest, WorkspaceArm, WorkspaceArms, WorkspaceMembership,
-    WorkspaceMemberships, WorkspaceRole, WorkspaceSummary,
+    UpdateWorkspaceMemberRequest, WorkspaceArm, WorkspaceArms, WorkspaceAssignments,
+    WorkspaceMembership, WorkspaceMemberships, WorkspaceRole, WorkspaceSummary,
 };
 use rusqlite::{Connection, params};
 use tokio::sync::OnceCell;
@@ -212,6 +212,7 @@ fn robot_routes(
             post(crate::telemetry::client_timing).layer(DefaultBodyLimit::max(128)),
         )
         .route("/v1/workspaces", get(list))
+        .route("/v1/workspaces/assignments", get(assignments))
         .route("/v1/workspaces/{workspace_id}/arms", get(workspace_arms))
         .merge(super::client_version::protect(
             robots::routes()
@@ -549,6 +550,28 @@ async fn list(State(state): State<Workspaces>, Extension(actor): Extension<Actor
     response
 }
 
+async fn assignments(
+    State(state): State<Workspaces>,
+    Extension(actor): Extension<Actor>,
+) -> Response {
+    let controllers = state.directory.workspace_topology();
+    let view = match state.catalog(actor, &controllers).await {
+        Ok(view) => view,
+        Err(error) => return catalog_failure(&error),
+    };
+    let visible: HashSet<_> = view
+        .workspaces
+        .iter()
+        .map(|membership| membership.workspace.id.as_str())
+        .collect();
+    let arms = view.assigned_arms(|workspace| visible.contains(workspace));
+    Json(WorkspaceAssignments {
+        workspaces: view.workspaces,
+        arms,
+    })
+    .into_response()
+}
+
 async fn create(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
@@ -626,24 +649,36 @@ async fn workspace_arms(
     {
         return participant_error(StatusCode::NOT_FOUND, "Workspace unavailable");
     }
-    let arms = view
-        .arms
-        .iter()
-        .filter(|arm| arm.workspace_id == workspace_id)
-        .map(|arm| WorkspaceArm {
-            id: arm.id.clone(),
-            name: arm.name.clone(),
-            workspace_id: arm.workspace_id.clone(),
-            robot_id: view
-                .robots
-                .iter()
-                .find(|robot| {
-                    robot.controller_id == arm.controller_id && robot.workspace_id == workspace_id
-                })
-                .map(|robot| robot.id.clone()),
-        })
-        .collect();
+    let arms = view.assigned_arms(|workspace| workspace == workspace_id);
     Json(WorkspaceArms { arms }).into_response()
+}
+
+impl CatalogView {
+    fn assigned_arms(&self, include_workspace: impl Fn(&str) -> bool) -> Vec<WorkspaceArm> {
+        let robot_ids: BTreeMap<_, _> = self
+            .robots
+            .iter()
+            .map(|robot| {
+                (
+                    (robot.workspace_id.as_str(), robot.controller_id.as_str()),
+                    &robot.id,
+                )
+            })
+            .collect();
+        self.arms
+            .iter()
+            .filter(|arm| include_workspace(&arm.workspace_id))
+            .map(|arm| WorkspaceArm {
+                id: arm.id.clone(),
+                name: arm.name.clone(),
+                workspace_id: arm.workspace_id.clone(),
+                robot_id: robot_ids
+                    .get(&(arm.workspace_id.as_str(), arm.controller_id.as_str()))
+                    .copied()
+                    .cloned(),
+            })
+            .collect()
+    }
 }
 
 async fn assign(

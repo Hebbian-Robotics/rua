@@ -119,6 +119,7 @@ export function createRuaApi(apiUrl: string, options: RuaApiOptions = {}) {
     setRobotAlias: (robotId: string, alias: string) =>
       run(api.setRobotAlias(robotId, { alias })),
     listWorkspaces: () => run(api.listWorkspaces()),
+    listWorkspaceAssignments: () => run(api.listWorkspaceAssignments()),
     listWorkspaceArms: (workspaceId: string) =>
       run(api.listWorkspaceArms(workspaceId)),
     getServerVersion: () => run(api.getServerVersion()),

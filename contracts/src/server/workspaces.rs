@@ -31,6 +31,13 @@ pub struct WorkspaceMemberships {
     pub workspaces: Vec<WorkspaceMembership>,
 }
 
+/// All visible workspace memberships, including empty workspaces, and their assigned arms.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceAssignments {
+    pub workspaces: Vec<WorkspaceMembership>,
+    pub arms: Vec<WorkspaceArm>,
+}
+
 /// Create a workspace with a display name.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

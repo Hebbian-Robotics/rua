@@ -3975,6 +3975,19 @@ export type WorkspaceMembershipSchemaType = z.infer<
   typeof workspaceMembershipSchema
 >;
 
+export const workspaceAssignmentsSchema = z
+  .object({
+    arms: z.array(workspaceArmSchema),
+    workspaces: z.array(workspaceMembershipSchema),
+  })
+  .describe(
+    "All visible workspace memberships, including empty workspaces, and their assigned arms.",
+  );
+
+export type WorkspaceAssignmentsSchemaType = z.infer<
+  typeof workspaceAssignmentsSchema
+>;
+
 export const workspaceMembershipsSchema = z
   .object({
     workspaces: z.array(workspaceMembershipSchema),

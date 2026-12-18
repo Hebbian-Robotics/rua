@@ -4019,6 +4019,15 @@ class StoredAgentHistoryEvent(BaseModel):
     task_id: str
 
 
+class WorkspaceAssignments(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    arms: list[WorkspaceArm]
+    workspaces: list[WorkspaceMembership]
+
+
 class AgentHistoryPage(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
