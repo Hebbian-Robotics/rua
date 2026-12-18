@@ -9771,15 +9771,6 @@
             }
           },
           {
-            "description": "Required when changing arms, mounts or host, and when returning from parking.",
-            "in": "header",
-            "name": "X-RUA-Confirm-Layout",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
             "description": "Required when changing the camera mapping.",
             "in": "header",
             "name": "X-RUA-Confirm-Cameras",

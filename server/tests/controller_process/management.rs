@@ -17,10 +17,7 @@ use uuid::Uuid;
 
 use super::{server_command, server_command_with_media, tls::wait_for_http_address};
 
-const CONFIRMED: Confirmations = Confirmations {
-    layout: true,
-    cameras: true,
-};
+const CONFIRMED: Confirmations = Confirmations { cameras: true };
 const STARTUP: Duration = Duration::from_secs(15);
 
 struct Server {

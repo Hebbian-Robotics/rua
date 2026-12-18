@@ -40,9 +40,6 @@ enum Action {
     /// Commit a reviewed proposal. Verify separately after the server applies it.
     Apply {
         plan: PathBuf,
-        /// The physical arm membership, mounts and workspace clearance are correct.
-        #[arg(long)]
-        confirm_layout: bool,
         /// Camera roles and their physical bindings were checked.
         #[arg(long)]
         confirm_cameras: bool,
@@ -135,7 +132,6 @@ async fn execute(configuration: Configuration, server: &str) -> Result<Value, Fa
         }
         Action::Apply {
             plan,
-            confirm_layout,
             confirm_cameras,
         } => {
             let proposal = read_file::<Proposal>(&plan)?;
@@ -149,7 +145,6 @@ async fn execute(configuration: Configuration, server: &str) -> Result<Value, Fa
                 ));
             }
             let confirmations = Confirmations {
-                layout: confirm_layout,
                 cameras: confirm_cameras,
             };
             json_value(&client.apply(&proposal.change, confirmations, None).await?)
