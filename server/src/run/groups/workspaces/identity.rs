@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -115,8 +116,9 @@ pub(in super::super) struct Provider {
     token_issuer: tokens::TokenIssuer,
     operator_subject: String,
     client: Client,
-    introspection: Arc<Admission>,
-    requests: Arc<Admission>,
+    introspection: Arc<Semaphore>,
+    failures: moka::future::Cache<IpAddr, Arc<AtomicUsize>>,
+    public_requests: Arc<Admission>,
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
     concurrency_limits: ConcurrencyLimits,
@@ -151,7 +153,7 @@ struct TokenStatus {
 
 const PEER_WINDOW: Duration = Duration::from_secs(5);
 const MAX_PEERS: usize = 4096;
-const MAX_PEER_REQUESTS: usize = 32;
+const MAX_AUTH_FAILURES: usize = 32;
 
 struct PeerBudget {
     window_start: Instant,
@@ -321,10 +323,12 @@ impl Provider {
             verifier,
             token_issuer: config.account_token_namespace,
             operator_subject: config.operator_subject,
-            introspection: Admission::new(8, 2, MAX_PEER_REQUESTS),
-            // WHY: A viewer submits frequent reads and loads model files in
-            // parallel. Keep these bounded independently of remote introspection.
-            requests: Admission::new(128, 16, 512),
+            introspection: Arc::new(Semaphore::new(8)),
+            failures: moka::future::Cache::builder()
+                .max_capacity(MAX_PEERS as u64)
+                .time_to_live(PEER_WINDOW)
+                .build(),
+            public_requests: Admission::new(128, 16, 512),
             cli_client_id: config.cli_client_id,
             client_ip_header,
             concurrency_limits: config.concurrency_limits,
@@ -441,18 +445,6 @@ impl Provider {
             subject,
         }
     }
-    fn reserve(
-        &self,
-        socket_peer: SocketAddr,
-        headers: &HeaderMap,
-    ) -> std::result::Result<[OwnedSemaphorePermit; 2], Response> {
-        let peer = self
-            .client_ip(socket_peer, headers)
-            .ok_or_else(invalid_peer)?;
-        self.introspection
-            .reserve(peer)
-            .ok_or_else(too_many_requests)
-    }
 }
 
 pub(super) async fn profile(State(provider): State<Provider>) -> impl IntoResponse {
@@ -507,11 +499,28 @@ impl Provider {
         let mut checked_here = false;
         let actor = recent
             .get_or_try_init(|| async {
-                let _verification = self.reserve(peer, headers)?;
-                let verified = self
-                    .verify_api_credential(token, workspaces)
-                    .await?
-                    .ok_or_else(unauthorized)?;
+                // WHY: Clients behind a shared gateway queue for verification. Only
+                // failed credentials consume the peer's abuse budget.
+                let _verification = self
+                    .introspection
+                    .acquire()
+                    .await
+                    .map_err(|_| workspace_unavailable())?;
+                if self
+                    .failures
+                    .get(&ip)
+                    .await
+                    .is_some_and(|count| count.load(Ordering::Relaxed) >= MAX_AUTH_FAILURES)
+                {
+                    return Err(too_many_requests());
+                }
+                let Some(verified) = self.verify_api_credential(token, workspaces).await? else {
+                    self.failures
+                        .get_with(ip, async { Arc::new(AtomicUsize::new(0)) })
+                        .await
+                        .fetch_add(1, Ordering::Relaxed);
+                    return Err(unauthorized());
+                };
                 checked_here = true;
                 Ok::<_, Response>(verified)
             })
@@ -523,8 +532,7 @@ impl Provider {
                     .is_ok_and(|now| now.as_secs() < *expires_at);
                 Ok(unexpired.then(|| actor.clone()))
             }
-            // INVARIANT: A cache hit for a scoped key saves only the new-credential
-            // budget. Request admission still bounds every live revocation check.
+            // INVARIANT: Recheck token revocation on every cache hit.
             Actor::ApiToken { .. } if checked_here => Ok(Some(actor.clone())),
             Actor::ApiToken { .. } => self.verify_api_credential(token, workspaces).await,
             Actor::Local => Ok(None),
@@ -576,13 +584,6 @@ async fn authenticate(
     next: Next,
 ) -> Response {
     if let Some(token) = request_bearer(request.headers()) {
-        let Some(ip) = provider.client_ip(peer, request.headers()) else {
-            return invalid_peer();
-        };
-        // INVARIANT: Bound catalog work on all credentials, including cache hits.
-        let Some(_request) = provider.requests.reserve(ip) else {
-            return too_many_requests();
-        };
         let workspaces = match credentials.as_ref() {
             ApiCredentials::SignIn => None,
             ApiCredentials::SignInOrApiToken(workspaces) => Some(workspaces),
@@ -602,8 +603,7 @@ async fn authenticate(
     unauthorized()
 }
 
-// WHY: Routes without a credential skip `authenticate`, which limits all others.
-async fn limit_requests(
+async fn limit_public_requests(
     State(provider): State<Provider>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
@@ -612,7 +612,7 @@ async fn limit_requests(
     let Some(ip) = provider.client_ip(peer, request.headers()) else {
         return invalid_peer();
     };
-    let Some(_request) = provider.requests.reserve(ip) else {
+    let Some(_request) = provider.public_requests.reserve(ip) else {
         return too_many_requests();
     };
     next.run(request).await
@@ -710,7 +710,7 @@ fn with_sign_in_discovery<S: Clone + Send + Sync + 'static>(
                 )
                 .route_layer(middleware::from_fn_with_state(
                     provider.clone(),
-                    limit_requests,
+                    limit_public_requests,
                 )),
         )
 }
@@ -738,7 +738,7 @@ pub(super) fn routes(
             .merge(robots)
             .merge(mcp_routes(&provider, &state))
             .merge(super::recordings::download_routes().route_layer(
-                middleware::from_fn_with_state(provider.clone(), limit_requests),
+                middleware::from_fn_with_state(provider.clone(), limit_public_requests),
             ))
             .with_state(state)
             .route("/rua-cloud.json", get(profile).with_state(provider));
@@ -773,10 +773,11 @@ mod tests {
             client_id: &str,
             _allow_account_session: bool,
         ) -> Result<Option<crate::workspace_catalog::VerifiedWorkspaceIdentity>> {
-            use std::sync::atomic::Ordering;
+            tokio::task::yield_now().await;
             ensure!(client_id == "native-cli");
             let attempt = self.0.fetch_add(1, Ordering::Relaxed);
             let (subject, expires_at) = match token {
+                credential if credential.starts_with("participant-") => (credential, u64::MAX),
                 "revocable" if attempt == 0 => ("operator", u64::MAX),
                 "connected-app" => ("operator", u64::MAX),
                 "empty-subject" => (" ", u64::MAX),
@@ -861,6 +862,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_client_or_many_can_submit_concurrent_robot_requests_behind_one_gateway()
+    -> Result<()> {
+        use tower::ServiceExt as _;
+        let routes = Router::new()
+            .route(
+                "/robots/{robot}/jobs",
+                axum::routing::post(tokio::task::yield_now),
+            )
+            .route_layer(middleware::from_fn_with_state(
+                (test_provider()?, Arc::new(ApiCredentials::SignIn)),
+                authenticate,
+            ));
+        for round in 0..60 {
+            let requests = (0..20).map(|robot| {
+                let participant = if round < 30 { 0 } else { robot };
+                let request = Request::post(format!("/robots/{robot}/jobs"))
+                    .header(
+                        header::AUTHORIZATION,
+                        format!("Bearer participant-{participant}"),
+                    )
+                    .extension(ConnectInfo(SocketAddr::from((
+                        [192, 0, 2, 1],
+                        1000 + participant,
+                    ))))
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                routes.clone().oneshot(request)
+            });
+            for response in futures_util::future::join_all(requests).await {
+                assert_eq!(response?.status(), StatusCode::OK);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn requests_without_a_credential_are_limited_for_each_peer() -> Result<()> {
         use tower::ServiceExt as _;
 
@@ -869,7 +906,7 @@ mod tests {
                 .route("/", get(|| async {}))
                 .route_layer(middleware::from_fn_with_state(
                     test_provider()?,
-                    limit_requests,
+                    limit_public_requests,
                 ));
         let send = async |peer: &str| -> Result<StatusCode> {
             let mut request = Request::new(axum::body::Body::empty());
@@ -916,13 +953,14 @@ mod tests {
     }
 
     #[test]
-    fn one_peer_cannot_take_another_peers_introspection_budget() -> Result<()> {
+    fn one_peer_cannot_take_another_peers_public_request_budget() -> Result<()> {
+        const PUBLIC_TEST_BUDGET: usize = 32;
         let now = Instant::now();
         let first = "192.0.2.1".parse()?;
         let second = "192.0.2.2".parse()?;
         let mut limits = PeerBudgets {
             parallel: 2,
-            per_window: MAX_PEER_REQUESTS,
+            per_window: PUBLIC_TEST_BUDGET,
             entries: HashMap::new(),
             next_cleanup: now + PEER_WINDOW,
         };
@@ -932,7 +970,7 @@ mod tests {
         assert!(limits.reserve(second, now).is_some());
         drop((first_request, second_request));
 
-        for _ in 2..MAX_PEER_REQUESTS {
+        for _ in 2..PUBLIC_TEST_BUDGET {
             assert!(limits.reserve(first, now).is_some());
         }
         assert!(limits.reserve(first, now).is_none());
