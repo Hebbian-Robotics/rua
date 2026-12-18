@@ -150,9 +150,7 @@ pub struct AgentHistoryEvent {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentHistoryPayload {
     #[schemars(title = "AgentTaskStarted")]
-    TaskStarted {
-        description: String,
-    },
+    TaskStarted { description: String },
     #[schemars(title = "AgentModelTurn")]
     ModelTurn {
         turn_id: String,

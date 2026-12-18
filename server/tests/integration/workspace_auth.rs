@@ -451,7 +451,7 @@ async fn verify_mcp_robot_control(
     let (completed, detail) = call("run_job", gripper_job(connection, &[0.4, 0.6], 60.0)).await?;
     assert!(completed, "{detail}");
     let run: serde_json::Value = serde_json::from_str(&detail)?;
-    verify_mcp_job_trace(client, &robot, &run["job_run_id"]).await?;
+    verify_mcp_job_trace(client, &robot, &run["job_run_id"], connection).await?;
 
     let long: Vec<f64> = (0..40)
         .map(|step| if step % 2 == 0 { 0.1 } else { 0.9 })
@@ -496,12 +496,13 @@ async fn verify_mcp_job_trace(
     client: &Client,
     robot: &str,
     job_run_id: &serde_json::Value,
+    connection_id: &str,
 ) -> anyhow::Result<()> {
     use hebbian_contracts::{AgentHistoryPayload, StoredAgentHistoryPayload};
     let matches: hebbian_contracts::HistoryMatches = client
         .post(format!("{robot}/history/search"))
         .bearer_auth("teammate-cli")
-        .json(&json!({"operator": "agent"}))
+        .json(&json!({}))
         .send()
         .await?
         .error_for_status()?
@@ -516,6 +517,13 @@ async fn verify_mcp_job_trace(
         .task_id
         .as_deref()
         .context("The app's job has no task")?;
+    // WHY: The refused call with an unknown connection id must not start a task.
+    let tasks: Vec<_> = matches
+        .tasks
+        .iter()
+        .map(|task| task.task_id.as_str())
+        .collect();
+    assert_eq!(tasks, [task_id]);
     let page: hebbian_contracts::AgentHistoryPage = client
         .get(format!("{robot}/history/tasks/{task_id}/events/0"))
         .bearer_auth("teammate-cli")
@@ -524,6 +532,11 @@ async fn verify_mcp_job_trace(
         .error_for_status()?
         .json()
         .await?;
+    let recorded = serde_json::to_string(&page)?;
+    assert!(
+        !recorded.contains(connection_id),
+        "History must not hold the connection id: {recorded}"
+    );
     let mut tools = Vec::new();
     let mut started = false;
     let mut recorded_run = false;
