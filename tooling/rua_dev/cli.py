@@ -30,6 +30,12 @@ def contracts(
     generate_contracts(frozenset(targets) or available_sdk_targets(), check=check)
 
 
+def test_rust() -> None:
+    from rua_dev.validation import run_workspace_tests
+
+    run_workspace_tests()
+
+
 def check_architecture() -> None:
     from rua_dev.validation import check_rust_architecture
 
@@ -99,6 +105,7 @@ def create_app() -> App:
     )
     app.command(package_app)
     app.command(setup, help="Prepare pinned robot assets for source development.")
+    app.command(test_rust, help="Run Rust workspace tests and doctests.")
     app.command(check_architecture, help="Check Rust production dependency boundaries.")
     app.command(
         check_release_versions, help="Verify package versions and the release tag."

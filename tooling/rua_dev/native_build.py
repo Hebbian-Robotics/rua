@@ -25,6 +25,10 @@ def build_native_binary(
         cwd=working_directory,
         check=True,
     )
+    return debug_binary_path(binary, working_directory=working_directory)
+
+
+def debug_binary_path(binary: str, *, working_directory: Path | None = None) -> Path:
     metadata = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1"],
         cwd=working_directory,
