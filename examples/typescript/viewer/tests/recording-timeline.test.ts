@@ -46,7 +46,6 @@ test.each([true, false])(
 
     const { timeline } = await loadRecording(recording);
     expect(timeline.outcome).toEqual({ status: "complete" });
-    expect(timeline.truncated).toBe(false);
   },
 );
 
@@ -54,7 +53,6 @@ test("builds aligned arm tracks, events and spans from a recorder-written MCAP",
   const { timeline } = await loadRecording(
     await finalizedRecording(take, 3_000_000_000n),
   );
-  expect(timeline.truncated).toBe(true);
   expect(timeline.state?.times).toEqual([1, 2]);
   const [arm] = timeline.state?.arms ?? [];
   expect(timeline.state?.arms).toHaveLength(1);
@@ -110,7 +108,7 @@ test.each([0, 5001])(
         encoded: index,
       });
     }
-    const usage = {
+    const firstUsage = {
       run_id: "sample",
       turns: 1,
       input_tokens: 42,
@@ -118,9 +116,28 @@ test.each([0, 5001])(
       output_tokens: 12,
       reasoning_tokens: 3,
     };
+    const cumulativeUsage = {
+      run_id: "sample",
+      turns: 2,
+      input_tokens: 60,
+      cached_input_tokens: 10,
+      output_tokens: 20,
+      reasoning_tokens: 5,
+    };
+    const continuationUsage = {
+      run_id: "continuation",
+      turns: 1,
+      input_tokens: 7,
+      cached_input_tokens: 2,
+      output_tokens: 4,
+      reasoning_tokens: 1,
+    };
     const events = [
       { type: "run_started", task: "Sample playback task" },
-      { type: "usage_update", usage },
+      { type: "notes_update", notes: ["Block located"] },
+      { type: "usage_update", usage: firstUsage },
+      { type: "usage_update", usage: cumulativeUsage },
+      { type: "usage_update", usage: continuationUsage },
       { type: "observation", cameras: { front: "synthetic image" } },
     ];
     for (const [index, event] of events.entries()) {
@@ -139,11 +156,27 @@ test.each([0, 5001])(
     const { timeline } = await loadRecording(recording);
     const { memoryUpdates, usageUpdates } = recordedRunTelemetry(timeline);
     expect(timeline.outcome).toEqual({ status: "complete" });
-    expect(memoryUpdates[0]?.memory.task).toBe("Sample playback task");
-    expect(usageUpdates.at(-1)?.usage).toEqual(usage);
+    expect(memoryUpdates.at(-1)?.memory).toEqual({
+      task: "Sample playback task",
+      plan: null,
+      notes: ["Block located"],
+    });
+    expect(usageUpdates.map(({ usage }) => usage)).toEqual([
+      firstUsage,
+      cumulativeUsage,
+      {
+        run_id: "continuation",
+        turns: 3,
+        input_tokens: 67,
+        cached_input_tokens: 12,
+        output_tokens: 24,
+        reasoning_tokens: 6,
+      },
+    ]);
     expect(recordingBounds(timeline).end).toBe(statisticsCount + events.length);
-    expect(timeline.truncated).toBe(statisticsCount > 5000);
-    expect(timeline.events).toHaveLength(Math.min(5000, statisticsCount) + 3);
+    expect(timeline.events).toHaveLength(
+      Math.min(5000, statisticsCount) + events.length,
+    );
     expect(timeline.events.at(-1)?.data).toMatchObject({
       event: { type: "observation", cameras: ["front"] },
     });
@@ -170,7 +203,6 @@ test("a recording cut off mid-write keeps what was read before the cut", async (
     bytesReadable(take.slice(0, take.length - 40)),
   );
   expect(timeline.outcome.status).toBe("unfinalized");
-  expect(timeline.truncated).toBe(true);
   expect(timeline.state?.times).toEqual([1, 2]);
   expect(timeline.events).toContainEqual(
     expect.objectContaining({
@@ -253,14 +285,13 @@ test("single-frame display time stops at the next segment of the same camera", a
   const [endedOnly, pending, first, side, second] = timeline.clips;
   if (!endedOnly || !pending || !first || !side || !second)
     throw new Error("missing clips");
-  expect(timeline.truncated).toBe(false);
   expect(endedOnly.durationSeconds).toBe(0);
   expect(pending.durationSeconds).toBe(0);
-  expect(first.durationSeconds).toBe(second.startTime - first.startTime);
+  expect(first.durationSeconds).toBeCloseTo(0.01);
   expect(side.durationSeconds).toBeCloseTo(1 / 30);
   expect(second.durationSeconds).toBeCloseTo(1 / 30);
-  expect(recordingBounds(timeline).end).toBe(
-    second.startTime + second.durationSeconds,
+  expect(recordingBounds(timeline).end).toBeCloseTo(
+    1_700_000_000 + 0.01 + 1 / 30,
   );
 });
 
@@ -270,7 +301,6 @@ test("playback bounds exclude replayed events and support many camera segments",
     events: [],
     spans: [],
     state: null,
-    truncated: false,
     outcome: { status: "complete" },
   };
   expect(recordingBounds(timeline)).toEqual({ start: 0, end: 0 });

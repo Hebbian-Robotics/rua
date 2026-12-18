@@ -852,6 +852,7 @@ mod tests {
         let ControllerAnswer::Submitted(record) = pending.wait().unwrap() else {
             panic!("command was not accepted")
         };
+        assert_eq!(record.label, "enable");
         let command_id = record.command_id.clone();
 
         assert_saved_jaw_feedback_reaches_server(&controller_link, &server_link);

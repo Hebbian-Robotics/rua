@@ -38,9 +38,5 @@ export function createLatestOnly<Value>(
     cancelPending(): void {
       waiting = null;
     },
-
-    idle(): Promise<void> {
-      return draining ?? Promise.resolve();
-    },
   };
 }

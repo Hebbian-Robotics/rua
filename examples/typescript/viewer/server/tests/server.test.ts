@@ -50,6 +50,7 @@ test("a keyless viewer accepts a browser key only for the submitted run", async 
     ok: true,
   });
   expect((await server.request("/api/runs", post)).status).toBe(400);
+  expect(await (await server.request("/api/runs/current")).json()).toBeNull();
   const response = await server.request("/api/runs", {
     ...post,
     headers: { ...post.headers, "X-Model-Api-Key": "browser-secret" },

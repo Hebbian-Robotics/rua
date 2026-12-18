@@ -28,7 +28,7 @@ fn convert_model_arguments_to_server_units(value: &mut Value) -> Result<(), Stri
                 }
             }
             for (key, child) in &mut *object {
-                if matches!(key.as_str(), "arms" | "goals")
+                if key.as_str() == "arms"
                     && let Value::Object(targets) = child
                 {
                     for target in targets.values_mut() {
@@ -94,11 +94,6 @@ fn normalize_arguments(value: &mut Value) -> Result<(), String> {
                     return Err("A pose goal requires an orientation".into());
                 }
             }
-            if let Some(Value::Object(targets)) = object.get_mut("goals") {
-                for target in targets.values_mut() {
-                    normalize_movement(target);
-                }
-            }
             if let Some(Value::Object(orientation)) = object.get_mut("orientation")
                 && !orientation.contains_key("kind")
             {
@@ -149,10 +144,9 @@ mod tests {
     #[test]
     fn tool_input_units_match_the_server_contract() {
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/model-input-units.json"))
-                .unwrap();
-        let mut arguments = fixture["arguments"].clone();
-        super::convert_model_arguments_to_server_units(&mut arguments).unwrap();
+            serde_json::from_str(include_str!("../tests/fixtures/model-input-units.json")).unwrap();
+        let arguments =
+            super::normalize_robot_tool_arguments(fixture["arguments"].clone()).unwrap();
         assert_eq!(arguments, fixture["server_command"]);
     }
 }

@@ -103,7 +103,6 @@ fn registered_cameras(
 pub fn load_registered_profile(
     registered: &RegisteredController,
     profile_directory: &Path,
-    extra_fragments: &[&str],
 ) -> anyhow::Result<RobotProfile> {
     let setup_path = registered.directory.join("setup.toml");
     let setup =
@@ -116,11 +115,10 @@ pub fn load_registered_profile(
     setup
         .motor_ids
         .load_named_calibration(&registered.directory.join("calibration.json"))?;
-    let mut fragments = Vec::with_capacity(1 + extra_fragments.len());
+    let mut fragments = Vec::new();
     if matches!(setup.model_variant, ModelVariant::SoftGripperCamera) {
         fragments.push("so101-soft-gripper-camera-assembly");
     }
-    fragments.extend_from_slice(extra_fragments);
     let mut profile = load_robot_profile_with_fragments(profile_directory, "so101", &fragments)?;
     // WHY: Give native hardware setup time for bounded serial fault cleanup before guard takeover.
     profile.guard.heartbeat_timeout_seconds = 3.0;

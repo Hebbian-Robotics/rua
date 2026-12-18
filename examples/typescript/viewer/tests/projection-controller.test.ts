@@ -32,6 +32,7 @@ function projected(joint: number): PreviewAnswer {
 test("a cleared target never restores or authorizes an in-flight preview", async () => {
   let finish: ((answer: PreviewAnswer) => void) | undefined;
   let target: number[] | null = [0.1, 0, 0.2];
+  const requests: PreviewPose[] = [];
   const solutions: number[][] = [];
   let clears = 0;
   const controller = createProjectionController({
@@ -39,10 +40,12 @@ test("a cleared target never restores or authorizes an in-flight preview", async
       target
         ? { arm: "follower", position: target, pose: { position: target } }
         : null,
-    preview: () =>
-      new Promise((resolve) => {
+    preview: (_arm, pose) => {
+      requests.push(pose);
+      return new Promise((resolve) => {
         finish = resolve;
-      }),
+      });
+    },
     onPending: () => {},
     onCalculating: () => {},
     onClear: () => {
@@ -54,11 +57,15 @@ test("a cleared target never restores or authorizes an in-flight preview", async
   controller.targetChanged();
   await flushMicrotasks();
   expect(finish).toBeDefined();
+  target = [0.2, 0, 0.2];
+  controller.targetChanged();
+  await flushMicrotasks();
   target = null;
   controller.clear();
   finish?.(projected(0.1));
   await flushMicrotasks();
   expect(clears).toBe(1);
+  expect(requests).toEqual([{ position: [0.1, 0, 0.2] }]);
   expect(solutions).toEqual([]);
   controller.destroy();
 });
@@ -99,16 +106,76 @@ test("a changed target can show an older result but only the latest result is co
     jaw_yaw_radians: Math.PI / 2,
   };
   controller.targetChanged();
+  target = [0.3, 0, 0.2];
+  controller.targetChanged();
   replies[0]?.(projected(0.1));
   await flushMicrotasks();
   expect(requests).toHaveLength(2);
-  expect(requests[1]).toEqual({ position: [0.2, 0, 0.2], orientation });
-  replies[1]?.(projected(0.2));
+  expect(requests[1]).toEqual({ position: [0.3, 0, 0.2], orientation });
+  replies[1]?.(projected(0.3));
   await flushMicrotasks();
   expect(results).toEqual([
     { position: [0.1, 0, 0.2], confirmed: false },
-    { position: [0.2, 0, 0.2], confirmed: true },
+    { position: [0.3, 0, 0.2], confirmed: true },
   ]);
+
+  target = [0.4, 0, 0.2];
+  controller.targetChanged();
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toEqual({ position: [0.4, 0, 0.2], orientation });
+  replies[2]?.(projected(0.4));
+  await flushMicrotasks();
+  expect(results.at(-1)).toEqual({
+    position: [0.4, 0, 0.2],
+    confirmed: true,
+  });
+  controller.destroy();
+});
+
+test("a refused preview is reported without wedging the next target", async () => {
+  let target = [0.1, 0, 0.2];
+  const requests: PreviewPose[] = [];
+  const replies: Array<(answer: PreviewAnswer) => void> = [];
+  const failures: string[] = [];
+  const confirmed: number[][] = [];
+  const controller = createProjectionController({
+    currentRequest: () => ({
+      arm: "follower",
+      position: target,
+      pose: { position: target },
+    }),
+    preview: (_arm, pose) => {
+      requests.push(pose);
+      return new Promise((resolve) => {
+        replies.push(resolve);
+      });
+    },
+    onPending: () => {},
+    onCalculating: () => {},
+    onClear: () => {},
+    onFailure: (message) => failures.push(message),
+    onSolution: (solved, confirm) => {
+      if (confirm) confirmed.push(solved.requestedPosition);
+    },
+  });
+  controller.targetChanged();
+  await flushMicrotasks();
+  target = [0.2, 0, 0.2];
+  controller.targetChanged();
+  replies[0]?.({
+    status: "refused",
+    detail: "Preview refused",
+    reason: "unreachable",
+  });
+  await flushMicrotasks();
+  expect(failures).toEqual(["Preview refused"]);
+  expect(requests).toEqual([
+    { position: [0.1, 0, 0.2] },
+    { position: [0.2, 0, 0.2] },
+  ]);
+  replies[1]?.(projected(0.2));
+  await flushMicrotasks();
+  expect(confirmed).toEqual([[0.2, 0, 0.2]]);
   controller.destroy();
 });
 

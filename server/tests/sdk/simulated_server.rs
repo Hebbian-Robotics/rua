@@ -34,10 +34,15 @@ fn robot_api(robot_routes: axum::Router) -> axum::Router {
         "reservation": "available",
         "can_control": true
     });
+    let listed = robot.clone();
     axum::Router::new()
         .route(
             "/v1/robots",
-            axum::routing::get(move || async move { axum::Json(serde_json::json!([robot])) }),
+            axum::routing::get(move || async move { axum::Json(serde_json::json!([listed])) }),
+        )
+        .route(
+            &format!("/v1/robots/{SIMULATED_ROBOT_ID}"),
+            axum::routing::get(move || async move { axum::Json(robot) }),
         )
         .nest(&format!("/v1/robots/{SIMULATED_ROBOT_ID}"), robot_routes)
 }

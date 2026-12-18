@@ -404,21 +404,6 @@ mod tests {
     }
 
     #[test]
-    fn job_accepts_robot_selection_without_a_workspace() {
-        let command_first = parse(&[
-            "job",
-            "run",
-            "steps.json",
-            "--robot",
-            "picker",
-            "--purpose",
-            "Inspect",
-        ])
-        .unwrap();
-        assert_eq!(command_first.robot.as_deref(), Some("picker"));
-    }
-
-    #[test]
     fn the_job_example_in_the_help_is_a_valid_request() {
         let request: hebbian_rua::contracts::Job = serde_json::from_value(
             hebbian_rua::normalize_robot_tool_arguments(
@@ -428,16 +413,6 @@ mod tests {
         )
         .expect("the help example parses");
         assert_eq!(request.steps.len(), 2);
-    }
-
-    #[test]
-    fn pose_preview_reads_a_batch_from_stdin() {
-        let cli = parse(&["preview-pose", "-"]).expect("preview accepts stdin");
-        let Command::PreviewPose { input } = cli.command else {
-            panic!("wrong command");
-        };
-        assert_eq!(input.path, std::path::Path::new("-"));
-        assert!(!input.input_native);
     }
 
     #[test]

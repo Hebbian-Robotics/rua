@@ -504,7 +504,35 @@ pub struct PoseProjection {
 
 #[cfg(test)]
 mod tests {
-    use super::GripperOpening;
+    use super::{GripperOpening, InvalidSpeed, JointSpeed};
+
+    #[test]
+    fn joint_speeds_are_valid_defaulted_preserved_and_capped() {
+        let speed = JointSpeed::new(0.25).unwrap();
+        assert_eq!(speed.radians_per_second(), 0.25);
+        for invalid in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(JointSpeed::new(invalid), Err(InvalidSpeed));
+        }
+        assert_eq!(
+            JointSpeed::for_request(None, 1.0, 2.0).map(JointSpeed::radians_per_second),
+            Ok(1.0)
+        );
+        assert_eq!(
+            JointSpeed::for_request(Some(JointSpeed::new(1.5).unwrap()), 1.0, 2.0)
+                .map(JointSpeed::radians_per_second),
+            Ok(1.5)
+        );
+        assert_eq!(
+            JointSpeed::for_request(Some(JointSpeed::new(9.0).unwrap()), 1.0, 2.0)
+                .map(JointSpeed::radians_per_second),
+            Ok(2.0)
+        );
+        assert_eq!(JointSpeed::for_request(None, 0.0, 2.0), Err(InvalidSpeed));
+        assert_eq!(
+            JointSpeed::for_request(None, 1.0, f64::NAN),
+            Err(InvalidSpeed)
+        );
+    }
 
     #[test]
     fn an_opening_accepts_the_closed_and_open_endpoints_as_wire_numbers() {

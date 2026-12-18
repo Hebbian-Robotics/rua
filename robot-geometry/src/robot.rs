@@ -542,4 +542,23 @@ mod tests {
             .to_string();
         assert!(message.contains("only revolute"), "{message}");
     }
+
+    #[test]
+    fn the_lowest_point_is_the_bars_lowest_corner() {
+        // WHY: This bar's known geometry makes its lowest point predictable as it pivots.
+        let urdf = r#"<robot name="bar">
+          <link name="world"/>
+          <link name="bar"><collision><origin xyz="0.2 0 0"/><geometry><box size="0.4 0.1 0.1"/></geometry></collision></link>
+          <joint name="lift" type="revolute"><parent link="world"/><child link="bar"/>
+            <axis xyz="0 1 0"/><limit lower="-3" upper="3" effort="1" velocity="1"/></joint>
+        </robot>"#;
+        let path = std::env::temp_dir().join(format!("bar-lowest-{}.urdf", std::process::id()));
+        std::fs::write(&path, urdf).unwrap();
+        let robot = Robot::load(&path, &["lift".to_owned()]).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert!((robot.lowest_point(&[0.0]).unwrap() + 0.05).abs() < 1e-9);
+        let angle: f64 = 0.5;
+        let expected = -0.4 * angle.sin() - 0.05 * angle.cos();
+        assert!((robot.lowest_point(&[angle]).unwrap() - expected).abs() < 1e-9);
+    }
 }

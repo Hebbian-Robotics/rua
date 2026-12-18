@@ -19,6 +19,38 @@ fn seed_previous_camera_grant(path: &std::path::Path) -> rusqlite::Result<()> {
     )
 }
 
+fn removal_service(
+    sender: tokio::sync::mpsc::UnboundedSender<axum::body::Bytes>,
+    gate_recovery: Arc<tokio::sync::Notify>,
+) -> Router {
+    Router::new().route(
+        "/twirp/livekit.RoomService/RemoveParticipant",
+        post(move |body: axum::body::Bytes| {
+            let sender = sender.clone();
+            let gate_recovery = Arc::clone(&gate_recovery);
+            async move {
+                let recovering = RemoveParticipantRequest::decode(body.clone())
+                    .is_ok_and(|request| request.identity == "previous-session");
+                let _ = sender.send(body);
+                if recovering {
+                    gate_recovery.notified().await;
+                }
+                Vec::<u8>::new()
+            }
+        }),
+    )
+}
+
+async fn next_removal(
+    received: &mut tokio::sync::mpsc::UnboundedReceiver<axum::body::Bytes>,
+    missing: &'static str,
+) -> anyhow::Result<RemoveParticipantRequest> {
+    let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
+        .await?
+        .context(missing)?;
+    Ok(RemoveParticipantRequest::decode(body)?)
+}
+
 #[tokio::test]
 async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -29,23 +61,7 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
     ])?;
     let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
     let complete_previous_removal = Arc::new(tokio::sync::Notify::new());
-    let allow_removal = Arc::clone(&complete_previous_removal);
-    let routes = Router::new().route(
-        "/twirp/livekit.RoomService/RemoveParticipant",
-        post(move |body: axum::body::Bytes| {
-            let sender = sender.clone();
-            let allow_removal = Arc::clone(&allow_removal);
-            async move {
-                let recovering = RemoveParticipantRequest::decode(body.clone())
-                    .is_ok_and(|request| request.identity == "previous-session");
-                let _ = sender.send(body);
-                if recovering {
-                    allow_removal.notified().await;
-                }
-                Vec::<u8>::new()
-            }
-        }),
-    );
+    let routes = removal_service(sender, Arc::clone(&complete_previous_removal));
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
     let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let first_check = Arc::new(tokio::sync::Notify::new());
@@ -68,10 +84,11 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
         credentials.clone(),
     )
     .await?;
-    let body = tokio::time::timeout(Duration::from_secs(5), received.recv())
-        .await?
-        .context("LiveKit did not receive the recovered viewer removal")?;
-    let removal = RemoveParticipantRequest::decode(body)?;
+    let removal = next_removal(
+        &mut received,
+        "LiveKit did not receive the recovered viewer removal",
+    )
+    .await?;
     assert_eq!(removal.identity, "previous-session");
     assert_eq!(removal.room, "previous-room");
     let identity = "workspace-viewer-fixture";
@@ -96,25 +113,38 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
     ));
     tokio::time::timeout(Duration::from_secs(3), first_check.notified()).await?;
     shared_revoked.store(true, Ordering::Release);
-    let removed = tokio::time::timeout(Duration::from_secs(5), received.recv())
-        .await?
-        .context("LiveKit did not receive the shared camera removal")?;
-    let removal = RemoveParticipantRequest::decode(removed)?;
+    let removal = next_removal(
+        &mut received,
+        "LiveKit did not receive the shared camera removal",
+    )
+    .await?;
     assert_eq!(removal.room, "test-shared");
     assert_eq!(removal.identity, identity);
-    assert!(received.try_recv().is_err());
+    if let Ok(unexpected) = tokio::time::timeout(Duration::from_millis(300), received.recv()).await
+    {
+        panic!(
+            "the shared removal also closed the primary room: {:?}",
+            unexpected.and_then(|body| RemoveParticipantRequest::decode(body).ok())
+        );
+    }
     let revoked_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     allowed.store(false, std::sync::atomic::Ordering::Release);
-    let removed = tokio::time::timeout(Duration::from_secs(5), received.recv())
-        .await?
-        .context("LiveKit did not receive the controller room removal")?;
-    let removal = RemoveParticipantRequest::decode(removed)?;
+    let removal = next_removal(
+        &mut received,
+        "LiveKit did not receive the controller room removal",
+    )
+    .await?;
     assert_eq!(removal.room, "test-controller");
     assert_eq!(removal.identity, identity);
     let cutoff = u128::try_from(removal.revoke_token_ts)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     assert!((revoked_at.as_millis()..=now.as_millis()).contains(&cutoff));
     tokio::time::timeout(Duration::from_secs(5), watcher).await??;
+    let duplicate = received.try_recv();
+    assert!(
+        duplicate.is_err(),
+        "the watcher closed a room twice: {duplicate:?}"
+    );
     assert_eq!(capacity.available_permits(), 2);
     server.abort();
     Ok(())
@@ -171,10 +201,36 @@ fn losing_a_role_revokes_exactly_what_that_role_granted() -> anyhow::Result<()> 
         watching[&overview].revoked.load(Ordering::Acquire),
         "Viewers lose the feed"
     );
+    let surviving = grants.snapshot();
+    assert!(
+        !surviving[&overview].revoked.load(Ordering::Acquire),
+        "the replacement publish grant is usable"
+    );
     assert_eq!(
         grants.replace(BTreeMap::from([(overview.clone(), camera(Watch))])),
         lost_publisher
     );
+    assert!(
+        !surviving[&overview].revoked.load(Ordering::Acquire),
+        "the surviving grant stays usable across the publish-to-watch transition"
+    );
     assert_eq!(grants.replace(BTreeMap::new()), []);
+    assert!(
+        surviving[&overview].revoked.load(Ordering::Acquire),
+        "removal revokes the surviving watch grant"
+    );
+    assert_eq!(
+        grants.replace(BTreeMap::from([(overview.clone(), camera(Watch))])),
+        []
+    );
+    let replacement = grants.snapshot();
+    assert!(
+        !replacement[&overview].revoked.load(Ordering::Acquire),
+        "a re-added camera issues a fresh usable grant"
+    );
+    assert!(
+        surviving[&overview].revoked.load(Ordering::Acquire),
+        "the removal does not resurrect the replaced grant"
+    );
     Ok(())
 }

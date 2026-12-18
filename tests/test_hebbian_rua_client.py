@@ -28,7 +28,6 @@ from hebbian_rua.client.contract.server_api import (
     RecordedMove,
     RejectionReason,
 )
-from hebbian_rua.client.rotations import quaternion_from_roll_pitch_yaw
 from hebbian_rua.client.rua_client import (
     CommandResult,
     ResultOutcome,
@@ -91,18 +90,6 @@ def test_an_unreachable_server_fails_on_the_first_call() -> None:
                     await client.state()
 
     asyncio.run(exercise())
-
-
-def test_rpy_quaternion_matches_known_rotations() -> None:
-    half = 2**-0.5
-    for angles, expected in [
-        ((0, 0, 0), [0, 0, 0, 1]),
-        ((3.141592653589793 / 2, 0, 0), [half, 0, 0, half]),
-        ((0, 0, 3.141592653589793 / 2), [0, 0, half, half]),
-        # INVARIANT: Roll then yaw about the world axes: fixes the composition order.
-        ((3.141592653589793 / 2, 0, 3.141592653589793 / 2), [0.5, 0.5, 0.5, 0.5]),
-    ]:
-        assert quaternion_from_roll_pitch_yaw(*angles) == pytest.approx(expected)
 
 
 def test_a_command_result_reports_how_its_record_or_refusal_ended() -> None:

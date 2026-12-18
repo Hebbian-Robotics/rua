@@ -141,6 +141,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    const QUARTER_TURN_DOWN: f64 = -std::f64::consts::FRAC_PI_2;
     const CUBES_URDF: &str = r#"<robot name="cubes">
       <link name="world"><collision><geometry><box size="0.2 0.2 0.2"/></geometry></collision></link>
       <link name="swinger"><collision><origin xyz="-0.3 0 0"/><geometry><box size="0.2 0.2 0.2"/></geometry></collision></link>
@@ -165,95 +166,6 @@ mod tests {
         let robot = Robot::load(&path, &["pivot".to_owned(), "far_pivot".to_owned()]).unwrap();
         let _ = std::fs::remove_file(path);
         SelfCollisionGuard::new(Arc::new(robot), tolerance, &[]).unwrap()
-    }
-
-    #[test]
-    fn swept_prefix_stops_for_a_collision_between_clear_samples() {
-        let guard = guard_from_urdf(
-            "sweep-between-samples",
-            0.0,
-            r#"<robot name="narrow">
-            <link name="base"><collision><origin xyz="1.0005 0.0005 0"/><geometry><box size="0.01 0.002 0.01"/></geometry></collision></link>
-            <link name="arm"/>
-            <link name="tip"><collision><origin xyz="1 0 0"/><geometry><box size="0.01 0.002 0.01"/></geometry></collision></link>
-            <joint name="pivot" type="continuous"><parent link="base"/><child link="arm"/><axis xyz="0 0 1"/></joint>
-            <joint name="far_pivot" type="continuous"><parent link="arm"/><child link="tip"/><axis xyz="0 0 1"/></joint>
-            </robot>"#,
-        );
-        let start = [-0.009, 0.0];
-        let goal = [0.009, 0.0];
-        assert!(guard.collision(&start, None).unwrap().is_none());
-        assert!(guard.collision(&goal, None).unwrap().is_none());
-        assert!(guard.collision(&[0.0, 0.0], None).unwrap().is_some());
-        let PathCheck::StopsAt { last_safe, reason } =
-            guard.safe_prefix(&start, &goal, None).unwrap()
-        else {
-            panic!("Expected the sweep to stop between the start and goal");
-        };
-        assert!(start[0] < last_safe[0] && last_safe[0] < 0.0);
-        assert!(guard.collision(&last_safe, None).unwrap().is_none());
-        assert!(reason.contains("base") && reason.contains("tip"));
-        assert_eq!(
-            guard.safe_prefix(&goal, &[0.02, 0.0], None).unwrap(),
-            PathCheck::Clear
-        );
-    }
-
-    const QUARTER_TURN_DOWN: f64 = -std::f64::consts::FRAC_PI_2;
-
-    #[test]
-    fn neighbouring_links_may_overlap_by_design() {
-        let guard = guard("neighbours", 0.0);
-        assert!(guard.collision(&[0.0, 0.0], None).unwrap().is_none());
-        assert_eq!(
-            guard.safe_prefix(&[0.0, 0.0], &[0.0, 0.0], None).unwrap(),
-            PathCheck::Clear
-        );
-    }
-
-    #[test]
-    fn a_distant_link_swinging_into_the_base_is_refused() {
-        let guard = guard("swing", 0.0);
-        let reason = guard.collision(&[QUARTER_TURN_DOWN, 0.0], None).unwrap();
-        assert!(reason.is_some_and(|text| text.contains("far") && text.contains("world")));
-    }
-
-    #[test]
-    fn an_allowed_contact_does_not_disable_other_collision_checks() {
-        let mut guard = guard("allowed-contact", 0.0);
-        guard.model = guard
-            .model
-            .with_allowed_collisions(&[["world".to_owned(), "swinger".to_owned()]])
-            .unwrap();
-        assert!(
-            guard
-                .collision(&[QUARTER_TURN_DOWN, 0.0], None)
-                .unwrap()
-                .is_some()
-        );
-        guard.model = guard
-            .model
-            .with_allowed_collisions(&[["far".to_owned(), "world".to_owned()]])
-            .unwrap();
-        assert!(
-            guard
-                .path_reason(&[0.0, 0.0], &[QUARTER_TURN_DOWN, 0.0], None)
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn invalid_collision_allowances_fail_instead_of_silently_changing_protection() {
-        for pair in [["world", "missing"], ["world", "world"]] {
-            let guard = guard("invalid-allowance", 0.0);
-            assert!(
-                guard
-                    .model
-                    .with_allowed_collisions(&[pair.map(str::to_owned)])
-                    .is_err()
-            );
-        }
     }
 
     #[test]

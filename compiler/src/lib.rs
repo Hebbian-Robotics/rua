@@ -942,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn both_resources_use_the_same_effective_step_speed() {
+    fn a_move_with_a_gripper_preserves_the_shared_step_speed() {
         let step = |gripper_speed| ArmCommand::Move {
             at_seconds: None,
             waypoints: vec![],
@@ -952,14 +952,21 @@ mod tests {
             max_joint_acceleration: None,
             max_joint_jerk: None,
         };
+        let targets = BTreeMap::from([("arm".into(), planned_target())]);
         for (requested, expected) in [(Some(0.7), 0.7), (Some(0.3), 0.3)] {
-            let compiled = compile_arm_action(step(requested), &planned_target()).unwrap();
+            let job = Job {
+                steps: vec![hebbian_contracts::JobStep::single("arm", step(requested))],
+            };
+            let compiled = compile(&job, &targets).unwrap();
             assert!(matches!(
-                compiled,
-                CompiledSingleArmOp::DirectMove {
-                    goal: MoveGoal::Joints { .. },
-                    gripper_opening: Some(_),
-                    max_joint_speed: Some(speed),
+                &compiled.steps[0],
+                CompiledStep::SingleArm {
+                    op: CompiledSingleArmOp::DirectMove {
+                        goal: MoveGoal::Joints { .. },
+                        gripper_opening: Some(_),
+                        max_joint_speed: Some(speed),
+                        ..
+                    },
                     ..
                 } if (speed.radians_per_second() - expected).abs() < f64::EPSILON
             ));

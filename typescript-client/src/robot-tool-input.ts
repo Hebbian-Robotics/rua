@@ -90,7 +90,7 @@ function convertModelArgumentsToServerUnits(value: unknown): unknown {
         unit.scale_to_server,
       );
     } else if (
-      (key === "arms" || key === "goals") &&
+      key === "arms" &&
       typeof item === "object" &&
       item !== null &&
       !Array.isArray(item)

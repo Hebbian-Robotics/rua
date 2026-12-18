@@ -48,14 +48,6 @@ impl RequiredCameras {
         checks
     }
 
-    #[cfg(test)]
-    pub(super) fn test_monitor(unavailable: watch::Receiver<Option<SnapshotName>>) -> Self {
-        Self {
-            unavailable: Some(unavailable),
-            monitor: JoinSet::new(),
-        }
-    }
-
     pub(super) async fn wait_until_unavailable(&self) {
         if let Some(mut changes) = self.unavailable.clone()
             && changes.wait_for(Option::is_some).await.is_ok()

@@ -961,11 +961,12 @@ mod sequence_configuration_tests {
     #[test]
     fn the_wire_rejects_an_arm_action_without_a_target() {
         for action in [
-            json!({}),
-            json!({"max_joint_speed": 0.5}),
-            json!({"gripper_opening": null}),
+            json!({"kind": "move"}),
+            json!({"kind": "move", "max_joint_speed": 0.5}),
+            json!({"kind": "gripper"}),
         ] {
-            assert!(serde_json::from_value::<ArmCommand>(action).is_err());
+            let error = serde_json::from_value::<ArmCommand>(action).unwrap_err();
+            assert!(error.to_string().contains("missing field"), "{error}");
         }
         assert!(
             serde_json::from_value::<ArmCommand>(

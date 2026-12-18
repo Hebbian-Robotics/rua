@@ -1,6 +1,4 @@
 use super::{RecorderError, unix_nanoseconds};
-#[cfg(test)]
-pub(super) use hebbian_mcap::messages::CompressedVideo;
 use hebbian_mcap::{
     GroupedWriter, WriterOptions,
     messages::{self, VIDEO_SCHEMA, joint_state},

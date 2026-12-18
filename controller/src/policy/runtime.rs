@@ -87,23 +87,6 @@ fn limit_joint_targets(
 mod tests {
     use super::*;
 
-    #[test]
-    fn policy_targets_are_validated_before_clamping() {
-        let lower = [-2.0, -2.0];
-        let upper = [2.0, 2.0];
-        let mut targets = [lower[0] - 1.0, upper[1] + 1.0];
-        limit_joint_targets(&lower, &upper, &mut targets).unwrap();
-        assert_eq!(targets, [lower[0], upper[1]]);
-        for mut invalid in [
-            vec![0.0],
-            vec![0.0; 3],
-            vec![0.0, f64::NAN],
-            vec![f64::INFINITY, 0.0],
-        ] {
-            assert!(limit_joint_targets(&lower, &upper, &mut invalid).is_err());
-        }
-    }
-
     #[cfg(feature = "host")]
     #[test]
     fn joint_goal_uses_the_bounds_the_runtime_was_built_with() {
@@ -163,7 +146,12 @@ mod tests {
                 .unwrap(),
             vec![-1.0]
         );
-        for invalid in [vec![0.0, 0.0], vec![f64::NAN], vec![f64::INFINITY]] {
+        for invalid in [
+            Vec::new(),
+            vec![0.0, 0.0],
+            vec![f64::NAN],
+            vec![f64::INFINITY],
+        ] {
             assert!(
                 runtime_with(invalid)
                     .joint_goal(&feedback, &target)

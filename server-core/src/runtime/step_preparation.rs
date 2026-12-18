@@ -604,6 +604,22 @@ mod tests {
         sample
     }
 
+    fn continuous_move() -> CompiledSingleArmOp {
+        CompiledSingleArmOp::ContinuousMove {
+            goal: joint_goal(0.3),
+            waypoints: hebbian_contracts::ContinuousWaypoints::try_from(vec![CompiledWaypoint {
+                at: joint_goal(0.15),
+                minimum_duration_seconds: Some(MinimumSectionDuration::try_from(0.25).unwrap()),
+                gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
+            }])
+            .unwrap(),
+            minimum_duration_seconds: Some(MinimumSectionDuration::try_from(0.5).unwrap()),
+            gripper_opening: None,
+            max_joint_speed: None,
+            trajectory_limits: None,
+        }
+    }
+
     #[test]
     fn snapshot_lowers_direct_continuous_rehome_and_grouped_paths() {
         let config = test_config();
@@ -622,19 +638,7 @@ mod tests {
                 ("right".into(), holding_sample(0.1)),
             ]),
         };
-        let continuous = CompiledSingleArmOp::ContinuousMove {
-            goal: joint_goal(0.3),
-            waypoints: hebbian_contracts::ContinuousWaypoints::try_from(vec![CompiledWaypoint {
-                at: joint_goal(0.15),
-                minimum_duration_seconds: Some(MinimumSectionDuration::try_from(0.25).unwrap()),
-                gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
-            }])
-            .unwrap(),
-            minimum_duration_seconds: Some(MinimumSectionDuration::try_from(0.5).unwrap()),
-            gripper_opening: None,
-            max_joint_speed: None,
-            trajectory_limits: None,
-        };
+        let continuous = continuous_move();
         let group_move = CompiledGroupArmMove {
             goal: joint_goal(0.3),
             max_joint_speed: None,
@@ -688,6 +692,27 @@ mod tests {
                 }
             }
         }
+
+        let shared_speed = JointSpeed::new(0.01).unwrap();
+        let step = single(
+            "left",
+            CompiledSingleArmOp::DirectMove {
+                goal: joint_goal(0.3),
+                minimum_duration_seconds: None,
+                gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
+                max_joint_speed: Some(shared_speed),
+                trajectory_limits: None,
+            },
+        );
+        let action = lower_compiled_step(&step, &snapshot, &context)
+            .unwrap()
+            .remove(0);
+        let (_, movement, gripper) = action.into_parts();
+        let Some(PreparedMovement::Trajectory { joint_speed, .. }) = movement else {
+            panic!("expected a planned trajectory");
+        };
+        assert_eq!(joint_speed, shared_speed);
+        assert_eq!(gripper.unwrap().joint_speed, Some(shared_speed));
     }
 
     #[test]

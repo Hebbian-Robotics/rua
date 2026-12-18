@@ -125,7 +125,7 @@ function splitNames(names: string): string[] {
     .filter((name) => name !== "");
 }
 
-export function buildRunRequest(
+function buildRunRequest(
   form: RunFormValues & { provider: Provider },
 ): RunRequest {
   return {
@@ -143,7 +143,7 @@ export function buildRunRequest(
   };
 }
 
-export function formatElapsed(totalSeconds: number): string {
+function formatElapsed(totalSeconds: number): string {
   const seconds = Math.max(0, Math.floor(totalSeconds));
   if (seconds < 60) return `${seconds} s`;
   const minutes = Math.floor(seconds / 60);

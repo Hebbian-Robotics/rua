@@ -250,9 +250,18 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn update_targets_the_invoked_shortcut_and_preserves_it_on_failure()
-    -> Result<(), Box<dyn Error>> {
+    struct StandaloneLayout {
+        install_root: PathBuf,
+        bundle: PathBuf,
+        executable: PathBuf,
+        first_bin: PathBuf,
+        second_bin: PathBuf,
+        first_shortcut: PathBuf,
+        second_shortcut: PathBuf,
+        _temporary: tempfile::TempDir,
+    }
+
+    fn standalone_layout() -> Result<StandaloneLayout, Box<dyn Error>> {
         let temporary = tempfile::tempdir()?;
         let install_root = temporary.path().canonicalize()?;
         let bundle = install_root.join("bundle");
@@ -274,33 +283,105 @@ mod tests {
         let second_shortcut = second_bin.join("rua");
         symlink(&bundled_shortcut, &first_shortcut)?;
         symlink(&bundled_shortcut, &second_shortcut)?;
+        Ok(StandaloneLayout {
+            install_root,
+            bundle,
+            executable,
+            first_bin,
+            second_bin,
+            first_shortcut,
+            second_shortcut,
+            _temporary: temporary,
+        })
+    }
 
-        let installer = bundle.join("install.sh");
+    #[test]
+    fn standalone_discovery_recognizes_only_the_packaged_bundle_layout()
+    -> Result<(), Box<dyn Error>> {
+        let layout = standalone_layout()?;
+        let installer = layout.bundle.join("install.sh");
+        fs::write(
+            &installer, "exit 0
+",
+        )?;
+
+        assert!(
+            StandaloneInstall::from_shortcut(&layout.executable, &layout.first_shortcut).is_none(),
+            "an unmarked bundle is not a standalone install"
+        );
+        fs::write(layout.bundle.join(".rua-standalone-install"), "")?;
+
+        let discovered =
+            StandaloneInstall::from_shortcut(&layout.executable, &layout.first_shortcut)
+                .ok_or("the packaged shortcut was not recognized")?;
+        assert_eq!(discovered.install_root, layout.install_root);
+        assert_eq!(discovered.bin_directory, layout.first_bin.canonicalize()?);
+        assert!(
+            StandaloneInstall::from_shortcut(&layout.executable, &layout.second_shortcut).is_some(),
+            "each shortcut into the bundle selects its own bin directory"
+        );
+
+        let renamed = layout.first_bin.join("not-rua");
+        symlink(layout.bundle.join("bin/rua"), &renamed)?;
+        assert!(
+            StandaloneInstall::from_shortcut(&layout.executable, &renamed).is_none(),
+            "a differently named link is not a rua shortcut"
+        );
+        let foreign = layout.install_root.join("foreign");
+        fs::write(&foreign, "")?;
+        assert!(
+            StandaloneInstall::from_shortcut(&foreign, &layout.first_shortcut).is_none(),
+            "a shortcut chain that ends outside the executable is not this install"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn apply_release_exports_the_install_layout_and_reports_installer_failure()
+    -> Result<(), Box<dyn Error>> {
+        let layout = standalone_layout()?;
+        fs::write(layout.bundle.join(".rua-standalone-install"), "")?;
+        let installer = layout.bundle.join("install.sh");
         fs::write(
             &installer,
-            "printf '%s' \"$RUA_VERSION\" > \"$RUA_BIN_DIR/attempted-update\"\nexit 37\n",
+            concat!(
+                "printf '%s' \"$RUA_VERSION\" > \"$RUA_BIN_DIR/attempted-update\"\n",
+                "printf '%s' \"$RUA_INSTALL_DIR\" > \"$RUA_BIN_DIR/install-root-used\"\n",
+                "exit 37\n",
+            ),
         )?;
-        assert!(StandaloneInstall::from_shortcut(&executable, &first_shortcut).is_none());
 
-        fs::write(bundle.join(".rua-standalone-install"), "")?;
-        let release = Version::new(u64::MAX, 0, 0);
         let first_install = || {
-            StandaloneInstall::from_shortcut(&executable, &first_shortcut)
-                .ok_or("First shortcut was not recognized")
+            StandaloneInstall::from_shortcut(&layout.executable, &layout.first_shortcut)
+                .ok_or("the packaged shortcut was not recognized")
         };
-        assert!(StandaloneInstall::from_shortcut(&executable, &second_shortcut).is_some());
+        let release = Version::new(u64::MAX, 0, 0);
         apply_release(first_install()?, &release, true)?;
-        assert!(!first_bin.join("attempted-update").exists());
-
-        let failure = apply_release(first_install()?, &release, false);
-        assert!(failure.is_err_and(|error| error.contains("37")));
-        assert_eq!(
-            fs::read_to_string(first_bin.join("attempted-update"))?,
-            format!("v{release}")
+        assert!(
+            !layout.first_bin.join("attempted-update").exists(),
+            "a check never runs the installer"
         );
-        assert!(!second_bin.join("attempted-update").exists());
-        assert_eq!(fs::read_link(first_shortcut)?, bundled_shortcut);
-        assert_eq!(fs::read_link(second_shortcut)?, bundled_shortcut);
+
+        let failure = apply_release(first_install()?, &release, false)
+            .expect_err("a failed installer does not report success");
+        assert!(
+            failure.contains("37"),
+            "the installer status reaches the operator: {failure}"
+        );
+        assert_eq!(
+            fs::read_to_string(layout.first_bin.join("attempted-update"))?,
+            format!("v{release}"),
+            "the installer receives the release version"
+        );
+        assert_eq!(
+            fs::read_to_string(layout.first_bin.join("install-root-used"))?,
+            layout.install_root.to_string_lossy(),
+            "the installer receives the discovered install root"
+        );
+        assert!(
+            !layout.second_bin.join("attempted-update").exists(),
+            "the invoked shortcut's bin directory is the one updated"
+        );
         Ok(())
     }
 
@@ -308,31 +389,122 @@ mod tests {
     fn automatic_checks_are_exclusive_and_throttled() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         let install_root = temporary.path();
+        let age_stamp = |age: Duration| -> io::Result<()> {
+            let stamp = OpenOptions::new()
+                .write(true)
+                .open(install_root.join(".last-update-check"))?;
+            stamp.set_times(
+                std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::now()
+                        .checked_sub(age)
+                        .expect("a positive age"),
+                ),
+            )
+        };
+
         let first_check = lock_due_check(install_root);
-        assert!(first_check.is_some());
-        assert!(lock_due_check(install_root).is_none());
-        record_check(install_root, true);
+        assert!(
+            first_check.is_some(),
+            "with no recorded check an update check is due"
+        );
+        assert!(
+            lock_due_check(install_root).is_none(),
+            "the held lock excludes a concurrent check"
+        );
         drop(first_check);
-        assert!(lock_due_check(install_root).is_none());
+
+        record_check(install_root, true);
+        assert!(
+            lock_due_check(install_root).is_none(),
+            "a completed check snoozes immediate rechecks"
+        );
+        age_stamp(Duration::from_hours(6))?;
+        assert!(
+            lock_due_check(install_root).is_none(),
+            "a six-hour-old completion is still inside the day-long cooldown"
+        );
+        age_stamp(Duration::from_hours(25))?;
+        let due = lock_due_check(install_root);
+        assert!(
+            due.is_some(),
+            "a day-old completion makes the check due again"
+        );
+        drop(due);
+
+        record_check(install_root, false);
+        assert!(
+            lock_due_check(install_root).is_none(),
+            "a failed check snoozes immediate rechecks"
+        );
+        age_stamp(Duration::from_hours(6))?;
+        assert!(
+            lock_due_check(install_root).is_some(),
+            "a six-hour-old failure is past the five-minute retry cooldown"
+        );
+        record_check(install_root, false);
+        age_stamp(Duration::from_mins(4))?;
+        assert!(
+            lock_due_check(install_root).is_none(),
+            "a four-minute-old failure is still inside the retry cooldown"
+        );
         Ok(())
     }
 
     #[test]
     fn release_requires_both_uploaded_platform_assets() -> Result<(), String> {
         let archive = "rua-linux-amd64.tar.gz";
+        let checksum = format!("{archive}.sha256");
         let digest = format!("sha256:{}", "a".repeat(64));
-        let mut assets = vec![ReleaseAsset::new(archive, "").with_digest(&digest)];
-        assert!(installable_version("1.2.3", &assets, archive).is_err());
-        let checksum = ReleaseAsset::new(format!("{archive}.sha256"), "");
-        assets.push(checksum.clone());
-        assert!(installable_version("1.2.3", &assets, archive).is_err());
-        assets[1] = checksum.with_digest(digest);
+        let asset = |name: &str, digest: Option<&str>| {
+            let asset = ReleaseAsset::new(name, "");
+            digest.map_or(asset.clone(), |digest| asset.with_digest(digest))
+        };
+        let uploaded = || {
+            vec![
+                asset(archive, Some(&digest)),
+                asset(&checksum, Some(&digest)),
+            ]
+        };
+        let rejected = |assets: &[ReleaseAsset]| {
+            installable_version("1.2.3", assets, archive)
+                .expect_err("an incomplete release is not installable")
+        };
+
+        for (assets, missing) in [
+            (vec![], archive),
+            (vec![asset(&checksum, Some(&digest))], archive),
+            (
+                vec![asset(archive, None), asset(&checksum, Some(&digest))],
+                archive,
+            ),
+            (
+                vec![asset(archive, Some("")), asset(&checksum, Some(&digest))],
+                archive,
+            ),
+            (vec![asset(archive, Some(&digest))], checksum.as_str()),
+            (
+                vec![asset(archive, Some(&digest)), asset(&checksum, None)],
+                checksum.as_str(),
+            ),
+        ] {
+            let diagnostic = rejected(&assets);
+            assert!(
+                diagnostic.contains(&format!("missing {missing}")),
+                "{diagnostic} must name {missing}"
+            );
+        }
         assert_eq!(
-            installable_version("1.2.3", &assets, archive)?,
+            installable_version("1.2.3", &uploaded(), archive)?,
             Version::new(1, 2, 3)
         );
-        assert!(installable_version("1.2.3", &assets, "rua-macos-arm64.tar.gz").is_err());
-        assert!(installable_version("1.2.3-rc.1", &assets, archive).is_err());
+        assert!(
+            installable_version("1.2.3", &uploaded(), "rua-macos-arm64.tar.gz").is_err(),
+            "another platform's archive must not satisfy this one"
+        );
+        assert!(
+            installable_version("1.2.3-rc.1", &uploaded(), archive).is_err(),
+            "prereleases are not standalone updates"
+        );
         Ok(())
     }
 }

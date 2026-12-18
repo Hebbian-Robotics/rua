@@ -160,7 +160,7 @@ pub(crate) fn print_profile_config(
         Some(directory) => directory.to_owned(),
         None => profile::default_profile_directory()?,
     };
-    let robot_profile = selection.load_profile(profile_name, &directory, false, None)?;
+    let robot_profile = selection.load_profile(profile_name, &directory)?;
     let joint_limits = if urdf_limits {
         profile::JointLimitSource::Urdf
     } else {

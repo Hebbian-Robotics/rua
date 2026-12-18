@@ -164,16 +164,26 @@ test("model tools return invalid inputs as errors to the model", async () => {
       arguments: { purpose: "  ", steps: [{ gripper_opening: 0.5 }] },
     },
     {
-      id: "2",
-      name: "set_arm_gripper",
-      arguments: { arm: "follower", opening: "half" },
+      id: "malformed-opening",
+      name: "run_job",
+      arguments: {
+        purpose: "Check jaw motion",
+        steps: [{ gripper_opening: "half" }],
+      },
+    },
+    {
+      id: "unknown",
+      name: "fly",
+      arguments: {},
     },
   ]);
-  expect(results).toHaveLength(4);
+  expect(results).toHaveLength(5);
   for (const result of results) {
     expect(result.isError).toBe(true);
     expect(result.text).toContain("Invalid input");
   }
+  expect(results[3]?.text).toContain("gripper_opening");
+  expect(results[4]?.text).toContain("fly");
 });
 
 test.each([
@@ -296,8 +306,8 @@ test("single-arm pose/gripper specialization hides and rejects joint targets and
     },
     {
       id: "standalone",
-      name: "set_arm_gripper",
-      arguments: { arm: "follower", opening: 0.5 },
+      name: "rehome",
+      arguments: {},
     },
   ]);
   expect(hiddenJoint?.isError).toBe(true);

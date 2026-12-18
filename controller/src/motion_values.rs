@@ -60,23 +60,3 @@ pub fn resolve_trajectory_limits(
         jerk_limit: resolve(jerk, limits.jerk_limit, "joint jerk")?,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use hebbian_contracts::{InvalidSpeed, JointSpeed};
-
-    #[test]
-    fn an_over_speed_request_runs_at_the_maximum_and_a_nonsense_one_is_refused() {
-        assert_eq!(
-            JointSpeed::for_request(Some(JointSpeed::new(9.0).unwrap()), 1.0, 2.0)
-                .map(JointSpeed::radians_per_second),
-            Ok(2.0)
-        );
-        assert_eq!(
-            JointSpeed::for_request(None, 1.0, 2.0).map(JointSpeed::radians_per_second),
-            Ok(1.0)
-        );
-        assert_eq!(JointSpeed::new(0.0), Err(InvalidSpeed));
-        assert_eq!(JointSpeed::new(f64::NAN), Err(InvalidSpeed));
-    }
-}

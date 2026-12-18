@@ -167,7 +167,6 @@ source_modules = [
     "hebbian_rua.client.llm.tool_catalog",
     "hebbian_rua.client.llm.response_format",
     "hebbian_rua.client.llm.types",
-    "hebbian_rua.client.rotations",
 ]
 forbidden_modules = [
     "hebbian_rua.client.rua_client",

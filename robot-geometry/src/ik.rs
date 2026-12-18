@@ -764,8 +764,8 @@ mod tests {
         // can round one unit past `limit`: here to 0.20326983630657217, from a
         // case where the solver handed the planner a joint past its limit.
         let upper = 0.203_269_836_306_572_14;
-        let joint_value = -0.083_387_674_458_780_12;
-        assert!(joint_value + (upper - joint_value) > upper);
+        let seed = -0.083_387_674_458_780_12;
+        assert!(seed + (upper - seed) > upper);
         let joints = vec![joint(Isometry3::identity(), [0.0, 0.0, 1.0])];
         let solver = IkSolver::new(
             SerialChain::new(joints, Isometry3::identity()),
@@ -774,12 +774,24 @@ mod tests {
             0.0,
         )
         .unwrap();
-        // WHY: A pull far past the limit, so the step is pinned to it.
-        let hessian = DMatrix::from_element(1, 1, 1.0);
-        let gradient = DVector::from_element(1, 10.0);
-        let current = DVector::from_element(1, joint_value);
-        let step = solver.bounded_step(&hessian, &gradient, 0.0, &current);
-        assert_eq!(solver.trial(&current, &step)[0], upper);
+        let target_angle = upper + 0.1;
+        let orientation = OrientationGoal::Required {
+            quaternion: [
+                0.0,
+                0.0,
+                (target_angle / 2.0).sin(),
+                (target_angle / 2.0).cos(),
+            ],
+        };
+        let pose = match solver.solve([0.0, 0.0, 0.0], orientation, &[seed]).unwrap() {
+            IkResult::Solved(pose) => pose,
+            IkResult::Failed { best, .. } => best,
+        };
+        assert!(
+            pose.joints[0] <= upper,
+            "{} exceeds the upper limit {upper}",
+            pose.joints[0]
+        );
     }
 
     #[test]

@@ -282,12 +282,9 @@ pub(super) fn serve(
             } else {
                 // WHY: Automatic discovery can install calibrations, so it
                 // runs only once the media prerequisites are known good.
-                let profile = arguments.selection.load_profile(
-                    "auto",
-                    provisioner.profile_directory(),
-                    false,
-                    None,
-                )?;
+                let profile = arguments
+                    .selection
+                    .load_profile("auto", provisioner.profile_directory())?;
                 let provisioning = discovered_provisioning(&profile, &mut arguments);
                 LocalRecords::Discovered {
                     profile: Box::new(profile),

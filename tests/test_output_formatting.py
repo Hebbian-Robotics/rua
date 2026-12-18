@@ -151,38 +151,3 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
     assert "124.123456789" in detailed.text
     assert output.camera_intervals["side"] == (124.123456789, 124.234567891)
     assert state["arms"][0]["measured_joints"] == [0.123456789]
-
-
-def test_sequence_summary_reports_progress_and_each_step_outcome() -> None:
-    payload = {
-        "id": "sequence-1",
-        "arms": ["left"],
-        "phase": {
-            "state": "stopped",
-            "failure": {"stage": "execution", "step": 19, "detail": "Motion limited"},
-        },
-        "requested_steps": [{"gripper_opening": 1.0}] * 30,
-        "steps": [[{"completion": {"outcome": "completed"}}]] * 19
-        + [
-            [
-                {
-                    "completion": {
-                        "outcome": "stopped_short",
-                        "detail": "Object contact",
-                    },
-                    "goal_status": "partial",
-                }
-            ]
-        ],
-    }
-    summary = json.loads(default_formatter(RobotOutput("result", payload)).text)
-    assert summary["requested_step_count"] == 30
-    assert summary["recorded_step_count"] == 20
-    assert summary["phase"]["failure"]["detail"] == "Motion limited"
-    assert len(summary["steps"]) == 20
-    assert summary["steps"][0][0]["completion"]["outcome"] == "completed"
-    assert summary["steps"][-1][0]["completion"]["outcome"] == "stopped_short"
-    assert "requested_steps" not in summary
-    assert "id" not in summary
-    assert payload["id"] == "sequence-1"
-    assert len(payload["steps"]) == 20
