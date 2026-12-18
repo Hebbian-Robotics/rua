@@ -11,6 +11,14 @@ use hebbian_contracts::{
 };
 
 fn seven_joint_planner(name: &str) -> Planner {
+    seven_joint_planner_with_settings(name, &json!({}))
+}
+
+fn seven_joint_planner_with_settings(name: &str, settings: &Value) -> Planner {
+    seven_joint_planner_fixture(name, settings, 1)
+}
+
+fn seven_joint_planner_fixture(name: &str, settings: &Value, roll_axis_z: i32) -> Planner {
     let links: Vec<String> = (0..=7).map(|index| format!("link{index}")).collect();
     let mut urdf = String::from(r#"<robot name="chain">"#);
     for link in &links {
@@ -20,11 +28,12 @@ fn seven_joint_planner(name: &str) -> Planner {
         write!(
             urdf,
             r#"<joint name="joint{}" type="revolute"><parent link="{}"/><child link="{}"/>
-               <origin xyz="1 0 0"/><axis xyz="0 0 1"/>
+               <origin xyz="1 0 0"/><axis xyz="0 0 {}"/>
                <limit lower="-1" upper="1" effort="1" velocity="1"/></joint>"#,
             index + 1,
             links[index],
-            links[index + 1]
+            links[index + 1],
+            if index == 6 { roll_axis_z } else { 1 },
         )
         .unwrap();
     }
@@ -33,19 +42,18 @@ fn seven_joint_planner(name: &str) -> Planner {
     std::fs::write(&path, urdf).unwrap();
     let joints: Vec<String> = (1..=7).map(|index| format!("joint{index}")).collect();
     let joint_names: Vec<&str> = joints.iter().map(String::as_str).collect();
-    let planner = Planner::for_arm(&config(
-        &path,
-        &joint_names,
-        "link7",
-        &json!({
-            "joint_count": 7,
-            "lower_limits": vec![-1.0; 7],
-            "upper_limits": vec![1.0; 7],
-            "joint_effort_limits": vec![10.0; 7],
-        }),
-    ))
-    .unwrap()
-    .unwrap();
+    let mut planner_settings = json!({
+        "joint_count": 7,
+        "lower_limits": vec![-1.0; 7],
+        "upper_limits": vec![1.0; 7],
+        "joint_effort_limits": vec![10.0; 7],
+    });
+    for (key, value) in settings.as_object().unwrap() {
+        planner_settings[key] = value.clone();
+    }
+    let planner = Planner::for_arm(&config(&path, &joint_names, "link7", &planner_settings))
+        .unwrap()
+        .unwrap();
     let _ = std::fs::remove_file(path);
     planner
 }
@@ -271,6 +279,43 @@ fn the_ghost_of_a_reachable_pose_lists_the_jaw_yaws_the_wrist_can_take() {
         .map(|(a, b)| a * b)
         .sum();
     assert!(1.0 - alignment.abs() < 1e-9);
+}
+
+#[test]
+fn the_ghost_splits_a_reachable_jaw_yaw_arc_at_a_full_turn() {
+    let planner =
+        seven_joint_planner_fixture("wrapped-yaw", &json!({"jaw_yaw_roll_joint": "joint7"}), -1);
+    let mut joints = [-0.9; 7];
+    joints[6] = 0.0;
+    let (position, quaternion) = pose_at(&planner, &joints);
+    let projection = planner.project(
+        &joints,
+        position,
+        Some(PoseOrientation::Quaternion { quaternion }),
+        None,
+    );
+    assert!(matches!(
+        projection.outcome,
+        ProjectionOutcome::Projected {
+            within_tolerance: true,
+            ..
+        }
+    ));
+    let ranges = &projection.jaw_yaw_ranges;
+    assert_eq!(ranges.len(), 3, "{ranges:?}");
+    assert!(ranges[0].reachable, "{ranges:?}");
+    assert!(ranges[0].from_radians.abs() < 1e-9, "{ranges:?}");
+    assert!(!ranges[1].reachable, "{ranges:?}");
+    assert!(ranges[2].reachable, "{ranges:?}");
+    assert!(
+        (ranges[2].to_radians - std::f64::consts::TAU).abs() < 1e-9,
+        "{ranges:?}"
+    );
+    assert!((ranges[1].to_radians - 4.4).abs() < 1e-9, "{ranges:?}");
+    assert!(
+        (ranges[0].to_radians - (6.4 - std::f64::consts::TAU)).abs() < 1e-9,
+        "{ranges:?}"
+    );
 }
 
 #[test]

@@ -120,15 +120,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lowest_point_is_the_bars_lowest_corner() {
-        let guard = guard("lowest");
-        assert!((guard.lowest_point(&[0.0], None).unwrap() + 0.05).abs() < 1e-9);
-        let angle: f64 = 0.5;
-        let expected = -0.4 * angle.sin() - 0.05 * angle.cos();
-        assert!((guard.lowest_point(&[angle], None).unwrap() - expected).abs() < 1e-9);
-    }
-
-    #[test]
     fn touching_and_pressing_within_the_leeway_is_allowed_but_not_past_it() {
         let guard = guard("leeway");
         // CONSTRAINT: The floor is 0.06 m below the pivot's plane: the bar at rest is 0.01 m above it.

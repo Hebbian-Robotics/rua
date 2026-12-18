@@ -1,0 +1,57 @@
+{
+  "arguments": {
+    "purpose": "Reach for the part and close the gripper",
+    "steps": [
+      {
+        "arms": {
+          "left": {
+            "goal": {
+              "position_mm": [250, -125, 0],
+              "orientation": {"approach": "down", "jaw_yaw_degrees": 90}
+            },
+            "max_joint_speed_degrees_per_second": 45,
+            "max_joint_acceleration_degrees_per_second_squared": 90,
+            "max_joint_jerk_degrees_per_second_cubed": 180
+          },
+          "right": {
+            "goal": {"joints_degrees": [90, -180, 0]}
+          }
+        }
+      },
+      {
+        "arms": {
+          "left": {"gripper_opening": 0.5}
+        }
+      }
+    ]
+  },
+  "server_command": {
+    "purpose": "Reach for the part and close the gripper",
+    "steps": [
+      {
+        "arms": {
+          "left": {
+            "kind": "move",
+            "goal": {
+              "kind": "pose",
+              "position": [0.25, -0.125, 0.0],
+              "orientation": {"kind": "grasp", "approach": "down", "jaw_yaw_radians": 1.5707963267948966}
+            },
+            "max_joint_speed": 0.7853981633974483,
+            "max_joint_acceleration": 1.5707963267948966,
+            "max_joint_jerk": 3.141592653589793
+          },
+          "right": {
+            "kind": "move",
+            "goal": {"kind": "joints", "joints": [1.5707963267948966, -3.141592653589793, 0.0]}
+          }
+        }
+      },
+      {
+        "arms": {
+          "left": {"kind": "gripper", "gripper_opening": 0.5}
+        }
+      }
+    ]
+  }
+}

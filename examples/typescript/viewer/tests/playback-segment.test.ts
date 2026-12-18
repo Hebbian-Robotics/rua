@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 import { PlaybackVideo } from "../src/features/recordings/playback-video.js";
 import type { RecordingClip } from "../src/recording-timeline.js";
 
-test("reloading a failed segment replaces the old error with loading", async () => {
+test("a failed segment explains the clip load failure", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -30,30 +30,27 @@ test("reloading a failed segment replaces the old error with loading", async () 
     [...container.querySelectorAll("p")]
       .filter((message) => !message.closest("[hidden]"))
       .map((message) => message.textContent);
+  let rejectClip!: (error: Error) => void;
+  const clipLoad = new Promise<Uint8Array>((_resolve, reject) => {
+    rejectClip = reject;
+  });
   try {
     await act(async () => {
       root.render(
         createElement(PlaybackVideo, {
           clips,
-          loadVideo: () => Promise.reject(new Error("Could not decode clip")),
-          register,
-        }),
-      );
-    });
-    expect(visibleMessages()).toEqual(["Could not load this clip"]);
-
-    const nextClip = new Promise<Uint8Array>(() => undefined);
-    await act(async () => {
-      root.render(
-        createElement(PlaybackVideo, {
-          clips,
-          loadVideo: () => nextClip,
+          loadVideo: () => clipLoad,
           register,
         }),
       );
     });
     expect(visibleMessages()).toEqual(["Loading clip…"]);
-    expect(container.textContent).not.toContain("Could not load this clip");
+
+    await act(async () => {
+      rejectClip(new Error("Could not decode clip"));
+      await clipLoad.catch(() => undefined);
+    });
+    expect(visibleMessages()).toEqual(["Could not load this clip"]);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

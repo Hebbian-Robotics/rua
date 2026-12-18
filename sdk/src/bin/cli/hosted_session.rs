@@ -481,34 +481,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovery_origin_selects_the_saved_api_for_account_commands() -> Result<()> {
-        let directory = tempfile::tempdir().map_err(|error| io_error(&error))?;
-        let api_origin = parse_origin("https://api.example.com")?;
-        let dashboard_origin = parse_origin("https://dashboard.example.com")?;
-        SessionStore::lock(directory.path())?.write(&Session {
-            api_origin: HostedOrigin(api_origin.clone()),
-            discovery_origin: Some(HostedOrigin(dashboard_origin.clone())),
-            auth_origin: Some(HostedOrigin(parse_origin("https://auth.example.com")?)),
-            oidc: None,
-            client_id: uuid::Uuid::new_v4().to_string(),
-            access_token: "account-token".into(),
-            refresh_token: "refresh-token".into(),
-            expires_at: now()? + 3600,
-        })?;
-        let saved = saved_bearer(directory.path().into(), Some(&dashboard_origin), true)
-            .await?
-            .expect("the discovery origin selects the signed-in account");
-        assert_eq!(saved.origin, api_origin);
-        assert_eq!(saved.access_token, "account-token");
-        assert!(
-            saved_bearer(directory.path().into(), Some(&dashboard_origin), false)
-                .await?
-                .is_none()
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn discovery_requires_an_allowed_profile_from_the_requested_origin() -> Result<()> {
         use axum::http::StatusCode;
         use axum::response::{IntoResponse, Redirect};

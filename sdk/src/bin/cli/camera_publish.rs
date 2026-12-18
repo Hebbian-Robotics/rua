@@ -238,6 +238,8 @@ mod tests {
             robot("00000000-0000-4000-8000-000000000001", "left"),
             robot("00000000-0000-4000-8000-000000000002", "right"),
         ]);
+        let token_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let counted_calls = std::sync::Arc::clone(&token_calls);
         let app = Router::new()
             .route(
                 "/v1/robots",
@@ -246,17 +248,24 @@ mod tests {
             .route(
                 "/v1/robots/{robot}/media/camera-publish-token",
                 post(
-                    |RoutePath(robot): RoutePath<String>,
-                     headers: HeaderMap,
-                     Json(request): Json<CameraPublishRequest>| async move {
-                        assert_eq!(request.name.as_str(), "overview");
-                        assert_eq!(
-                            headers
-                                .get("authorization")
-                                .and_then(|value| value.to_str().ok()),
-                            Some("Bearer account-token")
-                        );
-                        Json(grant(&robot, "issued"))
+                    move |RoutePath(robot): RoutePath<String>,
+                          headers: HeaderMap,
+                          Json(request): Json<CameraPublishRequest>| {
+                        let counted_calls = std::sync::Arc::clone(&counted_calls);
+                        async move {
+                            assert_eq!(request.name.as_str(), "overview");
+                            assert_eq!(
+                                headers
+                                    .get("authorization")
+                                    .and_then(|value| value.to_str().ok()),
+                                Some("Bearer account-token")
+                            );
+                            counted_calls
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push(robot.clone());
+                            Json(grant(&robot, "issued"))
+                        }
                     },
                 ),
             );
@@ -267,6 +276,16 @@ mod tests {
         let api = RuaApi::open(&api_url, Some("account-token"))?;
         let destinations = request_access(&api, &selections, &arguments.name).await;
         gateway.abort();
+        assert_eq!(
+            *token_calls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            [
+                "00000000-0000-4000-8000-000000000001".to_owned(),
+                "00000000-0000-4000-8000-000000000002".to_owned(),
+            ],
+            "each distinct robot is asked for exactly one grant"
+        );
         let command = publisher_command(
             Path::new("hebbian-rua-media"),
             &destinations?,

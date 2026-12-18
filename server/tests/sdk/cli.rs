@@ -8,7 +8,7 @@ use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-use super::simulated_server::{ARM, REST, SimulatedServer};
+use super::simulated_server::{ARM, REST, SIMULATED_ROBOT_ID, SimulatedServer};
 
 struct TestServer(SimulatedServer);
 impl std::ops::Deref for TestServer {
@@ -101,22 +101,47 @@ fn isolated_configuration() -> PathBuf {
 }
 
 async fn cli(server: &str, arguments: &[&str]) -> Run {
-    let output = tokio::time::timeout(
-        Duration::from_secs(60),
-        tokio::process::Command::new(cli_binary())
-            .args(arguments)
-            .args(["--api-url", server])
-            .env("XDG_CONFIG_HOME", isolated_configuration())
-            .env_remove("RUA_ROBOT")
-            .env_remove("RUA_API_URL")
-            .env_remove("RUA_API_TOKEN")
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .expect("the command finishes")
-    .expect("the binary runs");
+    cli_input(server, arguments, None).await
+}
+
+async fn cli_with_stdin(server: &str, arguments: &[&str], input: &str) -> Run {
+    cli_input(server, arguments, Some(input)).await
+}
+
+async fn cli_input(server: &str, arguments: &[&str], input: Option<&str>) -> Run {
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new(cli_binary())
+        .args(arguments)
+        .args(["--api-url", server])
+        .env("XDG_CONFIG_HOME", isolated_configuration())
+        .env_remove("RUA_ROBOT")
+        .env_remove("RUA_API_URL")
+        .env_remove("RUA_API_TOKEN")
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the binary runs");
+    let interaction = async {
+        if let Some(input) = input {
+            let mut stdin = child.stdin.take().expect("the pipe opens");
+            stdin
+                .write_all(input.as_bytes())
+                .await
+                .expect("stdin accepts the batch");
+            drop(stdin);
+        }
+        child.wait_with_output().await
+    };
+    let output = tokio::time::timeout(Duration::from_secs(60), interaction)
+        .await
+        .expect("the command finishes")
+        .expect("the binary runs");
     Run { output }
 }
 
@@ -356,6 +381,8 @@ async fn job_camera_history_is_saved_after_a_run() -> TestResult {
             "Capture motion evidence",
             "--camera",
             "front",
+            "--robot",
+            SIMULATED_ROBOT_ID,
         ],
     )
     .await;
@@ -521,6 +548,32 @@ async fn preview_pose_prints_the_projected_pose() -> TestResult {
     let raw_arguments = ["preview-pose", &path, "--raw"];
     let raw = cli(&server.url, &raw_arguments).await;
     assert_eq!(raw.code(), Some(0));
+    let piped = cli_with_stdin(
+        &server.url,
+        &["preview-pose", "-"],
+        &std::fs::read_to_string(&file)?,
+    )
+    .await;
+    assert_eq!(
+        piped.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&piped.output.stderr)
+    );
+    let without_timing = |stdout: &[u8]| {
+        let mut parsed: Value = serde_json::from_slice(stdout).expect("preview output is JSON");
+        for result in parsed["results"].as_array_mut().expect("results") {
+            if let Some(projection) = result["answer"]["projection"].as_object_mut() {
+                projection.remove("calculation_milliseconds");
+            }
+        }
+        parsed
+    };
+    assert_eq!(
+        without_timing(&piped.output.stdout),
+        without_timing(&compact.output.stdout),
+        "stdin and file input answer the same preview"
+    );
     std::fs::remove_file(file)?;
     let yaw = raw.stdout_json()["results"][0]["answer"]["projection"]["requested"]["orientation"]["jaw_yaw_radians"]
         .as_f64()
@@ -941,6 +994,146 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     server.abort();
     Ok(())
 }
+fn write_hosted_session(
+    installation: &std::path::Path,
+    api_origin: &str,
+    discovery_origin: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let session_directory = installation.join("rua-config").join("rua");
+    std::fs::create_dir_all(&session_directory)?;
+    let session_file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(session_directory.join("cloud-session.json"))?;
+    serde_json::to_writer(
+        session_file,
+        &serde_json::json!({
+            "api_origin": api_origin,
+            "discovery_origin": discovery_origin,
+            "auth_origin": api_origin,
+            "client_id": uuid::Uuid::new_v4(),
+            "access_token": "account-test-token",
+            "refresh_token": "test-refresh",
+            "expires_at": 4_000_000_000_u64,
+        }),
+    )?;
+    Ok(())
+}
+
+fn bearer_probe(
+    path: &str,
+    saw_token: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    success: Option<serde_json::Value>,
+) -> axum::Router {
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::IntoResponse;
+    use std::sync::atomic::Ordering;
+
+    let path = path.to_owned();
+    axum::Router::new().route(
+        &path,
+        axum::routing::get(move |headers: HeaderMap| {
+            let saw_token = std::sync::Arc::clone(&saw_token);
+            let success = success.clone();
+            async move {
+                if headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    == Some("Bearer account-test-token")
+                {
+                    saw_token.store(true, Ordering::Release);
+                    if let Some(body) = success {
+                        return axum::Json(body).into_response();
+                    }
+                }
+                StatusCode::UNAUTHORIZED.into_response()
+            }
+        }),
+    )
+}
+
+async fn run_hosted(rua: &std::path::Path, install: &std::path::Path, arguments: &[&str]) -> Run {
+    let mut command = tokio::process::Command::new(rua);
+    command
+        .args(arguments)
+        .env("XDG_CONFIG_HOME", install.join("rua-config"))
+        .env_remove("RUA_API_TOKEN")
+        .env_remove("RUA_API_URL")
+        .env_remove("RUA_ROBOT")
+        .kill_on_drop(true);
+    Run {
+        output: tokio::time::timeout(Duration::from_secs(15), command.output())
+            .await
+            .expect("the hosted command finishes")
+            .expect("the installed binary runs"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_cli_uses_the_sign_in_origin_only_for_account_commands() -> TestResult {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (install, rua) = installed_cli()?;
+    let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let dashboard_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let api_origin = format!("http://{}/", api_listener.local_addr()?);
+    let dashboard_origin = format!("http://{}/", dashboard_listener.local_addr()?);
+    write_hosted_session(install.path(), &api_origin, &dashboard_origin)?;
+
+    let api_saw_token = Arc::new(AtomicBool::new(false));
+    let api = bearer_probe(
+        "/v1/account",
+        Arc::clone(&api_saw_token),
+        Some(serde_json::json!({
+            "method": "session", "issuer": "test", "subject": "operator",
+            "expires_at": 4_000_000_000_u64,
+        })),
+    );
+    let dashboard_saw_token = Arc::new(AtomicBool::new(false));
+    let dashboard = bearer_probe("/v1/workspaces", Arc::clone(&dashboard_saw_token), None);
+    let api_server = tokio::spawn(async move { axum::serve(api_listener, api).await });
+    let dashboard_server =
+        tokio::spawn(async move { axum::serve(dashboard_listener, dashboard).await });
+
+    let status = run_hosted(
+        &rua,
+        install.path(),
+        &["auth", "status", "--api-url", &dashboard_origin],
+    )
+    .await;
+    assert_eq!(status.code(), Some(0), "{:?}", status.output);
+    assert_eq!(status.stdout_json()["api_url"], api_origin);
+    assert!(
+        api_saw_token.load(Ordering::Acquire),
+        "the account command reached the signed-in API with its token"
+    );
+
+    let robot_command = run_hosted(
+        &rua,
+        install.path(),
+        &["arms", "list", "--api-url", &dashboard_origin],
+    )
+    .await;
+    assert_eq!(robot_command.code(), Some(1), "{:?}", robot_command.output);
+    assert_eq!(
+        robot_command.stderr_json()["error"]["status"],
+        401,
+        "the request reaches the dashboard anonymously: {:?}",
+        robot_command.output
+    );
+    assert!(
+        !dashboard_saw_token.load(Ordering::Acquire),
+        "a robot command must not spend the sign-in on the discovery origin"
+    );
+    api_server.abort();
+    dashboard_server.abort();
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn installed_key_cli_retains_non_json_http_failure_status() -> TestResult {
     let (_install, rua) = installed_cli()?;

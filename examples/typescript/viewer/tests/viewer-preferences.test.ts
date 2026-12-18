@@ -37,45 +37,61 @@ test("viewer preferences follow the system theme and hide commanded joints by de
 test("saved preferences are shared and invalid or missing values get safe defaults", () => {
   const preferencesStorage = storage();
   const preferences = {
-    ...readViewerPreferencesOrDefault(preferencesStorage),
+    version: 1 as const,
+    theme: "light" as const,
     showTargetJoints: false,
+    showCommandedJoints: true,
+    showCameraLabels: false,
+    agentModelSelection: {
+      provider: "gemini" as const,
+      model: "gemini-4-hydrogen",
+    },
     agentRunOptions: {
       reasoning: "low" as const,
       preferredInferenceMode: "fast" as const,
       cameras: { overhead: "optional" as const, wrist: "off" as const },
     },
-    showCommandedJoints: true,
-    agentModelSelection: {
-      provider: "gemini" as const,
-      model: "gemini-4-hydrogen",
-    },
-    recordWithControl: true,
-    theme: "light" as const,
     motionLimits: {
       max_joint_speed: 0.55,
       max_joint_acceleration: 2,
       max_joint_jerk: 40,
     },
+    recordWithControl: false,
   };
   writeViewerPreferencesIfAvailable(preferencesStorage, preferences);
   expect(readViewerPreferencesOrDefault(preferencesStorage)).toEqual(
     preferences,
   );
   const invalidStorage = storage({
-    "hebbian-viewer-preferences":
-      '{"version":1,"showTargetJoints":"yes","showCommandedJoints":"yes"}',
+    "hebbian-viewer-preferences": JSON.stringify({
+      version: 1,
+      theme: "light",
+      showTargetJoints: "yes",
+      showCommandedJoints: "yes",
+      showCameraLabels: false,
+      agentRunOptions: {
+        reasoning: "low",
+        preferredInferenceMode: "fast",
+        cameras: { overhead: "optional" },
+      },
+      motionLimits: { max_joint_speed: 0.55 },
+      recordWithControl: false,
+    }),
   });
-  expect(readViewerPreferencesOrDefault(invalidStorage)).toMatchObject({
-    theme: "system",
+  expect(readViewerPreferencesOrDefault(invalidStorage)).toEqual({
+    version: 1,
+    theme: "light",
     showTargetJoints: true,
     showCommandedJoints: false,
+    showCameraLabels: false,
     agentModelSelection: null,
     agentRunOptions: {
-      reasoning: "high",
-      preferredInferenceMode: "standard",
-      cameras: {},
+      reasoning: "low",
+      preferredInferenceMode: "fast",
+      cameras: { overhead: "optional" },
     },
-    recordWithControl: true,
+    motionLimits: { max_joint_speed: 0.55 },
+    recordWithControl: false,
   });
 });
 

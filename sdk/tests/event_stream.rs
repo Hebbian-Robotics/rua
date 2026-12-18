@@ -359,30 +359,89 @@ async fn planned_rotation_resumes_the_cursor_until_the_reader_is_closed() -> Tes
 
 #[tokio::test]
 async fn directory_request_reports_timing_on_the_same_trace() -> TestResult {
-    let (reports, mut received) = mpsc::unbounded_channel();
-    let router = Router::new()
-        .route("/lab/v1/workspaces", get(|headers: HeaderMap| async move {
-            let parent = headers["traceparent"].clone();
-            ([("x-rua-timing-parent", parent)], axum::Json(json!({"workspaces":[]})))
-        }))
-        .route("/lab/v1/client-timings", axum::routing::post(move |headers: HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| async move {
-            let _ = reports.send((headers, body));
-            StatusCode::NO_CONTENT
-        }));
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let api = RuaApi::open(
-        &format!("http://{}/lab", listener.local_addr()?),
-        Some("test"),
-    )?;
-    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    fn rehex(parent: &str, field: usize) -> String {
+        let mut parts: Vec<String> = parent.split('-').map(str::to_owned).collect();
+        let digit = parts[field].remove(0);
+        parts[field].insert(0, if digit == '0' { '1' } else { '0' });
+        parts.join("-")
+    }
+
+    async fn serve(
+        mirror: impl Fn(&str) -> String + Send + Sync + Clone + 'static,
+    ) -> Result<
+        (
+            RuaApi,
+            mpsc::UnboundedReceiver<(HeaderMap, serde_json::Value)>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let (reports, received) = mpsc::unbounded_channel();
+        let router = Router::new()
+            .route(
+                "/lab/v1/workspaces",
+                get(move |headers: HeaderMap| {
+                    let mirror = mirror.clone();
+                    async move {
+                        let parent = headers["traceparent"].to_str().expect("a traceparent");
+                        let parent = mirror(parent);
+                        (
+                            [("x-rua-timing-parent", parent)],
+                            axum::Json(json!({"workspaces":[]})),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/lab/v1/client-timings",
+                axum::routing::post(
+                    move |headers: HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| {
+                        let reports = reports.clone();
+                        async move {
+                            let _ = reports.send((headers, body));
+                            StatusCode::NO_CONTENT
+                        }
+                    },
+                ),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let api = RuaApi::open(
+            &format!("http://{}/lab", listener.local_addr()?),
+            Some("test"),
+        )?;
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Ok((api, received))
+    }
+
+    let server_span = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let chosen = std::sync::Arc::clone(&server_span);
+    let (api, mut received) = serve(move |parent| {
+        let span = rehex(parent, 2);
+        *chosen.lock().expect("the mirror choice") = span.clone();
+        span
+    })
+    .await?;
     assert!(api.list_workspaces().await?.workspaces.is_empty());
     let (headers, body) = tokio::time::timeout(Duration::from_secs(2), received.recv())
         .await?
         .ok_or("no timing received")?;
-    server.abort();
     assert_eq!(headers["authorization"], "Bearer test");
-    assert_eq!(headers["traceparent"].len(), 55);
+    let mirrored = server_span.lock().expect("the mirror choice").clone();
+    assert_ne!(mirrored, "");
+    assert_eq!(
+        headers["traceparent"].to_str()?,
+        mirrored,
+        "the report uses the server-chosen parent verbatim"
+    );
     assert!(body["elapsed_ms"].is_u64());
     assert_eq!(body.as_object().map(serde_json::Map::len), Some(1));
+
+    let (foreign, mut silenced) = serve(|parent| rehex(parent, 1)).await?;
+    assert!(foreign.list_workspaces().await?.workspaces.is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), silenced.recv())
+            .await
+            .is_err(),
+        "a parent from another trace must not be reported to"
+    );
     Ok(())
 }

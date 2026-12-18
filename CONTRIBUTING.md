@@ -81,6 +81,16 @@ uv run ty check
 - Test observable behavior using the narrowest boundary that proves it.
   When several guards can reject a request, use a passing control that differs
   only in the condition under test.
+- Write expectations as literals derived from controlled inputs, never copied
+  from the implementation's own output. A fixture that echoes request data
+  back cannot prove the echoed content; compare against independently captured
+  values instead.
+- Do not byte-compare output across separate process invocations when it
+  contains timing or identity fields; parse it and compare the stable contract.
+- Exercise behavioral switches through the caller that selects them in
+  production, not by choosing a private parameter value in the test.
+- Fakes standing in for a real API must mirror its real routing shape: a
+  missing route can mask the contract under test as a selection error.
 
 ## Robot integrations
 

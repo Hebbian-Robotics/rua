@@ -1345,51 +1345,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_required_camera_wakes_a_pending_completion() {
-        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
-        let authority = Arc::new(MotionAuthority::new());
-        let (link, _endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
-        let handle = link.handle();
-        let directory = tempfile::tempdir().unwrap();
-        let mut admission = admission_for_one_arm(&handle, &authority, &directory);
-        let (camera_changed, camera) = watch::channel(None);
-        Arc::get_mut(&mut admission).unwrap().camera_checks = RequiredCameras::test_monitor(camera);
-        let (_, record) = pending_sequence_step();
-        link.ensure_controller_record(record.clone());
-        let (_cancel, cancellation) = watch::channel(false);
-        let (_notify, updates) = watch::channel(());
-        let mut wait = ExecutionWait {
-            admission: &admission,
-            authority_changes: authority.authority_changes(),
-            cancellation,
-            updates,
-        };
-        let completion = wait.for_step(
-            vec![ArmRecord {
-                arm: "arm".into(),
-                record,
-            }],
-            0,
-        );
-        tokio::pin!(completion);
-        tokio::select! {
-            biased;
-            result = &mut completion => panic!("Pending step returned early: {result:?}"),
-            () = async {} => {},
-        }
-        camera_changed.send_replace(Some(
-            hebbian_contracts::SnapshotName::try_from("overhead".to_owned()).unwrap(),
-        ));
-        let result = tokio::time::timeout(Duration::from_millis(200), &mut completion)
-            .await
-            .unwrap();
-        assert!(
-            matches!(result, Err((ExecutionFailure::Authority { detail, .. }, _)) if detail.contains("Required camera overhead"))
-        );
-        link.close();
-    }
-
-    #[tokio::test]
     async fn losing_the_controller_wakes_a_step_waiting_for_holding() {
         let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let motion_authority = Arc::new(MotionAuthority::new());

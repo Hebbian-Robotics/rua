@@ -330,38 +330,57 @@ fn an_unknown_arm_is_refused() {
 }
 
 #[test]
-fn a_rest_reference_checks_each_joint_without_assuming_support() {
-    let profile = load_robot_profile(&bundled_profiles(), "so101").unwrap();
-    let reference = profile.rest_reference.unwrap();
-    let mut positions = reference.joint_positions_radians.clone();
-    assert!(reference.matches(&positions));
-    assert!(!reference.matches(&positions[..4]));
-    positions[1] += reference.joint_tolerances_radians[1] + 0.01;
-    assert!(!reference.matches(&positions));
-}
-
-#[test]
 fn malformed_profiles_are_refused() {
-    let cases = [
-        ("unknown key", "extends = \"so101\"\nspeed_boost = 2\n"),
+    let valid_rest = "extends = \"so101\"\n[rest_reference]\njoint_positions_radians = [0.0, 0.0, 0.0, 0.0, 0.0]\njoint_tolerances_radians = [1.0, 1.0, 1.0, 1.0, 1.0]\n";
+    let directory = profiles_with("valid-rest", valid_rest);
+    assert!(load_robot_profile(&directory, "valid-rest").is_ok());
+    let rest_cases = [
         (
-            "bad rest reference",
-            "extends = \"so101\"\n[rest_reference]\njoint_positions_radians = [0.0]\n",
+            "mismatched rest reference",
+            "extends = \"so101\"\n[rest_reference]\njoint_positions_radians = [0.0]\njoint_tolerances_radians = [1.0]\n",
+        ),
+        (
+            "nonfinite rest reference",
+            "extends = \"so101\"\n[rest_reference]\njoint_positions_radians = [nan, 0.0, 0.0, 0.0, 0.0]\njoint_tolerances_radians = [1.0, 1.0, 1.0, 1.0, 1.0]\n",
+        ),
+        (
+            "nonpositive rest tolerance",
+            "extends = \"so101\"\n[rest_reference]\njoint_positions_radians = [0.0, 0.0, 0.0, 0.0, 0.0]\njoint_tolerances_radians = [0.0, 1.0, 1.0, 1.0, 1.0]\n",
+        ),
+    ];
+    for (case, text) in rest_cases {
+        let directory = profiles_with("broken-rest", text);
+        let error = load_robot_profile(&directory, "broken-rest").unwrap_err();
+        assert!(
+            format!("{error:#}").contains(
+                "Rest reference needs one finite position and positive tolerance per joint"
+            ),
+            "{case} failed for the wrong reason: {error:#}"
+        );
+    }
+    let cases = [
+        (
+            "unknown key",
+            "extends = \"so101\"\nspeed_boost = 2\n",
+            "unknown field `speed_boost`",
         ),
         (
             "sign",
             "extends = \"so101\"\n[feetech]\njoint_signs = [1, 1, 2, 1, 1]\n",
+            "A sign is 1 or -1, not 2",
         ),
         (
             "missing port",
             "extends = \"so101\"\narms = [\"arm\", \"spare\"]\n",
+            "Every arm needs a port and a calibration id",
         ),
     ];
-    for (case, text) in cases {
+    for (case, text, expected_error) in cases {
         let directory = profiles_with("broken", text);
+        let error = load_robot_profile(&directory, "broken").unwrap_err();
         assert!(
-            load_robot_profile(&directory, "broken").is_err(),
-            "{case} was accepted"
+            format!("{error:#}").contains(expected_error),
+            "{case} failed for the wrong reason: {error:#}"
         );
     }
 }

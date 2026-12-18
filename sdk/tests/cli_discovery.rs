@@ -155,6 +155,27 @@ async fn doctor_and_version_report_the_api_and_the_selected_robot()
         report["robots"]["selected"],
         json!({"status": "ok", "id": PICKER})
     );
+    assert_eq!(report["api_url"], format!("{origin}/"));
+
+    let dressed = format!(
+        "http://operator:opensesame@{}/?tracking=audit#fragment",
+        origin.trim_start_matches("http://")
+    );
+    let redacted = rua(
+        configuration.path(),
+        &["doctor", "--api-url", &dressed, "--robot", "picker"],
+        &[("RUA_API_TOKEN", "test-session")],
+    )
+    .await?;
+    let redacted: Value = serde_json::from_slice(&redacted.stdout)?;
+    assert_eq!(redacted["api_url"], format!("{origin}/"));
+    let printed = serde_json::to_string(&redacted)?;
+    for secret in ["opensesame", "operator", "tracking=audit", "fragment"] {
+        assert!(
+            !printed.contains(secret),
+            "the report must not leak {secret:?}: {printed}"
+        );
+    }
 
     let rejected = doctor("rejected-session").await?;
     assert_eq!(rejected.status.code(), Some(1));

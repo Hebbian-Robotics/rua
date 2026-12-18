@@ -341,7 +341,7 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
                 "steps": [{"goal": {"joints_degrees": [0, 0, 0, 0, 0]}}],
             },
         ),
-        RobotToolCall("standalone", "set_arm_gripper", {"arm": ARM, "opening": 0.5}),
+        RobotToolCall("standalone", "rehome", {}),
     ):
         result = asyncio.run(specialized.execute_one(call))
         assert result.is_error

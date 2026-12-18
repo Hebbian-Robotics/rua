@@ -4591,7 +4591,6 @@ dependencies = [
  "http-body-util",
  "mcap",
  "object_store",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

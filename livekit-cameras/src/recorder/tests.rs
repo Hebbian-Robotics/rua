@@ -1,5 +1,6 @@
-use super::archive::{CompressedVideo, RecordingArchive};
+use super::archive::RecordingArchive;
 use camera_media::I420Frame;
+use hebbian_mcap::messages::CompressedVideo;
 use livekit::webrtc::video_frame::VideoRotation;
 use livekit_camera_recorder::CameraWriter;
 use prost::Message;

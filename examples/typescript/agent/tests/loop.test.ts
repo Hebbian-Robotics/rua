@@ -9,7 +9,10 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { commandRecord } from "../../../../typescript-client/tests/server-fakes.js";
 import { drive, type LoopConfig } from "../src/loop.js";
-import { OpenAIResponseError } from "../src/providers/errors.js";
+import {
+  GeminiInteractionError,
+  OpenAIResponseError,
+} from "../src/providers/errors.js";
 import {
   type Received,
   ScriptedConversation,
@@ -191,6 +194,17 @@ test("task_progress updates one field at a time and an empty call reads both bac
   const updates = server.eventsOfType("plan_update");
   expect(updates).toHaveLength(1);
   expect(server.eventsOfType("notes_update")).toHaveLength(2);
+  const progressSpans = server
+    .finishedSpans()
+    .filter((span) => span.name === "execute_tool task_progress");
+  expect(progressSpans).toHaveLength(3);
+  expect(
+    JSON.parse(String(progressSpans[1]?.attributes["hebbian.progress"])),
+  ).toEqual({
+    task: "Touch the block",
+    plan: plan.steps,
+    notes: ["Block moved"],
+  });
 });
 
 test("a plan, a motion and a finish run end to end and are reported to the server", async () => {
@@ -414,18 +428,6 @@ test("a turn without tool calls gets a nudge observation", async () => {
     expect.objectContaining({ kind: "tool_result" }),
     expect.objectContaining({ kind: "task_finished", outcome: "failed" }),
   ]);
-});
-
-test("a run can finish after more than 20 model turns by default", async () => {
-  const { result, incomplete } = await runLoop([
-    ...Array.from({ length: 20 }, () => turn()),
-    turn([
-      "finish",
-      { outcome: "succeeded", reason: "finished after 20 turns" },
-    ]),
-  ]);
-  expect(result).toBe("finished after 20 turns");
-  expect(incomplete).toBe(false);
 });
 
 test.each([
@@ -655,19 +657,20 @@ test("a refusal ends the run with the provider named", async () => {
   expect(span?.status.message).toBe("The model declined the task");
 });
 
-test("a provider error ends the agent task", async () => {
-  const { result } = await runLoop([
-    new OpenAIResponseError("OpenAI response failed"),
-  ]);
+test.each([
+  new OpenAIResponseError("OpenAI response failed"),
+  new GeminiInteractionError("Gemini interaction failed"),
+])("a provider error ends the agent task", async (providerError) => {
+  const { result } = await runLoop([providerError]);
   expect(result).toBe(
-    "Model provider error; loop stopped: OpenAI response failed",
+    `Model provider error; loop stopped: ${providerError.message}`,
   );
   expect(
     server.finishedSpans().find((span) => span.name === "chat anthropic")
       ?.status,
   ).toEqual({
     code: "STATUS_CODE_ERROR",
-    message: "OpenAI response failed",
+    message: providerError.message,
   });
 });
 

@@ -51,7 +51,6 @@ test.each([
     await writer.end();
 
     const { timeline } = await loadRecording(recording);
-    expect(timeline.truncated).toBe(false);
     expect(recordingBounds(timeline)).toEqual({ start: 1, end: 2 });
 
     const previousUrl = location.href;

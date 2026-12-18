@@ -106,8 +106,6 @@ export function groupRecordingClips(
 export interface RecordingTimeline {
   clips: RecordingClip[];
   events: TimelineEvent[];
-
-  truncated: boolean;
   outcome: z.infer<typeof recordingOutcomeSchema> | { status: "unfinalized" };
   state: StateTrack | null;
   spans: TraceSpan[];
@@ -346,7 +344,6 @@ async function buildTimeline(
   const clips = new Map<string, RecordingClip>();
   const startedSegments = new Set<string>();
   const endedSegments = new Set<string>();
-  let truncated = truncatedInput;
   let outcome: z.infer<typeof recordingOutcomeSchema> | undefined;
 
   function addEvent(
@@ -356,10 +353,7 @@ async function buildTimeline(
   ) {
     // WHY: Routine recording diagnostics must leave room for model playback.
     const group = topic === "/model/events" ? "model" : "other";
-    if (eventCounts[group] >= MAXIMUM_EVENTS_PER_GROUP) {
-      truncated = true;
-      return;
-    }
+    if (eventCounts[group] >= MAXIMUM_EVENTS_PER_GROUP) return;
     eventCounts[group]++;
     events.push({ timestamp: time, topic, data });
   }
@@ -418,7 +412,6 @@ async function buildTimeline(
     } catch (error: unknown) {
       if (isOutcome)
         throw new Error("Invalid /recording/status message", { cause: error });
-      truncated = true;
       addEvent(time, "/server/recording_errors", {
         source: "playback",
         topic,
@@ -454,7 +447,6 @@ async function buildTimeline(
   return {
     clips: orderedClips,
     events,
-    truncated,
     outcome: outcome ?? { status: "unfinalized" },
     state: stateTrack(samples),
     spans: [...spans.values()].sort((first, second) =>

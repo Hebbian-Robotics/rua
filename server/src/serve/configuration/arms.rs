@@ -56,7 +56,7 @@ impl ArmProfiles<'_> {
             arm.profile.clone()
         };
         SelectionArguments::default()
-            .load_profile(&profile_name, self.profile_directory, false, None)
+            .load_profile(&profile_name, self.profile_directory)
             .map(std::borrow::Cow::Owned)
     }
 }

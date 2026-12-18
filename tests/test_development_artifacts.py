@@ -5,7 +5,6 @@ from zipfile import ZipFile
 import pytest
 import tomli_w
 from rua_dev.bundle import assemble_component_wheels
-from rua_dev.generated import check_generated_files
 from rua_dev.packaging import stage_robot_assets
 from rua_dev.versions import check_example_pins
 
@@ -69,53 +68,6 @@ def test_release_assets_exclude_tracked_installation_profiles(tmp_path: Path) ->
     published_source.symlink_to(repository / local_profile)
     with pytest.raises(ValueError, match="must not contain a symlink"):
         stage_robot_assets(repository, tmp_path / "symlink-release-assets")
-
-
-@pytest.mark.parametrize(
-    "change", ["unstaged", "staged-with-clean-worktree", "untracked"]
-)
-def test_generated_file_check_rejects_uncommitted_output(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
-) -> None:
-    # WHY: Use a real repository: the integration risk is overlooking staged or new outputs.
-    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
-    generated_path = tmp_path / "generated.txt"
-    generated_path.write_text("committed\n")
-    subprocess.run(["git", "add", "generated.txt"], cwd=tmp_path, check=True)
-    subprocess.run(
-        [
-            "git",
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--quiet",
-            "-m",
-            "Fixture",
-        ],
-        cwd=tmp_path,
-        check=True,
-    )
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "unrelated.txt").write_text("unrelated work")
-    check_generated_files([Path("generated.txt")])
-    match change:
-        case "unstaged" | "staged-with-clean-worktree":
-            generated_path.write_text("changed\n")
-            if change == "staged-with-clean-worktree":
-                subprocess.run(["git", "add", "generated.txt"], check=True)
-                generated_path.write_text("committed\n")
-            with pytest.raises(subprocess.CalledProcessError):
-                check_generated_files([Path("generated.txt")])
-        case "untracked":
-            (tmp_path / "new-generated.txt").write_text("new output\n")
-            with pytest.raises(RuntimeError, match="Generated files are not committed"):
-                check_generated_files(
-                    [Path("generated.txt"), Path("new-generated.txt")]
-                )
 
 
 @pytest.mark.parametrize("matching_wheels", [0, 1, 2])

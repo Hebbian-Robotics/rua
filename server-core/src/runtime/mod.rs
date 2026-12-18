@@ -408,15 +408,263 @@ impl JobRuntime {
     pub fn subscribe_after(&self, sequence: u64) -> EventSubscription {
         self.events.subscribe_after(sequence)
     }
-
-    #[cfg(all(test, feature = "http"))]
-    pub(crate) fn test_events(&self) -> &EventJournal {
-        &self.events
-    }
 }
 
 impl Drop for JobRuntime {
     fn drop(&mut self) {
         self.retire();
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "http")]
+mod event_http_tests {
+    use crate::server_api::{DiscardTelemetry, HttpServer};
+    use hebbian_rua_controller::config::ControllerConfig;
+    use hebbian_rua_controller::control_link::Link;
+    use hebbian_rua_controller::controller_endpoint::ControllerEndpoint;
+    use hebbian_rua_controller::motion_authority::MotionAuthority;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn server() -> HttpServer {
+        HttpServer::start(
+            "127.0.0.1:0",
+            vec![],
+            Arc::new(DiscardTelemetry),
+            Arc::default(),
+            |_, _| Ok(axum::Router::new()),
+        )
+        .unwrap()
+    }
+
+    fn attach_arm(server: &HttpServer, arm: &str) -> (Link, ControllerEndpoint) {
+        let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        let authority = Arc::new(MotionAuthority::new());
+        let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
+        server
+            .job_runtime()
+            .attach_arms(BTreeMap::from([(arm.to_owned(), link.handle())]), authority);
+        (link, endpoint)
+    }
+
+    // INVARIANT: Exactly one event per call; unconsumed bytes survive for the next call.
+    struct EventStream {
+        response: reqwest::Response,
+        buffered: Vec<u8>,
+    }
+
+    impl EventStream {
+        fn new(response: reqwest::Response) -> Self {
+            Self {
+                response,
+                buffered: Vec::new(),
+            }
+        }
+
+        async fn next_event(&mut self) -> String {
+            loop {
+                if let Some(boundary) = self
+                    .buffered
+                    .windows(2)
+                    .position(|window| window == b"\n\n")
+                {
+                    let event = self.buffered[..boundary].to_vec();
+                    self.buffered.drain(..boundary + 2);
+                    return String::from_utf8(event).unwrap();
+                }
+                let chunk = tokio::time::timeout(Duration::from_secs(2), self.response.chunk())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                self.buffered.extend_from_slice(&chunk);
+            }
+        }
+    }
+
+    fn parse_event(raw: &str) -> (String, String, serde_json::Value) {
+        let kind = raw
+            .lines()
+            .find_map(|line| line.strip_prefix("event: "))
+            .unwrap_or_default()
+            .to_owned();
+        let id = raw
+            .lines()
+            .find_map(|line| line.strip_prefix("id: "))
+            .unwrap_or_default()
+            .to_owned();
+        let data = raw
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .map_or(serde_json::Value::Null, |line| {
+                serde_json::from_str(line).unwrap()
+            });
+        (kind, id, data)
+    }
+
+    fn event_sequence(id: &str) -> u64 {
+        id.rsplit_once(':')
+            .and_then(|(_, sequence)| sequence.parse().ok())
+            .unwrap()
+    }
+
+    async fn wait_for_event_stream(client: &reqwest::Client, url: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let status = client.get(url).send().await.unwrap().status();
+            if status == reqwest::StatusCode::OK {
+                return;
+            }
+            assert_eq!(status, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "server snapshot did not become ready"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[test]
+    fn http_stream_resumes_after_the_delivered_event() {
+        let server = server();
+        let (link, _endpoint) = attach_arm(&server, "replayed");
+        let mut link = Some(link);
+        let url = format!("http://{}/events", server.local_address());
+        let client = reqwest::Client::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            wait_for_event_stream(&client, &url).await;
+            let mut first = EventStream::new(
+                client
+                    .get(&url)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap(),
+            );
+            let snapshot = first.next_event().await;
+            let (kind, cursor, _) = parse_event(&snapshot);
+            assert_eq!(kind, "snapshot");
+            let mut previous_sequence = event_sequence(&cursor);
+            drop(first);
+
+            link.take().unwrap().close();
+            let mut resumed = EventStream::new(
+                client
+                    .get(&url)
+                    .header("Last-Event-ID", cursor)
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap(),
+            );
+            let mut saw_replayed_resync = false;
+            for _ in 0..32 {
+                let raw = resumed.next_event().await;
+                let (kind, id, data) = parse_event(&raw);
+                if kind != "server" {
+                    continue;
+                }
+                let sequence = event_sequence(&id);
+                assert!(
+                    sequence > previous_sequence,
+                    "event {sequence} was not after cursor sequence {previous_sequence}: {raw}"
+                );
+                previous_sequence = sequence;
+                if data["kind"] == "resync_required" && data["arm"] == "replayed" {
+                    saw_replayed_resync = true;
+                    break;
+                }
+            }
+            assert!(saw_replayed_resync, "the arm resync was not replayed");
+        });
+        server.close();
+    }
+
+    #[test]
+    fn snapshot_recovery_requires_a_ready_server_state() {
+        let server = server();
+        let url = format!("http://{}/events", server.local_address());
+        let client = reqwest::Client::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            assert_eq!(
+                client.get(&url).send().await.unwrap().status(),
+                reqwest::StatusCode::SERVICE_UNAVAILABLE
+            );
+
+            let (link, _endpoint) = attach_arm(&server, "snapshot-arm");
+            wait_for_event_stream(&client, &url).await;
+            for headers in [vec![], vec![("Last-Event-ID", "old-instance:1")]] {
+                let mut request = client.get(&url);
+                for (name, value) in headers {
+                    request = request.header(name, value);
+                }
+                let response = request.send().await.unwrap().error_for_status().unwrap();
+                let raw = EventStream::new(response).next_event().await;
+                let (kind, _, snapshot) = parse_event(&raw);
+                assert_eq!(kind, "snapshot");
+                assert_eq!(
+                    snapshot["server_instance_id"],
+                    server.job_runtime().instance_id()
+                );
+                let items = snapshot["items"].as_array().unwrap();
+                assert!(
+                    items.iter().any(|item| {
+                        item["kind"] == "state"
+                            && item["state"]["arms"].as_array().is_some_and(|arms| {
+                                arms.iter().any(|arm| arm["arm"] == "snapshot-arm")
+                            })
+                    }),
+                    "snapshot lacks the production-published arm state: {snapshot}"
+                );
+                assert!(
+                    items
+                        .iter()
+                        .any(|item| { item["kind"] == "frame" && item["arm"] == "snapshot-arm" }),
+                    "snapshot lacks the production-published arm frame: {snapshot}"
+                );
+            }
+
+            // WHY: The publisher legitimately restores availability within one 100 ms
+            // cycle, so a single 503 assertion races the republish. An observed 503 is
+            // only possible once invalidation removed the snapshot, so each cursor is
+            // proven the first time it surfaces; re-invalidating converges without
+            // ever admitting a false pass.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut unproven = vec![None, Some("old-instance:1")];
+            while !unproven.is_empty() {
+                server.job_runtime().events.invalidate_server_state();
+                let mut remaining = Vec::new();
+                for cursor in unproven {
+                    let mut request = client.get(&url);
+                    if let Some(cursor) = cursor {
+                        request = request.header("Last-Event-ID", cursor);
+                    }
+                    if request.send().await.unwrap().status()
+                        != reqwest::StatusCode::SERVICE_UNAVAILABLE
+                    {
+                        remaining.push(cursor);
+                    }
+                }
+                unproven = remaining;
+                assert!(
+                    unproven.is_empty() || tokio::time::Instant::now() < deadline,
+                    "invalidation never made the event stream unavailable"
+                );
+            }
+            link.close();
+        });
+        server.close();
     }
 }

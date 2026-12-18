@@ -242,7 +242,7 @@ def python_method(variant: Variant, definitions: dict) -> list[str]:
 
 
 def typescript_type(variant: Variant, field: Field) -> str:
-    access = f'Extract<RobotCommand, {{ kind: "{variant.kind}" }}>["{field.name}"]'
+    access = f'Extract<ControlCommand, {{ kind: "{variant.kind}" }}>["{field.name}"]'
     return access if field.required else f"NonNullable<{access}>"
 
 
@@ -250,37 +250,20 @@ def generate_typescript(variants: list[Variant]) -> str:
     lines = [
         f"// {HEADER}",
         'import type * as z from "zod";',
-        'import { controlCommandSchema, robotCommandSchema } from "./api-schemas.js";',
+        'import { controlCommandSchema } from "./api-schemas.js";',
         "",
-        "type RobotCommand = z.input<typeof robotCommandSchema>;",
         "type ControlCommand = z.input<typeof controlCommandSchema>;",
-        "type MotionCommand = Exclude<RobotCommand, ControlCommand>;",
+        "",
+        "/** One method per command for power, fault recovery and stop, each sending its command, and the arm revision it was planned on, through `send`. */",
+        "export function armPowerCommands<Result>(",
+        "  send: (command: ControlCommand, expectedRevision?: number) => Result,",
+        ") {",
+        "  return {",
     ]
-    for function_name, is_motion, summary in (
-        (
-            "armPowerCommands",
-            False,
-            "power, fault recovery and stop",
-        ),
-        (
-            "armMotionCommands",
-            True,
-            "motion helpers that submit one-step jobs",
-        ),
-    ):
-        command_type = "MotionCommand" if is_motion else "ControlCommand"
-        lines += [
-            "",
-            f"/** One method per command for {summary}, each sending its command, and the arm revision it was planned on, through `send`. */",
-            f"export function {function_name}<Result>(",
-            f"  send: (command: {command_type}, expectedRevision?: number) => Result,",
-            ") {",
-            "  return {",
-        ]
-        for variant in variants:
-            if variant.is_motion == is_motion:
-                lines.extend(typescript_method(variant))
-        lines += ["  };", "}"]
+    for variant in variants:
+        if not variant.is_motion:
+            lines.extend(typescript_method(variant))
+    lines += ["  };", "}"]
     return "\n".join(lines) + "\n"
 
 

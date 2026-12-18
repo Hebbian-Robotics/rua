@@ -1,9 +1,7 @@
 import { expect, test } from "vitest";
 import {
-  buildRunRequest,
   decideStart,
   defaultRunArms,
-  formatElapsed,
   inferenceModeOptions,
   type Run,
   type RunFormValues,
@@ -169,26 +167,11 @@ test("xhigh starts unless the chosen Gemini model lacks it", () => {
   });
 });
 
-test("model choices and blank cameras reach the request", () => {
-  expect(
-    buildRunRequest({
-      ...form,
-      provider: "openai",
-      model: " custom ",
-    }).settings,
-  ).toEqual({
-    provider: "openai",
-    model: "custom",
-    reasoningEffort: "high",
-    inferenceMode: "standard",
-  });
-  expect(buildRunRequest({ ...form, cameras: "   " }).cameras).toEqual([]);
-});
-
 test("the viewer labels Gemini's fast tier Priority", () => {
-  expect(inferenceModeOptions("gemini")).toContainEqual(
-    expect.objectContaining({ label: "Priority" }),
-  );
+  expect(inferenceModeOptions("gemini")).toEqual([
+    { value: "standard", label: "Standard" },
+    { value: "fast", label: "Priority" },
+  ]);
 });
 
 test("the viewer requests the selected inference mode and blocks an unsupported choice", () => {
@@ -225,14 +208,17 @@ test("the status line shows elapsed time against now, or the run's own duration 
       9999,
     ),
   ).toBe("Last run incomplete · 5 s");
-});
-
-test("elapsed time formats minutes and hours and never goes negative", () => {
-  expect([0, 59.9, 65, 3725, -4].map(formatElapsed)).toEqual([
-    "0 s",
-    "59 s",
-    "1 min 05 s",
-    "1 h 02 min",
-    "0 s",
-  ]);
+  expect(
+    runStatusLine(ended({ kind: "completed" }, startedAt), startedAt),
+  ).toBe("Last run completed · 0 s");
+  expect(
+    runStatusLine(ended({ kind: "completed" }, startedAt + 59_900), 0),
+  ).toBe("Last run completed · 59 s");
+  expect(
+    runStatusLine(ended({ kind: "completed" }, startedAt + 65_000), 0),
+  ).toBe("Last run completed · 1 min 05 s");
+  expect(
+    runStatusLine(ended({ kind: "completed" }, startedAt + 3_725_000), 0),
+  ).toBe("Last run completed · 1 h 02 min");
+  expect(runStatusLine(running, 999)).toBe("running · 0 s");
 });

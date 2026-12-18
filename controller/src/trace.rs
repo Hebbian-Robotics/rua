@@ -409,14 +409,16 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let writer = TraceWriter::open(directory.path()).unwrap();
-        let submitted = record(42);
-        let command_buffer = submitted.command.as_ptr();
+        let mut submitted = record(42);
+        let sentinel_capacity = 17;
+        submitted.command = Vec::with_capacity(sentinel_capacity);
+        submitted.command.push(0.1);
         writer.record(submitted);
 
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let recycled = writer.checkout();
-            if std::ptr::eq(recycled.command.as_ptr(), command_buffer) {
+            if recycled.cycle == 42 && recycled.command.capacity() == sentinel_capacity {
                 break;
             }
             assert!(

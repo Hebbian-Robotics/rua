@@ -494,45 +494,23 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn camera_availability_includes_unpublished_cameras_and_uses_any_fresh_track() {
+    #[tokio::test]
+    async fn snapshot_routes_preserve_image_timestamp_and_reject_stale_frames()
+    -> Result<(), Box<dyn std::error::Error>> {
         let snapshots = Snapshots::start(
             vec![hebbian_contracts::CameraName::try_from("unpublished").unwrap()],
             None,
         );
-        let stale = Instant::now();
-        let now = stale.checked_add(Duration::from_secs(4)).unwrap();
-        for (track_sid, received_at) in [("fresh", now), ("stale", stale)] {
+        for track_sid in ["stale", "fresh"] {
             snapshots.frames.register(TrackIdentity {
-                participant: "wrist".into(),
+                participant: "front".into(),
                 track_sid: track_sid.into(),
             });
-            snapshots.frames.insert(
-                track_sid,
-                CameraFrame {
-                    jpeg: Arc::from([1_u8, 2, 3]),
-                    width: 1,
-                    height: 1,
-                    captured_at_unix_ns: Some(12345),
-                    received_at,
-                },
-            );
         }
-        assert_eq!(
-            snapshots.camera_frame_availability(now),
-            BTreeMap::from([("unpublished".into(), false), ("wrist".into(), true)])
-        );
-    }
-
-    #[tokio::test]
-    async fn snapshot_routes_preserve_image_timestamp_and_reject_stale_frames()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let snapshots = Snapshots::default();
-        snapshots.frames.register(TrackIdentity {
-            participant: "front".into(),
-            track_sid: "track".into(),
-        });
         let jpeg: Arc<[u8]> = Arc::from([1_u8, 2, 3]);
+        let stale_instant = Instant::now()
+            .checked_sub(Duration::from_secs(4))
+            .ok_or("clock cannot represent stale frame")?;
         let frame = CameraFrame {
             jpeg: jpeg.clone(),
             width: 1,
@@ -540,7 +518,14 @@ mod tests {
             captured_at_unix_ns: Some(12345),
             received_at: Instant::now(),
         };
-        snapshots.frames.insert("track", frame.clone());
+        snapshots.frames.insert(
+            "stale",
+            CameraFrame {
+                received_at: stale_instant,
+                ..frame.clone()
+            },
+        );
+        snapshots.frames.insert("fresh", frame.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let router = snapshots.clone().router();
@@ -555,7 +540,7 @@ mod tests {
         assert_eq!(response.headers()["x-captured-at-unix-ns"], "12345");
         assert_eq!(response.bytes().await?.as_ref(), jpeg.as_ref());
         snapshots.frames.insert(
-            "track",
+            "fresh",
             CameraFrame {
                 captured_at_unix_ns: None,
                 ..frame.clone()
@@ -568,12 +553,23 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert!(!response.headers().contains_key("x-captured-at-unix-ns"));
         assert_eq!(response.bytes().await?.as_ref(), jpeg.as_ref());
+        let listing: serde_json::Value = client
+            .get(format!("http://{address}/cameras"))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(
+            listing,
+            serde_json::json!([
+                {"name":"front","available":true},
+                {"name":"unpublished","available":false}
+            ])
+        );
         snapshots.frames.insert(
-            "track",
+            "fresh",
             CameraFrame {
-                received_at: Instant::now()
-                    .checked_sub(Duration::from_secs(4))
-                    .ok_or("clock cannot represent stale frame")?,
+                received_at: stale_instant,
                 ..frame
             },
         );
@@ -585,7 +581,10 @@ mod tests {
             .await?;
         assert_eq!(
             listing,
-            serde_json::json!([{"name":"front","available":false}])
+            serde_json::json!([
+                {"name":"front","available":false},
+                {"name":"unpublished","available":false}
+            ])
         );
         assert_eq!(
             client
