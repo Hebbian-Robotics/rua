@@ -77,7 +77,7 @@ FROM ubuntu AS assets
 COPY robots/ /opt/rua/robots/
 RUN hardlink --ignore-time /opt/rua/robots
 
-FROM scratch
+FROM scratch AS runtime-base
 COPY --from=libraries /runtime/ /
 WORKDIR /var/lib/rua
 USER 1000:1000
@@ -85,6 +85,8 @@ ENV HOME=/var/lib/rua PATH=/opt/rua/bin:/usr/local/bin
 COPY --link --from=recorder /build/ffmpeg-*/ffmpeg /usr/local/bin/ffmpeg
 COPY --link --from=recorder /build/ffmpeg-*/COPYING.GPLv2 /usr/share/doc/ffmpeg/COPYING.GPLv2
 COPY --link --from=recorder /build/ffmpeg-*/debian/copyright /usr/share/doc/ffmpeg/copyright
+
+FROM runtime-base
 # Exercise the runtime loader, H.264 encoder and keyframe filter before adding RUA.
 RUN ["/usr/local/bin/ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=1", \
      "-frames:v", "1", "-c:v", "libx264", "-bsf:v", "dump_extra=freq=keyframe", "-f", "null", "-"]

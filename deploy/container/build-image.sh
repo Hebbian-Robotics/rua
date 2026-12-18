@@ -44,8 +44,23 @@ PYTHON
     install -s "$target_directory"/release/hebbian-rua-{server,media} "$image_context/"
 fi
 
+base_options=()
+if [[ -n ${RUA_RUNTIME_BASE_CACHE:-} ]]; then
+    # Only the Dockerfile and target platform determine the base. Never cache release files.
+    base_digest=$(sha256sum "$container_directory/Dockerfile" | cut -d' ' -f1)
+    base_tag="localhost/rua-runtime-base:${platform#linux/}-$base_digest"
+    base_archive="$RUA_RUNTIME_BASE_CACHE/${platform#linux/}-$base_digest.tar"
+    if [[ ! -f "$base_archive" ]] || ! docker load --input "$base_archive"; then
+        mkdir -p "$RUA_RUNTIME_BASE_CACHE"
+        docker build --platform "$platform" --target runtime-base --build-arg SOURCE_DATE_EPOCH=0 \
+            --file "$container_directory/Dockerfile" --tag "$base_tag" "$image_context"
+        docker save --output "$base_archive" "$base_tag"
+    fi
+    base_options=(--build-context "runtime-base=docker-image://$base_tag")
+fi
+
 # A fixed epoch prevents regenerated file and directory timestamps from changing layer digests.
-time docker build --platform "$platform" --label "org.opencontainers.image.revision=$source_revision" \
+time docker build "${base_options[@]}" --platform "$platform" --label "org.opencontainers.image.revision=$source_revision" \
     --build-arg SOURCE_DATE_EPOCH=0 \
     --output type=image,oci-mediatypes=true,compression=zstd,compression-level=19,force-compression=true,rewrite-timestamp=true \
     --build-arg "RUA_DEPLOYMENT_REVISION=$source_revision" \

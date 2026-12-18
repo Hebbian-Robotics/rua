@@ -15,6 +15,14 @@ deploy/container/build-image.sh rua:local
 docker run --rm rua:local --help
 ```
 
+On ephemeral Linux runners using Docker's default builder, set
+`RUA_RUNTIME_BASE_CACHE` to an absolute path in a trusted cache directory.
+Persist that directory between runs. The script saves and loads the
+`runtime-base` image by architecture and Dockerfile digest. It contains
+FFmpeg and the runtime libraries. Each build adds the current RUA binaries,
+assets and notices and keeps the encoder check in the final stage.
+Leave the variable unset to use Docker's normal layer cache.
+
 ## Run the server
 
 The [native CLI](../../docs/getting-started.md) is the default for local setup.
