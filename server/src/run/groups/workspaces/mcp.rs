@@ -373,7 +373,7 @@ impl ServerHandler for RobotToolServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(
-                Implementation::new("rua", env!("CARGO_PKG_VERSION")).with_title("RUA robots"),
+                Implementation::new("rua", env!("CARGO_PKG_VERSION")).with_title("Hebbian RUA"),
             )
             .with_instructions(format!(
                 "See and control the robots this account can use. Call list_robots first. To move a robot: observe_robot, connect_robot, power_on_arm, then run_job. Observe again after moving. When finished, power_off_arm every arm you powered on, then disconnect_robot. Conventions: {}",

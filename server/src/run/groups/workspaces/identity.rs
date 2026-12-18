@@ -652,7 +652,7 @@ async fn mcp_resource_metadata(State(provider): State<Provider>) -> Json<serde_j
         "resource": format!("{}{}", provider.api_origin, mcp::PATH),
         "authorization_servers": [provider.issuer],
         "bearer_methods_supported": ["header"],
-        "resource_name": "RUA robots",
+        "resource_name": "Hebbian RUA",
     }))
 }
 
