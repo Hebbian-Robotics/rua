@@ -137,9 +137,9 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
     .await?;
     assert_eq!(removal.room, "test-controller");
     assert_eq!(removal.identity, identity);
-    let cutoff = u128::try_from(removal.revoke_token_ts)?;
+    let cutoff = u64::try_from(removal.revoke_token_ts)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    assert!((revoked_at.as_millis()..=now.as_millis()).contains(&cutoff));
+    assert!((revoked_at.as_secs() + 1..=now.as_secs() + 1).contains(&cutoff));
     tokio::time::timeout(Duration::from_secs(5), watcher).await??;
     let duplicate = received.try_recv();
     assert!(
@@ -310,6 +310,147 @@ async fn connected_viewer_survives_original_deadline_but_lost_presence_expires()
     let removed = next_removal(&mut removals, "Unconfirmed viewer remained connected").await?;
     assert_eq!(removed.identity, identity);
     watcher.await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_removal_releases_capacity_only_after_confirmed_absence() -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let credentials = Credentials::from_values([
+        Some(format!("http://{}", listener.local_addr()?)),
+        Some("fixture-key".into()),
+        Some("fixture-secret".into()),
+    ])?;
+    let (sender, mut checks) = tokio::sync::mpsc::unbounded_channel();
+    let (answer, replies) = tokio::sync::mpsc::unbounded_channel();
+    let replies = Arc::new(tokio::sync::Mutex::new(replies));
+    let check_presence = post(move || {
+        let replies = Arc::clone(&replies);
+        let sender = sender.clone();
+        async move {
+            let _ = sender.send(());
+            if replies.lock().await.recv().await == Some(true) {
+                let missing =
+                    serde_json::json!({"code":"not_found","msg":"participant does not exist"});
+                (StatusCode::NOT_FOUND, Json(missing)).into_response()
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        }
+    });
+    let routes = Router::new()
+        .route(
+            "/twirp/livekit.RoomService/RemoveParticipant",
+            post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        )
+        .route("/twirp/livekit.RoomService/GetParticipant", check_presence);
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    let capacity = Arc::new(tokio::sync::Semaphore::new(1));
+    let database = tempfile::tempdir()?;
+    let journal = SharedCameraJournal::recover(
+        &tokio::runtime::Handle::current(),
+        Arc::new(LocalViewerGrants::open(
+            &database.path().join("workspaces.sqlite3"),
+        )?),
+        credentials.clone(),
+    )
+    .await?;
+    let rooms = BTreeSet::from(["room".to_owned()]);
+    journal.record("viewer".into(), rooms.clone()).await?;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let authorization = SessionAuthorization::new({
+        let first = AtomicBool::new(true);
+        let started = started.clone();
+        move || {
+            started.notify_one();
+            std::future::ready(first.swap(false, Ordering::Relaxed))
+        }
+    });
+    let viewer = SharedCameraSession::new(
+        authorization,
+        Arc::new([capacity.clone().acquire_owned().await?]),
+        journal,
+    );
+    let cleanup = tokio::spawn(watch_shared_viewer(
+        credentials,
+        viewer,
+        rooms,
+        "viewer".into(),
+        BTreeMap::new(),
+    ));
+    started.notified().await;
+    tokio::time::pause();
+    tokio::time::advance(SHARED_VIEWER_JOIN_WINDOW).await;
+    tokio::time::resume();
+    for absent in [false, true] {
+        tokio::time::timeout(Duration::from_secs(10), checks.recv())
+            .await?
+            .context("expected a presence check")?;
+        assert_eq!(capacity.available_permits(), 0);
+        answer.send(absent)?;
+    }
+    tokio::time::timeout(Duration::from_secs(5), cleanup).await??;
+    assert_eq!(capacity.available_permits(), 1);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_coalesces_abandoned_grants_and_waits_out_the_join_window() -> anyhow::Result<()> {
+    use crate::workspace_catalog::ViewerGrantJournal;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let credentials = Credentials::from_values([
+        Some(format!("http://{}", listener.local_addr()?)),
+        Some("fixture-key".into()),
+        Some("fixture-secret".into()),
+    ])?;
+    let (sender, mut checks) = tokio::sync::mpsc::unbounded_channel();
+    let routes = Router::new().route(
+        "/twirp/livekit.RoomService/ListParticipants",
+        post(move || {
+            let _ = sender.send(());
+            async { Vec::<u8>::new() }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    let database = tempfile::tempdir()?;
+    let grants = Arc::new(LocalViewerGrants::open(
+        &database.path().join("workspaces.sqlite3"),
+    )?);
+    // WHY: The incident involved 605 grants across 1,252 room assignments on 20 robots.
+    for index in 0..605 {
+        let count = if index < 42 { 3 } else { 2 };
+        let rooms = (0..count)
+            .map(|offset| format!("room-{}", (index + offset) % 40))
+            .collect();
+        grants.record(format!("viewer-{index}"), rooms).await?;
+    }
+    let _journal = SharedCameraJournal::recover(
+        &tokio::runtime::Handle::current(),
+        grants.clone(),
+        credentials,
+    )
+    .await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for _ in 0..40 {
+            checks.recv().await.context("missing room lookup")?;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    assert_eq!(grants.pending().await?.len(), 605);
+    tokio::time::pause();
+    tokio::time::advance(SHARED_VIEWER_JOIN_WINDOW).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !grants.pending().await?.is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    assert_eq!(checks.len(), 40, "one final check per room");
     server.abort();
     Ok(())
 }

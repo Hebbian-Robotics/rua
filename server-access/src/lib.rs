@@ -1,5 +1,6 @@
 mod cli_credentials;
 
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hebbian_contracts::{PhoneInvite, RoomAccess};
@@ -88,6 +89,8 @@ pub struct Credentials {
     pub url: String,
     api_key: String,
     api_secret: String,
+    // WHY: All room checks and revocations for the same credentials share a TLS pool.
+    room_client: Arc<OnceLock<RoomClient>>,
 }
 
 // WHY: The server can distinguish an intentionally unconfigured server from a partial setup.
@@ -203,6 +206,7 @@ impl Credentials {
             url,
             api_key,
             api_secret,
+            room_client: Arc::default(),
         })
     }
 
@@ -245,8 +249,37 @@ impl Credentials {
         self.subscribe(room, identity, SHARED_VIEWER_JOIN_WINDOW)
     }
 
+    fn room_client(&self) -> &RoomClient {
+        self.room_client
+            .get_or_init(|| RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret))
+    }
+
+    pub async fn participant_identities(
+        &self,
+        room: &str,
+    ) -> Result<std::collections::BTreeSet<String>, AccessError> {
+        match tokio::time::timeout(
+            Duration::from_secs(5),
+            self.room_client().list_participants(room),
+        )
+        .await
+        .map_err(|_| AccessError::Timeout)?
+        {
+            Ok(participants) => Ok(participants
+                .into_iter()
+                .map(|participant| participant.identity)
+                .collect()),
+            Err(ServiceError::Twirp(ServerError::Twirp(error)))
+                if error.code == ServerErrorCode::NOT_FOUND =>
+            {
+                Ok(std::collections::BTreeSet::new())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub async fn viewer_connected(&self, room: &str, identity: &str) -> Result<bool, AccessError> {
-        let client = RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret);
+        let client = self.room_client();
         match client.get_participant(room, identity).await {
             Ok(_) => Ok(true),
             Err(ServiceError::Twirp(ServerError::Twirp(error)))
@@ -263,7 +296,8 @@ impl Credentials {
         room: &str,
         identity: &str,
     ) -> Result<ViewerRemoval, AccessError> {
-        self.remove_participant(room, identity, SystemTime::now())
+        // WHY: Viewer identities are unique. Include tokens minted in this same second.
+        self.remove_participant(room, identity, SystemTime::now() + Duration::from_secs(1))
             .await
     }
 
@@ -276,8 +310,8 @@ impl Credentials {
         identity: &str,
         changed_at: SystemTime,
     ) -> Result<ViewerRemoval, AccessError> {
-        let client = RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret);
-        let revoke_token_ts = changed_at
+        let client = self.room_client();
+        let changed_at_ms = changed_at
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|time| i64::try_from(time.as_millis()).ok())
@@ -289,7 +323,7 @@ impl Credentials {
         .await
         .map_err(|_| AccessError::Timeout)?;
         match current {
-            Ok(participant) if participant.joined_at_ms >= revoke_token_ts => {
+            Ok(participant) if participant.joined_at_ms >= changed_at_ms => {
                 return Ok(ViewerRemoval::NotConnected);
             }
             Ok(_) => {}
@@ -309,11 +343,13 @@ impl Credentials {
         identity: &str,
         changed_at: SystemTime,
     ) -> Result<ViewerRemoval, AccessError> {
-        let client = RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret);
+        let client = self.room_client();
+        // CONSTRAINT: LiveKit Cloud validates this field as Unix seconds, despite the
+        // Rust SDK's millisecond comment. joined_at_ms above is milliseconds.
         let revoke_token_ts = changed_at
             .duration_since(UNIX_EPOCH)
             .ok()
-            .and_then(|time| i64::try_from(time.as_millis()).ok())
+            .and_then(|time| i64::try_from(time.as_secs()).ok())
             .unwrap_or_default();
         let removed = tokio::time::timeout(
             Duration::from_secs(5),
@@ -409,7 +445,7 @@ impl Credentials {
 
     // WHY: The room exists before recording state is announced, which also covers phones joining later.
     pub async fn announce_recording(&self, room: &str, recording: bool) -> Result<(), AccessError> {
-        let client = RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret);
+        let client = self.room_client();
         tokio::time::timeout(Duration::from_secs(10), async {
             client
                 .create_room(room, CreateRoomOptions::default())

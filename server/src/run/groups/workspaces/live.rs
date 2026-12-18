@@ -163,6 +163,45 @@ fn session_caller(state: &Workspaces, actor: &Actor, workspace_id: String) -> Se
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ViewerQuery {
+    viewer_id: Option<uuid::Uuid>,
+}
+
+fn reserve_viewer(
+    state: &Workspaces,
+    actor: &Actor,
+    robot: uuid::Uuid,
+    request: &Request,
+) -> Result<Option<Arc<std::sync::atomic::AtomicBool>>, Response> {
+    let Actor::Account {
+        issuer, subject, ..
+    } = actor
+    else {
+        return Ok(None);
+    };
+    let query = axum::extract::Query::<ViewerQuery>::try_from_uri(request.uri())
+        .map_err(|_| participant_error(StatusCode::BAD_REQUEST, "Invalid camera viewer ID"))?;
+    let Some(page) = query.viewer_id else {
+        return Ok(None);
+    };
+    state
+        .viewers
+        .reserve(super::viewers::ViewerKey {
+            issuer: issuer.clone(),
+            subject: subject.clone(),
+            robot,
+            page,
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            participant_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Previous camera viewer is closing. Retry shortly.",
+            )
+        })
+}
+
 async fn robot_request(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
@@ -196,6 +235,14 @@ async fn robot_request(
     let submission = kind == RobotRequestKind::JobSubmission;
     let publishing = kind == RobotRequestKind::CameraPublishing;
     let camera = kind == RobotRequestKind::CameraPreview;
+    let superseded = if camera && provider.is_some() {
+        match reserve_viewer(&state, &actor, robot_id, &request) {
+            Ok(lease) => lease,
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
     let limits = kind.session().map(|session| session.limits(&state));
     let caller = session_caller(&state, &actor, workspace.clone());
     // INVARIANT: Shared sessions hold any configured capacity and are revoked with their
@@ -239,7 +286,10 @@ async fn robot_request(
         let capacity = Arc::clone(&access.permits);
         let authorization = SessionAuthorization::new(move || {
             let access = access.clone();
-            async move { access.still_authorized(false).await }
+            let closing = superseded
+                .as_ref()
+                .is_some_and(|previous| previous.load(std::sync::atomic::Ordering::Acquire));
+            async move { !closing && access.still_authorized(false).await }
         });
         request
             .extensions_mut()
