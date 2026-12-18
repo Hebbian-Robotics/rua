@@ -137,9 +137,9 @@ async fn removals_revoke_shared_rooms_without_closing_the_primary_room() -> anyh
     .await?;
     assert_eq!(removal.room, "test-controller");
     assert_eq!(removal.identity, identity);
-    let cutoff = u128::try_from(removal.revoke_token_ts)?;
+    let cutoff = u64::try_from(removal.revoke_token_ts)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
-    assert!((revoked_at.as_millis()..=now.as_millis()).contains(&cutoff));
+    assert!((revoked_at.as_secs() + 1..=now.as_secs() + 1).contains(&cutoff));
     tokio::time::timeout(Duration::from_secs(5), watcher).await??;
     let duplicate = received.try_recv();
     assert!(

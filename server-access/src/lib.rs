@@ -297,7 +297,8 @@ impl Credentials {
         room: &str,
         identity: &str,
     ) -> Result<ViewerRemoval, AccessError> {
-        self.remove_participant(room, identity, SystemTime::now())
+        // Viewer identities are unique. Include tokens minted in this same second.
+        self.remove_participant(room, identity, SystemTime::now() + Duration::from_secs(1))
             .await
     }
 
@@ -311,7 +312,7 @@ impl Credentials {
         changed_at: SystemTime,
     ) -> Result<ViewerRemoval, AccessError> {
         let client = self.room_client();
-        let revoke_token_ts = changed_at
+        let changed_at_ms = changed_at
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|time| i64::try_from(time.as_millis()).ok())
@@ -323,7 +324,7 @@ impl Credentials {
         .await
         .map_err(|_| AccessError::Timeout)?;
         match current {
-            Ok(participant) if participant.joined_at_ms >= revoke_token_ts => {
+            Ok(participant) if participant.joined_at_ms >= changed_at_ms => {
                 return Ok(ViewerRemoval::NotConnected);
             }
             Ok(_) => {}
@@ -344,10 +345,12 @@ impl Credentials {
         changed_at: SystemTime,
     ) -> Result<ViewerRemoval, AccessError> {
         let client = self.room_client();
+        // LiveKit Cloud validates this field as Unix seconds, despite the
+        // Rust SDK's millisecond comment. joined_at_ms above is milliseconds.
         let revoke_token_ts = changed_at
             .duration_since(UNIX_EPOCH)
             .ok()
-            .and_then(|time| i64::try_from(time.as_millis()).ok())
+            .and_then(|time| i64::try_from(time.as_secs()).ok())
             .unwrap_or_default();
         let removed = tokio::time::timeout(
             Duration::from_secs(5),
