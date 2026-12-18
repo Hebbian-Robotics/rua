@@ -475,7 +475,7 @@ async fn watch_shared_viewer(
                 phase.transition(&ACTIVE_VIEWERS);
             }
             let Some(next_deadline) = presence.deadline(now, deadline) else {
-                // Every room confirmed absence after the last possible join.
+                // INVARIANT: Every room confirmed absence after the last possible join.
                 confirmed_absent = true;
                 break;
             };
@@ -617,7 +617,7 @@ async fn revoke_shared_viewer(
     identity: &str,
     join_deadline: tokio::time::Instant,
 ) {
-    // Bound simultaneous cleanup requests during recovery. Release the permit
+    // WHY: Bound simultaneous cleanup requests during recovery. Release the permit
     // before sleeping so an unavailable room cannot block the rest of the fleet.
     static CLEANUP_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
     let mut failures = 0_u32;

@@ -12,7 +12,7 @@ use tokio::runtime::Handle;
 use super::{SHARED_VIEWER_JOIN_WINDOW, revoke_shared_viewer};
 use crate::workspace_catalog::ViewerGrantJournal;
 
-// Coalesce recovery reads by room. Keep checking for late joins at the
+// WHY: Coalesce recovery reads by room. Keep checking for late joins at the
 // same interval as individual revocation until all original tokens expire.
 struct Snapshot {
     started: tokio::time::Instant,
@@ -56,7 +56,7 @@ impl RoomRecovery {
             let Some(snapshot) = cached.as_ref() else {
                 continue;
             };
-            // Unknown presence still requires revocation. Only trust an absence
+            // INVARIANT: Unknown presence still requires revocation. Only trust an absence
             // if the request itself began after the last possible join.
             if snapshot
                 .participants

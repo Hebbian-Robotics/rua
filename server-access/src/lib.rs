@@ -89,7 +89,7 @@ pub struct Credentials {
     pub url: String,
     api_key: String,
     api_secret: String,
-    // All room checks and revocations for the same credentials share a TLS pool.
+    // WHY: All room checks and revocations for the same credentials share a TLS pool.
     room_client: Arc<OnceLock<RoomClient>>,
 }
 
@@ -254,7 +254,6 @@ impl Credentials {
             .get_or_init(|| RoomClient::with_api_key(&self.url, &self.api_key, &self.api_secret))
     }
 
-    /// Snapshot a room for recovery of grants issued before a restart.
     pub async fn participant_identities(
         &self,
         room: &str,
@@ -297,7 +296,7 @@ impl Credentials {
         room: &str,
         identity: &str,
     ) -> Result<ViewerRemoval, AccessError> {
-        // Viewer identities are unique. Include tokens minted in this same second.
+        // WHY: Viewer identities are unique. Include tokens minted in this same second.
         self.remove_participant(room, identity, SystemTime::now() + Duration::from_secs(1))
             .await
     }
@@ -345,7 +344,7 @@ impl Credentials {
         changed_at: SystemTime,
     ) -> Result<ViewerRemoval, AccessError> {
         let client = self.room_client();
-        // LiveKit Cloud validates this field as Unix seconds, despite the
+        // CONSTRAINT: LiveKit Cloud validates this field as Unix seconds, despite the
         // Rust SDK's millisecond comment. joined_at_ms above is milliseconds.
         let revoke_token_ts = changed_at
             .duration_since(UNIX_EPOCH)

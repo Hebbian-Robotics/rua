@@ -13,7 +13,7 @@ pub(super) struct ViewerKey {
     pub page: Uuid,
 }
 
-// A dashboard page has one viewer per robot. Keep the lease through revocation,
+// INVARIANT: A dashboard page has one viewer per robot. Keep the lease through revocation,
 // even after the browser has gone away. Independent tabs use different page IDs.
 #[derive(Default)]
 pub(super) struct Viewers(Mutex<HashMap<ViewerKey, Weak<AtomicBool>>>);

@@ -418,7 +418,7 @@ async fn recovery_coalesces_abandoned_grants_and_waits_out_the_join_window() -> 
     let grants = Arc::new(LocalViewerGrants::open(
         &database.path().join("workspaces.sqlite3"),
     )?);
-    // 605 grants across 1,252 room assignments on a 20-robot fleet.
+    // WHY: The incident involved 605 grants across 1,252 room assignments on 20 robots.
     for index in 0..605 {
         let count = if index < 42 { 3 } else { 2 };
         let rooms = (0..count)
