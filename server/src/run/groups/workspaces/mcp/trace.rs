@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hebbian_contracts::{
-    AgentHistoryEvent, AgentHistoryPayload, JobTraceContext, McpTool, TaskOutcome, UnixNanos,
+    AgentHistoryEvent, AgentHistoryPayload, ClientName, JobTraceContext, McpTool, TaskOutcome,
+    UnixNanos,
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{Map, Value, json};
@@ -39,7 +40,10 @@ impl CallingApp {
                 app,
                 ..
             } => Self {
-                name: app.name.clone(),
+                // WHY: Sessions show the name to everyone connected, so it must
+                // be a valid client name. The provider supplies it.
+                name: ClientName::try_from(app.name.clone())
+                    .map_or_else(|_| UNIDENTIFIED_APP.into(), |name| name.as_str().to_owned()),
                 key: format!("app\n{issuer}\n{subject}\n{}", app.client_id),
             },
             Actor::Account {
