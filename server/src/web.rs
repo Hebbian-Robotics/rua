@@ -436,6 +436,7 @@ async fn watch_shared_viewer(
     // disconnecting viewers whose presence and access are still confirmed.
     let mut deadline = now + VIEWER_PRESENCE_GRACE;
     let mut next_connection_check = join_deadline;
+    let mut recheck_delay = crate::workspace_catalog::first_recheck_delay();
     let mut phase = ViewerActivity::new(&PENDING_VIEWERS);
     let mut confirmed_absent = false;
     let mut revoked_rooms = tokio::task::JoinSet::new();
@@ -482,10 +483,8 @@ async fn watch_shared_viewer(
             deadline = next_deadline;
             next_connection_check = now + Duration::from_secs(15);
         }
-        tokio::time::sleep_until(
-            (tokio::time::Instant::now() + Duration::from_secs(2)).min(deadline),
-        )
-        .await;
+        tokio::time::sleep_until((tokio::time::Instant::now() + recheck_delay).min(deadline)).await;
+        recheck_delay = Duration::from_secs(2);
     }
     phase.transition(&CLOSING_VIEWERS);
     let cleanup_started = tokio::time::Instant::now();

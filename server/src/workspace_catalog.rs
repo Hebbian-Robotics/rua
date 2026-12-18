@@ -66,6 +66,39 @@ pub struct CatalogView {
     pub robots: Vec<RobotIdentity>,
 }
 
+// WHY: Spread the first periodic recheck across a burst without delaying revocation.
+#[must_use]
+pub fn first_recheck_delay() -> std::time::Duration {
+    let offset = Uuid::new_v4().as_u64_pair().1 % 1501;
+    std::time::Duration::from_millis(500 + offset)
+}
+
+#[derive(Clone, serde::Deserialize)]
+pub struct RobotRoute {
+    pub workspace_id: String,
+    pub controller_id: String,
+}
+
+pub enum RobotLookup {
+    Found(RobotRoute),
+    // WHY: A catalog-backed miss already has the assignments needed to check retirement.
+    Missing(Option<CatalogView>),
+}
+
+impl CatalogView {
+    pub(crate) fn into_robot_route(mut self, robot: Uuid) -> RobotLookup {
+        let id = robot.to_string();
+        let Some(index) = self.robots.iter().position(|entry| entry.id == id) else {
+            return RobotLookup::Missing(Some(self));
+        };
+        let entry = self.robots.swap_remove(index);
+        RobotLookup::Found(RobotRoute {
+            workspace_id: entry.workspace_id,
+            controller_id: entry.controller_id,
+        })
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub struct RobotIdentity {
     pub id: String,
@@ -155,6 +188,16 @@ pub trait WorkspaceCatalog: Send + Sync {
         actor: &Actor,
         controllers: &[ControllerDescriptor],
     ) -> anyhow::Result<CatalogView>;
+
+    // INVARIANT: Return only a robot that would be visible in this actor's catalog.
+    async fn robot_route(
+        &self,
+        actor: &Actor,
+        controllers: &[ControllerDescriptor],
+        robot: Uuid,
+    ) -> anyhow::Result<RobotLookup> {
+        Ok(self.view(actor, controllers).await?.into_robot_route(robot))
+    }
 
     async fn set_alias(
         &self,

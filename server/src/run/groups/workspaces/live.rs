@@ -1,3 +1,4 @@
+use crate::workspace_catalog::RobotLookup;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -317,18 +318,30 @@ pub(super) async fn authorized_robot(
     robot_id: uuid::Uuid,
 ) -> Result<(Arc<Group>, String), Response> {
     let controllers = state.directory.workspace_topology();
-    let view = state
-        .catalog(actor.clone(), &controllers)
+    let route = state
+        .catalog
+        .robot_route(actor, &controllers, robot_id)
         .await
         .map_err(|error| catalog_failure(&error))?;
-    let Some(robot) = view.robot(robot_id) else {
-        return Err(super::robots::retired_robot(state, &controllers, &view, robot_id).await);
+    let robot = match route {
+        RobotLookup::Found(robot) => robot,
+        RobotLookup::Missing(view) => {
+            return Err(
+                super::robots::retired_robot(state, &controllers, robot_id, async {
+                    match view {
+                        Some(view) => Ok(view),
+                        None => state.catalog(actor.clone(), &controllers).await,
+                    }
+                })
+                .await,
+            );
+        }
     };
     let group = state
         .directory
         .group(&robot.controller_id)
         .ok_or_else(robot_unavailable)?;
-    Ok((group, robot.workspace_id.clone()))
+    Ok((group, robot.workspace_id))
 }
 
 #[derive(Clone)]
@@ -381,17 +394,22 @@ impl SharedControllerAccess {
             Err(_) => return Authorization::Unavailable,
         };
         let controllers = self.state.directory.workspace_topology();
-        let Ok(view) = self.state.catalog(actor, &controllers).await else {
+        let Ok(route) = self
+            .state
+            .catalog
+            .robot_route(&actor, &controllers, self.robot_id)
+            .await
+        else {
             return Authorization::Unavailable;
         };
-        match view.robot(self.robot_id) {
-            Some(robot)
+        match route {
+            RobotLookup::Found(robot)
                 if robot.workspace_id == self.workspace
                     && self.state.directory.group(&robot.controller_id).is_some() =>
             {
                 Authorization::Authorized
             }
-            _ => Authorization::Denied,
+            RobotLookup::Found(_) | RobotLookup::Missing(_) => Authorization::Denied,
         }
     }
 }
@@ -402,7 +420,8 @@ fn guard_stream(response: Response, access: SharedControllerAccess) -> Response 
     let mut body = body.into_data_stream();
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
-        let mut next_check = tokio::time::Instant::now() + AUTHORIZATION_INTERVAL;
+        let mut next_check = tokio::time::Instant::now()
+            + hebbian_rua_server::workspace_catalog::first_recheck_delay();
         loop {
             tokio::select! {
                 biased;
