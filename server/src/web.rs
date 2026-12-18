@@ -771,6 +771,7 @@ async fn create_phone_invite(
                 | server_access::AccessError::Camera(_)
                 | server_access::AccessError::Token(_)
                 | server_access::AccessError::Room(_)
+                | server_access::AccessError::Participant(_)
                 | server_access::AccessError::Timeout
                 | server_access::AccessError::Invite(_) => StatusCode::BAD_REQUEST,
             };

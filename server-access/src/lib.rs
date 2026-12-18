@@ -1,25 +1,19 @@
 mod cli_credentials;
 
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use hebbian_contracts::{PhoneInvite, RoomAccess};
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
-    services::{
-        ServerError, ServerErrorCode, ServiceError,
-        room::{CreateRoomOptions, RemoveParticipantOptions, RoomClient},
-    },
+    services::room::{CreateRoomOptions, RoomClient},
 };
 
 const VARIABLES: [&str; 3] = ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"];
 
 pub const SHARED_VIEWER_JOIN_WINDOW: Duration = Duration::from_secs(30);
 
-pub enum ViewerRemoval {
-    Revoked,
-    NotConnected,
-}
+pub use livekit_camera_room::Removal as ViewerRemoval;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
@@ -37,6 +31,8 @@ pub enum AccessError {
     Token(#[from] livekit_api::access_token::AccessTokenError),
     #[error("LiveKit room service: {0}")]
     Room(#[from] livekit_api::services::ServiceError),
+    #[error(transparent)]
+    Participant(#[from] livekit_camera_room::ParticipantError),
     #[error("LiveKit room metadata update exceeded 10 seconds")]
     Timeout,
     #[error(transparent)]
@@ -258,37 +254,11 @@ impl Credentials {
         &self,
         room: &str,
     ) -> Result<std::collections::BTreeSet<String>, AccessError> {
-        match tokio::time::timeout(
-            Duration::from_secs(5),
-            self.room_client().list_participants(room),
-        )
-        .await
-        .map_err(|_| AccessError::Timeout)?
-        {
-            Ok(participants) => Ok(participants
-                .into_iter()
-                .map(|participant| participant.identity)
-                .collect()),
-            Err(ServiceError::Twirp(ServerError::Twirp(error)))
-                if error.code == ServerErrorCode::NOT_FOUND =>
-            {
-                Ok(std::collections::BTreeSet::new())
-            }
-            Err(error) => Err(error.into()),
-        }
+        Ok(livekit_camera_room::participant_identities(self.room_client(), room).await?)
     }
 
     pub async fn viewer_connected(&self, room: &str, identity: &str) -> Result<bool, AccessError> {
-        let client = self.room_client();
-        match client.get_participant(room, identity).await {
-            Ok(_) => Ok(true),
-            Err(ServiceError::Twirp(ServerError::Twirp(error)))
-                if error.code == ServerErrorCode::NOT_FOUND =>
-            {
-                Ok(false)
-            }
-            Err(error) => Err(error.into()),
-        }
+        Ok(livekit_camera_room::participant_connected(self.room_client(), room, identity).await?)
     }
 
     pub async fn revoke_viewer(
@@ -296,80 +266,22 @@ impl Credentials {
         room: &str,
         identity: &str,
     ) -> Result<ViewerRemoval, AccessError> {
-        // WHY: Viewer identities are unique. Include tokens minted in this same second.
-        self.remove_participant(room, identity, SystemTime::now() + Duration::from_secs(1))
-            .await
+        Ok(
+            livekit_camera_room::revoke_unique_participant(self.room_client(), room, identity)
+                .await?,
+        )
     }
 
-    // INVARIANT: Only access granted before `changed_at` is revoked. A participant
-    // that joined later under the same identity, and tokens issued later, keep
-    // working, so a delayed revocation never removes a replacement.
     pub async fn revoke_issued_before(
         &self,
         room: &str,
         identity: &str,
         changed_at: SystemTime,
     ) -> Result<ViewerRemoval, AccessError> {
-        let client = self.room_client();
-        let changed_at_ms = changed_at
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|time| i64::try_from(time.as_millis()).ok())
-            .unwrap_or_default();
-        let current = tokio::time::timeout(
-            Duration::from_secs(5),
-            client.get_participant(room, identity),
+        Ok(
+            livekit_camera_room::revoke_before(self.room_client(), room, identity, changed_at)
+                .await?,
         )
-        .await
-        .map_err(|_| AccessError::Timeout)?;
-        match current {
-            Ok(participant) if participant.joined_at_ms >= changed_at_ms => {
-                return Ok(ViewerRemoval::NotConnected);
-            }
-            Ok(_) => {}
-            Err(ServiceError::Twirp(ServerError::Twirp(code)))
-                if code.code == ServerErrorCode::NOT_FOUND =>
-            {
-                return Ok(ViewerRemoval::NotConnected);
-            }
-            Err(error) => return Err(error.into()),
-        }
-        self.remove_participant(room, identity, changed_at).await
-    }
-
-    async fn remove_participant(
-        &self,
-        room: &str,
-        identity: &str,
-        changed_at: SystemTime,
-    ) -> Result<ViewerRemoval, AccessError> {
-        let client = self.room_client();
-        // CONSTRAINT: LiveKit Cloud validates this field as Unix seconds, despite the
-        // Rust SDK's millisecond comment. joined_at_ms above is milliseconds.
-        let revoke_token_ts = changed_at
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|time| i64::try_from(time.as_secs()).ok())
-            .unwrap_or_default();
-        let removed = tokio::time::timeout(
-            Duration::from_secs(5),
-            client.remove_participant_with_options(
-                room,
-                identity,
-                RemoveParticipantOptions { revoke_token_ts },
-            ),
-        )
-        .await
-        .map_err(|_| AccessError::Timeout)?;
-        match removed {
-            Ok(()) => Ok(ViewerRemoval::Revoked),
-            Err(ServiceError::Twirp(ServerError::Twirp(code)))
-                if code.code == ServerErrorCode::NOT_FOUND =>
-            {
-                Ok(ViewerRemoval::NotConnected)
-            }
-            Err(error) => Err(error.into()),
-        }
     }
 
     pub fn watcher_access(&self, room: &str, role: WatcherRole) -> Result<RoomAccess, AccessError> {
