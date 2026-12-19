@@ -22,9 +22,9 @@ use std::process::ExitCode;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::{CommandFactory, FromArgMatches};
 use hebbian_rua::contracts::{
-    ClientName, CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase, ObservationAnswer,
-    ObservationFrame, ObservationRequest, PhoneInviteRequest, PosePreviewBatchResponse,
-    PreviewPose, SessionQuery, SnapshotName, UnixNanos,
+    CameraInviteRequest, ClientName, CompilationOutcome, CompiledJob, Job, JobRun, JobRunPhase,
+    ObservationAnswer, ObservationFrame, ObservationRequest, PosePreviewBatchResponse, PreviewPose,
+    SessionQuery, SnapshotName, UnixNanos,
 };
 use hebbian_rua::{CommandOptions, Error, JobRunHandle, RuaClient};
 use serde::de::DeserializeOwned;
@@ -171,8 +171,11 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
     let camera_invite = matches!(cli.command, Command::Camera(CameraCommand::Invite { .. }));
     match execute(cli).await {
         Ok(value) => {
-            if camera_invite {
-                println!("{}", output::format_camera_invite(value, raw));
+            if camera_invite
+                && !raw
+                && let Some(url) = value.get("url").and_then(Value::as_str)
+            {
+                println!("{url}");
             } else {
                 println!("{}", print_compactable(value, raw));
             }
@@ -582,7 +585,7 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
 async fn camera(server: &RuaClient, command: CameraCommand) -> Result<Value, Failure> {
     match command {
         CameraCommand::Invite { label } => {
-            json_value(&server.phone_invite(&PhoneInviteRequest { label }).await?)
+            json_value(&server.camera_invite(&CameraInviteRequest { label }).await?)
         }
         CameraCommand::List => json_value(&server.list_cameras().await?),
         CameraCommand::Snapshot { name, out } => {

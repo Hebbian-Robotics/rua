@@ -14,7 +14,7 @@ name = "hebbian_rua"
 
 [features]
 default = ["cli"]
-cli = ["dep:form_urlencoded", "dep:axum", "dep:clap", "dep:crossterm", "dep:gethostname", "dep:hex", "dep:sha2", "dep:oauth2", "tokio/signal", "dep:open", "dep:opentelemetry-otlp", "dep:tracing-subscriber", "dep:self_update", "dep:semver", "dep:tempfile"]
+cli = ["dep:axum", "dep:clap", "dep:crossterm", "dep:gethostname", "dep:hex", "dep:sha2", "dep:oauth2", "tokio/signal", "dep:open", "dep:opentelemetry-otlp", "dep:tracing-subscriber", "dep:self_update", "dep:semver", "dep:tempfile"]
 
 [[bin]]
 name = "rua"
@@ -23,7 +23,6 @@ required-features = ["cli"]
 doc = false
 
 [dependencies]
-form_urlencoded = { version = "1", optional = true }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"], optional = true }
 backon = { version = "1.6.0", default-features = false, features = ["std"] }
 clap = { version = "4.6.9", features = ["derive", "env"], optional = true }

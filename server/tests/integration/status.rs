@@ -87,7 +87,7 @@ fn check_status(
                 media_executable: companion.into(),
                 room: None,
                 shared_cameras: std::collections::BTreeMap::new(),
-                phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
+                camera_page_url: web::DEFAULT_CAMERA_PAGE_URL.into(),
                 media_status: MediaStatus::default(),
             },
             capabilities,

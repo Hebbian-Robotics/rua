@@ -3,7 +3,7 @@ mod cli_credentials;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
-use hebbian_contracts::{PhoneInvite, RoomAccess};
+use hebbian_contracts::{CameraInvite, RoomAccess};
 use livekit_api::{
     access_token::{AccessToken, VideoGrants},
     services::room::{CreateRoomOptions, RoomClient},
@@ -38,41 +38,41 @@ pub enum AccessError {
     #[error(transparent)]
     Invite(#[from] livekit_camera_invite::InviteError),
     #[error(transparent)]
-    PhoneCannotReachServer(#[from] PhoneUnreachableServer),
+    CameraCannotReachServer(#[from] UnreachableCameraServer),
 }
 
-// WHY: Each variant is a reason a phone could never join the room, so an invite would only fail on the phone.
+// WHY: Each variant is a reason a browser could never join the room, so an invite would only fail in the browser.
 #[derive(Debug, thiserror::Error)]
-pub enum PhoneUnreachableServer {
+pub enum UnreachableCameraServer {
     #[error(
-        "Phone cameras cannot reach LIVEKIT_URL {0} because it points at this machine. \
-         Use LiveKit Cloud or a LiveKit server the phone can reach over wss://."
+        "Browser cameras cannot reach LIVEKIT_URL {0} because it points at this machine. \
+         Use LiveKit Cloud or a LiveKit server the browser can reach over wss://."
     )]
     LoopbackHost(String),
     #[error(
-        "Phone cameras need LIVEKIT_URL to use wss://. Phone browsers block the unencrypted \
+        "Browser cameras need LIVEKIT_URL to use wss://. Browsers block the unencrypted \
          {0} from the camera page. Use LiveKit Cloud or serve your LiveKit server over TLS."
     )]
     UnencryptedConnection(String),
-    #[error("Phone cameras need a valid wss:// LIVEKIT_URL, not {0}.")]
+    #[error("Browser cameras need a valid wss:// LIVEKIT_URL, not {0}.")]
     InvalidUrl(String),
 }
 
 // WHY: The camera page needs a secure context for camera access, so it can only open wss:// connections.
-fn phone_reachability(server_url: &str) -> Result<(), PhoneUnreachableServer> {
+fn camera_reachability(server_url: &str) -> Result<(), UnreachableCameraServer> {
     let parsed = url::Url::parse(server_url)
-        .map_err(|_| PhoneUnreachableServer::InvalidUrl(server_url.to_owned()))?;
+        .map_err(|_| UnreachableCameraServer::InvalidUrl(server_url.to_owned()))?;
     let points_at_this_machine = match parsed.host() {
         Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(address)) => address.is_loopback() || address.is_unspecified(),
         Some(url::Host::Ipv6(address)) => address.is_loopback() || address.is_unspecified(),
-        None => return Err(PhoneUnreachableServer::InvalidUrl(server_url.to_owned())),
+        None => return Err(UnreachableCameraServer::InvalidUrl(server_url.to_owned())),
     };
     if points_at_this_machine {
-        return Err(PhoneUnreachableServer::LoopbackHost(server_url.to_owned()));
+        return Err(UnreachableCameraServer::LoopbackHost(server_url.to_owned()));
     }
     if !matches!(parsed.scheme(), "wss" | "https") {
-        return Err(PhoneUnreachableServer::UnencryptedConnection(
+        return Err(UnreachableCameraServer::UnencryptedConnection(
             server_url.to_owned(),
         ));
     }
@@ -116,14 +116,14 @@ impl CameraConfiguration {
 
 #[derive(Debug, Clone, Copy)]
 pub enum CameraLifetime {
-    PhoneInvite,
+    CameraInvite,
     Publisher,
     Server,
 }
 impl CameraLifetime {
     fn duration(self) -> Duration {
         match self {
-            Self::PhoneInvite => Duration::from_hours(1),
+            Self::CameraInvite => Duration::from_hours(1),
             Self::Publisher => Duration::from_mins(10),
             Self::Server => Duration::from_hours(12),
         }
@@ -334,28 +334,29 @@ impl Credentials {
         })
     }
 
-    pub fn phone_invite(
+    pub fn camera_invite(
         &self,
         room: &str,
         label: &str,
-        phone_page_url: &str,
-    ) -> Result<PhoneInvite, AccessError> {
-        phone_reachability(&self.url)?;
-        let camera_name = format!("phone_{label}");
-        let access = self.camera_access(room, &camera_name, CameraLifetime::PhoneInvite)?;
+        camera_page_url: &str,
+    ) -> Result<CameraInvite, AccessError> {
+        camera_reachability(&self.url)?;
+        let access = self.camera_access(room, label, CameraLifetime::CameraInvite)?;
         let invite = livekit_camera_invite::camera_invite(
-            phone_page_url,
+            camera_page_url,
             &access.server_url,
             &access.token,
         )?;
-        Ok(PhoneInvite {
-            camera_name,
+        Ok(CameraInvite {
+            camera_name: label.to_owned(),
             url: invite.url,
             qr_code_image: invite.qr_code_image,
+            server_url: access.server_url,
+            token: access.token,
         })
     }
 
-    // WHY: The room exists before recording state is announced, which also covers phones joining later.
+    // WHY: The room exists before recording state is announced, which also covers browser cameras joining later.
     pub async fn announce_recording(&self, room: &str, recording: bool) -> Result<(), AccessError> {
         let client = self.room_client();
         tokio::time::timeout(Duration::from_secs(10), async {

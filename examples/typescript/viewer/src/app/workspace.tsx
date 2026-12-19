@@ -21,11 +21,11 @@ import { agentApi } from "../agent-api.js";
 import { errorMessage } from "../errors.js";
 import { AgentControl } from "../features/agent/agent-control.js";
 import { useAgentRun } from "../features/agent/use-agent-run.js";
+import { CameraInviteSetup } from "../features/cameras/camera-invite-setup.js";
 import {
   type CameraRoomState,
   CameraView,
 } from "../features/cameras/live-cameras.js";
-import { PhoneCameraSetup } from "../features/cameras/phone-camera-setup.js";
 import { useMediaStatus } from "../features/cameras/use-media-status.js";
 import { ArmControl } from "../features/control/arm-control.js";
 import { controlModeLockReason } from "../features/control/control-mode.js";
@@ -482,7 +482,7 @@ export function WorkspaceApp({
                         Create a LiveKit invite for a phone, tablet, or laptop
                         webcam to stream from another angle.
                       </p>
-                      <PhoneCameraSetup />
+                      <CameraInviteSetup />
                     </div>
                   )}
                 </div>

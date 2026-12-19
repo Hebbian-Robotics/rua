@@ -68,7 +68,7 @@ export {
   RuaHttpError,
   RuaTimeoutError,
 } from "./server-errors.js";
-export type { CameraJpeg, PhoneInvite, TraceFile } from "./server-http.js";
+export type { CameraInvite, CameraJpeg, TraceFile } from "./server-http.js";
 export {
   createRuaHttpClient,
   DEFAULT_RUA_URL,

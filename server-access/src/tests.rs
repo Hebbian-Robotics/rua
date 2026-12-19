@@ -22,15 +22,15 @@ fn tokens_enforce_roles_room_identity_and_lifetime() -> Result<(), Box<dyn std::
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     for (lifetime, seconds) in [
-        (CameraLifetime::PhoneInvite, 3600),
+        (CameraLifetime::CameraInvite, 3600),
         (CameraLifetime::Server, 43_200),
     ] {
         let claims = claims(
             &credentials
-                .camera_access("server-test", "phone_front", lifetime)?
+                .camera_access("server-test", "front", lifetime)?
                 .token,
         )?;
-        assert_eq!(claims["sub"], "phone_front");
+        assert_eq!(claims["sub"], "front");
         assert_eq!(claims["iss"], "key");
         assert_eq!(
             claims["video"],
@@ -123,7 +123,8 @@ fn credentials_report_all_missing_values_and_distinguish_cameras_off() {
 }
 
 #[test]
-fn invites_are_refused_for_servers_a_phone_cannot_join() -> Result<(), Box<dyn std::error::Error>> {
+fn invites_are_refused_for_servers_a_browser_cannot_join() -> Result<(), Box<dyn std::error::Error>>
+{
     for server_url in [
         "ws://127.0.0.1:7880",
         "wss://localhost:7880",
@@ -135,9 +136,9 @@ fn invites_are_refused_for_servers_a_phone_cannot_join() -> Result<(), Box<dyn s
             Some("key".into()),
             Some("secret".into()),
         ])?;
-        let refusal = credentials.phone_invite("server-test", "front", "https://camera.example/");
+        let refusal = credentials.camera_invite("server-test", "front", "https://camera.example/");
         assert!(
-            matches!(refusal, Err(AccessError::PhoneCannotReachServer(_))),
+            matches!(refusal, Err(AccessError::CameraCannotReachServer(_))),
             "{server_url} should be refused"
         );
     }
@@ -146,12 +147,12 @@ fn invites_are_refused_for_servers_a_phone_cannot_join() -> Result<(), Box<dyn s
 
 #[test]
 fn invite_fragment_carries_the_server_url_and_token() -> Result<(), Box<dyn std::error::Error>> {
-    let invite = credentials()?.phone_invite(
+    let invite = credentials()?.camera_invite(
         "server-test",
         "front",
-        "https://server.example/phone.html?theme=dark",
+        "https://server.example/camera.html?theme=dark",
     )?;
-    assert_eq!(invite.camera_name, "phone_front");
+    assert_eq!(invite.camera_name, "front");
     let url = url::Url::parse(&invite.url)?;
     assert_eq!(url.query(), Some("theme=dark"));
     let fragment: std::collections::HashMap<_, _> =
@@ -170,7 +171,9 @@ fn invite_fragment_carries_the_server_url_and_token() -> Result<(), Box<dyn std:
             .ok_or("URL missing")?
             .contains(token)
     );
-    assert_eq!(claims(token)?["sub"], "phone_front");
+    assert_eq!(invite.token, *token);
+    assert_eq!(invite.server_url, fragment["url"]);
+    assert_eq!(claims(token)?["sub"], "front");
     Ok(())
 }
 

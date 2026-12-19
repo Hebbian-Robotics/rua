@@ -15,7 +15,7 @@ For manual setup, copy the WebSocket URL from the [LiveKit Cloud dashboard](http
 and the key and secret from **API keys**. Create a key if you no longer
 have the secret and save it when shown. Set all three variables in the
 server environment or its `.env` file. These override CLI credentials.
-Phone cameras need a reachable `wss://` URL.
+Browser cameras need a reachable `wss://` URL.
 
 ```dotenv
 LIVEKIT_URL=wss://your-project.livekit.cloud
@@ -194,8 +194,8 @@ cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT_A --nam
 ```
 
 If the camera is configured as a native input of the publisher group, the
-server sends it to the shared room automatically. To share an invited phone
-camera, configure its `phone_<label>` name and create the invite from its
+server sends it to the shared room automatically. To share a browser camera,
+configure its exact camera name and create the invite from its
 publisher group. The publishing group and the
 listed viewer groups receive separate subscribe-only grants for that room.
 Hosted RUA still authorizes access to each arm before forwarding requests.
@@ -263,7 +263,7 @@ entire result private. Each invocation creates a new invite.
 
 Select **Start streaming**, grant camera access and select the intended
 camera if several are available. Check `rua camera list --robot ROBOT_ID`
-for the returned `camera_name` (`phone_overhead` even for a laptop webcam).
+for the returned `camera_name` (`overhead` in this example).
 Keep the page open and the device unlocked while streaming.
 
 If camera access is denied, the camera page shows “Camera access was denied.”
@@ -281,16 +281,25 @@ Under **Remote camera**, enter a camera location and select
 **Create invite**. On your phone, open the invite link or scan its QR code.
 To connect manually, open **Manual LiveKit connection** in the viewer, then
 paste its **LiveKit server URL** and **Publishing token** into the camera page
-and select **Use connection**. The server creates the room name by default
+and select **Save connection**. The server creates the room name by default
 and issues a one-hour publishing token with each invite. Keep the token private.
 
 ```sh
-curl --fail "http://127.0.0.1:8792/v1/robots/$ROBOT/media/phone-invites" \
+curl --fail "http://127.0.0.1:8792/v1/robots/$ROBOT/media/camera-invites" \
   --json '{"label":"overhead"}'
 ```
 
-The feed name is `phone_<label>`. An invite labeled `overhead` creates the
-`phone_overhead` feed, and an invite labeled `table` creates `phone_table`. See the
+The Rust and Python SDKs expose `camera_invite` and TypeScript exposes
+`cameraInvite`. All return the same private fields as `rua camera invite --raw`.
+Use `server_url` and `token` directly for manual setup. Treat the invite URL as
+opaque. Update the server and clients together. The endpoint is now
+`/media/camera-invites` and the page override is `--camera-page-url`
+or `HEBBIAN_CAMERA_PAGE_URL`.
+
+The label is the exact camera name. Choose a unique name to avoid replacing
+another publisher in the same room. To keep an existing feed named
+`phone_overhead`, run `rua camera invite phone_overhead`. Use the same name
+in shared camera records, observations and jobs. See the
 [browser camera guide](https://github.com/Hebbian-Robotics/livekit-cameras#browser-camera)
 for phone controls and custom hosting.
 
@@ -324,7 +333,7 @@ below apply to the server from this checkout.
 | Setup | Install and run `livekit-server` | Restart with one flag |
 | Live video in the example viewer | Yes, through LiveKit | Yes, as a JPEG preview |
 | USB camera snapshots for agents and the CLI | Yes | Yes |
-| Phone cameras | No | No |
+| Browser cameras | No | No |
 | Recording | Available by default with FFmpeg | No |
 
 Prefer the local LiveKit server when you can install it, since the server and
@@ -350,7 +359,7 @@ LIVEKIT_API_SECRET=secret
 
 `--dev` listens only on the server host and uses public placeholder keys, so
 do not expose it to a network. Open the example viewer on the server host.
-Phone invites are refused in this setup because the phone camera page can only
+Camera invites are refused in this setup because the browser camera page can only
 connect to a LiveKit server it reaches over `wss://`. Restore your LiveKit Cloud
 values and restart the server when the service returns.
 
@@ -363,7 +372,7 @@ arguments. Open or reload the
 **Cameras**. You can [run the viewer](../examples/typescript/viewer/README.md)
 without a model provider while another client controls the arm.
 
-Phone camera invites, remote feeds, and recording are disabled in this mode.
+Browser camera invites, remote feeds, and recording are disabled in this mode.
 
 The viewer previews each camera by fetching its latest JPEG snapshot several
 times a second, from the same USB capture used for model snapshots. Custom

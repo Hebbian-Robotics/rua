@@ -225,13 +225,13 @@ pub(crate) struct WebArguments {
     /// The `LiveKit` room every camera publishes to; a new one each start by default.
     #[arg(long, env = "HEBBIAN_LIVEKIT_ROOM")]
     room: Option<String>,
-    /// The page a phone invite opens; the room's access goes in its fragment.
+    /// The page a camera invite opens; the room's access goes in its fragment.
     #[arg(
         long,
-        env = "HEBBIAN_PHONE_PAGE_URL",
-        default_value = hebbian_rua_server::web::DEFAULT_PHONE_PAGE_URL
+        env = "HEBBIAN_CAMERA_PAGE_URL",
+        default_value = hebbian_rua_server::web::DEFAULT_CAMERA_PAGE_URL
     )]
-    phone_page_url: String,
+    camera_page_url: String,
 }
 
 impl WebArguments {
@@ -249,7 +249,7 @@ impl WebArguments {
             media_executable: crate::media::find_media(self.media_executable),
             room: self.room,
             shared_cameras: std::collections::BTreeMap::new(),
-            phone_page_url: self.phone_page_url,
+            camera_page_url: self.camera_page_url,
             media_status: hebbian_rua_server::media_status::MediaStatus::default(),
         }
     }

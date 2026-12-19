@@ -176,7 +176,7 @@ telemetry, and leaves accepted jobs running. Call `start()` to reopen it.
 - `onRunRecord` delivers a model loop's run events, spans and resyncs, each
   record once; `recordRunEvent` and `recordRunSpans` report them.
 - `createRuaHttpClient({ serverUrl })`, given a robot URL, lists cameras, fetches
-  snapshots, creates phone invites and lists or downloads traces (gzip bytes as served).
+  snapshots, creates camera invites and lists or downloads traces (gzip bytes as served).
   `createRobotTools` uses the server’s observation route and retrieves
   job image history from the server by execution ID. See
   [job image history](../docs/model-output.md#images-during-jobs).

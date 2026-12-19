@@ -114,7 +114,7 @@ app.get("/api/media/local-cameras", forwardServerApi);
 app.get("/api/cameras/:name", forwardServerApi);
 app.get("/api/media/access-token", forwardServerApi);
 app.get("/api/media/shared-cameras", forwardServerApi);
-app.post("/api/media/phone-invites", forwardServerApi);
+app.post("/api/media/camera-invites", forwardServerApi);
 app.get("/api/session", forwardServerApi);
 app.post("/api/session/search", forwardServerApi);
 app.get("/api/capabilities", forwardServerApi);

@@ -920,6 +920,36 @@ export const cameraBindingSchema = z.strictObject({
 
 export type CameraBindingSchemaType = z.infer<typeof cameraBindingSchema>;
 
+export const cameraInviteSchema = z
+  .object({
+    camera_name: z.string(),
+    qr_code_image: z.string(),
+    server_url: z
+      .string()
+      .describe("`LiveKit` server address for manual setup."),
+    token: z
+      .string()
+      .describe(
+        "Publishing token for the same camera and room as the invite link.",
+      ),
+    url: z.string(),
+  })
+  .describe(
+    "Private browser camera invite. The link, QR image and manual credentials grant publishing access.",
+  );
+
+export type CameraInviteSchemaType = z.infer<typeof cameraInviteSchema>;
+
+export const cameraInviteRequestSchema = z
+  .object({
+    label: z.string().describe("The browser streams as `<label>`."),
+  })
+  .describe("`POST /media/camera-invites`.");
+
+export type CameraInviteRequestSchemaType = z.infer<
+  typeof cameraInviteRequestSchema
+>;
+
 export const cameraListingSchema = z
   .object({
     available: z.boolean(),
@@ -2862,26 +2892,6 @@ export const operationStatusSchema = z
   .describe("Server-owned progress of one operation.");
 
 export type OperationStatusSchemaType = z.infer<typeof operationStatusSchema>;
-
-export const phoneInviteSchema = z
-  .object({
-    camera_name: z.string(),
-    qr_code_image: z.string(),
-    url: z.string(),
-  })
-  .describe("A phone invite: scan `url` to stream the phone as `camera_name`.");
-
-export type PhoneInviteSchemaType = z.infer<typeof phoneInviteSchema>;
-
-export const phoneInviteRequestSchema = z
-  .object({
-    label: z.string().describe("The phone streams as `phone_<label>`."),
-  })
-  .describe("`POST /media/phone-invites`.");
-
-export type PhoneInviteRequestSchemaType = z.infer<
-  typeof phoneInviteRequestSchema
->;
 
 export const previewPoseSchema = z
   .strictObject({

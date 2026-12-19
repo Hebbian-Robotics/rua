@@ -23,7 +23,7 @@ several steps of a task.
 
 For a phone, tablet or laptop webcam, run
 `rua camera invite overhead --robot ROBOT_ID --raw` once, replacing `overhead`
-with the camera location.
+with a unique camera name. The label is the exact feed name.
 Give the user the private `url` or display `qr_code_image` locally for scanning.
 For manual setup use `server_url` and `token` when present. Keep credentials
 out of shared logs and third-party QR services.

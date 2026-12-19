@@ -205,13 +205,15 @@ test("a camera without a frame uses the server for diagnostics", async () => {
   ]);
 });
 
-test("phone invites post to the server and traces are listed and downloaded from it", async () => {
+test("camera invites post to the server and traces are listed and downloaded from it", async () => {
   const requested = stubFetch((url) => {
-    if (url.pathname === "/media/phone-invites")
+    if (url.pathname === "/media/camera-invites")
       return Response.json({
-        camera_name: "phone_table",
+        camera_name: "table",
         url: "https://x",
         qr_code_image: "data:",
+        server_url: "wss://camera.example",
+        token: "publishing-token",
       });
     if (url.pathname === "/traces")
       return Response.json([
@@ -220,7 +222,11 @@ test("phone invites post to the server and traces are listed and downloaded from
     return new Response(new Uint8Array([31, 139]));
   });
   const client = createRuaHttpClient({ serverUrl: "http://server:1" });
-  expect((await client.phoneInvite("table")).camera_name).toBe("phone_table");
+  expect(await client.cameraInvite("table")).toMatchObject({
+    camera_name: "table",
+    server_url: "wss://camera.example",
+    token: "publishing-token",
+  });
   expect(requested[0]).toMatchObject({
     method: "POST",
     body: JSON.stringify({ label: "table" }),
@@ -251,7 +257,7 @@ test("a plain-text HTTP rejection keeps the server's explanation", async () => {
       }),
   );
   await expect(
-    createRuaHttpClient().phoneInvite("table"),
+    createRuaHttpClient().cameraInvite("table"),
   ).rejects.toMatchObject({
     name: "RuaHttpError",
     status: 422,

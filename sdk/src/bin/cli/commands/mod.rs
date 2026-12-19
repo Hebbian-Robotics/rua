@@ -357,14 +357,14 @@ pub enum CompilationCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum CameraCommand {
-    /// Print a private URL to stream a phone, tablet or webcam as `phone_<label>`.
+    /// Print a private URL to stream a phone, tablet or webcam as `<label>`.
     ///
     /// Open the URL on the camera device. Use --raw for JSON with the QR image,
     /// LiveKit server_url and publishing token. Keep these credentials private.
     ///
     /// Example: rua camera invite table_left
     Invite {
-        /// Camera location using lowercase letters, digits and underscores.
+        /// Unique camera name using 1–40 lowercase letters, digits and underscores.
         label: String,
     },
     /// List the cameras the media service knows, as a JSON array of {name, available}.

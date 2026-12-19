@@ -22,7 +22,7 @@ they do not require implementing a model loop or custom formatter.
 
 Async Rust client for RUA: submit jobs, run direct commands, read
 state, preview poses, follow run telemetry, and use the server's HTTP routes
-(cameras, recordings, traces, phone invites). It depends on `hebbian-rua-contracts`
+(cameras, recordings, traces, camera invites). It depends on `hebbian-rua-contracts`
 and light networking crates only (tokio and reqwest), never on the
 controller, server, `LiveKit` or axum. Wire types are re-exported as
 `hebbian_rua::contracts`.
@@ -111,7 +111,7 @@ submission with the same ID after losing its response.
   `disconnect_from_robot` or the last clone is dropped. `use_connection` sends
   commands through a connection that another process keeps open.
 - `camera_names`, `camera_jpeg`,
-  `recording_status`, `phone_invite`, `list_traces` and
+  `recording_status`, `camera_invite`, `list_traces` and
   `download_trace` (gzip bytes selected by the listed trace ID) are thin HTTP helpers.
 
 Run `cargo test --locked -p hebbian-rua` for SDK unit and event-stream tests.

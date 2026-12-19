@@ -452,7 +452,7 @@ mod tests {
         let snapshots = Snapshots::default();
         snapshots.register_local_frames("wrist");
         snapshots.frames.register(TrackIdentity {
-            participant: "phone_overhead".into(),
+            participant: "overhead".into(),
             track_sid: "remote".into(),
         });
         let frame = |jpeg| CameraFrame {
