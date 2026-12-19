@@ -1,6 +1,6 @@
 [package]
 name = "hebbian-rua"
-version = "0.2.7"
+version = "0.3.0"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT"
@@ -29,7 +29,7 @@ clap = { version = "4.6.9", features = ["derive", "env"], optional = true }
 crossterm = { version = "0.29", default-features = false, features = ["event-stream", "windows"], optional = true }
 base64 = "0.23"
 gethostname = { version = "1", optional = true }
-hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.2.7", path = "../contracts" }
+hebbian-contracts = { package = "hebbian-rua-contracts", version = "0.3.0", path = "../contracts" }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 schemars = "1"
