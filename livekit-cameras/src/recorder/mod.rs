@@ -189,9 +189,9 @@ fn finalize_recording(
     let finish_result = archive.finish();
     // WHY: A failed periodic flush poisons GroupedWriter, so preserve its original I/O error.
     flush_result?;
-    finish_result?;
-    status_result?;
     interruption_marker_result?;
+    status_result?;
+    finish_result?;
     if server_exited {
         // WHY: Distinct from a requested stop, so the exit status says it ended early.
         return Err(RecorderError::ServerExited);
