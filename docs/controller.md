@@ -155,20 +155,13 @@ cargo run --locked -p hebbian-rua-server -- controller --pair --server-endpoint 
 For subsequent starts, run `cargo run --locked -p hebbian-rua-server -- controller`.
 Use a distinct `--connection-file PATH` on both invocations for each group.
 
-The enrolled supervisor waits for the assigned adapter and retries transient
-bus and connection failures. Configuration errors and failed motor safety
-checks require operator intervention. After a stream loss, the controller
-can stop motion and attempt a quick reconnect while retaining the bus. The
-new session requires fresh feedback from every arm. If reconnect fails, guard
-recovery and the normal torque-off startup check apply. Check each arm's mode
-and inspect the interrupted job before starting fresh. Interrupted commands
-are never replayed.
+The controller waits for its adapter and reconnects after brief stream loss.
+Check feedback and arm state before resuming. Interrupted commands are never replayed.
 
-For automatic startup, run `hebbian-rua-server controller` as the enrollment
-user with the same connection file in a macOS LaunchAgent or Linux systemd
-user service. Disable service-manager retries. For systemd, set
-`KillMode=process` and `SendSIGKILL=no` so RUA can supervise reconnects
-and the independent guard can finish.
+Run the saved connection under a service manager for automatic recovery.
+Exit 75 requests a restart after guard cleanup. Exit 1 indicates an error
+to investigate. On systemd use `Restart=no`, `RestartForceExitStatus=75`,
+`KillMode=process` and `SendSIGKILL=no` so the guard can finish.
 
 ### Launch a Unix controller with a provisioned credential
 
@@ -218,7 +211,7 @@ The controller initiates the connection, so it needs outbound TCP access to the
 TLS listener. With the explicit `--server-endpoint` launch above, the controller
 exits if it loses the server connection. Follow the arm recovery procedure
 before restarting it. A controller started from a saved enrollment can
-reconnect while supervising a hold. Its supervisor retries transient failures.
+reconnect while supervising a hold.
 
 Keep model meshes under the URDF directory. The assignment transfer supports
 self-contained ONNX policy files. The Unix client uses the
@@ -244,25 +237,13 @@ hebbian-rua-server motor-runtime --directory "$HOME/.local/share/rua/pair" --har
 hebbian-rua-server controller --motor-runtime "$HOME/.local/share/rua/pair" --connection-file "$HOME/.config/rua/pair.json"
 ```
 
-For external supervision, run each command as its own service. Pass
-`--external-supervisor` to `motor-runtime` or set
-`RUA_MOTOR_EXTERNAL_SUPERVISOR=true` to delegate process restarts.
-After the independent guard releases the device, the service exits with
-code 75 for a retry or a retired assignment, 1 for a fatal error and 0 on
-an orderly stop. Without the flag, RUA retries transient failures itself.
-The network worker reconnects to its peers while its process stays alive.
+Run each command as a separate service. Restart a failed worker within
+five seconds for motor handoff. The motor runtime uses the same exit codes
+as the enrolled controller.
 
-Give each service a separate `--health-address` such as `127.0.0.1:9091`.
-These optional HTTP endpoints have no authentication. Keep them private.
-`GET /livez` returns 200 while the service can respond. `GET /readyz`
-returns 200 for an activated connection and 503 while waiting for one.
-Check arm state separately for faults and feedback freshness. Restart failed
-processes on exit. A readiness failure alone can mean a peer is restarting.
-
-Send SIGTERM to the worker for planned handoff. After a crash, the motor
-runtime allows five seconds for reattachment. A one-second worker restart
-delay leaves time for startup and authentication. Check the resulting arm
-state before issuing a new command.
+For probes, give each service a private `--health-address` such as
+`127.0.0.1:9091`. Check `/livez` for responsiveness and `/readyz` for an
+active connection. A missing peer can make a healthy process unready.
 
 The controller connects to the motor runtime using bidirectional gRPC over
 `motor.sock`. This private Unix socket requires no TCP port. Deploy both

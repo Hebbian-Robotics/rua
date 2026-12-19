@@ -344,24 +344,6 @@ pub(crate) fn run_guarded_controller(
     Ok(ControllerExit::Retry)
 }
 
-pub fn supervise_enrolled_controller(
-    command: &mut Command,
-    shutdown: &std::sync::atomic::AtomicBool,
-) -> anyhow::Result<()> {
-    use std::sync::atomic::Ordering;
-    use std::time::Duration;
-
-    while let ControllerExit::Retry = run_guarded_controller(command, shutdown)? {
-        for _ in 0..20 {
-            if shutdown.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-    Ok(())
-}
-
 pub const ENROLLED_CONTROLLER_RETRY: i32 = 75;
 
 #[cfg(test)]
