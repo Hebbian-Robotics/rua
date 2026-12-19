@@ -160,8 +160,20 @@ Check feedback and arm state before resuming. Interrupted commands are never rep
 
 Run the saved connection under a service manager for automatic recovery.
 Exit 75 requests a restart after guard cleanup. Exit 1 indicates an error
-to investigate. On systemd use `Restart=no`, `RestartForceExitStatus=75`,
-`KillMode=process` and `SendSIGKILL=no` so the guard can finish.
+to investigate. For systemd, use this policy to retry every two seconds
+through extended outages and let the guard finish on shutdown.
+
+```ini
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=no
+RestartForceExitStatus=75
+RestartSec=2s
+KillMode=process
+SendSIGKILL=no
+```
 
 ### Launch a Unix controller with a provisioned credential
 
