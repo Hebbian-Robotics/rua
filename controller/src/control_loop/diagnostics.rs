@@ -201,6 +201,43 @@ mod tests {
     }
 
     #[test]
+    fn dropped_windows_preserve_counters_without_replaying_recent_motion() -> anyhow::Result<()> {
+        let (reports, received) = sync_channel(1);
+        let mut diagnostics = Diagnostics {
+            reports,
+            arms: vec![Arm::new(1)],
+            last_feedback: vec![None],
+            next_report: Instant::now() + REPORT_INTERVAL,
+            window: Window::default(),
+        };
+        let interval = Duration::from_millis(100);
+        let observe = |diagnostics: &mut Diagnostics, position| {
+            diagnostics.observe(
+                interval,
+                false,
+                [FeedbackState::Fresh(&[position], None)].into_iter(),
+            );
+        };
+        observe(&mut diagnostics, 0.0);
+        for position in [0.25, 0.75] {
+            diagnostics.next_report = Instant::now();
+            observe(&mut diagnostics, position);
+        }
+        let first = received.try_recv()?;
+        assert_eq!(first.total.duration, interval);
+        assert_eq!(first.total.travel, 0.25);
+
+        diagnostics.next_report = Instant::now();
+        observe(&mut diagnostics, 0.75);
+        let idle = received.try_recv()?;
+        assert_eq!(idle.total.duration, interval * 2);
+        assert_eq!(idle.total.travel, 0.75);
+        assert_eq!(idle.motion.duration, Duration::ZERO);
+        assert_eq!(idle.motion.travel, 0.0);
+        Ok(())
+    }
+
+    #[test]
     fn a_report_captures_deadline_misses_and_stale_feedback() -> anyhow::Result<()> {
         let (reports, received) = sync_channel(1);
         let now = Instant::now();
