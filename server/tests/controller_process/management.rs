@@ -1621,12 +1621,17 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     Ok(())
 }
 
-async fn stop_service(service: &mut Child) -> Result<()> {
+fn request_stop(service: &Child) -> Result<()> {
     let pid = service.id().context("Service has already exited")?;
     nix::sys::signal::kill(
         nix::unistd::Pid::from_raw(i32::try_from(pid)?),
         nix::sys::signal::Signal::SIGTERM,
     )?;
+    Ok(())
+}
+
+async fn stop_service(service: &mut Child) -> Result<()> {
+    request_stop(service)?;
     assert!(timeout(STARTUP, service.wait()).await??.success());
     Ok(())
 }
@@ -1703,11 +1708,25 @@ async fn wait_for_readiness(
     .await?
 }
 
+struct SupervisedMotor(Child);
+
+impl Drop for SupervisedMotor {
+    fn drop(&mut self) {
+        // WHY: Killing the supervisor would orphan the loop in its own process group.
+        if self.0.id().is_some() && request_stop(&self.0).is_ok() {
+            let deadline = std::time::Instant::now() + STARTUP;
+            while matches!(self.0.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
 struct SupervisedPair {
     motor_health: std::net::SocketAddr,
     worker_health: std::net::SocketAddr,
     server: Server,
-    motor: Child,
+    motor: SupervisedMotor,
     controller: tokio::process::Command,
     endpoint: tonic::transport::Endpoint,
     credential: String,
@@ -1734,15 +1753,16 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
     let motor_health = motor_listener.local_addr()?;
     let worker_health = worker_listener.local_addr()?;
     drop((motor_listener, worker_listener));
-    let motor = tokio::process::Command::new(executable)
-        .current_dir(directory)
-        .env("RUA_MOTOR_EXTERNAL_SUPERVISOR", "true")
-        .args(["motor-runtime", "--health-address"])
-        .arg(motor_health.to_string())
-        .arg("--directory")
-        .arg(&private)
-        .kill_on_drop(true)
-        .spawn()?;
+    let motor = SupervisedMotor(
+        tokio::process::Command::new(executable)
+            .current_dir(directory)
+            .env("RUA_MOTOR_EXTERNAL_SUPERVISOR", "true")
+            .args(["motor-runtime", "--health-address"])
+            .arg(motor_health.to_string())
+            .arg("--directory")
+            .arg(&private)
+            .spawn()?,
+    );
     let mut controller = tokio::process::Command::new(executable);
     controller
         .current_dir(directory)
@@ -1831,7 +1851,7 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
         Some(controller_frame::Message::Ready(_))
     ));
     drop(candidate);
-    let status = tokio::time::timeout_at(deadline, motor.wait()).await??;
+    let status = tokio::time::timeout_at(deadline, motor.0.wait()).await??;
     assert_eq!(
         status.code(),
         Some(hebbian_rua_server::controller_process::ENROLLED_CONTROLLER_RETRY)
@@ -1906,7 +1926,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     stop_service(&mut first).await?;
     // CONSTRAINT: A planned replacement can outlast the five-second loss-of-transport deadline.
     sleep(Duration::from_secs(6)).await;
-    assert!(motor.try_wait()?.is_none());
+    assert!(motor.0.try_wait()?.is_none());
     wait_for_readiness(&server.http, motor_health, StatusCode::SERVICE_UNAVAILABLE).await?;
     let offline = server.group.status_in_maintenance(&reservation).await?;
     assert!(!matches!(offline.controller, ControllerStatus::Online));
@@ -1944,7 +1964,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         .group
         .status_for_motor_attachment(&reservation, replacement)
         .await?;
-    assert!(motor.try_wait()?.is_none());
+    assert!(motor.0.try_wait()?.is_none());
     set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
     let mut target = resumed.desired.configuration;
     target.arms.remove("right");
@@ -1959,7 +1979,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     assert!(server.group.verify(1, Some(&reservation)).await.is_err());
     server.group.release(1, &reservation).await?;
     server.group.verify(1, None).await?;
-    stop_service(&mut motor).await?;
+    stop_service(&mut motor.0).await?;
     wait_for_readiness(&server.http, worker_health, StatusCode::SERVICE_UNAVAILABLE).await?;
     stop_service(&mut second).await?;
     Ok(())
