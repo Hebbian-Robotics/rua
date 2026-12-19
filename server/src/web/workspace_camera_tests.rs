@@ -454,3 +454,43 @@ async fn recovery_coalesces_abandoned_grants_and_waits_out_the_join_window() -> 
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn delayed_camera_revocation_preserves_a_same_second_replacement() -> anyhow::Result<()> {
+    #[derive(prost::Message)]
+    struct ParticipantJoin {
+        #[prost(int64, tag = "17")]
+        joined_at_ms: i64,
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let credentials = Credentials::from_values([
+        Some(format!("http://{}", listener.local_addr()?)),
+        Some("fixture-key".into()),
+        Some("fixture-secret".into()),
+    ])?;
+    let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let routes = removal_service(sender, Arc::new(tokio::sync::Notify::new())).route(
+        "/twirp/livekit.RoomService/GetParticipant",
+        post(|| async {
+            ParticipantJoin {
+                joined_at_ms: 1_800_000_000_456,
+            }
+            .encode_to_vec()
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    let camera = CameraName::try_from("wrist")?;
+    let joined = std::time::UNIX_EPOCH + Duration::from_millis(1_800_000_000_456);
+    let millisecond = Duration::from_millis(1);
+    revoke_publisher(&credentials, "robot", &camera, joined - millisecond).await;
+    assert!(received.is_empty());
+
+    revoke_publisher(&credentials, "robot", &camera, joined + millisecond).await;
+    let removal = next_removal(&mut received, "former publisher still connected").await?;
+    assert_eq!(removal.room, "robot");
+    assert_eq!(removal.identity, "wrist");
+    assert_eq!(removal.revoke_token_ts, 1_800_000_000);
+    server.abort();
+    Ok(())
+}
