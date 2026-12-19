@@ -142,37 +142,23 @@ a JSON configuration file:
 Set `RUA_WORKSPACE_INTROSPECTION_SECRET` to the confidential introspection
 client's secret. Configure the provider to return the token issuer, audience,
 subject, expiry, OAuth client ID, and bearer token type in its introspection response. Register
-the public CLI client using the
-[CLI sign-in guide](cloud-quickstart.md#configure-cli-sign-in-for-a-gateway).
-Set `scopes` to the scopes that issue a token for your configured audience.
-The default scopes are `openid` and `offline_access`. The server publishes
-its CLI profile at `/rua-cloud.json`.
+a public native client with callback `http://127.0.0.1:8764/oauth/callback`,
+S256 PKCE, token endpoint authentication method `none`, and authorization
+response issuer identification. Match the provider issuer exactly and request
+scopes for an expiring API access token and a refresh token.
 
-When upgrading an instance that served the workspace browser pages, remove
-`browser_client_id` and `browser_url` from the identity configuration. Remove `RUA_WORKSPACE_BROWSER_SECRET` from its service
-environment.
+RUA publishes the CLI profile at `/rua-cloud.json`. A custom gateway must
+publish `apiUrl`, `oidcIssuer`, `clientId` and any custom `scopes` there,
+validate tokens and enforce workspace permissions.
 
 Configure the HTTPS reverse proxy to overwrite
 `client_ip_header` with a single client IP derived from the proxy's trusted
 connection information. Keep the Rua port on loopback and route external
 requests through that proxy so callers cannot supply their own client IP.
 
-Accounts can use any number of robots, streams and downloads at once. To
-protect a server with many users, add `concurrency_limits` to the same file:
-
-```json
-{
-  "concurrency_limits": {
-    "camera_viewers": { "total": 200 },
-    "downloads": { "total": 64, "per_account": 12 }
-  }
-}
-```
-
-Limits can be set for `camera_viewers`, `event_streams`, `robot_connections`,
-`downloads` and `job_submissions`. `total` covers the whole server and
-`per_account` each signed-in account. Leave either out for no limit. A request
-over a limit gets a `429` response.
+Optional `concurrency_limits` set `total` or `per_account` limits on
+`camera_viewers`, `event_streams`, `robot_connections`, `downloads` and
+`job_submissions`. Omitted limits are unlimited. Excess requests receive HTTP 429.
 
 With the built-in catalog, the configured operator can create workspaces,
 move arms and grant membership. API tokens cannot assign hardware.

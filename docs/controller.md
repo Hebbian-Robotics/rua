@@ -158,22 +158,9 @@ Use a distinct `--connection-file PATH` on both invocations for each group.
 The controller waits for its adapter and reconnects after brief stream loss.
 Check feedback and arm state before resuming. Interrupted commands are never replayed.
 
-Run the saved connection under a service manager for automatic recovery.
-Exit 75 requests a restart after guard cleanup. Exit 1 indicates an error
-to investigate. For systemd, use this policy to retry every two seconds
-through extended outages and let the guard finish on shutdown.
-
-```ini
-[Unit]
-StartLimitIntervalSec=0
-
-[Service]
-Restart=no
-RestartForceExitStatus=75
-RestartSec=2s
-KillMode=process
-SendSIGKILL=no
-```
+For automatic recovery, configure your service manager to restart on exit
+75 after a short delay. Allow the guard to finish during shutdown. Exit 1
+indicates an error to investigate.
 
 ### Launch a Unix controller with a provisioned credential
 
@@ -209,15 +196,9 @@ On the arm computer, start the controller.
 hebbian-rua-server controller --server-endpoint https://controller.example.com:8793
 ```
 
-The controller downloads a manifest with the arm configuration, USB serial,
-and model digest. It matches the USB adapter by serial. On Unix, controllers
-under the same OS account share a model cache at
-`$XDG_CACHE_HOME/rua/controller-models` (default
-`~/.cache/rua/controller-models`). A controller downloads model assets by
-digest on a cache miss and
-checks the digest before reusing or saving them. Arms using the same assets
-share one cache entry even when their calibration and USB serials differ. See [server configuration](#configuring-the-server)
-for manual setup and supported model files.
+The controller matches adapters by USB serial and caches verified models by
+digest under `$XDG_CACHE_HOME/rua/controller-models` (default
+`~/.cache/rua/controller-models`).
 
 The controller initiates the connection, so it needs outbound TCP access to the
 TLS listener. With the explicit `--server-endpoint` launch above, the controller
