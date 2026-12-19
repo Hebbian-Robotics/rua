@@ -292,6 +292,7 @@ impl GuardedController {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ControllerExit {
     Shutdown,
     Retry,
