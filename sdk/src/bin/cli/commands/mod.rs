@@ -21,7 +21,7 @@ macro_rules! job_request_example {
     };
 }
 
-const ABOUT: &str = "Commands print one JSON value on stdout and exit. The phone-invite command prints its URL
+const ABOUT: &str = "Commands print one JSON value on stdout and exit. The camera invite command prints its URL
 as plain text unless you pass --raw.
 
 Motion flags name their units. Use millimetres for world positions (+X forward, +Y left,
@@ -166,14 +166,7 @@ pub enum Command {
     /// Run a job across one or more arms, cancel a run, or inspect it.
     #[command(subcommand)]
     Job(JobCommand),
-    /// Print an invite URL that streams a phone as camera `phone_<label>`.
-    ///
-    /// Example: rua phone-invite table_left
-    PhoneInvite {
-        /// Where the phone is placed: lowercase letters, digits and underscores.
-        label: String,
-    },
-    /// List the cameras, or save a JPEG frame.
+    /// Invite a browser camera, list cameras, or save a JPEG frame.
     ///
     /// Use `rua camera list` to get the camera names on the connected server.
     /// To discover USB devices on the server host, run `hebbian-rua-server camera devices`.
@@ -364,6 +357,16 @@ pub enum CompilationCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum CameraCommand {
+    /// Print a private URL to stream a phone, tablet or webcam as `phone_<label>`.
+    ///
+    /// Open the URL on the camera device. Use --raw for JSON with the QR image,
+    /// LiveKit server_url and publishing token. Keep these credentials private.
+    ///
+    /// Example: rua camera invite table_left
+    Invite {
+        /// Camera location using lowercase letters, digits and underscores.
+        label: String,
+    },
     /// List the cameras the media service knows, as a JSON array of {name, available}.
     ///
     /// Example: rua camera list
@@ -449,7 +452,7 @@ mod tests {
             &["session", "status"],
             &["session", "list", "--last", "7d"],
             &["disable", "arm", "--immediately"],
-            &["phone-invite", "table_left"],
+            &["camera", "invite", "table_left", "--raw"],
             &["camera", "list"],
             &["camera", "snapshot", "wrist", "--out", "wrist.jpg"],
             &["debug", "traces", "list"],

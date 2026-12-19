@@ -1748,6 +1748,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "crossterm",
+ "form_urlencoded",
  "futures-util",
  "gethostname",
  "hebbian-rua-contracts",

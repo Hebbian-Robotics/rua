@@ -168,11 +168,11 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
                         )
                 )
         );
-    let invite_url_only = matches!(cli.command, Command::PhoneInvite { .. }) && !raw;
+    let camera_invite = matches!(cli.command, Command::Camera(CameraCommand::Invite { .. }));
     match execute(cli).await {
         Ok(value) => {
-            if invite_url_only && let Some(url) = value.get("url").and_then(Value::as_str) {
-                println!("{url}");
+            if camera_invite {
+                println!("{}", output::format_camera_invite(value, raw));
             } else {
                 println!("{}", print_compactable(value, raw));
             }
@@ -316,9 +316,6 @@ async fn dispatch(
             )
         }
         Command::Debug(DebugCommand::Recording) => json_value(&server.recording_status().await?),
-        Command::PhoneInvite { label } => {
-            json_value(&server.phone_invite(&PhoneInviteRequest { label }).await?)
-        }
         Command::Camera(command) => camera(server, command).await,
         Command::Debug(DebugCommand::Traces(command)) => traces(server, command).await,
     }
@@ -584,6 +581,9 @@ fn require_completed_job_run(record: &JobRun) -> Result<(), Failure> {
 
 async fn camera(server: &RuaClient, command: CameraCommand) -> Result<Value, Failure> {
     match command {
+        CameraCommand::Invite { label } => {
+            json_value(&server.phone_invite(&PhoneInviteRequest { label }).await?)
+        }
         CameraCommand::List => json_value(&server.list_cameras().await?),
         CameraCommand::Snapshot { name, out } => {
             let frame = server.camera_jpeg(&name).await?;

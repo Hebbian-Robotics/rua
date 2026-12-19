@@ -19,6 +19,20 @@ geometry, frames, and camera names. Use the commands that answer what you
 need for the task. Current feedback from the selected robot can often serve
 several steps of a task.
 
+### Add a browser camera
+
+For a phone, tablet or laptop webcam, run
+`rua camera invite overhead --robot ROBOT_ID --raw` once, replacing `overhead`
+with the camera location.
+Give the user the private `url` or display `qr_code_image` locally for scanning.
+For manual setup use `server_url` and `token` when present. Keep credentials
+out of shared logs and third-party QR services.
+See [camera setup](https://github.com/Hebbian-Robotics/rua/blob/main/docs/cameras.md#add-a-phone).
+
+Ask the user to open the link and select **Start streaming**. Check
+`rua camera list --robot ROBOT_ID` for the returned `camera_name`, then capture
+an observation with that name and verify framing before relying on the view.
+
 ### Connect before moving
 
 Run `rua connect --robot ROBOT_ID` before `rua enable` or `rua job run`. Every
