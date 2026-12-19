@@ -295,6 +295,7 @@ impl GuardedController {
 pub fn supervise_enrolled_controller(
     command: &mut Command,
     shutdown: &std::sync::atomic::AtomicBool,
+    external_supervisor: bool,
 ) -> anyhow::Result<()> {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -335,6 +336,11 @@ pub fn supervise_enrolled_controller(
             status.success() || status.code() == Some(ENROLLED_CONTROLLER_RETRY),
             "Controller stopped with {status}"
         );
+        if external_supervisor {
+            // WHY: A retired assignment also needs a new process to fetch its replacement.
+            drop(scratch);
+            std::process::exit(ENROLLED_CONTROLLER_RETRY);
+        }
         for _ in 0..20 {
             if shutdown.load(Ordering::Acquire) {
                 return Ok(());

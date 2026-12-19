@@ -29,30 +29,40 @@ pub(crate) fn run_motor_runtime(
     directory: PathBuf,
     hardware: bool,
     managed_child: bool,
+    external_supervisor: bool,
+    health_address: Option<std::net::SocketAddr>,
 ) -> anyhow::Result<()> {
     let shutdown = shutdown_flag()?;
     let address = socket::socket_path(&directory)?;
     if managed_child {
-        return retry_connection(run_owner(&directory, &address, hardware, &shutdown), true);
+        return retry_connection(
+            run_owner(&directory, &address, hardware, &shutdown, health_address),
+            true,
+        );
     }
     let mut command =
         std::process::Command::new(hebbian_rua_controller::running_executable_for_child()?);
     command
+        .env_remove("RUA_MOTOR_EXTERNAL_SUPERVISOR")
         .args(["motor-runtime", "--managed-child", "--directory"])
         .arg(directory);
     if hardware {
         command.arg("--hardware");
     }
-    supervise_enrolled_controller(&mut command, &shutdown)
+    if let Some(address) = health_address {
+        command.arg("--health-address").arg(address.to_string());
+    }
+    supervise_enrolled_controller(&mut command, &shutdown, external_supervisor)
 }
 
 struct Listener {
     incoming: mpsc::Receiver<Accepted>,
+    health: super::health::Health,
     _runtime: tokio::runtime::Runtime,
 }
 
 impl Listener {
-    fn bind(address: &Path) -> anyhow::Result<Self> {
+    fn bind(address: &Path, health_address: Option<std::net::SocketAddr>) -> anyhow::Result<Self> {
         let lock = File::options()
             .create(true)
             .mode(0o600)
@@ -76,6 +86,7 @@ impl Listener {
             .worker_threads(1)
             .enable_all()
             .build()?;
+        let health = runtime.block_on(super::health::Health::listen(health_address))?;
         let (accepted, incoming) = mpsc::sync_channel(1);
         let service = MotorRuntimeServer::new(MotorService {
             runtime_id: MotorRuntimeId(*uuid::Uuid::new_v4().as_bytes()),
@@ -100,6 +111,7 @@ impl Listener {
         });
         Ok(Self {
             incoming,
+            health,
             _runtime: runtime,
         })
     }
@@ -109,6 +121,7 @@ impl Listener {
         shutdown: &AtomicBool,
         deadline: Option<Instant>,
     ) -> anyhow::Result<Option<Accepted>> {
+        self.health.observe(None);
         while !shutdown.load(Ordering::Acquire) {
             let remaining = deadline.map_or(ACCEPT_INTERVAL, |end| {
                 end.saturating_duration_since(Instant::now())
@@ -123,6 +136,7 @@ impl Listener {
                         deadline.is_none_or(|end| Instant::now() < end),
                         "Controller handoff expired"
                     );
+                    self.health.observe(session.activation.clone());
                     session.socket.deadline = deadline;
                     return Ok(Some((assignment, session)));
                 }
@@ -141,8 +155,9 @@ fn run_owner(
     address: &Path,
     hardware: bool,
     shutdown: &Arc<AtomicBool>,
+    health_address: Option<std::net::SocketAddr>,
 ) -> anyhow::Result<()> {
-    let listener = Listener::bind(address)?;
+    let listener = Listener::bind(address, health_address)?;
     let Some((assignment, mut session)) = listener.accept(shutdown, None)? else {
         return Ok(());
     };

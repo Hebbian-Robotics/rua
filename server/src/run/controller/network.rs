@@ -27,6 +27,7 @@ pub(super) fn run(
     target: &ControllerTarget,
     directory: &Path,
     shutdown: &AtomicBool,
+    health_address: Option<std::net::SocketAddr>,
 ) -> anyhow::Result<()> {
     ensure!(
         target.endpoint.uri().scheme_str() == Some("https"),
@@ -34,6 +35,7 @@ pub(super) fn run(
     );
     let address = socket::socket_path(directory)?;
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+        let health = super::health::Health::listen(health_address).await?;
         while !shutdown.load(Ordering::Acquire) {
             let connection = tokio::select! {
                 () = stopping(shutdown) => break,
@@ -41,14 +43,17 @@ pub(super) fn run(
             };
             let result = match connection {
                 Ok((stream, cloud, assignment)) => {
+                    let activated = std::sync::Arc::new(AtomicBool::new(false));
+                    health.observe(Some(activated.clone()));
                     let traces = assignment.trace_directories(directory);
                     tokio::select! {
-                        result = relay(stream, cloud, shutdown) => result,
+                        result = relay(stream, cloud, shutdown, &activated) => result,
                         () = keep_shipping(target.clone(), traces) => anyhow::bail!("Trace shipping stopped"),
                     }
                 }
                 Err(error) => Err(error),
             };
+            health.observe(None);
             if let Err(error) = result {
                 tracing::warn!(error = %format_args!("{error:#}"), "Controller disconnected, retrying");
             }
@@ -128,6 +133,7 @@ async fn relay(
     stream: MotorStream,
     cloud: ControllerStream,
     shutdown: &AtomicBool,
+    activated: &AtomicBool,
 ) -> anyhow::Result<()> {
     let ControllerStream {
         mut incoming,
@@ -154,11 +160,20 @@ async fn relay(
                 () = stopping(shutdown) => Message::Detach(wire::MotorDetach {}),
                 frame = incoming.message() => Message::Server(frame?.context("Server connection ended")?),
             };
+            let activating = matches!(
+                &message,
+                Message::Server(wire::ServerFrame {
+                    message: Some(wire::server_frame::Message::Activated(_))
+                })
+            );
             let detach = matches!(message, Message::Detach(_));
             let input = MotorInput {
                 message: Some(message),
             };
             timeout(WRITE_TIMEOUT, requests.send(input)).await??;
+            if activating || detach {
+                activated.store(activating, Ordering::Release);
+            }
             if detach {
                 return Ok::<_, anyhow::Error>(());
             }

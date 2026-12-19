@@ -1677,7 +1677,35 @@ async fn wait_pair(server: &Server, mode: ArmMode) -> Result<ConfigurationStatus
     .with_context(|| format!("Waiting for both arms to report {mode:?}"))?
 }
 
+async fn wait_for_readiness(
+    http: &Client,
+    address: std::net::SocketAddr,
+    expected: StatusCode,
+) -> Result<()> {
+    timeout(STARTUP, async {
+        loop {
+            if http
+                .get(format!("http://{address}/readyz"))
+                .send()
+                .await?
+                .status()
+                == expected
+            {
+                http.get(format!("http://{address}/livez"))
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                return Ok(());
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?
+}
+
 struct SupervisedPair {
+    motor_health: std::net::SocketAddr,
+    worker_health: std::net::SocketAddr,
     server: Server,
     motor: Child,
     controller: tokio::process::Command,
@@ -1701,17 +1729,26 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
             .is_err()
     );
     let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
-    // WHY: Observe the actual loop process. A supervisor could otherwise mask an outage by restarting it.
+    let motor_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let worker_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let motor_health = motor_listener.local_addr()?;
+    let worker_health = worker_listener.local_addr()?;
+    drop((motor_listener, worker_listener));
     let motor = tokio::process::Command::new(executable)
         .current_dir(directory)
-        .args(["motor-runtime", "--managed-child", "--directory"])
+        .env("RUA_MOTOR_EXTERNAL_SUPERVISOR", "true")
+        .args(["motor-runtime", "--health-address"])
+        .arg(motor_health.to_string())
+        .arg("--directory")
         .arg(&private)
         .kill_on_drop(true)
         .spawn()?;
     let mut controller = tokio::process::Command::new(executable);
     controller
         .current_dir(directory)
-        .args(["controller", "--motor-runtime"])
+        .args(["controller", "--health-address"])
+        .arg(worker_health.to_string())
+        .arg("--motor-runtime")
         .arg(&private)
         .arg("--server-endpoint")
         .arg(format!("https://localhost:{}", address.port()))
@@ -1724,6 +1761,8 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
         .env_remove("SSL_CERT_DIR")
         .kill_on_drop(true);
     Ok(SupervisedPair {
+        motor_health,
+        worker_health,
         server,
         motor,
         controller,
@@ -1747,6 +1786,7 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
         mut controller,
         endpoint,
         credential,
+        ..
     } = supervised_pair(temporary.path()).await?;
     let mut connection = controller.spawn()?;
     server.ready(&["left", "right"]).await?;
@@ -1832,12 +1872,17 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     let temporary = tempfile::tempdir()?;
     let SupervisedPair {
         server,
+        motor_health,
+        worker_health,
         mut motor,
         mut controller,
         ..
     } = supervised_pair(temporary.path()).await?;
     let mut first = controller.spawn()?;
     let initial = server.ready(&["left", "right"]).await?;
+    for address in [motor_health, worker_health] {
+        wait_for_readiness(&server.http, address, StatusCode::OK).await?;
+    }
     server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     server.end_session().await?;
@@ -1862,6 +1907,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     // CONSTRAINT: A planned replacement can outlast the five-second loss-of-transport deadline.
     sleep(Duration::from_secs(6)).await;
     assert!(motor.try_wait()?.is_none());
+    wait_for_readiness(&server.http, motor_health, StatusCode::SERVICE_UNAVAILABLE).await?;
     let offline = server.group.status_in_maintenance(&reservation).await?;
     assert!(!matches!(offline.controller, ControllerStatus::Online));
     // INVARIANT: An invalid candidate must leave the original handoff window open for rollback.
@@ -1880,6 +1926,9 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     assert_eq!(rejection.code(), tonic::Code::FailedPrecondition);
     let mut second = controller.spawn()?;
     let resumed = wait_pair(&server, ArmMode::Holding).await?;
+    for address in [motor_health, worker_health] {
+        wait_for_readiness(&server.http, address, StatusCode::OK).await?;
+    }
     assert_eq!(initial.configuration_id, resumed.configuration_id);
     assert!(initial.motor_runtime_id.is_some());
     assert_eq!(initial.motor_runtime_id, resumed.motor_runtime_id);
@@ -1911,6 +1960,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     server.group.release(1, &reservation).await?;
     server.group.verify(1, None).await?;
     stop_service(&mut motor).await?;
+    wait_for_readiness(&server.http, worker_health, StatusCode::SERVICE_UNAVAILABLE).await?;
     stop_service(&mut second).await?;
     Ok(())
 }
