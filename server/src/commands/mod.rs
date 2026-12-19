@@ -72,6 +72,17 @@ pub(crate) enum Command {
         /// Open the configured hardware backends. Without this flag only stand-ins are accepted.
         #[arg(long, conflicts_with = "protocol")]
         hardware: bool,
+        /// Leave motor process restarts to the service manager after guard cleanup.
+        #[arg(
+            long,
+            env = "RUA_MOTOR_EXTERNAL_SUPERVISOR",
+            requires = "directory",
+            conflicts_with = "managed_child"
+        )]
+        external_supervisor: bool,
+        /// Serve HTTP liveness and readiness probes on this address.
+        #[arg(long, requires = "directory", conflicts_with = "managed_child")]
+        health_address: Option<std::net::SocketAddr>,
         /// Print the local protocol version and exit without opening devices.
         #[arg(long, conflicts_with = "directory")]
         protocol: bool,
@@ -266,6 +277,9 @@ pub(crate) struct ControllerArguments {
     /// Use the independently supervised motor runtime in this private directory.
     #[arg(long, conflicts_with_all = ["arms", "server_pid", "instance", "socket_directory", "hardware", "managed_child", "plant_lag_seconds"])]
     pub(crate) motor_runtime: Option<PathBuf>,
+    /// Serve HTTP liveness and readiness probes for the split network worker.
+    #[arg(long, requires = "motor_runtime")]
+    pub(crate) health_address: Option<std::net::SocketAddr>,
     /// Use a local arm configuration. With no arm arguments, fetch the assigned configuration over HTTPS.
     #[arg(long = "arm", value_parser = parse_arm)]
     pub(crate) arms: Vec<(String, PathBuf)>,

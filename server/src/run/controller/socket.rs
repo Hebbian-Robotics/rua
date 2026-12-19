@@ -128,6 +128,7 @@ impl wire::motor_runtime_server::MotorRuntime for MotorService {
             lock: Arc::clone(&self.lock),
             activation: Arc::clone(&activation),
             deadline: None,
+            readiness_stream: None,
             _permit: Some(permit),
         };
         self.accepted
@@ -153,6 +154,7 @@ pub(super) struct MotorSocket {
     // INVARIANT: Only the serving session owns admission. Its stop handle can
     // outlive the session while the motor loop waits for a replacement.
     _permit: Option<OwnedSemaphorePermit>,
+    readiness_stream: Option<std::os::unix::net::UnixStream>,
 }
 
 impl ControllerConnection for MotorSocket {
@@ -192,6 +194,12 @@ impl ControllerConnection for MotorSocket {
                     );
                     self.lock.write_all_at(receipt.as_bytes(), 0)?;
                     self.activation.store(true, Ordering::Release);
+                    if let Some(path) = std::env::var_os(super::health::MOTOR_READINESS_SOCKET) {
+                        match std::os::unix::net::UnixStream::connect(path) {
+                            Ok(stream) => self.readiness_stream = Some(stream),
+                            Err(error) => tracing::warn!(%error, "Cannot signal motor readiness"),
+                        }
+                    }
                 }
                 ControllerMessage::Ready(_)
                 | ControllerMessage::Request { .. }
@@ -205,6 +213,7 @@ impl ControllerConnection for MotorSocket {
     fn duplicate(&self) -> io::Result<Self> {
         Ok(Self {
             connection: self.connection.duplicate()?,
+            readiness_stream: None,
             _permit: None,
             motor_runtime_id: self.motor_runtime_id,
             activation: Arc::clone(&self.activation),

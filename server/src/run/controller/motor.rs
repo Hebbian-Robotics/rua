@@ -12,7 +12,10 @@ use hebbian_rua_controller::controller_transport::MotorRuntimeId;
 use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, motor::MOTOR_FRAME_LIMIT, wire::motor_runtime_server::MotorRuntimeServer,
 };
-use hebbian_rua_server::controller_process::supervise_enrolled_controller;
+use hebbian_rua_server::controller_process::{
+    ControllerExit, ENROLLED_CONTROLLER_RETRY, run_guarded_controller,
+    supervise_enrolled_controller,
+};
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::transport::Server;
 
@@ -29,6 +32,8 @@ pub(crate) fn run_motor_runtime(
     directory: PathBuf,
     hardware: bool,
     managed_child: bool,
+    external_supervisor: bool,
+    health_address: Option<std::net::SocketAddr>,
 ) -> anyhow::Result<()> {
     let shutdown = shutdown_flag()?;
     let address = socket::socket_path(&directory)?;
@@ -38,12 +43,32 @@ pub(crate) fn run_motor_runtime(
     let mut command =
         std::process::Command::new(hebbian_rua_controller::running_executable_for_child()?);
     command
+        .env_remove("RUA_MOTOR_EXTERNAL_SUPERVISOR")
         .args(["motor-runtime", "--managed-child", "--directory"])
         .arg(directory);
     if hardware {
         command.arg("--hardware");
     }
-    supervise_enrolled_controller(&mut command, &shutdown)
+    command.env_remove(super::health::MOTOR_READINESS_SOCKET);
+    let probes = if let Some(address) = health_address {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let directory = runtime.block_on(super::health::supervise_motor(address, &mut command))?;
+        Some((runtime, directory))
+    } else {
+        None
+    };
+    if !external_supervisor {
+        return supervise_enrolled_controller(&mut command, &shutdown);
+    }
+    let outcome = run_guarded_controller(&mut command, &shutdown)?;
+    drop(probes);
+    match outcome {
+        ControllerExit::Shutdown => Ok(()),
+        ControllerExit::Retry => std::process::exit(ENROLLED_CONTROLLER_RETRY),
+    }
 }
 
 struct Listener {

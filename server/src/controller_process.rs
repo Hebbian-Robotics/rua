@@ -292,6 +292,58 @@ impl GuardedController {
     }
 }
 
+pub(crate) enum ControllerExit {
+    Shutdown,
+    Retry,
+}
+
+pub(crate) fn run_guarded_controller(
+    command: &mut Command,
+    shutdown: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<ControllerExit> {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    if shutdown.load(Ordering::Acquire) {
+        return Ok(ControllerExit::Shutdown);
+    }
+    // WHY: A disconnected child exits immediately. The supervisor owns its scratch
+    // directory so the guard can use the files until it finishes.
+    let scratch = tempfile::tempdir()?;
+    let mut process = GuardedController::spawn(command.env("TMPDIR", scratch.path()))?;
+    let mut stopping = false;
+    let status = loop {
+        if let Some(status) = process.try_wait()? {
+            break status;
+        }
+        if !stopping && shutdown.load(Ordering::Acquire) {
+            let pid = i32::try_from(process.child.id())?;
+            match nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGTERM,
+            ) {
+                Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+                Err(error) => return Err(error.into()),
+            }
+            stopping = true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    while !process.guard_released() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if stopping || shutdown.load(Ordering::Acquire) {
+        return Ok(ControllerExit::Shutdown);
+    }
+    // WHY: A clean server-initiated shutdown retires one assignment. A new
+    // process can fetch the replacement after the guard has released the device.
+    anyhow::ensure!(
+        status.success() || status.code() == Some(ENROLLED_CONTROLLER_RETRY),
+        "Controller stopped with {status}"
+    );
+    Ok(ControllerExit::Retry)
+}
+
 pub fn supervise_enrolled_controller(
     command: &mut Command,
     shutdown: &std::sync::atomic::AtomicBool,
@@ -299,42 +351,7 @@ pub fn supervise_enrolled_controller(
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    while !shutdown.load(Ordering::Acquire) {
-        // WHY: A disconnected child exits immediately. The supervisor owns its scratch
-        // directory so the guard can use the files until it finishes.
-        let scratch = tempfile::tempdir()?;
-        let mut process = GuardedController::spawn(command.env("TMPDIR", scratch.path()))?;
-        let mut stopping = false;
-        let status = loop {
-            if let Some(status) = process.try_wait()? {
-                break status;
-            }
-            if !stopping && shutdown.load(Ordering::Acquire) {
-                let pid = i32::try_from(process.child.id())?;
-                match nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(pid),
-                    nix::sys::signal::Signal::SIGTERM,
-                ) {
-                    Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-                    Err(error) => return Err(error.into()),
-                }
-                stopping = true;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        while !process.guard_released() {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        if stopping || shutdown.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        // WHY: A clean server-initiated shutdown retires one assignment. The
-        // enrolled supervisor stays alive to fetch its replacement after the
-        // old controller and guard have both released the devices.
-        anyhow::ensure!(
-            status.success() || status.code() == Some(ENROLLED_CONTROLLER_RETRY),
-            "Controller stopped with {status}"
-        );
+    while let ControllerExit::Retry = run_guarded_controller(command, shutdown)? {
         for _ in 0..20 {
             if shutdown.load(Ordering::Acquire) {
                 return Ok(());

@@ -19,6 +19,7 @@ use hebbian_rua_server::controller_process::{
 };
 use uuid::Uuid;
 
+mod health;
 mod motor;
 mod network;
 mod socket;
@@ -50,6 +51,7 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
         hardware,
         managed_child,
         motor_runtime,
+        health_address,
     } = arguments;
     ensure!(
         plant_lag_seconds.is_finite() && plant_lag_seconds > 0.0,
@@ -72,7 +74,12 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
             .transpose()?;
         let address = if pair { None } else { server_endpoint };
         let target = ControllerTarget::load(address, None, connection_file)?;
-        return network::run(&target, &directory, shutdown_flag()?.as_ref());
+        return network::run(
+            &target,
+            &directory,
+            shutdown_flag()?.as_ref(),
+            health_address,
+        );
     }
     if let Some(path) = connection_file
         .as_deref()
@@ -290,6 +297,11 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
                 &self.arms,
                 &self.shutdown_requested,
             );
+            // ROBOT-SAFETY: Opening a socket, sending Hello or even writing Ready locally
+            // cannot renew the handoff. Only the server's activation acknowledges success.
+            let acknowledged = session
+                .activation
+                .is_some_and(|state| state.swap(false, Ordering::AcqRel));
             if self.stopping() {
                 return Ok(());
             }
@@ -297,11 +309,6 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
                 .err()
                 .ok_or_else(|| anyhow::anyhow!("Controller connection ended unexpectedly"))?;
             let detached = Instant::now();
-            // ROBOT-SAFETY: Opening a socket, sending Hello or even writing Ready locally
-            // cannot renew the handoff. Only the server's activation acknowledges success.
-            let acknowledged = session
-                .activation
-                .is_some_and(|state| state.load(Ordering::Acquire));
             let deadline = match pending_deadline {
                 Some(end) if !acknowledged => {
                     ensure!(

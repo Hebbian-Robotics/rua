@@ -244,6 +244,26 @@ hebbian-rua-server motor-runtime --directory "$HOME/.local/share/rua/pair" --har
 hebbian-rua-server controller --motor-runtime "$HOME/.local/share/rua/pair" --connection-file "$HOME/.config/rua/pair.json"
 ```
 
+For external supervision, run each command as its own service. Pass
+`--external-supervisor` to `motor-runtime` or set
+`RUA_MOTOR_EXTERNAL_SUPERVISOR=true` to delegate process restarts.
+After the independent guard releases the device, the service exits with
+code 75 for a retry or a retired assignment, 1 for a fatal error and 0 on
+an orderly stop. Without the flag, RUA retries transient failures itself.
+The network worker reconnects to its peers while its process stays alive.
+
+Give each service a separate `--health-address` such as `127.0.0.1:9091`.
+These optional HTTP endpoints have no authentication. Keep them private.
+`GET /livez` returns 200 while the service can respond. `GET /readyz`
+returns 200 for an activated connection and 503 while waiting for one.
+Check arm state separately for faults and feedback freshness. Restart failed
+processes on exit. A readiness failure alone can mean a peer is restarting.
+
+Send SIGTERM to the worker for planned handoff. After a crash, the motor
+runtime allows five seconds for reattachment. A one-second worker restart
+delay leaves time for startup and authentication. Check the resulting arm
+state before issuing a new command.
+
 The controller connects to the motor runtime using bidirectional gRPC over
 `motor.sock`. This private Unix socket requires no TCP port. Deploy both
 services together with the arms disabled or powered off when upgrading to
