@@ -46,7 +46,6 @@ pub fn format_camera_invite(mut invite: Value, raw: bool) -> String {
     if !raw {
         return url.to_owned();
     }
-    // The browser invite carries both manual credentials in its URL fragment.
     if let Some((_, fragment)) = url.split_once('#') {
         let credentials = form_urlencoded::parse(fragment.as_bytes())
             .into_owned()
