@@ -327,6 +327,18 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
             .as_str()
             .is_some_and(|token| !token.is_empty())
     );
+    let (status, refusal) = post_json(
+        address,
+        "/media/camera-invites",
+        &json!({"label": "sim_front"}),
+    );
+    assert_eq!(status, 400, "{refusal}");
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("sim_"))
+    );
+
     let (status, invite) = post_json(
         address,
         "/media/camera-invites",

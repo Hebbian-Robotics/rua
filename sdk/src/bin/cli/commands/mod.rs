@@ -364,7 +364,7 @@ pub enum CameraCommand {
     ///
     /// Example: rua camera invite table_left
     Invite {
-        /// Unique camera name using 1–40 lowercase letters, digits and underscores.
+        /// Unique camera name using 1–40 lowercase letters, digits and underscores. The sim_ prefix is reserved.
         label: String,
     },
     /// List the cameras the media service knows, as a JSON array of {name, available}.

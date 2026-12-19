@@ -296,7 +296,9 @@ opaque. Update the server and clients together. The endpoint is now
 `/media/camera-invites` and the page override is `--camera-page-url`
 or `HEBBIAN_CAMERA_PAGE_URL`.
 
-The label is the exact camera name. Choose a unique name to avoid replacing
+The label is the exact camera name. Browser invites reject names starting
+with `sim_` because snapshots use that prefix for simulator views.
+Choose a unique name to avoid replacing
 another publisher in the same room. To keep an existing feed named
 `phone_overhead`, run `rua camera invite phone_overhead`. Use the same name
 in shared camera records, observations and jobs. See the

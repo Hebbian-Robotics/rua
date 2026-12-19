@@ -27,6 +27,8 @@ pub enum AccessError {
     MissingDefaultProject,
     #[error("invalid camera configuration: {0}")]
     Camera(#[from] hebbian_contracts::InvalidCameraName),
+    #[error("The sim_ prefix is reserved for simulator views. Choose another browser camera name.")]
+    ReservedSimulatorName,
     #[error("LiveKit token: {0}")]
     Token(#[from] livekit_api::access_token::AccessTokenError),
     #[error("LiveKit room service: {0}")]
@@ -340,6 +342,9 @@ impl Credentials {
         label: &str,
         camera_page_url: &str,
     ) -> Result<CameraInvite, AccessError> {
+        if label.starts_with("sim_") {
+            return Err(AccessError::ReservedSimulatorName);
+        }
         camera_reachability(&self.url)?;
         let access = self.camera_access(room, label, CameraLifetime::CameraInvite)?;
         let invite = livekit_camera_invite::camera_invite(

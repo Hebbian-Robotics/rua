@@ -768,6 +768,7 @@ async fn create_camera_invite(
                 | server_access::AccessError::CliConfigurationRead(_)
                 | server_access::AccessError::InvalidCliConfiguration
                 | server_access::AccessError::MissingDefaultProject
+                | server_access::AccessError::ReservedSimulatorName
                 | server_access::AccessError::Camera(_)
                 | server_access::AccessError::Token(_)
                 | server_access::AccessError::Room(_)
