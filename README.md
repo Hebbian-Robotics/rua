@@ -16,7 +16,7 @@ and control SO-101 robot arms.</p>
   <a href="https://github.com/Hebbian-Robotics/rua/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license">
   </a>
-  <a href="https://discord.gg/vacepQvjmg">
+  <a href="https://discord.gg/26w9uAkyMp">
     <img src="https://img.shields.io/badge/Discord-join%20us-5865F2?style=flat-square&amp;logo=discord&amp;logoColor=white" alt="Join the Discord community">
   </a>
 </p>
@@ -186,7 +186,7 @@ Some reading and projects around robot-use agents:
 
 ## Community and contributing
 
-- [Join the Hebbian Robotics Discord](https://discord.gg/vacepQvjmg) to ask questions,
+- [Join the Hebbian Robotics Discord](https://discord.gg/26w9uAkyMp) to ask questions,
   share what you’re building, and discuss contributions.
 - [Open a GitHub issue](https://github.com/Hebbian-Robotics/rua/issues) for reproducible
   bugs and focused feature requests.
