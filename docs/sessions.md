@@ -33,7 +33,7 @@ does not turn off arm power.
 
 A connection lasts while its client is running and online. If a client closes,
 sleeps or loses its network, the server removes it after 30 seconds. It then
-needs to connect again. An [MCP app](mcp.md) has no program running between
+needs to connect again. An MCP app has no program running between
 messages, so it stays connected until it disconnects or the session ends.
 
 ### Idle sessions

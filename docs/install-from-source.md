@@ -208,7 +208,7 @@ Return `SignInClient::ConnectedApp` for a token issued to an app the account
 holder connected. The app can use their robots, but has no operator access and
 cannot manage API tokens, workspaces, members or recordings.
 When the verifier recognizes these apps, return `true` from
-`accepts_connected_apps`. The server then tells [MCP apps](mcp.md) to sign in
+`accepts_connected_apps`. The server then tells MCP apps to sign in
 with the configured issuer.
 Set `verifier` in the shared identity configuration to the name understood
 by the extension. The extension defines its provider-specific options and
