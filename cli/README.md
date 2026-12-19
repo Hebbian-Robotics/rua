@@ -4,7 +4,7 @@ Use `rua` to read robot state, fetch camera images and send commands
 to a running RUA server. The command is built on the RUA Rust SDK.
 Coding agents can chain these commands in the shell. Each invocation runs one command.
 Commands print JSON to stdout, with plain-text
-output for the phone invite URL.
+output for the camera invite URL.
 
 For a server you manage, see [controller configuration](../docs/controller-configuration.md)
 for `rua configuration` and the separate operator credential.
@@ -162,8 +162,7 @@ rua stop
 rua clear-fault
 rua preview-pose
 rua job  run | cancel | inspect | trace | images
-rua phone-invite
-rua camera  list | snapshot
+rua camera  invite | list | snapshot
 rua debug
   operation
   compilation  compile | inspect | import | run
@@ -264,8 +263,14 @@ do not currently request camera capture.
 
 ## Set up live cameras
 
+Run `rua camera invite overhead` to get a private browser link for a phone,
+tablet or laptop webcam.
+Add `--raw` for JSON with `camera_name`, `url`, `qr_code_image`, `server_url`
+and `token`. See [browser camera setup](../docs/cameras.md#add-a-phone)
+for QR and manual connection instructions.
+
 Follow the [camera guide](../docs/cameras.md) to configure LiveKit, select
-devices, list cameras, and watch their feeds. It also covers phone invites and
+devices, list cameras, and watch their feeds. It also covers browser camera invites and
 [options when LiveKit Cloud is unavailable](../docs/cameras.md#when-livekit-cloud-is-unavailable).
 Run `rua camera --help` for CLI commands.
 

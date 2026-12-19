@@ -248,13 +248,23 @@ also watch the feed under **Workspace**.
 
 ## Add a phone
 
-With LiveKit configured, run
-`cargo run --locked -p hebbian-rua --bin rua -- phone-invite overhead` from the
-checkout root on the server host and open the printed URL on your phone.
-You can also use the HTTP request below and open the response’s `url`. On the
-camera page, select **Start streaming**, then allow camera access if the browser
-asks. Check the feed under **Workspace** in the laptop viewer to confirm its
-orientation and framing.
+With LiveKit configured, run `rua camera invite overhead --robot ROBOT_ID`.
+From the checkout root on the server host, you can also run
+`cargo run --locked -p hebbian-rua --bin rua -- camera invite overhead`.
+Open the printed URL on a phone, tablet or laptop with a built-in or USB webcam.
+
+For alternative ways to connect, add `--raw` to the invite command. Keep the
+entire result private. Each invocation creates a new invite.
+
+- Display the `qr_code_image` SVG data URL locally and scan it on the camera
+  device. It encodes the same link as `url`.
+- For manual setup, open [LiveKit Cameras](https://hebbian-robotics.github.io/livekit-cameras/),
+  enter `server_url` and `token` in **Setup**, and save the connection.
+
+Select **Start streaming**, grant camera access and select the intended
+camera if several are available. Check `rua camera list --robot ROBOT_ID`
+for the returned `camera_name` (`phone_overhead` even for a laptop webcam).
+Keep the page open and the device unlocked while streaming.
 
 If camera access is denied, the camera page shows “Camera access was denied.”
 Allow camera access for the camera page in the browser’s site settings, return
