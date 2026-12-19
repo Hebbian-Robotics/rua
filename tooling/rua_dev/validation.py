@@ -144,6 +144,9 @@ def check_rust() -> None:
 
 
 def run_workspace_tests(packages: tuple[str, ...] = ()) -> None:
+    # WHY: Focused server tests use the SDK binary even when invoked outside CI.
+    if "hebbian-rua-server" in packages and "hebbian-rua" not in packages:
+        packages = (*packages, "hebbian-rua")
     selection = [f"--package={package}" for package in packages] or ["--workspace"]
     workspace = ["--locked", *selection, "--all-features"]
     environment = os.environ.copy()
