@@ -22,6 +22,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+const ARCHIVE_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+
 #[derive(clap::Args)]
 pub struct TelemetryArguments {
     #[arg(long, default_value = "http://127.0.0.1:8792")]
@@ -111,6 +113,14 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         state_stopped.cancel();
         result
     });
+    let flush_archive = archive.clone();
+    let flush_stopped = stopped.clone();
+    let flush_task = tokio::spawn(flush_periodically(
+        flush_archive,
+        flush_stopped,
+        ARCHIVE_FLUSH_INTERVAL,
+        || {},
+    ));
     let result = record_camera_rooms(
         arguments.room,
         arguments.camera_rooms,
@@ -121,6 +131,10 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     .await;
     stopped.cancel();
     let state_result = state_task.await;
+    let flush_result = flush_task
+        .await
+        .map_err(RecorderError::from)
+        .and_then(|result| result);
     signal_task.abort();
     if let Some(server_exit_watcher) = server_exit_watcher {
         server_exit_watcher.abort();
@@ -132,19 +146,52 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         .and_then(|()| archive.check_startup());
     let interruption_marker_exists = interruption_marker.try_exists()?;
     let controller_interrupted = archive.controller_interrupted()? || interruption_marker_exists;
-    if interruption_marker_exists {
-        archive.json("/server/recording_errors", &json!({"source": "controller", "detail": "Motor controller unavailable during recording"}), unix_nanoseconds())?;
-    }
+    finalize_recording(
+        &archive,
+        interruption_marker_exists,
+        server_exited,
+        result,
+        state_result,
+        flush_result,
+        controller_interrupted,
+    )
+}
+
+fn finalize_recording(
+    archive: &RecordingArchive,
+    interruption_marker_exists: bool,
+    server_exited: bool,
+    result: Result<(), RecorderError>,
+    state_result: Result<(), RecorderError>,
+    flush_result: Result<(), RecorderError>,
+    controller_interrupted: bool,
+) -> Result<Option<RecordingWarning>, RecorderError> {
+    let interruption_marker_result = if interruption_marker_exists {
+        archive.json(
+            "/server/recording_errors",
+            &json!({"source": "controller", "detail": "Motor controller unavailable during recording"}),
+            unix_nanoseconds(),
+        )
+    } else {
+        Ok(())
+    };
     let status = recording_verdict(
         server_exited,
-        result.as_ref().err().or(state_result.as_ref().err()),
+        result
+            .as_ref()
+            .err()
+            .or(state_result.as_ref().err())
+            .or(flush_result.as_ref().err()),
         controller_interrupted,
     );
     // INVARIANT: Written last, so a reader sees how the recording ended; a file without it was killed.
     let status_result = archive.json("/recording/status", &status, unix_nanoseconds());
     let finish_result = archive.finish();
-    finish_result?;
+    // WHY: A failed periodic flush poisons GroupedWriter, so preserve its original I/O error.
+    flush_result?;
+    interruption_marker_result?;
     status_result?;
+    finish_result?;
     if server_exited {
         // WHY: Distinct from a requested stop, so the exit status says it ended early.
         return Err(RecorderError::ServerExited);
@@ -152,6 +199,39 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     result?;
     state_result?;
     Ok(controller_interrupted.then_some(RecordingWarning::ControllerInterrupted))
+}
+
+async fn flush_periodically<F>(
+    archive: RecordingArchive,
+    stopped: CancellationToken,
+    period: Duration,
+    mut after_flush: F,
+) -> Result<(), RecorderError>
+where
+    F: FnMut() + Send + 'static,
+{
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+
+    loop {
+        tokio::select! {
+            biased;
+            () = stopped.cancelled() => return Ok(()),
+            _ = interval.tick() => {
+                let flush_archive = archive.clone();
+                let flush_result = tokio::task::spawn_blocking(move || flush_archive.flush())
+                    .await
+                    .map_err(RecorderError::from)
+                    .and_then(|result| result);
+                if let Err(error) = flush_result {
+                    stopped.cancel();
+                    return Err(error);
+                }
+                after_flush();
+            }
+        }
+    }
 }
 
 fn recording_verdict(

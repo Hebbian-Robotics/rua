@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufWriter, Seek, Write},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -22,7 +22,7 @@ enum Payload {
 }
 
 pub(super) struct Archive {
-    writer: GroupedWriter<BufWriter<File>>,
+    writer: GroupedWriter<Box<dyn WriteSeek>>,
     video_schema: u16,
     joint_state_schema: u16,
     channels: BTreeMap<String, u16>,
@@ -31,14 +31,36 @@ pub(super) struct Archive {
     notify_ready: bool,
 }
 
+trait WriteSeek: Write + Seek + Send {}
+
+impl<T: Write + Seek + Send> WriteSeek for T {}
+
 #[derive(Clone)]
 pub(crate) struct RecordingArchive(Arc<Mutex<Archive>>);
 
 impl RecordingArchive {
     pub fn create(directory: &Path, notify_ready: bool) -> Result<Self, RecorderError> {
         std::fs::create_dir_all(directory)?;
-        let mut writer = GroupedWriter::new(
+        Self::from_output(
             BufWriter::new(File::create(directory.join("recording.mcap"))?),
+            notify_ready,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn create_with_output<W: Write + Seek + Send + 'static>(
+        output: W,
+        notify_ready: bool,
+    ) -> Result<Self, RecorderError> {
+        Self::from_output(output, notify_ready)
+    }
+
+    fn from_output<W: Write + Seek + Send + 'static>(
+        output: W,
+        notify_ready: bool,
+    ) -> Result<Self, RecorderError> {
+        let mut writer = GroupedWriter::new(
+            Box::new(output) as Box<dyn WriteSeek>,
             WriterOptions {
                 chunk_size: 512 * 1024,
                 max_chunk_age: Some(Duration::from_secs(1)),
@@ -179,6 +201,12 @@ impl RecordingArchive {
             output.flush()?;
             archive.notify_ready = false;
         }
+        Ok(())
+    }
+
+    pub fn flush(&self) -> Result<(), RecorderError> {
+        let mut archive = self.0.lock().map_err(|_| RecorderError::WriterPoisoned)?;
+        archive.writer.flush()?;
         Ok(())
     }
 

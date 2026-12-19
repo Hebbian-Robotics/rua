@@ -4,9 +4,95 @@ use hebbian_mcap::messages::CompressedVideo;
 use livekit::webrtc::video_frame::VideoRotation;
 use livekit_camera_recorder::CameraWriter;
 use prost::Message;
-use serde_json::Value;
-use std::sync::Arc;
-use std::{fs, path::Path, process::Command};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, Cursor, Seek, SeekFrom, Write},
+    path::Path,
+    process::Command,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::{finalize_recording, flush_periodically};
+
+struct FailingOutput {
+    bytes: Cursor<Vec<u8>>,
+    fail_writes: Arc<Mutex<bool>>,
+}
+
+impl Write for FailingOutput {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if *self.fail_writes.lock().expect("failure switch lock") {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "synthetic ENOSPC",
+            ));
+        }
+        self.bytes.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if *self.fail_writes.lock().expect("failure switch lock") {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "synthetic ENOSPC",
+            ));
+        }
+        self.bytes.flush()
+    }
+}
+
+impl Seek for FailingOutput {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.bytes.seek(position)
+    }
+}
+
+fn failed_recording_archive()
+-> Result<(RecordingArchive, super::RecorderError), Box<dyn std::error::Error>> {
+    let fail_writes = Arc::new(Mutex::new(false));
+    let archive = RecordingArchive::create_with_output(
+        FailingOutput {
+            bytes: Cursor::new(Vec::new()),
+            fail_writes: fail_writes.clone(),
+        },
+        false,
+    )?;
+    archive.json("/test", &json!({"buffered": true}), 1)?;
+    *fail_writes.lock().expect("failure switch lock") = true;
+    let flush_error = archive
+        .flush()
+        .expect_err("periodic flush must fail with ENOSPC");
+    Ok((archive, flush_error))
+}
+
+#[test]
+fn periodic_flush_io_error_wins_over_all_finalization_failures()
+-> Result<(), Box<dyn std::error::Error>> {
+    for interruption_marker_exists in [false, true] {
+        let (archive, flush_error) = failed_recording_archive()?;
+        let result = finalize_recording(
+            &archive,
+            interruption_marker_exists,
+            false,
+            Ok(()),
+            Ok(()),
+            Err(flush_error),
+            interruption_marker_exists,
+        );
+
+        match result {
+            Err(super::RecorderError::Mcap(mcap::McapError::Io(error))) => {
+                assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+                assert_eq!(error.to_string(), "synthetic ENOSPC");
+            }
+            other => panic!("expected original flush I/O error, got {other:?}"),
+        }
+    }
+    Ok(())
+}
 
 fn probe(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     let output = Command::new("ffprobe")
@@ -58,6 +144,71 @@ fn recording_preserves_irregular_timestamps_and_rotates_segments()
     archive.finish()?;
 
     check_archive(directory.path(), first_at)?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn periodic_flush_persists_messages_and_empty_ticks_leave_the_archive_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let archive = RecordingArchive::create(directory.path(), false)?;
+    archive.json(
+        "/test/payload",
+        &json!({"marker": "flushed before finish"}),
+        1_700_000_000_000_000_000,
+    )?;
+
+    let stopped = CancellationToken::new();
+    let (flush_sender, mut completed_flushes) = mpsc::unbounded_channel();
+    let flush_task = tokio::spawn(flush_periodically(
+        archive.clone(),
+        stopped.clone(),
+        std::time::Duration::from_secs(1),
+        move || {
+            flush_sender
+                .send(())
+                .expect("flush observer remains connected");
+        },
+    ));
+
+    let path = directory.path().join("recording.mcap");
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), completed_flushes.recv())
+        .await?
+        .ok_or("periodic flush task ended before the first tick")?;
+
+    let partial = fs::read(&path)?;
+    let mut messages = mcap::MessageStream::new(&partial)?;
+    let message = messages.next().ok_or("missing flushed message")??;
+    assert_eq!(message.channel.topic, "/test/payload");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&message.data)?["marker"],
+        "flushed before finish"
+    );
+    assert!(matches!(
+        messages.next(),
+        Some(Err(mcap::McapError::UnexpectedEof))
+    ));
+
+    let flushed_size = partial.len();
+    for _ in 0..3 {
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), completed_flushes.recv())
+            .await?
+            .ok_or("periodic flush task ended before an empty tick")?;
+        assert_eq!(fs::metadata(&path)?.len(), flushed_size as u64);
+    }
+
+    stopped.cancel();
+    flush_task.await??;
+    archive.finish()?;
+
+    let finished = fs::read(&path)?;
+    let summary = mcap::Summary::read(&finished)?.ok_or("missing MCAP summary")?;
+    assert_eq!(summary.chunk_indexes.len(), 1);
+    let messages = mcap::MessageStream::new(&finished)?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].channel.topic, "/test/payload");
     Ok(())
 }
 
