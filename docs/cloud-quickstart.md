@@ -7,8 +7,7 @@ organizer.
 ## Connect with the CLI
 
 1. Install the [RUA CLI](../cli/README.md#install-and-run-the-cli).
-   Hebbian RUA Cloud requires CLI or SDK version 0.3.0 or later.
-   If you already have the CLI, run `rua update`.
+   If RUA Cloud requires a newer client, run `rua update` or upgrade your SDK.
 2. If you are new to Hebbian RUA Cloud, open the dashboard from your organizer, accept
    the Beta Terms when prompted, and verify your email. The CLI sign-in page
    requires an existing account. Accept your workspace invite with the same
