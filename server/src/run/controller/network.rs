@@ -35,7 +35,7 @@ pub(super) fn run(
     );
     let address = socket::socket_path(directory)?;
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-        let health = super::health::Health::listen(health_address).await?;
+        let activated = super::health::listen(health_address).await?;
         while !shutdown.load(Ordering::Acquire) {
             let connection = tokio::select! {
                 () = stopping(shutdown) => break,
@@ -43,8 +43,6 @@ pub(super) fn run(
             };
             let result = match connection {
                 Ok((stream, cloud, assignment)) => {
-                    let activated = std::sync::Arc::new(AtomicBool::new(false));
-                    health.observe(Some(activated.clone()));
                     let traces = assignment.trace_directories(directory);
                     tokio::select! {
                         result = relay(stream, cloud, shutdown, &activated) => result,
@@ -53,7 +51,7 @@ pub(super) fn run(
                 }
                 Err(error) => Err(error),
             };
-            health.observe(None);
+            activated.store(false, Ordering::Release);
             if let Err(error) = result {
                 tracing::warn!(error = %format_args!("{error:#}"), "Controller disconnected, retrying");
             }

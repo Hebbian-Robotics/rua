@@ -113,7 +113,7 @@ fn supervise_enrolled(connection_file: &Path, plants: &PlantOptions) -> anyhow::
     if plants.hardware {
         command.arg("--hardware");
     }
-    supervise_enrolled_controller(&mut command, &shutdown, false)
+    supervise_enrolled_controller(&mut command, &shutdown)
 }
 
 #[derive(Debug)]

@@ -12,7 +12,10 @@ use hebbian_rua_controller::controller_transport::MotorRuntimeId;
 use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, motor::MOTOR_FRAME_LIMIT, wire::motor_runtime_server::MotorRuntimeServer,
 };
-use hebbian_rua_server::controller_process::supervise_enrolled_controller;
+use hebbian_rua_server::controller_process::{
+    ControllerExit, ENROLLED_CONTROLLER_RETRY, run_guarded_controller,
+    supervise_enrolled_controller,
+};
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::transport::Server;
 
@@ -35,10 +38,7 @@ pub(crate) fn run_motor_runtime(
     let shutdown = shutdown_flag()?;
     let address = socket::socket_path(&directory)?;
     if managed_child {
-        return retry_connection(
-            run_owner(&directory, &address, hardware, &shutdown, health_address),
-            true,
-        );
+        return retry_connection(run_owner(&directory, &address, hardware, &shutdown), true);
     }
     let mut command =
         std::process::Command::new(hebbian_rua_controller::running_executable_for_child()?);
@@ -49,20 +49,35 @@ pub(crate) fn run_motor_runtime(
     if hardware {
         command.arg("--hardware");
     }
-    if let Some(address) = health_address {
-        command.arg("--health-address").arg(address.to_string());
+    command.env_remove(super::health::MOTOR_READINESS_SOCKET);
+    let probes = if let Some(address) = health_address {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let directory = runtime.block_on(super::health::supervise_motor(address, &mut command))?;
+        Some((runtime, directory))
+    } else {
+        None
+    };
+    if !external_supervisor {
+        return supervise_enrolled_controller(&mut command, &shutdown);
     }
-    supervise_enrolled_controller(&mut command, &shutdown, external_supervisor)
+    let outcome = run_guarded_controller(&mut command, &shutdown)?;
+    drop(probes);
+    match outcome {
+        ControllerExit::Shutdown => Ok(()),
+        ControllerExit::Retry => std::process::exit(ENROLLED_CONTROLLER_RETRY),
+    }
 }
 
 struct Listener {
     incoming: mpsc::Receiver<Accepted>,
-    health: super::health::Health,
     _runtime: tokio::runtime::Runtime,
 }
 
 impl Listener {
-    fn bind(address: &Path, health_address: Option<std::net::SocketAddr>) -> anyhow::Result<Self> {
+    fn bind(address: &Path) -> anyhow::Result<Self> {
         let lock = File::options()
             .create(true)
             .mode(0o600)
@@ -86,7 +101,6 @@ impl Listener {
             .worker_threads(1)
             .enable_all()
             .build()?;
-        let health = runtime.block_on(super::health::Health::listen(health_address))?;
         let (accepted, incoming) = mpsc::sync_channel(1);
         let service = MotorRuntimeServer::new(MotorService {
             runtime_id: MotorRuntimeId(*uuid::Uuid::new_v4().as_bytes()),
@@ -111,7 +125,6 @@ impl Listener {
         });
         Ok(Self {
             incoming,
-            health,
             _runtime: runtime,
         })
     }
@@ -121,7 +134,6 @@ impl Listener {
         shutdown: &AtomicBool,
         deadline: Option<Instant>,
     ) -> anyhow::Result<Option<Accepted>> {
-        self.health.observe(None);
         while !shutdown.load(Ordering::Acquire) {
             let remaining = deadline.map_or(ACCEPT_INTERVAL, |end| {
                 end.saturating_duration_since(Instant::now())
@@ -136,7 +148,6 @@ impl Listener {
                         deadline.is_none_or(|end| Instant::now() < end),
                         "Controller handoff expired"
                     );
-                    self.health.observe(session.activation.clone());
                     session.socket.deadline = deadline;
                     return Ok(Some((assignment, session)));
                 }
@@ -155,9 +166,8 @@ fn run_owner(
     address: &Path,
     hardware: bool,
     shutdown: &Arc<AtomicBool>,
-    health_address: Option<std::net::SocketAddr>,
 ) -> anyhow::Result<()> {
-    let listener = Listener::bind(address, health_address)?;
+    let listener = Listener::bind(address)?;
     let Some((assignment, mut session)) = listener.accept(shutdown, None)? else {
         return Ok(());
     };

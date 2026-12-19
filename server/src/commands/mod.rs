@@ -81,7 +81,7 @@ pub(crate) enum Command {
         )]
         external_supervisor: bool,
         /// Serve HTTP liveness and readiness probes on this address.
-        #[arg(long, requires = "directory")]
+        #[arg(long, requires = "directory", conflicts_with = "managed_child")]
         health_address: Option<std::net::SocketAddr>,
         /// Print the local protocol version and exit without opening devices.
         #[arg(long, conflicts_with = "directory")]
