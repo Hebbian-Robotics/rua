@@ -480,7 +480,7 @@ fn run_runner_cycles<P: Plant>(
     let mut diagnostics = if pacing.is_set_by_replies() {
         None
     } else {
-        diagnostics::Diagnostics::start(runners.len())
+        diagnostics::Diagnostics::start(runners.iter().map(|runner| runner.config.joint_count))
     };
     if !pacing.is_set_by_replies() {
         crate::cycle::request_realtime_scheduling();
@@ -617,7 +617,13 @@ fn run_runner_cycles<P: Plant>(
                 runners.iter().zip(&ended).map(|(runner, ended)| {
                     match (*ended, runner.fresh_feedback) {
                         (true, _) => FeedbackState::Finished,
-                        (false, true) => FeedbackState::Fresh,
+                        (false, true) => FeedbackState::Fresh(
+                            &runner.feedback.positions,
+                            runner
+                                .state
+                                .powered()
+                                .then_some(runner.state.previous_command.as_slice()),
+                        ),
                         (false, false) => FeedbackState::Unavailable,
                     }
                 }),

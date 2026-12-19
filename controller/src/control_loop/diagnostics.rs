@@ -1,3 +1,5 @@
+mod motion;
+use motion::{Arm, Motion};
 #[cfg(feature = "host")]
 use std::io::Write as _;
 #[cfg(feature = "host")]
@@ -12,6 +14,8 @@ const STALE_FEEDBACK: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct Window {
+    motion: Motion,
+    total: Motion,
     deadline_misses: u64,
     longest_cycle: Duration,
     maximum_feedback_age: Duration,
@@ -36,6 +40,14 @@ impl Window {
             self.maximum_feedback_age.as_secs_f64(),
             self.arms_without_feedback,
             self.sampled_at_unix_seconds,
+        )?;
+        writeln!(
+            file,
+            "rua_pi_motor_motion_seconds_total {}\nrua_pi_motor_joint_travel_radians_total {}\nrua_pi_motor_max_tracking_error_radians {}\nrua_pi_motor_motion_seconds {}",
+            self.total.duration.as_secs_f64(),
+            self.total.travel,
+            self.motion.tracking_error,
+            self.motion.duration.as_secs_f64()
         )?;
         file.persist(path)?;
         Ok(())
@@ -69,13 +81,14 @@ impl Window {
     }
 }
 
-pub(super) enum FeedbackState {
+pub(super) enum FeedbackState<'a> {
     Finished,
-    Fresh,
+    Fresh(&'a [f64], Option<&'a [f64]>),
     Unavailable,
 }
 
 pub(super) struct Diagnostics {
+    arms: Vec<Arm>,
     reports: SyncSender<Window>,
     last_feedback: Vec<Option<Instant>>,
     next_report: Instant,
@@ -83,7 +96,8 @@ pub(super) struct Diagnostics {
 }
 
 impl Diagnostics {
-    pub(super) fn start(arms: usize) -> Option<Self> {
+    pub(super) fn start(joint_counts: impl Iterator<Item = usize>) -> Option<Self> {
+        let arms: Vec<_> = joint_counts.map(Arm::new).collect();
         let (reports, receiver) = sync_channel::<Window>(1);
         #[cfg(feature = "host")]
         let metrics = std::env::var_os("RUA_MOTOR_METRICS_PATH").map(std::path::PathBuf::from);
@@ -104,17 +118,18 @@ impl Diagnostics {
             .ok()?;
         Some(Self {
             reports,
-            last_feedback: vec![None; arms],
+            last_feedback: vec![None; arms.len()],
+            arms,
             next_report: Instant::now() + REPORT_INTERVAL,
             window: Window::default(),
         })
     }
 
-    pub(super) fn observe(
+    pub(super) fn observe<'a>(
         &mut self,
         cycle: Duration,
         missed_deadline: bool,
-        feedback: impl Iterator<Item = FeedbackState>,
+        feedback: impl Iterator<Item = FeedbackState<'a>>,
     ) {
         let now = Instant::now();
         self.window.deadline_misses = self
@@ -123,11 +138,20 @@ impl Diagnostics {
             .saturating_add(u64::from(missed_deadline));
         self.window.longest_cycle = self.window.longest_cycle.max(cycle);
         let mut arms_without_feedback = 0;
-        for (last_feedback, state) in self.last_feedback.iter_mut().zip(feedback) {
+        for ((last_feedback, arm), state) in self
+            .last_feedback
+            .iter_mut()
+            .zip(&mut self.arms)
+            .zip(feedback)
+        {
             match state {
-                FeedbackState::Finished => {}
-                FeedbackState::Fresh => *last_feedback = Some(now),
+                FeedbackState::Finished => arm.reset(),
+                FeedbackState::Fresh(positions, command) => {
+                    *last_feedback = Some(now);
+                    arm.observe(positions, command, cycle, &mut self.window.motion);
+                }
                 FeedbackState::Unavailable => {
+                    arm.reset();
                     if let Some(last_feedback) = *last_feedback {
                         self.window.maximum_feedback_age =
                             self.window.maximum_feedback_age.max(now - last_feedback);
@@ -150,7 +174,11 @@ impl Diagnostics {
                 .map_or(0, |duration| duration.as_secs());
         }
         // WHY: Drop a report if the log worker falls behind so windows stay bounded.
-        let _ = self.reports.try_send(std::mem::take(&mut self.window));
+        let mut report = std::mem::take(&mut self.window);
+        report.total.duration += report.motion.duration;
+        report.total.travel += report.motion.travel;
+        self.window.total = report.total;
+        let _ = self.reports.try_send(report);
     }
 }
 
@@ -173,11 +201,49 @@ mod tests {
     }
 
     #[test]
+    fn dropped_windows_preserve_counters_without_replaying_recent_motion() -> anyhow::Result<()> {
+        let (reports, received) = sync_channel(1);
+        let mut diagnostics = Diagnostics {
+            reports,
+            arms: vec![Arm::new(1)],
+            last_feedback: vec![None],
+            next_report: Instant::now() + REPORT_INTERVAL,
+            window: Window::default(),
+        };
+        let interval = Duration::from_millis(100);
+        let observe = |diagnostics: &mut Diagnostics, position| {
+            diagnostics.observe(
+                interval,
+                false,
+                [FeedbackState::Fresh(&[position], None)].into_iter(),
+            );
+        };
+        observe(&mut diagnostics, 0.0);
+        for position in [0.25, 0.75] {
+            diagnostics.next_report = Instant::now();
+            observe(&mut diagnostics, position);
+        }
+        let first = received.try_recv()?;
+        assert_eq!(first.total.duration, interval);
+        assert_eq!(first.total.travel, 0.25);
+
+        diagnostics.next_report = Instant::now();
+        observe(&mut diagnostics, 0.75);
+        let idle = received.try_recv()?;
+        assert_eq!(idle.total.duration, interval * 2);
+        assert_eq!(idle.total.travel, 0.75);
+        assert_eq!(idle.motion.duration, Duration::ZERO);
+        assert_eq!(idle.motion.travel, 0.0);
+        Ok(())
+    }
+
+    #[test]
     fn a_report_captures_deadline_misses_and_stale_feedback() -> anyhow::Result<()> {
         let (reports, received) = sync_channel(1);
         let now = Instant::now();
         let mut diagnostics = Diagnostics {
             reports,
+            arms: (0..4).map(|_| Arm::new(0)).collect(),
             last_feedback: vec![
                 now.checked_sub(Duration::from_secs(10)),
                 now.checked_sub(Duration::from_secs(1)),
@@ -194,7 +260,7 @@ mod tests {
             [
                 FeedbackState::Finished,
                 FeedbackState::Unavailable,
-                FeedbackState::Fresh,
+                FeedbackState::Fresh(&[], None),
                 FeedbackState::Unavailable,
             ]
             .into_iter(),
@@ -207,8 +273,8 @@ mod tests {
             [
                 FeedbackState::Finished,
                 FeedbackState::Unavailable,
-                FeedbackState::Fresh,
-                FeedbackState::Fresh,
+                FeedbackState::Fresh(&[], None),
+                FeedbackState::Fresh(&[], None),
             ]
             .into_iter(),
         );

@@ -465,6 +465,22 @@ feedback. Compare `rua_pi_motor_sample_unixtime` with the current time to
 exclude stale snapshots from stopped runtimes. File writes run on the
 diagnostics worker outside the control loop.
 
+The same file includes per-controller motion statistics from measured joint
+positions. Counters reset when the motor loop restarts.
+
+- `rua_pi_motor_joint_travel_radians_total` sums absolute joint travel. Each
+  joint must move at least 0.01 radians from its last counted position.
+- `rua_pi_motor_motion_seconds_total` sums estimated active arm-seconds.
+  Each arm contributes the duration of each roughly 100 ms interval with
+  counted travel, even if several joints moved. Missing feedback resets the
+  baseline and discards the incomplete interval.
+- `rua_pi_motor_motion_seconds` reports active arm-seconds in the latest
+  reporting window. Multiple arms can contribute simultaneously.
+- `rua_pi_motor_max_tracking_error_radians` reports the largest absolute
+  difference from the preceding powered cycle's target in that window.
+
+These estimates are for monitoring only. Small movements can go uncounted.
+
 ### Measure cycle timing
 
 From the checkout root, supply the deadline from the profile used for the
