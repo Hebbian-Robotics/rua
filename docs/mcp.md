@@ -8,10 +8,10 @@ defined in the [server code](../server/src/run/groups/workspaces/mcp.rs).
 An app with control permission can power on and move real arms. Keep the
 workspace clear and be ready to cut power.
 
-With a local server:
+With a local server on the default address:
 
 ```sh
-claude mcp add --transport http rua http://127.0.0.1:8000/mcp
+claude mcp add --transport http rua http://127.0.0.1:8792/mcp
 ```
 
 With a shared server, send an
