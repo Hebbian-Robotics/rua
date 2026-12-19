@@ -80,12 +80,7 @@ export function useCameraRoom(): CameraRoomState {
     function updateFeeds(): void {
       if (!active) return;
       const orderedFeeds = [...feeds.entries()]
-        .sort(
-          ([first], [second]) =>
-            Number(first.startsWith("phone_")) -
-              Number(second.startsWith("phone_")) ||
-            first.localeCompare(second),
-        )
+        .sort(([first], [second]) => first.localeCompare(second))
         .map(([name, { track }]) => ({ name, kind: "room" as const, track }));
       setState((previous) => ({ ...previous, feeds: orderedFeeds }));
     }
@@ -344,9 +339,7 @@ export function useCameraRoom(): CameraRoomState {
 }
 
 function cameraTitle(name: string): string {
-  return name.startsWith("phone_")
-    ? `Phone · ${name.slice(6).replaceAll("_", " ")}`
-    : name.replaceAll("_", " ");
+  return name.replaceAll("_", " ");
 }
 
 const LOCAL_FRAME_INTERVAL_MILLISECONDS = 125;

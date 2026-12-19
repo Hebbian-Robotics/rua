@@ -993,6 +993,49 @@
         },
         "type": "object"
       },
+      "CameraInvite": {
+        "description": "Private browser camera invite. The link, QR image and manual credentials grant publishing access.",
+        "properties": {
+          "camera_name": {
+            "type": "string"
+          },
+          "qr_code_image": {
+            "type": "string"
+          },
+          "server_url": {
+            "description": "`LiveKit` server address for manual setup.",
+            "type": "string"
+          },
+          "token": {
+            "description": "Publishing token for the same camera and room as the invite link.",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "camera_name",
+          "url",
+          "qr_code_image",
+          "server_url",
+          "token"
+        ],
+        "type": "object"
+      },
+      "CameraInviteRequest": {
+        "description": "`POST /media/camera-invites`.",
+        "properties": {
+          "label": {
+            "description": "The browser streams as `<label>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "type": "object"
+      },
       "CameraListing": {
         "description": "A camera as the media service's `GET /cameras` lists it.",
         "properties": {
@@ -1186,7 +1229,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "A feed published from outside the host, such as a phone invite or a\nseparately run publisher, issued through this controller.",
+            "description": "A feed published from outside the host, such as a camera invite or a\nseparately run publisher, issued through this controller.",
             "properties": {
               "controller": {
                 "type": "string"
@@ -5576,39 +5619,6 @@
         },
         "required": [
           "reason"
-        ],
-        "type": "object"
-      },
-      "PhoneInvite": {
-        "description": "A phone invite: scan `url` to stream the phone as `camera_name`.",
-        "properties": {
-          "camera_name": {
-            "type": "string"
-          },
-          "qr_code_image": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "camera_name",
-          "url",
-          "qr_code_image"
-        ],
-        "type": "object"
-      },
-      "PhoneInviteRequest": {
-        "description": "`POST /media/phone-invites`.",
-        "properties": {
-          "label": {
-            "description": "The phone streams as `phone_<label>`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "label"
         ],
         "type": "object"
       },
@@ -12303,6 +12313,64 @@
         "x-sdk": false
       }
     },
+    "/v1/robots/{robot_id}/media/camera-invites": {
+      "post": {
+        "operationId": "camera_invite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "robot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CameraInviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CameraInvite"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "detail"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "An error: {\"detail\": ...}"
+          }
+        },
+        "summary": "Create an invite from a loopback connection to stream a browser camera as `<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address the browser can reach.",
+        "x-rua-scope": "robot",
+        "x-sdk": true
+      }
+    },
     "/v1/robots/{robot_id}/media/camera-publish-token": {
       "post": {
         "operationId": "camera_publish_token",
@@ -12410,64 +12478,6 @@
         "summary": "List USB cameras available for local preview in local-only mode. Fetch frames from `/cameras/{name}`.",
         "x-rua-scope": "robot",
         "x-sdk": false
-      }
-    },
-    "/v1/robots/{robot_id}/media/phone-invites": {
-      "post": {
-        "operationId": "phone_invite",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "robot_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PhoneInviteRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PhoneInvite"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "detail"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "An error: {\"detail\": ...}"
-          }
-        },
-        "summary": "Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach.",
-        "x-rua-scope": "robot",
-        "x-sdk": true
       }
     },
     "/v1/robots/{robot_id}/media/shared-cameras": {

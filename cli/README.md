@@ -264,7 +264,8 @@ do not currently request camera capture.
 ## Set up live cameras
 
 Run `rua camera invite overhead` to get a private browser link for a phone,
-tablet or laptop webcam.
+tablet or laptop webcam. The supplied name is the feed name, so use
+`rua camera snapshot overhead --out overhead.jpg` once streaming starts.
 Add `--raw` for JSON with `camera_name`, `url`, `qr_code_image`, `server_url`
 and `token`. See [browser camera setup](../docs/cameras.md#add-a-phone)
 for QR and manual connection instructions.

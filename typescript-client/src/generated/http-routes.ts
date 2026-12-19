@@ -188,6 +188,15 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.compiledJobSchema.parse(payload),
       );
     },
+    /** Create an invite from a loopback connection to stream a browser camera as `<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address the browser can reach. */
+    cameraInvite(body: z.input<typeof schemas.cameraInviteRequestSchema>) {
+      return serverParsedJsonEffect(
+        () => serverRouteUrl(serverUrl, `/media/camera-invites`),
+        "POST",
+        (payload) => schemas.cameraInviteSchema.parse(payload),
+        body,
+      );
+    },
     /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */
     cameraPublishToken(
       body: z.input<typeof schemas.cameraPublishRequestSchema>,
@@ -196,15 +205,6 @@ export function createServerEffectApi(serverUrl: string | URL) {
         () => serverRouteUrl(serverUrl, `/media/camera-publish-token`),
         "POST",
         (payload) => schemas.roomAccessSchema.parse(payload),
-        body,
-      );
-    },
-    /** Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach. */
-    phoneInvite(body: z.input<typeof schemas.phoneInviteRequestSchema>) {
-      return serverParsedJsonEffect(
-        () => serverRouteUrl(serverUrl, `/media/phone-invites`),
-        "POST",
-        (payload) => schemas.phoneInviteSchema.parse(payload),
         body,
       );
     },

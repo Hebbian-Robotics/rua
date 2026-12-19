@@ -1,12 +1,13 @@
 use hebbian_contracts::{
-    AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, CameraListing, CameraPublishRequest,
-    CommandAnswer, CommandRecord, CommandSubmissionRequest, CompilationOutcome, CompiledJob,
-    ControllerPairingCode, ControllerStatus, CreateWorkspaceRequest, CreateWorkspaceResponse, Job,
-    JobCameraHistory, JobRun, LiveRun, MediaStatusReport, ObservationAnswer, ObservationRequest,
-    OperationCompletion, OperationStatus, PhoneInvite, PhoneInviteRequest, PosePreviewBatchRequest,
-    PosePreviewBatchResponse, ReconnectRequest, RecordingStatus, Recordings, RobotState,
-    RoomAccess, RunEvent, RunSpansRequest, ServerCapabilities, ServerInstance, ServerMessage,
-    ServerVersion, SimPlantContract, SubmitJobRunRequest, TraceFile, WorkspaceMemberships,
+    AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, CameraInvite, CameraInviteRequest,
+    CameraListing, CameraPublishRequest, CommandAnswer, CommandRecord, CommandSubmissionRequest,
+    CompilationOutcome, CompiledJob, ControllerPairingCode, ControllerStatus,
+    CreateWorkspaceRequest, CreateWorkspaceResponse, Job, JobCameraHistory, JobRun, LiveRun,
+    MediaStatusReport, ObservationAnswer, ObservationRequest, OperationCompletion, OperationStatus,
+    PosePreviewBatchRequest, PosePreviewBatchResponse, ReconnectRequest, RecordingStatus,
+    Recordings, RobotState, RoomAccess, RunEvent, RunSpansRequest, ServerCapabilities,
+    ServerInstance, ServerMessage, ServerVersion, SimPlantContract, SubmitJobRunRequest, TraceFile,
+    WorkspaceMemberships,
 };
 use schemars::generate::SchemaSettings;
 use schemars::transform::RemoveRefSiblings;
@@ -699,12 +700,12 @@ fn routes() -> Vec<Route> {
         ),
         route(
             Scope::Robot,
-            "phone_invite",
+            "camera_invite",
             HttpMethod::Post,
-            "/media/phone-invites",
-            "Create an invite from a loopback connection to stream a phone as camera `phone_<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address a phone can reach.",
-            Some(schema_of::<PhoneInviteRequest>),
-            Reply::Json(schema_of::<PhoneInvite>),
+            "/media/camera-invites",
+            "Create an invite from a loopback connection to stream a browser camera as `<label>`. Returns 409 when `LIVEKIT_URL` is not a `wss://` address the browser can reach.",
+            Some(schema_of::<CameraInviteRequest>),
+            Reply::Json(schema_of::<CameraInvite>),
             true,
         ),
         route(

@@ -25,6 +25,7 @@ from hebbian_rua.client.contract.server_api import (
     AgentHistoryPage,
     ArmRecord,
     ArmState,
+    CameraInvite,
     CameraListing,
     CommandRecord,
     CommandRefused,
@@ -48,7 +49,6 @@ from hebbian_rua.client.contract.server_api import (
     ObservationAnswer,
     ObservationRequest,
     OperationStatus,
-    PhoneInvite,
     PosePreviewBatchRequest,
     PosePreviewBatchResponse,
     PosePreviewCandidate,
@@ -680,9 +680,9 @@ class RuaClient:
     async def cancel_job_run(self, job_run_id: str) -> None:
         await self._native.cancel_job_run(job_run_id)
 
-    async def phone_invite(self, label: str) -> PhoneInvite:
-        return PhoneInvite.model_validate(
-            await self._native.phone_invite({"label": label})
+    async def camera_invite(self, label: str) -> CameraInvite:
+        return CameraInvite.model_validate(
+            await self._native.camera_invite({"label": label})
         )
 
     async def list_traces(self) -> list[TraceFile]:

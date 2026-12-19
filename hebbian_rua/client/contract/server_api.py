@@ -189,6 +189,33 @@ class CalibrationSnapshot(BaseModel):
     ]
 
 
+class CameraInvite(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    camera_name: str
+    qr_code_image: str
+    server_url: Annotated[
+        str, Field(description="`LiveKit` server address for manual setup.")
+    ]
+    token: Annotated[
+        str,
+        Field(
+            description="Publishing token for the same camera and room as the invite link."
+        ),
+    ]
+    url: str
+
+
+class CameraInviteRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    label: Annotated[str, Field(description="The browser streams as `<label>`.")]
+
+
 class CameraListing(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1445,24 +1472,6 @@ class PathLimited(BaseModel):
         frozen=True,
     )
     reason: str
-
-
-class PhoneInvite(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    camera_name: str
-    qr_code_image: str
-    url: str
-
-
-class PhoneInviteRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    label: Annotated[str, Field(description="The phone streams as `phone_<label>`.")]
 
 
 class PlanStepStatus(StrEnum):

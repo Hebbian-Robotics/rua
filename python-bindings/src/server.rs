@@ -529,14 +529,14 @@ impl NativeRuaClient {
         })
     }
 
-    fn phone_invite<'py>(
+    fn camera_invite<'py>(
         &self,
         py: Python<'py>,
         request: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = depythonize(request)?;
         self.operation(py, move |server| async move {
-            server.phone_invite(&request).await
+            server.camera_invite(&request).await
         })
     }
 

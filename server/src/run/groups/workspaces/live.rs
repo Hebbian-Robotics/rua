@@ -85,7 +85,7 @@ impl RobotRequestKind {
                 Self::Download
             }
             "/job-runs" if method == Method::POST => Self::JobSubmission,
-            "/media/phone-invites" | "/media/camera-publish-token" => Self::CameraPublishing,
+            "/media/camera-invites" | "/media/camera-publish-token" => Self::CameraPublishing,
             "/media/access-token" => Self::CameraPreview,
             "/observations" | "/history/search" | "/session/search" => Self::ReadOnlyQuery,
             _ => Self::Ordinary,

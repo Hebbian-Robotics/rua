@@ -125,7 +125,7 @@ mod camera_name_tests {
 
     #[test]
     fn camera_names_use_safe_ascii_and_have_bounded_length() {
-        for name in ["a", "phone_front_2", "a".repeat(40).as_str()] {
+        for name in ["a", "front_2", "a".repeat(40).as_str()] {
             assert_eq!(CameraName::try_from(name).unwrap().as_str(), name);
         }
         for name in ["", "UPPER", "../outside", "café", "a".repeat(41).as_str()] {

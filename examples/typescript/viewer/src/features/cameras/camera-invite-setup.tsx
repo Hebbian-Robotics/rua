@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { phoneInviteSchema } from "hebbian-rua";
+import { cameraInviteSchema } from "hebbian-rua";
 import { useId, useState } from "react";
 import { Alert } from "@/components/ui/alert.js";
 import { Button } from "@/components/ui/button.js";
@@ -25,36 +25,28 @@ function InviteValue({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function PhoneCameraSetup() {
+export function CameraInviteSetup() {
   const [label, setLabel] = useState("");
   const [copyStatus, setCopyStatus] = useState<"copied" | "select-link" | null>(
     null,
   );
   const inviteMutation = useMutation({
     mutationFn: async (cameraLabel: string) => {
-      const invite = phoneInviteSchema.parse(
-        await serverJson("/api/media/phone-invites", {
+      const invite = cameraInviteSchema.parse(
+        await serverJson("/api/media/camera-invites", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            label: cameraLabel
-              .trim()
-              .toLowerCase()
-              .replaceAll(/[\s-]+/g, "_"),
-          }),
+          body: JSON.stringify({ label: cameraLabel }),
         }),
       );
       const cameraPage = new URL(invite.url);
       if (cameraPage.protocol !== "https:" && cameraPage.protocol !== "http:") {
         throw new Error("The server returned an invalid camera page URL.");
       }
-      const connection = new URLSearchParams(cameraPage.hash.slice(1));
       cameraPage.hash = "";
       return {
         ...invite,
         cameraPageUrl: cameraPage.href,
-        serverUrl: connection.get("url"),
-        publishingToken: connection.get("token"),
       };
     },
   });
@@ -74,7 +66,7 @@ export function PhoneCameraSetup() {
   return (
     <div className="grid min-w-0 gap-3">
       <form
-        aria-label="Create a phone camera invite"
+        aria-label="Create a camera invite"
         className="grid gap-3"
         onSubmit={(event) => {
           event.preventDefault();
@@ -83,13 +75,15 @@ export function PhoneCameraSetup() {
           inviteMutation.mutate(label);
         }}
       >
-        <label htmlFor="phone-camera-label">
-          Camera location
+        <label htmlFor="camera-invite-label">
+          Camera name
           <Input
-            id="phone-camera-label"
+            id="camera-invite-label"
             value={label}
             onChange={(event) => setLabel(event.currentTarget.value)}
             placeholder="e.g. table_left"
+            pattern="[a-z0-9_]{1,40}"
+            title="Use 1–40 lowercase letters, digits or underscores. Choose a unique name."
             autoCapitalize="none"
             autoComplete="off"
             required
@@ -117,8 +111,8 @@ export function PhoneCameraSetup() {
             alt={`QR code for camera ${invite.camera_name}`}
           />
           <p role="status" className="m-0 text-muted-foreground">
-            Open the invite link or scan the QR code on your phone, then start
-            streaming as {invite.camera_name}.
+            Open the invite link or scan the QR code on the camera device, then
+            start streaming as {invite.camera_name}.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <a href={invite.url} target="_blank" rel="noreferrer">
@@ -140,29 +134,24 @@ export function PhoneCameraSetup() {
           {copyStatus === "select-link" && (
             <InviteValue label="Invite link" value={invite.url} />
           )}
-          {invite.serverUrl && invite.publishingToken && (
-            <details className="min-w-0">
-              <summary>Manual LiveKit connection</summary>
-              <div className="mt-2 grid gap-2">
-                <p className="m-0 text-sm text-muted-foreground">
-                  Paste these values into the camera page and select Use
-                  connection. The publishing token is private and expires after
-                  one hour.
-                </p>
-                <a href={invite.cameraPageUrl} target="_blank" rel="noreferrer">
-                  Open camera page
-                </a>
-                <InviteValue
-                  label="LiveKit server URL"
-                  value={invite.serverUrl}
-                />
-                <InviteValue
-                  label="Publishing token"
-                  value={invite.publishingToken}
-                />
-              </div>
-            </details>
-          )}
+          <details className="min-w-0">
+            <summary>Manual LiveKit connection</summary>
+            <div className="mt-2 grid gap-2">
+              <p className="m-0 text-sm text-muted-foreground">
+                Paste these values into the camera page and select Save
+                connection. The publishing token is private and expires after
+                one hour.
+              </p>
+              <a href={invite.cameraPageUrl} target="_blank" rel="noreferrer">
+                Open camera page
+              </a>
+              <InviteValue
+                label="LiveKit server URL"
+                value={invite.server_url}
+              />
+              <InviteValue label="Publishing token" value={invite.token} />
+            </div>
+          </details>
         </div>
       )}
     </div>

@@ -104,8 +104,8 @@ To add a remote phone camera, configure LiveKit on the server and create an
 invite from **Workspace → Camera setup → Remote camera** in the viewer, or run
 `cargo run --locked -p hebbian-rua --bin rua -- camera invite overhead`
 from the checkout root on the server host. Open the invite
-on the phone and start streaming. The label `overhead` appears as
-`phone_overhead`. Pass `--camera phone_overhead` to the Python example.
+on the camera device and start streaming. Pass `--camera overhead` to the
+Python example. Use a server from the same checkout as the invite command.
 See [Add a phone](../../docs/cameras.md#add-a-phone) for setup details.
 
 Follow [watch a USB camera](../../docs/cameras.md#watch-a-usb-camera)

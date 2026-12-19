@@ -53,8 +53,8 @@ CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 Set a model-provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY).
 Connect to a server with a real arm whenever available. Reserve simulation
 for testing without hardware.
-Select available views with --camera wrist --camera phone_overhead.
-A server phone invite labeled overhead publishes as phone_overhead.
+Select available views with --camera wrist --camera overhead.
+Use the invite label as the camera name.
 Configure LiveKit on the server to watch in Room
 viewer at https://hebbian-robotics.github.io/livekit-cameras/.
 If LiveKit Cloud is unavailable, run a local LiveKit server or restart the

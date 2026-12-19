@@ -231,7 +231,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         media_executable: media_executable(&scratch),
         room: Some("server-test".into()),
         shared_cameras: std::collections::BTreeMap::new(),
-        phone_page_url: web::DEFAULT_PHONE_PAGE_URL.into(),
+        camera_page_url: web::DEFAULT_CAMERA_PAGE_URL.into(),
         media_status: media_status.clone(),
     };
     let mut mounted = None;
@@ -319,7 +319,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     assert_eq!(media["cameras"], json!({}));
     assert_eq!(media["service"]["state"], "unavailable");
 
-    // WHY: Tokens and phone invites are signed here, with no call to LiveKit.
+    // WHY: Tokens and camera invites are signed here, with no call to LiveKit.
     let access = get_json(address, "/media/access-token");
     assert_eq!(access["server_url"], "wss://10.255.255.1:7880");
     assert!(
@@ -327,19 +327,31 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
             .as_str()
             .is_some_and(|token| !token.is_empty())
     );
+    let (status, refusal) = post_json(
+        address,
+        "/media/camera-invites",
+        &json!({"label": "sim_front"}),
+    );
+    assert_eq!(status, 400, "{refusal}");
+    assert!(
+        refusal["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("sim_"))
+    );
+
     let (status, invite) = post_json(
         address,
-        "/media/phone-invites",
+        "/media/camera-invites",
         &json!({"label": "table_left"}),
     );
     assert_eq!(status, 200, "{invite}");
-    assert_eq!(invite["camera_name"], "phone_table_left");
+    assert_eq!(invite["camera_name"], "table_left");
     assert!(invite["url"].as_str().is_some_and(|url| {
         url.starts_with("https://hebbian-robotics.github.io/livekit-cameras/#")
     }));
     let (status, refusal) = post_json(
         address,
-        "/media/phone-invites",
+        "/media/camera-invites",
         &json!({"label": "Not A Name"}),
     );
     assert_eq!(status, 400, "{refusal}");

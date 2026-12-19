@@ -39,28 +39,6 @@ pub fn json_value(value: &impl Serialize) -> Result<Value, Failure> {
     serde_json::to_value(value).map_err(|error| Failure::Io(error.to_string()))
 }
 
-pub fn format_camera_invite(mut invite: Value, raw: bool) -> String {
-    let Some(url) = invite["url"].as_str() else {
-        return invite.to_string();
-    };
-    if !raw {
-        return url.to_owned();
-    }
-    if let Some((_, fragment)) = url.split_once('#') {
-        let credentials = form_urlencoded::parse(fragment.as_bytes())
-            .into_owned()
-            .collect::<Vec<_>>();
-        for (key, value) in credentials {
-            match key.as_str() {
-                "url" => invite["server_url"] = Value::String(value),
-                "token" => invite["token"] = Value::String(value),
-                _ => {}
-            }
-        }
-    }
-    invite.to_string()
-}
-
 pub fn print_compactable(value: Value, raw: bool) -> String {
     if raw {
         return value.to_string();
@@ -204,19 +182,4 @@ impl Failure {
         }
         json!({ "error": error })
     }
-}
-
-#[test]
-fn camera_invite_preserves_link_and_exposes_decoded_manual_credentials_only_in_raw_json() {
-    let url = "https://camera.example/#url=wss%3A%2F%2Froom.example&token=a%2Bb%3D";
-    let invite = json!({"url": url, "camera_name": "phone_table", "qr_code_image": "image"});
-    assert_eq!(format_camera_invite(invite.clone(), false), url);
-    let raw: Value = serde_json::from_str(&format_camera_invite(invite, true)).unwrap();
-    assert_eq!(
-        raw,
-        json!({
-            "url": url, "camera_name": "phone_table", "qr_code_image": "image",
-            "server_url": "wss://room.example", "token": "a+b="
-        })
-    );
 }

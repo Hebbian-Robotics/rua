@@ -27,7 +27,7 @@ use axum::{Extension, Json, Router};
 use crate::recording::{RecordingConfiguration, RecordingManager, SharedRecordingNotice};
 use crate::web_types::{Refusal, ServedArms, refusal};
 use hebbian_contracts::{
-    CameraName, CameraPublishRequest, PhoneInvite, PhoneInviteRequest, ServerCapabilities,
+    CameraInvite, CameraInviteRequest, CameraName, CameraPublishRequest, ServerCapabilities,
     SharedCameraAccess,
 };
 use hebbian_rua_controller::control_link::LinkHandle;
@@ -40,7 +40,7 @@ use server_access::{
 };
 use subtle::ConstantTimeEq;
 
-pub const DEFAULT_PHONE_PAGE_URL: &str = "https://hebbian-robotics.github.io/livekit-cameras/";
+pub const DEFAULT_CAMERA_PAGE_URL: &str = "https://hebbian-robotics.github.io/livekit-cameras/";
 
 fn connectable_local_address(address: SocketAddr) -> SocketAddr {
     let ip = match address.ip() {
@@ -103,7 +103,7 @@ pub struct WebSettings {
     pub media_executable: PathBuf,
     pub room: Option<String>,
     pub shared_cameras: BTreeMap<CameraName, SharedCameraRoom>,
-    pub phone_page_url: String,
+    pub camera_page_url: String,
     pub media_status: crate::media_status::MediaStatus,
 }
 
@@ -250,7 +250,7 @@ struct Access {
     cameras: MediaCapabilities,
     room: String,
     shared_cameras: Arc<SharedCameraGrants>,
-    phone_page_url: String,
+    camera_page_url: String,
 }
 
 fn camera_publisher_access(policy: CameraPublishIssuer) -> CameraPublisherAccess {
@@ -748,26 +748,27 @@ fn publishing_room(access: &Access, name: &str) -> Result<String, Refusal> {
     }
 }
 
-async fn create_phone_invite(
+async fn create_camera_invite(
     State(access): State<Arc<Access>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     authorized: Option<axum::Extension<AuthorizedCameraPublisher>>,
-    Json(request): Json<PhoneInviteRequest>,
+    Json(request): Json<CameraInviteRequest>,
 ) -> Result<Response, Refusal> {
     if authorized.is_none() {
         authorize_camera_publishing(&access.publisher, peer, &headers)?;
     }
-    let room = publishing_room(&access, &format!("phone_{}", request.label))?;
-    let invite: PhoneInvite = credentials(&access)?
-        .phone_invite(&room, &request.label, &access.phone_page_url)
+    let room = publishing_room(&access, &request.label)?;
+    let invite: CameraInvite = credentials(&access)?
+        .camera_invite(&room, &request.label, &access.camera_page_url)
         .map_err(|error| {
             let status = match error {
-                server_access::AccessError::PhoneCannotReachServer(_) => StatusCode::CONFLICT,
+                server_access::AccessError::CameraCannotReachServer(_) => StatusCode::CONFLICT,
                 server_access::AccessError::MissingCredentials(_)
                 | server_access::AccessError::CliConfigurationRead(_)
                 | server_access::AccessError::InvalidCliConfiguration
                 | server_access::AccessError::MissingDefaultProject
+                | server_access::AccessError::ReservedSimulatorName
                 | server_access::AccessError::Camera(_)
                 | server_access::AccessError::Token(_)
                 | server_access::AccessError::Room(_)
@@ -996,7 +997,7 @@ pub fn mount_with_telemetry(
         cameras: capabilities,
         room,
         shared_cameras: Arc::clone(&shared_camera_grants),
-        phone_page_url: settings.phone_page_url,
+        camera_page_url: settings.camera_page_url,
     });
     let media_status = settings.media_status;
     let proxy = crate::camera_proxy::camera_proxy(media_connect_address);
@@ -1053,7 +1054,7 @@ fn live_camera_routes(
     let grants = Router::new()
         .route("/media/access-token", get(create_token))
         .route("/media/shared-cameras", get(shared_camera_names))
-        .route("/media/phone-invites", post(create_phone_invite))
+        .route("/media/camera-invites", post(create_camera_invite))
         .route(
             "/media/camera-publish-token",
             post(create_camera_publish_token),
@@ -1106,7 +1107,7 @@ mod tests {
             cameras: MediaCapabilities::LocalOnly,
             room: "test-room".to_owned(),
             shared_cameras: Arc::default(),
-            phone_page_url: String::new(),
+            camera_page_url: String::new(),
         });
         let mut authenticated_headers = local_headers();
         authenticated_headers.insert(
@@ -1139,7 +1140,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hosted_phone_invite_requires_camera_issuer_and_signs_a_publish_only_grant()
+    async fn hosted_camera_invite_requires_camera_issuer_and_signs_a_publish_only_grant()
     -> anyhow::Result<()> {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
@@ -1156,15 +1157,15 @@ mod tests {
             },
             room: "assigned-room".into(),
             shared_cameras: Arc::default(),
-            phone_page_url: DEFAULT_PHONE_PAGE_URL.into(),
+            camera_page_url: DEFAULT_CAMERA_PAGE_URL.into(),
         });
         let request = || {
-            Json(PhoneInviteRequest {
+            Json(CameraInviteRequest {
                 label: "desk".to_owned(),
             })
         };
         let peer = "192.0.2.1:1234".parse()?;
-        let refused = create_phone_invite(
+        let refused = create_camera_invite(
             State(Arc::clone(&access)),
             ConnectInfo(peer),
             HeaderMap::new(),
@@ -1180,20 +1181,20 @@ mod tests {
             HeaderValue::from_str(&format!("Bearer {issuer}"))?,
         );
         let granted =
-            create_phone_invite(State(access), ConnectInfo(peer), headers, None, request())
+            create_camera_invite(State(access), ConnectInfo(peer), headers, None, request())
                 .await
                 .into_response();
         assert_eq!(granted.status(), StatusCode::OK);
         assert_eq!(granted.headers()[header::CACHE_CONTROL], "no-store");
         let body = axum::body::to_bytes(granted.into_body(), 512 * 1024).await?;
-        let invite: PhoneInvite = serde_json::from_slice(&body)?;
-        assert_eq!(invite.camera_name.as_str(), "phone_desk");
-        let token = invite
-            .url
-            .split_once("token=")
-            .context("Missing camera token")?
-            .1;
-        let encoded = token.split('.').nth(1).context("Missing token payload")?;
+        let invite: CameraInvite = serde_json::from_slice(&body)?;
+        assert_eq!(invite.camera_name.as_str(), "desk");
+        assert_eq!(invite.server_url, "wss://camera.example");
+        let encoded = invite
+            .token
+            .split('.')
+            .nth(1)
+            .context("Missing token payload")?;
         let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded)?)?;
         assert_eq!(claims["video"]["room"], "assigned-room");
         assert_eq!(claims["video"]["canPublish"], true);
@@ -1216,7 +1217,7 @@ mod tests {
             },
             room: "test-room".to_owned(),
             shared_cameras: Arc::default(),
-            phone_page_url: String::new(),
+            camera_page_url: String::new(),
         });
         let response = create_camera_publish_token(
             State(access),
@@ -1236,6 +1237,42 @@ mod tests {
         assert_eq!(access.server_url, livekit_url);
         assert_eq!(access.token.split('.').count(), 3);
         Ok(())
+    }
+
+    fn shared_camera_access(
+        credentials: &Credentials,
+        camera: &CameraName,
+        group: &str,
+        permission: Option<bool>,
+    ) -> Arc<Access> {
+        Arc::new(Access {
+            publisher: CameraPublisherAccess::Local,
+            cameras: MediaCapabilities::LiveKit {
+                credentials: credentials.clone(),
+                recording: None,
+            },
+            room: group.to_owned(),
+            shared_cameras: Arc::new(SharedCameraGrants::from(
+                permission
+                    .into_iter()
+                    .map(|can_publish| {
+                        (
+                            camera.clone(),
+                            SharedCameraRoom {
+                                room: "shared-overview".into(),
+                                role: if can_publish {
+                                    SharedCameraRole::PublishAndWatch
+                                } else {
+                                    SharedCameraRole::Watch
+                                },
+                                recording_notice: SharedRecordingNotice::default(),
+                            },
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>(),
+            )),
+            camera_page_url: DEFAULT_CAMERA_PAGE_URL.into(),
+        })
     }
 
     #[tokio::test]
@@ -1260,34 +1297,7 @@ mod tests {
             ("viewer", Some(false)),
             ("unassigned", None),
         ] {
-            let access = Arc::new(Access {
-                publisher: CameraPublisherAccess::Local,
-                cameras: MediaCapabilities::LiveKit {
-                    credentials: credentials.clone(),
-                    recording: None,
-                },
-                room: group.to_owned(),
-                shared_cameras: Arc::new(SharedCameraGrants::from(
-                    permission
-                        .into_iter()
-                        .map(|can_publish| {
-                            (
-                                camera.clone(),
-                                SharedCameraRoom {
-                                    room: "shared-overview".into(),
-                                    role: if can_publish {
-                                        SharedCameraRole::PublishAndWatch
-                                    } else {
-                                        SharedCameraRole::Watch
-                                    },
-                                    recording_notice: SharedRecordingNotice::default(),
-                                },
-                            )
-                        })
-                        .collect::<BTreeMap<_, _>>(),
-                )),
-                phone_page_url: String::new(),
-            });
+            let access = shared_camera_access(&credentials, &camera, group, permission);
             let response = create_token(State(access.clone()), None)
                 .await
                 .into_response();
@@ -1307,6 +1317,17 @@ mod tests {
                 assert_eq!(video["canSubscribe"], true);
             }
 
+            let invite_response = create_camera_invite(
+                State(Arc::clone(&access)),
+                ConnectInfo("127.0.0.1:1234".parse()?),
+                local_headers(),
+                None,
+                Json(CameraInviteRequest {
+                    label: camera.to_string(),
+                }),
+            )
+            .await
+            .into_response();
             let response = create_camera_publish_token(
                 State(access),
                 ConnectInfo("127.0.0.1:1234".parse()?),
@@ -1318,12 +1339,21 @@ mod tests {
             )
             .await
             .into_response();
+            assert_eq!(invite_response.status(), response.status());
             if permission == Some(false) {
                 assert_eq!(response.status(), StatusCode::FORBIDDEN);
             } else {
                 assert_eq!(response.status(), StatusCode::OK);
                 let body = axum::body::to_bytes(response.into_body(), 8192).await?;
                 let grant: RoomAccess = serde_json::from_slice(&body)?;
+                let invite_body =
+                    axum::body::to_bytes(invite_response.into_body(), 512 * 1024).await?;
+                let invite: CameraInvite = serde_json::from_slice(&invite_body)?;
+                assert_eq!(invite.camera_name, camera.as_str());
+                assert_eq!(
+                    video_claims(&invite.token)?["room"],
+                    video_claims(&grant.token)?["room"]
+                );
                 let video = video_claims(&grant.token)?;
                 assert_eq!(
                     video["room"],
@@ -1345,7 +1375,7 @@ mod tests {
             cameras: MediaCapabilities::LocalOnly,
             room: "test-room".to_owned(),
             shared_cameras: Arc::default(),
-            phone_page_url: String::new(),
+            camera_page_url: String::new(),
         });
         for (peer, expected_status) in [
             ("192.0.2.1:1234", StatusCode::FORBIDDEN),

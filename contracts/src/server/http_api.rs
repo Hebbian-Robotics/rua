@@ -109,17 +109,21 @@ pub struct CameraPublishRequest {
     pub name: crate::CameraName,
 }
 
-/// `POST /media/phone-invites`.
+/// `POST /media/camera-invites`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct PhoneInviteRequest {
-    /// The phone streams as `phone_<label>`.
+pub struct CameraInviteRequest {
+    /// The browser streams as `<label>`.
     pub label: String,
 }
 
-/// A phone invite: scan `url` to stream the phone as `camera_name`.
+/// Private browser camera invite. The link, QR image and manual credentials grant publishing access.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct PhoneInvite {
+pub struct CameraInvite {
     pub camera_name: String,
     pub url: String,
     pub qr_code_image: String,
+    /// `LiveKit` server address for manual setup.
+    pub server_url: String,
+    /// Publishing token for the same camera and room as the invite link.
+    pub token: String,
 }

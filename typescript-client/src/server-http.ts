@@ -1,9 +1,9 @@
 import { Effect } from "effect";
 import type { z } from "zod";
 import {
+  type cameraInviteSchema,
   type cameraStatusSchema,
   mediaStatusReportSchema,
-  type phoneInviteSchema,
   type traceFileSchema,
 } from "./generated/api-schemas.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
@@ -19,7 +19,7 @@ export const DEFAULT_RUA_URL = "http://127.0.0.1:8792";
 
 const CAPTURED_AT_HEADER = "X-Captured-At-Unix-Ns";
 
-export type PhoneInvite = z.infer<typeof phoneInviteSchema>;
+export type CameraInvite = z.infer<typeof cameraInviteSchema>;
 export type TraceFile = z.infer<typeof traceFileSchema>;
 
 /** One JPEG frame and when it was captured. */
@@ -136,9 +136,9 @@ export function createRuaHttpClient(
     /** The newest JPEG frame from a camera. */
     cameraJpeg: (name: string): Promise<CameraJpeg> =>
       runServerEffect(cameraJpeg(name)),
-    /** An invite to stream a phone as camera `phone_<label>`. */
-    phoneInvite: (label: string): Promise<PhoneInvite> =>
-      runServerEffect(api.phoneInvite({ label })),
+    /** An invite to stream a browser camera as `<label>`. */
+    cameraInvite: (label: string): Promise<CameraInvite> =>
+      runServerEffect(api.cameraInvite({ label })),
     /** The server's trace files, newest first. */
     listTraces: (): Promise<TraceFile[]> => runServerEffect(api.listTraces()),
     /** A trace file's bytes exactly as served: gzip-compressed. */

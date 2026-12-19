@@ -65,7 +65,7 @@ pub enum CameraPublisher {
         #[schemars(extend("pattern" = "^[A-Za-z0-9_-]{1,64}$"))]
         port: String,
     },
-    /// A feed published from outside the host, such as a phone invite or a
+    /// A feed published from outside the host, such as a camera invite or a
     /// separately run publisher, issued through this controller.
     External { controller: String },
     /// A separate capture process publishes directly into the camera room.
