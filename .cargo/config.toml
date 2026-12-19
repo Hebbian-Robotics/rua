@@ -19,4 +19,5 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 # Integration tests use isolated simulated servers; callers can override this.
 RUST_TEST_THREADS = { value = "8", force = false }
 
-# Configure sccache in your user Cargo configuration if you use it.
+# Normalize build paths for optional sccache reuse across checkouts.
+SCCACHE_BASEDIRS = { value = "target", relative = true }
