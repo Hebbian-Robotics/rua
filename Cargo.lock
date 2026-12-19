@@ -1734,6 +1734,7 @@ dependencies = [
  "hebbian-rua-contracts",
  "nalgebra",
  "parry3d-f64",
+ "proptest",
  "stl_io",
  "urdf-rs",
 ]

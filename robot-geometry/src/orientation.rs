@@ -352,6 +352,27 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #[test]
+        fn grasp_readback_preserves_rotation_across_yaw_wraps(
+            direction in proptest::array::uniform3(-1.0_f64..=1.0),
+            yaw in -8.0 * TAU..=8.0 * TAU,
+        ) {
+            proptest::prop_assume!(direction.iter().any(|component| component.abs() > 0.0));
+            for axis in [JawClosingAxis::X, JawClosingAxis::Y] {
+                let rotation = grasp_rotation(Approach::Direction(direction), yaw, axis).unwrap();
+                let readback = tool_orientation(&rotation, axis);
+                proptest::prop_assert!((0.0..TAU).contains(&readback.jaw_yaw_radians));
+                let reconstructed = grasp_rotation(
+                    Approach::Direction(readback.approach),
+                    readback.jaw_yaw_radians,
+                    axis,
+                ).unwrap();
+                proptest::prop_assert!(rotation.angle_to(&reconstructed) < 1e-9);
+            }
+        }
+    }
+
     #[test]
     fn rounded_preview_quaternions_are_normalized_for_motion() {
         for quaternion in [
