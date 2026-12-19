@@ -66,7 +66,14 @@ set `SCCACHE_BASEDIRS` to the same absolute path.
 The [Check workflow](../.github/workflows/check.yml) and
 [lane classifier](../.github/scripts/check_lanes.py) define CI coverage.
 Changes limited to the Rust SDK or Python bindings run focused Rust checks on
-both CI platforms. See `uv run rua-dev validate --help` for local lanes.
+both CI platforms. For other Rust pull requests limited to `src/**/*.rs` files
+inside workspace packages, the [package selector](../.github/scripts/rust_packages.py)
+runs all-feature Clippy and tests for changed packages and their transitive
+dependents, including development and optional dependencies. Server tests also
+need the SDK CLI. Changes to shared contracts, manifests, or files outside
+package source directories keep the workspace checks. The separate feature
+checks still run. Pushes that trigger the broad Rust lane, scheduled checks,
+and manual runs retain workspace coverage. See `uv run rua-dev validate --help` for local lanes.
 
 On Linux and macOS, Check keeps a [snapshot of Cargo inputs](../.github/scripts/restore_cargo_inputs.py)
 with each cached target directory. Pushes and pull requests reuse timestamps
@@ -80,7 +87,8 @@ requires `pnpm install --frozen-lockfile`. To run server tests directly, build
 the server, set `HEBBIAN_RUA_SERVER` to its absolute path, and run
 `uv run --no-sync pytest -m server -n 4`.
 
-Run `uv run rua-dev test-rust` for the full Rust workspace. It uses
+Run `uv run rua-dev test-rust` for the full Rust workspace. To focus on a package,
+run `uv run rua-dev test-rust hebbian-rua-compiler`. It uses
 [cargo-nextest](https://nexte.st/docs/installation/) for unit and integration
 tests and Cargo for doctests. The server and full validation lanes use the same
 command. Both runners default to eight test threads. On constrained machines,

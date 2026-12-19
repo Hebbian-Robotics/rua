@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -145,3 +146,28 @@ def test_windows_client_tracks_rust_sdk_inputs(
     after = commit_file(checkout, filename)
 
     assert classify_push(checkout, before, after)["windows_client"] == expected
+
+
+def test_compiler_changes_cover_runtime_and_server_cli() -> None:
+    select_packages = runpy.run_path(str(CLASSIFIER.with_name("rust_packages.py")))[
+        "affected_packages"
+    ]
+    selected = select_packages(["compiler/src/lib.rs"])
+    assert {
+        "hebbian-rua-compiler",
+        "hebbian-rua-core",
+        "hebbian-rua-server",
+        "hebbian-rua",
+    } <= set(selected)
+    assert "hebbian-rua-python" not in selected
+
+
+@pytest.mark.parametrize(
+    "shared_input",
+    ["contracts/src/lib.rs", "Cargo.lock", "compiler/Cargo.toml", "unknown/src/lib.rs"],
+)
+def test_shared_or_unknown_changes_keep_workspace_coverage(shared_input: str) -> None:
+    select_packages = runpy.run_path(str(CLASSIFIER.with_name("rust_packages.py")))[
+        "affected_packages"
+    ]
+    assert select_packages(["compiler/src/lib.rs", shared_input]) == []
