@@ -166,5 +166,5 @@ JSON lines.
 | `history_archive_recordings` | Paths relative to the merged directory. Missing media has a null `relative_path`. |
 | `job_submissions` | Admitting server instance and trace context |
 | `job_events` | Submissions, steps, outcomes and recording references |
-| `agent_events` | Tasks, model turns, tool results and [MCP app](mcp.md#run-history) tool calls |
+| `agent_events` | Tasks, model turns, tool results and MCP app tool calls |
 | `history_archive_job_trace` | Links between jobs and agent events, separate task outcomes and trace gaps |
