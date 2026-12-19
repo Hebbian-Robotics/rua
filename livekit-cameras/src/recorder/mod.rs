@@ -204,7 +204,7 @@ fn finalize_recording<A: RecordingFinalizer>(
         // INVARIANT: Written last, so a reader sees how the recording ended; a file without it was killed.
         let _status_result = archive.write_status(&status);
         let _finish_result = archive.finish();
-        // A failed periodic flush poisons GroupedWriter. Preserve its I/O error
+        // WHY: A failed periodic flush poisons GroupedWriter; preserve its I/O error
         // even when every later write and finish reports AttemptedWriteAfterFailure.
         return Err(flush_error);
     }
