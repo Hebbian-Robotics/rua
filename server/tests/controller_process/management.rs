@@ -1526,7 +1526,8 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
     .await?;
     file.flush().await?;
     drop(file);
-    let mut controller = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"));
+    command
         .current_dir(directory)
         .args(["controller", "--connection-file"])
         .arg(connection_file)
@@ -1537,8 +1538,8 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
                 .join("tests/fixtures/controller-loopback-test-cert.pem"),
         )
         .env_remove("SSL_CERT_DIR")
-        .kill_on_drop(true)
-        .spawn()?;
+        .kill_on_drop(true);
+    let mut controller = command.spawn()?;
     let first = server.ready(&["left", "right"]).await?;
     server.group.release(1, &maintenance).await?;
     assert!(first.motor_runtime_id.is_none());
@@ -1553,6 +1554,11 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
     changed.arms.remove("right");
     let plan = server.group.plan(changed).await?;
     server.group.apply(&plan, CONFIRMED, None).await?;
+    assert_eq!(
+        timeout(STARTUP, controller.wait()).await??.code(),
+        Some(hebbian_rua_server::controller_process::ENROLLED_CONTROLLER_RETRY)
+    );
+    let mut controller = command.spawn()?;
     let second = server.ready(&["left"]).await?;
     assert_ne!(first.configuration_id, second.configuration_id);
     assert_eq!(second.applied_revision, Some(2));
@@ -1756,7 +1762,6 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
     let motor = SupervisedMotor(
         tokio::process::Command::new(executable)
             .current_dir(directory)
-            .env("RUA_MOTOR_EXTERNAL_SUPERVISOR", "true")
             .args(["motor-runtime", "--health-address"])
             .arg(motor_health.to_string())
             .arg("--directory")

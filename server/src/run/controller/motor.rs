@@ -12,10 +12,7 @@ use hebbian_rua_controller::controller_transport::MotorRuntimeId;
 use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, motor::MOTOR_FRAME_LIMIT, wire::motor_runtime_server::MotorRuntimeServer,
 };
-use hebbian_rua_server::controller_process::{
-    ControllerExit, ENROLLED_CONTROLLER_RETRY, run_guarded_controller,
-    supervise_enrolled_controller,
-};
+use hebbian_rua_server::controller_process::run_guarded_controller;
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::transport::Server;
 
@@ -32,7 +29,6 @@ pub(crate) fn run_motor_runtime(
     directory: PathBuf,
     hardware: bool,
     managed_child: bool,
-    external_supervisor: bool,
     health_address: Option<std::net::SocketAddr>,
 ) -> anyhow::Result<()> {
     let shutdown = shutdown_flag()?;
@@ -43,7 +39,6 @@ pub(crate) fn run_motor_runtime(
     let mut command =
         std::process::Command::new(hebbian_rua_controller::running_executable_for_child()?);
     command
-        .env_remove("RUA_MOTOR_EXTERNAL_SUPERVISOR")
         .args(["motor-runtime", "--managed-child", "--directory"])
         .arg(directory);
     if hardware {
@@ -60,15 +55,9 @@ pub(crate) fn run_motor_runtime(
     } else {
         None
     };
-    if !external_supervisor {
-        return supervise_enrolled_controller(&mut command, &shutdown);
-    }
     let outcome = run_guarded_controller(&mut command, &shutdown)?;
     drop(probes);
-    match outcome {
-        ControllerExit::Shutdown => Ok(()),
-        ControllerExit::Retry => std::process::exit(ENROLLED_CONTROLLER_RETRY),
-    }
+    super::finish_controller(outcome)
 }
 
 struct Listener {

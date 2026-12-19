@@ -135,12 +135,11 @@ arm assignment for each launch. They connect over loopback. Remotely launched
 controllers use the same protocol over a TLS endpoint and authenticate with a
 credential obtained through enrollment or configured manually. The
 [controller session](../controller/src/controller_service.rs) owns readiness,
-feedback deadlines, and disconnect fencing for the group. Local process
-supervision and guard recovery belong to the
-[server supervisor](../server/src/controller_supervisor.rs). On the client side,
-the [controller command](../server/src/run/controller.rs) owns startup and retry.
+feedback deadlines, and disconnect fencing for the group. The [server supervisor](../server/src/controller_supervisor.rs)
+manages local children. Service managers restart independently deployed
+processes. RUA handles peer reconnects and motor guard cleanup.
 [Connection setup](../server/src/controller_connection.rs) resolves endpoints
-and credentials and acquires the saved-connection lock held during supervision.
+and credentials and locks the saved connection for the process lifetime.
 See [server configuration](controller.md#configuring-the-server) for group
 assignment and [remote enrollment](controller.md#enrolling-a-remote-so-101)
 for provisioning. The [ESP32-S3 controller firmware](../firmware/esp32/README.md)

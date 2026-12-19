@@ -72,14 +72,6 @@ pub(crate) enum Command {
         /// Open the configured hardware backends. Without this flag only stand-ins are accepted.
         #[arg(long, conflicts_with = "protocol")]
         hardware: bool,
-        /// Leave motor process restarts to the service manager after guard cleanup.
-        #[arg(
-            long,
-            env = "RUA_MOTOR_EXTERNAL_SUPERVISOR",
-            requires = "directory",
-            conflicts_with = "managed_child"
-        )]
-        external_supervisor: bool,
         /// Serve HTTP liveness and readiness probes on this address.
         #[arg(long, requires = "directory", conflicts_with = "managed_child")]
         health_address: Option<std::net::SocketAddr>,

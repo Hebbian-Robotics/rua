@@ -15,7 +15,7 @@ use hebbian_rua_controller::controller_transport::{
 use hebbian_rua_controller::plant::{CommunicationFailure, Plant};
 use hebbian_rua_controller_cloud::{connect_controller, motor::ControllerUpdate, wire};
 use hebbian_rua_server::controller_process::{
-    ENROLLED_CONTROLLER_RETRY, supervise_enrolled_controller,
+    ControllerExit, ENROLLED_CONTROLLER_RETRY, run_guarded_controller,
 };
 use uuid::Uuid;
 
@@ -90,14 +90,14 @@ pub(crate) fn run_controller(arguments: ControllerArguments) -> anyhow::Result<(
             "A saved connection uses the server's arm assignment"
         );
         let _connection_lock = claim_saved_connection(path, pair, server_endpoint)?;
-        return supervise_enrolled(path, &plants);
+        return run_enrolled(path, &plants);
     }
     let target = ControllerTarget::load(server_endpoint, instance, connection_file)?;
     let result = run_configured(&arms, &target, server_pid, &plants, managed_child);
     retry_connection(result, managed_child)
 }
 
-fn supervise_enrolled(connection_file: &Path, plants: &PlantOptions) -> anyhow::Result<()> {
+fn run_enrolled(connection_file: &Path, plants: &PlantOptions) -> anyhow::Result<()> {
     let shutdown = shutdown_flag()?;
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
@@ -113,7 +113,14 @@ fn supervise_enrolled(connection_file: &Path, plants: &PlantOptions) -> anyhow::
     if plants.hardware {
         command.arg("--hardware");
     }
-    supervise_enrolled_controller(&mut command, &shutdown)
+    finish_controller(run_guarded_controller(&mut command, &shutdown)?)
+}
+
+fn finish_controller(outcome: ControllerExit) -> anyhow::Result<()> {
+    match outcome {
+        ControllerExit::Shutdown => Ok(()),
+        ControllerExit::Retry => std::process::exit(ENROLLED_CONTROLLER_RETRY),
+    }
 }
 
 #[derive(Debug)]
@@ -155,7 +162,7 @@ fn retry_connection(result: anyhow::Result<()>, managed: bool) -> anyhow::Result
         && managed
         && is_retryable_startup_failure(error)
     {
-        eprintln!("Controller will retry: {error:#}");
+        eprintln!("Retryable controller failure: {error:#}");
         std::process::exit(ENROLLED_CONTROLLER_RETRY);
     }
     result

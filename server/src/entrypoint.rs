@@ -50,7 +50,6 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
             directory,
             hardware,
             protocol,
-            external_supervisor,
             health_address,
             managed_child,
         } => {
@@ -62,7 +61,6 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
                     directory.context("Missing motor runtime directory")?,
                     hardware,
                     managed_child,
-                    external_supervisor,
                     health_address,
                 )
             }
