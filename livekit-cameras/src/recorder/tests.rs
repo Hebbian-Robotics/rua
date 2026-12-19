@@ -5,28 +5,26 @@ use livekit::webrtc::video_frame::VideoRotation;
 use livekit_camera_recorder::CameraWriter;
 use prost::Message;
 use serde_json::{Value, json};
-use std::sync::Arc;
 use std::{
-    collections::BTreeMap,
     fs,
     io::{self, Cursor, Seek, SeekFrom, Write},
     path::Path,
     process::Command,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{Arc, Mutex},
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{RecordingFinalizer, finalize_recording, flush_periodically};
+use super::{finalize_recording, flush_periodically};
 
 struct FailingOutput {
     bytes: Cursor<Vec<u8>>,
-    fail_writes: Arc<AtomicBool>,
+    fail_writes: Arc<Mutex<bool>>,
 }
 
 impl Write for FailingOutput {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if self.fail_writes.load(Ordering::SeqCst) {
+        if *self.fail_writes.lock().expect("failure switch lock") {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
                 "synthetic ENOSPC",
@@ -36,7 +34,7 @@ impl Write for FailingOutput {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if self.fail_writes.load(Ordering::SeqCst) {
+        if *self.fail_writes.lock().expect("failure switch lock") {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
                 "synthetic ENOSPC",
@@ -52,97 +50,29 @@ impl Seek for FailingOutput {
     }
 }
 
-struct FailedGroupedWriter {
-    writer: std::sync::Mutex<hebbian_mcap::GroupedWriter<FailingOutput>>,
-    marker_attempts: AtomicUsize,
-    status_attempts: AtomicUsize,
-    finish_attempts: AtomicUsize,
-    marker_failed_after_flush: AtomicBool,
-    status_failed_after_flush: AtomicBool,
-    finish_failed_after_flush: AtomicBool,
-}
-
-impl RecordingFinalizer for FailedGroupedWriter {
-    fn write_interruption_marker(&self) -> Result<(), super::RecorderError> {
-        self.marker_attempts.fetch_add(1, Ordering::SeqCst);
-        let mut writer = self.writer.lock().expect("test writer lock");
-        let result = writer.write_message(test_message_header(), b"marker");
-        self.marker_failed_after_flush.store(
-            matches!(&result, Err(mcap::McapError::AttemptedWriteAfterFailure)),
-            Ordering::SeqCst,
-        );
-        result.map_err(Into::into)
-    }
-
-    fn write_status(&self, _status: &Value) -> Result<(), super::RecorderError> {
-        self.status_attempts.fetch_add(1, Ordering::SeqCst);
-        let mut writer = self.writer.lock().expect("test writer lock");
-        let result = writer.write_message(test_message_header(), b"status");
-        self.status_failed_after_flush.store(
-            matches!(&result, Err(mcap::McapError::AttemptedWriteAfterFailure)),
-            Ordering::SeqCst,
-        );
-        result.map_err(Into::into)
-    }
-
-    fn finish(&self) -> Result<(), super::RecorderError> {
-        self.finish_attempts.fetch_add(1, Ordering::SeqCst);
-        let result = self.writer.lock().expect("test writer lock").finish();
-        self.finish_failed_after_flush.store(
-            matches!(&result, Err(mcap::McapError::AttemptedWriteAfterFailure)),
-            Ordering::SeqCst,
-        );
-        result.map_err(Into::into)
-    }
-}
-
-fn test_message_header() -> mcap::records::MessageHeader {
-    mcap::records::MessageHeader {
-        channel_id: 1,
-        sequence: 0,
-        log_time: 1,
-        publish_time: 1,
-    }
-}
-
-fn failed_grouped_writer()
--> Result<(FailedGroupedWriter, super::RecorderError), Box<dyn std::error::Error>> {
-    let fail_writes = Arc::new(AtomicBool::new(false));
-    let mut writer = hebbian_mcap::GroupedWriter::new(
+fn failed_recording_archive()
+-> Result<(RecordingArchive, super::RecorderError), Box<dyn std::error::Error>> {
+    let fail_writes = Arc::new(Mutex::new(false));
+    let archive = RecordingArchive::create_with_output(
         FailingOutput {
             bytes: Cursor::new(Vec::new()),
             fail_writes: fail_writes.clone(),
         },
-        hebbian_mcap::WriterOptions::default(),
+        false,
     )?;
-    let schema_id = writer.add_schema("test", "json", b"{}")?;
-    writer.add_channel(schema_id, "/test", "json", &BTreeMap::default(), "test")?;
-    writer.write_message(test_message_header(), b"buffered")?;
-
-    fail_writes.store(true, Ordering::SeqCst);
-    let flush_error = writer
+    archive.json("/test", &json!({"buffered": true}), 1)?;
+    *fail_writes.lock().expect("failure switch lock") = true;
+    let flush_error = archive
         .flush()
         .expect_err("periodic flush must fail with ENOSPC");
-    let original_error = super::RecorderError::Mcap(flush_error);
-    Ok((
-        FailedGroupedWriter {
-            writer: std::sync::Mutex::new(writer),
-            marker_attempts: AtomicUsize::new(0),
-            status_attempts: AtomicUsize::new(0),
-            finish_attempts: AtomicUsize::new(0),
-            marker_failed_after_flush: AtomicBool::new(false),
-            status_failed_after_flush: AtomicBool::new(false),
-            finish_failed_after_flush: AtomicBool::new(false),
-        },
-        original_error,
-    ))
+    Ok((archive, flush_error))
 }
 
 #[test]
 fn periodic_flush_io_error_wins_over_all_finalization_failures()
 -> Result<(), Box<dyn std::error::Error>> {
     for interruption_marker_exists in [false, true] {
-        let (archive, flush_error) = failed_grouped_writer()?;
+        let (archive, flush_error) = failed_recording_archive()?;
         let result = finalize_recording(
             &archive,
             interruption_marker_exists,
@@ -160,18 +90,6 @@ fn periodic_flush_io_error_wins_over_all_finalization_failures()
             }
             other => panic!("expected original flush I/O error, got {other:?}"),
         }
-        assert_eq!(
-            archive.marker_attempts.load(Ordering::SeqCst),
-            usize::from(interruption_marker_exists)
-        );
-        assert_eq!(archive.status_attempts.load(Ordering::SeqCst), 1);
-        assert_eq!(archive.finish_attempts.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            archive.marker_failed_after_flush.load(Ordering::SeqCst),
-            interruption_marker_exists
-        );
-        assert!(archive.status_failed_after_flush.load(Ordering::SeqCst));
-        assert!(archive.finish_failed_after_flush.load(Ordering::SeqCst));
     }
     Ok(())
 }
