@@ -1771,8 +1771,7 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
     let mut controller = tokio::process::Command::new(executable);
     controller
         .current_dir(directory)
-        .args(["controller", "--health-address"])
-        .arg(worker_health.to_string())
+        .arg("controller")
         .arg("--motor-runtime")
         .arg(&private)
         .arg("--server-endpoint")
@@ -1797,7 +1796,7 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
 }
 
 #[tokio::test]
-async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
+async fn healthy_motor_loops_hold_through_a_controller_outage() -> Result<()> {
     use hebbian_rua_controller::controller_transport::ControllerInstanceId;
     use hebbian_rua_controller_cloud::{
         CONFIGURATION_LIMIT, fetch_controller_manifest,
@@ -1836,31 +1835,45 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
             .map(tonic::Status::code),
         Some(tonic::Code::AlreadyExists)
     );
-    // WHY: Interrupt the replacement between the local Ready and server activation.
-    // Its valid handshake must not buy another five seconds.
     connection.kill().await?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(7);
-    sleep(Duration::from_secs(3)).await;
-    let mut candidate = attach_motor(
-        &socket,
-        ControllerInstanceId(*Uuid::new_v4().as_bytes()),
-        configuration,
-        enrollment,
-    )
-    .await?;
-    let ready = timeout(Duration::from_secs(2), candidate.feedback.message())
-        .await??
-        .context("No motor readiness")?;
-    assert!(matches!(
-        ready.message,
-        Some(controller_frame::Message::Ready(_))
-    ));
-    drop(candidate);
-    let status = tokio::time::timeout_at(deadline, motor.0.wait()).await??;
-    assert_eq!(
-        status.code(),
-        Some(hebbian_rua_server::controller_process::ENROLLED_CONTROLLER_RETRY)
-    );
+    for malformed in [true, false] {
+        let mut candidate = attach_motor(
+            &socket,
+            ControllerInstanceId(*Uuid::new_v4().as_bytes()),
+            configuration.clone(),
+            enrollment,
+        )
+        .await?;
+        let ready = timeout(Duration::from_secs(2), candidate.feedback.message())
+            .await??
+            .context("No motor readiness")?;
+        assert!(matches!(
+            ready.message,
+            Some(controller_frame::Message::Ready(_))
+        ));
+        if malformed {
+            use hebbian_rua_controller_cloud::wire::{
+                MotorInput, ServerFrame, motor_input::Message,
+            };
+            candidate
+                .requests
+                .send(MotorInput {
+                    message: Some(Message::Server(ServerFrame::default())),
+                })
+                .await?;
+        }
+        // WHY: Keep the stream open until the runtime rejects invalid input or
+        // expires a silent worker without requiring a client-side disconnect.
+        timeout(Duration::from_secs(8), async {
+            while let Ok(Some(_)) = candidate.feedback.message().await {}
+        })
+        .await?;
+    }
+    assert!(motor.0.try_wait()?.is_none());
+    let mut replacement = controller.spawn()?;
+    wait_pair(&server, ArmMode::Holding).await?;
+    stop_service(&mut motor.0).await?;
+    stop_service(&mut replacement).await?;
     Ok(())
 }
 
@@ -1903,6 +1916,9 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         mut controller,
         ..
     } = supervised_pair(temporary.path()).await?;
+    controller
+        .arg("--health-address")
+        .arg(worker_health.to_string());
     let mut first = controller.spawn()?;
     let initial = server.ready(&["left", "right"]).await?;
     for address in [motor_health, worker_health] {
@@ -1929,7 +1945,6 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         StatusCode::SERVICE_UNAVAILABLE
     );
     stop_service(&mut first).await?;
-    // CONSTRAINT: A planned replacement can outlast the five-second loss-of-transport deadline.
     sleep(Duration::from_secs(6)).await;
     assert!(motor.0.try_wait()?.is_none());
     wait_for_readiness(&server.http, motor_health, StatusCode::SERVICE_UNAVAILABLE).await?;

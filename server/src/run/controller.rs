@@ -316,14 +316,10 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
                 .err()
                 .ok_or_else(|| anyhow::anyhow!("Controller connection ended unexpectedly"))?;
             let detached = Instant::now();
-            let deadline = match pending_deadline {
-                Some(end) if !acknowledged => {
-                    ensure!(
-                        detached < end,
-                        "Controller replacement did not activate: {error}"
-                    );
-                    end
-                }
+            let mut deadline = match pending_deadline {
+                // INVARIANT: A candidate cannot command motion before activation. Its
+                // failure neither terminates a settled hold nor extends the deadline.
+                Some(end) if !acknowledged => end,
                 _ => recovery.handoff_deadline(&error, &self.arms, detached)?,
             };
             if recovery == Recovery::ReplaceController {
@@ -336,7 +332,34 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
                 return Ok(());
             }
             tracing::info!(%error, window_seconds = (deadline - detached).as_secs(), "Waiting for a controller session");
-            session = reconnect(deadline)?;
+            session = loop {
+                match reconnect(deadline) {
+                    Ok(next) => break next,
+                    Err(error)
+                        if recovery == Recovery::ReplaceController
+                            && error.downcast_ref::<std::io::Error>().is_some_and(|cause| {
+                                cause.kind() == std::io::ErrorKind::TimedOut
+                            }) =>
+                    {
+                        if self.stopping() {
+                            return Ok(());
+                        }
+                        // ROBOT-SAFETY: Only fresh local feedback can extend a settled hold.
+                        // An unavailable worker must never replay interrupted motion.
+                        for (name, arm) in &self.arms {
+                            ensure!(
+                                arm.wait_for_fresh_sample(MAX_LIVE_FEEDBACK_AGE)
+                                    .as_ref()
+                                    .is_some_and(ready_for_update),
+                                "Arm {name} lost readiness while waiting for a controller"
+                            );
+                        }
+                        deadline = Instant::now() + RECONNECT_TIMEOUT;
+                        pending_deadline = Some(deadline);
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
             tracing::info!(
                 elapsed_ms = detached.elapsed().as_millis(),
                 "Controller reattached to motor runtime"

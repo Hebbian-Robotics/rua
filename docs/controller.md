@@ -230,8 +230,10 @@ hebbian-rua-server motor-runtime --directory "$HOME/.local/share/rua/pair" --har
 hebbian-rua-server controller --motor-runtime "$HOME/.local/share/rua/pair" --connection-file "$HOME/.config/rua/pair.json"
 ```
 
-Run each command as a separate service. Restart a failed worker within
-five seconds for motor handoff. The motor runtime uses the same exit codes
+Run each command as a separate service. When the worker disconnects, the
+motor runtime stops motion and preserves a settled hold while fresh local
+feedback confirms the group remains ready. Torque can stay on throughout
+a network outage. Reconnecting does not resume interrupted motion. The motor runtime uses the same exit codes
 as the enrolled controller.
 
 For probes, give each service a private `--health-address` such as
@@ -268,9 +270,8 @@ that process and its guards running throughout a controller update.
    This blocks new work and cannot authorize configuration writes.
 4. Send `SIGTERM` to the network controller only. Start the replacement
    immediately with the same arguments and enrollment. Remote control and
-   telemetry pause while it reconnects. Allow up to 30 seconds from detach
-   for a compatible session, including any retry with the previous executable.
-   The motor runtime checks that the group has settled before granting that window.
+   telemetry pause while it reconnects. The first activation window lasts
+   up to 30 seconds. Healthy loops can keep waiting in five-second intervals.
 5. Read the locked file again. Require the same motor process and a new
    attachment. Check status with that new UUID in `X-Rua-Motor-Attachment`
    and the reservation ID in `X-Rua-Maintenance`. Require fresh
@@ -278,10 +279,10 @@ that process and its guards running throughout a controller update.
    Release with `DELETE /v1/controllers/{id}/configuration/maintenance` using
    the same ID and revision. Start a fresh run when ready.
 
-If the window expires, the guard takes over. Follow the
+If the motor runtime exits, the guard takes over. Follow the
 [hardware recovery guidance](hardware.md) before resuming work. Replacing the
 motor runtime, changing the assignment or rebooting the host requires disabling
-the arms first. An accidental disconnect keeps the usual short recovery deadline.
+the arms first.
 
 ### Run a remote controller on ESP32-S3
 
