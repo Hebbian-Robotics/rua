@@ -69,7 +69,9 @@ fn apply_motion_overrides(path: &Path, profile: &mut RobotProfile) -> anyhow::Re
     Ok(())
 }
 
-fn read_camera_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> anyhow::Result<T> {
+fn read_optional_settings<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+) -> anyhow::Result<T> {
     match std::fs::read_to_string(path) {
         Ok(content) => {
             toml::from_str(&content).with_context(|| format!("Cannot parse {}", path.display()))
@@ -77,6 +79,20 @@ fn read_camera_file<T: serde::de::DeserializeOwned + Default>(path: &Path) -> an
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error).with_context(|| format!("Cannot read {}", path.display())),
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PowerSettings {
+    supply: ServoSupply,
+}
+
+#[derive(serde::Deserialize)]
+enum ServoSupply {
+    #[serde(rename = "5V")]
+    FiveVolts,
+    #[serde(rename = "12V")]
+    TwelveVolts,
 }
 
 fn registered_cameras(
@@ -90,11 +106,11 @@ fn registered_cameras(
     let mut cameras = BTreeMap::new();
     if let Some(registry) = arm_directory.parent().and_then(Path::parent) {
         let mut defaults: BTreeMap<String, BTreeMap<String, String>> =
-            read_camera_file(&registry.join("camera-defaults.toml"))?;
+            read_optional_settings(&registry.join("camera-defaults.toml"))?;
         cameras.extend(defaults.remove(model).unwrap_or_default());
     }
     let overrides: BTreeMap<String, String> =
-        read_camera_file(&arm_directory.join("cameras.toml"))?;
+        read_optional_settings(&arm_directory.join("cameras.toml"))?;
     cameras.extend(overrides);
     cameras.retain(|_, identity| identity != "none");
     Ok(cameras)
@@ -130,6 +146,17 @@ pub fn load_registered_profile(
     let Driver::Feetech(settings) = &mut profile.driver else {
         bail!("SO-101 base profile must use the Feetech driver")
     };
+    let power: Option<PowerSettings> =
+        read_optional_settings(&registered.directory.join("power.toml"))?;
+    if let Some(PowerSettings {
+        supply: ServoSupply::FiveVolts,
+    }) = power
+    {
+        // A 5 V rail with a 10% margin. Never infer the supply from feedback:
+        // a 12 V arm with its servo supply off can also report USB voltage.
+        settings.min_voltage_volts = 4.5;
+        settings.max_voltage_volts = 5.5;
+    }
     settings.ports = [(arm_name.clone(), registered.controller.port.clone())].into();
     settings.calibration_ids = [(arm_name, format!("so101_{}", setup.serial))].into();
     let (joint_motor_ids, gripper_motor_id) = setup.motor_ids.motor_ids_in_joint_order();

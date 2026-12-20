@@ -39,6 +39,13 @@ resolved controller config. Automatic selection currently handles one SO-101
 arm. Native setup names it `arm`. Existing registered TOML profiles retain
 their configured names. Bimanual setups use explicit profiles.
 
+### Select the servo supply
+
+Registered arms default to a 12 V supply. For an arm with 7.4 V servos rated
+for a 5 V supply, put `supply = "5V"` in `arms/<serial>/power.toml`. This
+selects a 4.5–5.5 V operating window. Confirm the servo model first. A 12 V
+arm with its servo supply off can also report about 5 V from USB.
+
 ### Tune motion for one registered arm
 
 Leave the optional `arms/<serial>/motion.toml` absent if the arm runs well on the

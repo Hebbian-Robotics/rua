@@ -377,3 +377,23 @@ fn native_setup_routes_scrambled_calibration_to_the_physical_joints() {
         .collect::<Vec<_>>();
     assert_eq!(proportional_gains, [16, 32, 32, 16, 16]);
 }
+
+#[test]
+fn registered_supply_is_explicit_and_scoped_to_one_arm() {
+    let fixture = RegistryFixture::new();
+    let entry = register_soft_gripper_arm(&fixture);
+    let selected = select_arm_a(&fixture);
+    let limits = || {
+        let profile = load_registered_profile(&selected, &profiles()).unwrap();
+        let settings = profile.feetech().unwrap();
+        (settings.min_voltage_volts, settings.max_voltage_volts)
+    };
+    let path = entry.join("power.toml");
+    assert_eq!(limits(), (10.0, 13.0));
+    std::fs::write(&path, r#"supply = "5V""#).unwrap();
+    assert_eq!(limits(), (4.5, 5.5));
+    std::fs::write(&path, r#"supply = "12V""#).unwrap();
+    assert_eq!(limits(), (10.0, 13.0));
+    std::fs::write(&path, r#"supply = "auto""#).unwrap();
+    assert!(load_registered_profile(&selected, &profiles()).is_err());
+}
