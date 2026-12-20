@@ -1797,7 +1797,7 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
 }
 
 #[tokio::test]
-async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
+async fn healthy_motor_loops_hold_through_a_controller_outage() -> Result<()> {
     use hebbian_rua_controller::controller_transport::ControllerInstanceId;
     use hebbian_rua_controller_cloud::{
         CONFIGURATION_LIMIT, fetch_controller_manifest,
@@ -1837,9 +1837,7 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
         Some(tonic::Code::AlreadyExists)
     );
     // WHY: Interrupt the replacement between the local Ready and server activation.
-    // Its valid handshake must not buy another five seconds.
     connection.kill().await?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(7);
     sleep(Duration::from_secs(3)).await;
     let mut candidate = attach_motor(
         &socket,
@@ -1856,11 +1854,13 @@ async fn controller_crash_keeps_the_short_reconnect_deadline() -> Result<()> {
         Some(controller_frame::Message::Ready(_))
     ));
     drop(candidate);
-    let status = tokio::time::timeout_at(deadline, motor.0.wait()).await??;
-    assert_eq!(
-        status.code(),
-        Some(hebbian_rua_server::controller_process::ENROLLED_CONTROLLER_RETRY)
-    );
+    // Outlast a full handoff window even after the failed activation.
+    sleep(Duration::from_secs(6)).await;
+    assert!(motor.0.try_wait()?.is_none());
+    let mut replacement = controller.spawn()?;
+    wait_pair(&server, ArmMode::Holding).await?;
+    stop_service(&mut motor.0).await?;
+    stop_service(&mut replacement).await?;
     Ok(())
 }
 
@@ -1929,7 +1929,6 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         StatusCode::SERVICE_UNAVAILABLE
     );
     stop_service(&mut first).await?;
-    // CONSTRAINT: A planned replacement can outlast the five-second loss-of-transport deadline.
     sleep(Duration::from_secs(6)).await;
     assert!(motor.0.try_wait()?.is_none());
     wait_for_readiness(&server.http, motor_health, StatusCode::SERVICE_UNAVAILABLE).await?;

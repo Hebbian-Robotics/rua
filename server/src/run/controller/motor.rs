@@ -127,16 +127,14 @@ impl Listener {
             let remaining = deadline.map_or(ACCEPT_INTERVAL, |end| {
                 end.saturating_duration_since(Instant::now())
             });
-            ensure!(
-                !remaining.is_zero(),
-                "Timed out waiting for a replacement controller"
-            );
+            if remaining.is_zero() {
+                return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+            }
             match self.incoming.recv_timeout(ACCEPT_INTERVAL.min(remaining)) {
                 Ok((assignment, mut session)) => {
-                    ensure!(
-                        deadline.is_none_or(|end| Instant::now() < end),
-                        "Controller handoff expired"
-                    );
+                    if deadline.is_some_and(|end| Instant::now() >= end) {
+                        return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+                    }
                     session.socket.deadline = deadline;
                     return Ok(Some((assignment, session)));
                 }
