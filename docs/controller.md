@@ -238,7 +238,11 @@ as the enrolled controller.
 
 For probes, give each service a private `--health-address` such as
 `127.0.0.1:9091`. Check `/livez` for responsiveness and `/readyz` for an
-active connection. A missing peer can make a healthy process unready.
+active connection. A missing peer can make a healthy process unready. Use only
+`/livez` for restart decisions. The worker serves this probe on its relay event
+loop and reconnects with jitter. Each new stream gets a fresh controller
+identity. Interrupted motion is never replayed. Scrape `/metrics` for readiness,
+disconnect count and time to the latest activation.
 
 The controller connects to the motor runtime using bidirectional gRPC over
 `motor.sock`. This private Unix socket requires no TCP port. Deploy both

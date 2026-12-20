@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use backon::{ConstantBuilder, Retryable as _};
+use backon::Retryable as _;
 use hebbian_contracts::{
     ArmCommand, ArmRecord, CommandAnswer, CommandOutcome, CommandRecord, CommandSubmissionRequest,
     ControlCommand, Job, JobContinuation, JobProgram, JobRun, JobStep, PoseOrientation,
@@ -1183,28 +1183,13 @@ async fn retry_operation_request_within<
     time_limit: Duration,
     request: impl Fn() -> RequestFuture + Send,
 ) -> Result<Reply> {
-    let retry_delay = Duration::from_millis(100);
-    let deadline = tokio::time::Instant::now() + time_limit;
-    let attempt = || {
-        let request = request();
-        async move {
-            tokio::time::timeout_at(deadline, request)
-                .await
-                .map_err(|_| Error::Connection("Server operation request timed out".to_owned()))?
-        }
-    };
-    attempt
-        .retry(
-            ConstantBuilder::new()
-                .with_delay(retry_delay)
-                .without_max_times(),
-        )
+    let retries = request
+        .retry(hebbian_contracts::Backoff::new(Duration::from_secs(1)))
         .sleep(tokio::time::sleep)
-        .when(|error| {
-            matches!(error, Error::Connection(_))
-                && tokio::time::Instant::now() + retry_delay < deadline
-        })
+        .when(|error| matches!(error, Error::Connection(_)));
+    tokio::time::timeout(time_limit, retries)
         .await
+        .map_err(|_| Error::Connection("Server operation request timed out".to_owned()))?
 }
 
 fn completed(record: CommandRecord) -> Result<CommandRecord> {

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
+use hebbian_contracts::Backoff;
 use hebbian_rua_controller::controller_transport::ControllerInstanceId;
 use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, ControllerStream, HANDSHAKE_TIMEOUT, attach_controller,
@@ -14,6 +15,7 @@ use hebbian_rua_controller_cloud::{
     wire::{self, MotorInput, motor_input::Message},
 };
 use tokio::time::{sleep, timeout};
+use tonic::transport::Channel;
 use uuid::Uuid;
 
 use super::socket::{self, Assignment};
@@ -22,6 +24,27 @@ use crate::controller_setup::{cached_controller_model, validate_assignment};
 use crate::controller_trace_shipping::keep_shipping;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
+enum RecoveryCause {
+    Authorization,
+    Assignment,
+    Connection,
+}
+
+fn recovery_cause(error: &anyhow::Error) -> RecoveryCause {
+    use tonic::Code;
+    match error
+        .downcast_ref::<tonic::Status>()
+        .map(tonic::Status::code)
+    {
+        Some(Code::Unauthenticated | Code::PermissionDenied) => RecoveryCause::Authorization,
+        Some(Code::InvalidArgument | Code::FailedPrecondition | Code::NotFound) => {
+            RecoveryCause::Assignment
+        }
+        _ => RecoveryCause::Connection,
+    }
+}
 
 pub(super) fn run(
     target: &ControllerTarget,
@@ -36,28 +59,38 @@ pub(super) fn run(
     let address = socket::socket_path(directory)?;
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         let activated = super::health::listen(health_address).await?;
+        let channel = hebbian_rua_controller_cloud::controller_channel(target.endpoint.clone());
+        let mut delays = Backoff::starting_at(Duration::from_millis(500), Duration::from_secs(10));
+        let mut disconnected_since = tokio::time::Instant::now();
         while !shutdown.load(Ordering::Acquire) {
             let connection = tokio::select! {
                 () = stopping(shutdown) => break,
-                result = connect(target, directory, &address) => result,
+                result = connect(&channel, target, directory, &address) => result,
             };
             let result = match connection {
                 Ok((stream, cloud, assignment)) => {
                     let traces = assignment.trace_directories(directory);
                     tokio::select! {
-                        result = relay(stream, cloud, shutdown, &activated) => result,
+                        result = relay(stream, cloud, shutdown, &activated, disconnected_since) => result,
                         () = keep_shipping(target.clone(), traces) => anyhow::bail!("Trace shipping stopped"),
                     }
                 }
                 Err(error) => Err(error),
             };
-            activated.store(false, Ordering::Release);
-            if let Err(error) = result {
-                tracing::warn!(error = %format_args!("{error:#}"), "Controller disconnected, retrying");
+            if activated.disconnect() {
+                delays.reset();
+                disconnected_since = tokio::time::Instant::now();
             }
+            let Err(error) = result else { break };
+            let cause = recovery_cause(&error);
+            let delay = match cause {
+                RecoveryCause::Authorization | RecoveryCause::Assignment => Duration::from_secs(30),
+                RecoveryCause::Connection => delays.next_delay(),
+            };
+            tracing::warn!(?cause, retry_ms = delay.as_millis(), error = %format_args!("{error:#}"), "Controller disconnected, retrying");
             tokio::select! {
                 () = stopping(shutdown) => break,
-                () = sleep(Duration::from_secs(1)) => {}
+                () = sleep(delay) => {}
             }
         }
         Ok(())
@@ -71,23 +104,20 @@ async fn stopping(shutdown: &AtomicBool) {
 }
 
 async fn connect(
+    channel: &Channel,
     target: &ControllerTarget,
     directory: &Path,
     address: &Path,
 ) -> anyhow::Result<(MotorStream, ControllerStream, Assignment)> {
-    let configuration = fetch_controller_manifest(
-        target.endpoint.clone(),
-        &target.credential,
-        CONFIGURATION_LIMIT,
-    )
-    .await?;
+    let configuration =
+        fetch_controller_manifest(channel.clone(), &target.credential, CONFIGURATION_LIMIT).await?;
     let id = validate_assignment(&configuration)?;
     let mut cached = BTreeSet::new();
     for arm in &configuration.arms {
         let digest = arm.expected_model_digest()?;
         if cached.insert(digest) {
             cached_controller_model(
-                &target.endpoint,
+                channel,
                 &target.credential,
                 &directory.join("models"),
                 digest,
@@ -98,7 +128,7 @@ async fn connect(
     let enrollment = motor_enrollment(&target.endpoint, &target.credential);
     let instance = ControllerInstanceId(*Uuid::new_v4().as_bytes());
     let cloud = attach_controller(
-        target.endpoint.clone(),
+        channel.clone(),
         &target.credential,
         instance,
         configuration
@@ -131,7 +161,8 @@ async fn relay(
     stream: MotorStream,
     cloud: ControllerStream,
     shutdown: &AtomicBool,
-    activated: &AtomicBool,
+    activated: &super::health::Health,
+    disconnected_since: tokio::time::Instant,
 ) -> anyhow::Result<()> {
     let ControllerStream {
         mut incoming,
@@ -169,10 +200,15 @@ async fn relay(
                 message: Some(message),
             };
             timeout(WRITE_TIMEOUT, requests.send(input)).await??;
-            if activating || detach {
-                activated.store(activating, Ordering::Release);
+            if activating {
+                activated.activate(disconnected_since.elapsed());
+                tracing::info!(
+                    recovery_ms = disconnected_since.elapsed().as_millis(),
+                    "Controller activated"
+                );
             }
             if detach {
+                activated.disconnect();
                 return Ok::<_, anyhow::Error>(());
             }
         }

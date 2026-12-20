@@ -476,9 +476,12 @@ mod tests {
         arm: &str,
         configuration_id: uuid::Uuid,
     ) -> anyhow::Result<()> {
-        let refusal =
-            fetch_controller_manifest(endpoint.clone(), "other credential", CONFIGURATION_LIMIT)
-                .await;
+        let refusal = fetch_controller_manifest(
+            hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
+            "other credential",
+            CONFIGURATION_LIMIT,
+        )
+        .await;
         assert_eq!(
             refusal
                 .err()
@@ -486,8 +489,12 @@ mod tests {
                 .map(|status| status.code()),
             Some(tonic::Code::Unauthenticated),
         );
-        let assigned =
-            fetch_controller_manifest(endpoint.clone(), credential, CONFIGURATION_LIMIT).await?;
+        let assigned = fetch_controller_manifest(
+            hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
+            credential,
+            CONFIGURATION_LIMIT,
+        )
+        .await?;
         assert_eq!(assigned.configuration_id, configuration_id.as_bytes());
         assert_eq!(assigned.arms.len(), 1);
         assert_eq!(assigned.arms[0].name, arm);
@@ -495,17 +502,25 @@ mod tests {
             serde_json::from_slice(&assigned.arms[0].config_json)?;
         assert_eq!(packaged.urdf, "model.urdf");
         let digest = assigned.arms[0].expected_model_digest()?;
-        let model =
-            fetch_controller_model(endpoint.clone(), credential, &digest, CONFIGURATION_LIMIT)
-                .await?;
+        let model = fetch_controller_model(
+            hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
+            credential,
+            &digest,
+            CONFIGURATION_LIMIT,
+        )
+        .await?;
         assert_eq!(model.digest(), digest);
-        let refused =
-            fetch_controller_model(endpoint.clone(), credential, &[0; 32], CONFIGURATION_LIMIT)
-                .await
-                .unwrap_err();
+        let refused = fetch_controller_model(
+            hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
+            credential,
+            &[0; 32],
+            CONFIGURATION_LIMIT,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(refused.downcast::<Status>()?.code(), tonic::Code::NotFound);
         let refused = fetch_controller_model(
-            endpoint.clone(),
+            hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
             "other credential",
             &digest,
             CONFIGURATION_LIMIT,

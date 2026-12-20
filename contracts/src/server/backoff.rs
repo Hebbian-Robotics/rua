@@ -13,9 +13,16 @@ pub struct Backoff {
 impl Backoff {
     #[must_use]
     pub fn new(cap: Duration) -> Self {
+        Self::starting_at(Duration::from_millis(100), cap)
+    }
+
+    #[must_use]
+    pub fn starting_at(initial: Duration, cap: Duration) -> Self {
+        // WHY: Backon adds jitter after capping the base delay. Keep that spread even
+        // at the ceiling when many clients are waiting for the same server.
         let builder = ExponentialBuilder::default()
-            .with_min_delay(Duration::from_millis(100).min(cap))
-            .with_max_delay(cap)
+            .with_min_delay(initial.min(cap))
+            .with_max_delay((cap / 2).max(initial.min(cap)))
             .with_jitter()
             .without_max_times();
         Self {
@@ -32,6 +39,14 @@ impl Backoff {
     pub fn next_delay(&mut self) -> Duration {
         // CONSTRAINT: Backon adds jitter after applying the configured cap.
         self.delays.next().unwrap_or(self.cap).min(self.cap)
+    }
+}
+
+impl Iterator for Backoff {
+    type Item = Duration;
+
+    fn next(&mut self) -> Option<Duration> {
+        Some(self.next_delay())
     }
 }
 
