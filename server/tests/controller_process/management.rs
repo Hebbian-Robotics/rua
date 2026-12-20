@@ -1837,13 +1837,24 @@ async fn healthy_motor_loops_hold_through_a_controller_outage() -> Result<()> {
     );
     connection.kill().await?;
     for malformed in [true, false] {
-        let mut candidate = attach_motor(
-            &socket,
-            ControllerInstanceId(*Uuid::new_v4().as_bytes()),
-            configuration.clone(),
-            enrollment,
-        )
-        .await?;
+        // WHY: Process exit and stream closure can precede release of the runtime's attachment.
+        let instance = ControllerInstanceId(*Uuid::new_v4().as_bytes());
+        let mut candidate = timeout(Duration::from_secs(2), async {
+            loop {
+                match attach_motor(&socket, instance, configuration.clone(), enrollment).await {
+                    Err(error)
+                        if error
+                            .downcast_ref::<tonic::Status>()
+                            .is_some_and(|status| status.code() == tonic::Code::AlreadyExists) =>
+                    {
+                        sleep(Duration::from_millis(20)).await;
+                    }
+                    result => return result,
+                }
+            }
+        })
+        .await
+        .context("Motor runtime did not release the previous worker")??;
         let ready = timeout(Duration::from_secs(2), candidate.feedback.message())
             .await??
             .context("No motor readiness")?;
