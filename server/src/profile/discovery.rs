@@ -152,8 +152,8 @@ pub fn load_registered_profile(
         supply: ServoSupply::FiveVolts,
     }) = power
     {
-        // A 5 V rail with a 10% margin. Never infer the supply from feedback:
-        // a 12 V arm with its servo supply off can also report USB voltage.
+        // ROBOT-SAFETY: Only apply the 5 V ±10% window by explicit selection.
+        // A 12 V arm with its servo supply off can also report USB voltage.
         settings.min_voltage_volts = 4.5;
         settings.max_voltage_volts = 5.5;
     }
