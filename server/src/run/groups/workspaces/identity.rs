@@ -117,7 +117,8 @@ pub(in super::super) struct Provider {
     operator_subject: String,
     client: Client,
     introspection: Arc<Semaphore>,
-    failures: moka::future::Cache<CredentialDigest, Arc<AtomicUsize>>,
+    rejected: moka::future::Cache<CredentialDigest, ()>,
+    failures: moka::future::Cache<IpAddr, Arc<AtomicUsize>>,
     public_requests: Arc<Admission>,
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
@@ -324,6 +325,10 @@ impl Provider {
             token_issuer: config.account_token_namespace,
             operator_subject: config.operator_subject,
             introspection: Arc::new(Semaphore::new(8)),
+            rejected: moka::future::Cache::builder()
+                .max_capacity(8192)
+                .time_to_live(PEER_WINDOW)
+                .build(),
             failures: moka::future::Cache::builder()
                 .max_capacity(MAX_PEERS as u64)
                 .time_to_live(PEER_WINDOW)
@@ -499,8 +504,10 @@ impl Provider {
         let mut checked_here = false;
         let actor = recent
             .get_or_try_init(|| async {
-                // WHY: Clients behind a shared gateway queue for verification. Only
-                // repeated failures for the same credential share a budget.
+                // WHY: Repeated stale credentials must not exhaust a shared gateway’s budget.
+                if self.rejected.contains_key(&key) {
+                    return Err(unauthorized());
+                }
                 let _verification = self
                     .introspection
                     .acquire()
@@ -508,15 +515,16 @@ impl Provider {
                     .map_err(|_| workspace_unavailable())?;
                 if self
                     .failures
-                    .get(&key)
+                    .get(&ip)
                     .await
                     .is_some_and(|count| count.load(Ordering::Relaxed) >= MAX_AUTH_FAILURES)
                 {
                     return Err(too_many_requests());
                 }
                 let Some(verified) = self.verify_api_credential(token, workspaces).await? else {
+                    self.rejected.insert(key, ()).await;
                     self.failures
-                        .get_with(key, async { Arc::new(AtomicUsize::new(0)) })
+                        .get_with(ip, async { Arc::new(AtomicUsize::new(0)) })
                         .await
                         .fetch_add(1, Ordering::Relaxed);
                     return Err(unauthorized());

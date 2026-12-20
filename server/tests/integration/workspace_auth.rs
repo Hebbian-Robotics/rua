@@ -1034,21 +1034,28 @@ async fn open_controller_events(
 async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Result<()> {
     let arms = format!("{base}/v1/robots");
     let forged = format!("rua_account_{}", "0".repeat(64));
-    let mut response_status = StatusCode::UNAUTHORIZED;
     for _ in 0..33 {
-        response_status = client
-            .get(&arms)
-            .bearer_auth(&forged)
-            .send()
-            .await?
-            .status();
-        if response_status == StatusCode::TOO_MANY_REQUESTS {
-            break;
-        }
-        assert_eq!(response_status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            client
+                .get(&arms)
+                .bearer_auth(&forged)
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
-    assert_eq!(response_status, StatusCode::TOO_MANY_REQUESTS);
-    // A stale client must not block other credentials behind the same gateway.
+    for attempt in 1..32 {
+        assert_eq!(
+            client
+                .get(&arms)
+                .bearer_auth(format!("rua_account_{attempt:064x}"))
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
     assert_eq!(
         client
             .get(&arms)
@@ -1056,7 +1063,7 @@ async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Re
             .send()
             .await?
             .status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::TOO_MANY_REQUESTS
     );
     assert_eq!(
         client
