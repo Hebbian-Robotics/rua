@@ -14,6 +14,8 @@ const STALE_FEEDBACK: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct Window {
+    #[cfg(feature = "host")]
+    enabled: Option<bool>,
     motion: Motion,
     total: Motion,
     deadline_misses: u64,
@@ -49,6 +51,9 @@ impl Window {
             self.motion.tracking_error,
             self.motion.duration.as_secs_f64()
         )?;
+        if let Some(enabled) = self.enabled {
+            writeln!(file, "rua_pi_motor_enabled {}", u8::from(enabled))?;
+        }
         file.persist(path)?;
         Ok(())
     }
@@ -83,6 +88,7 @@ impl Window {
 
 pub(super) enum FeedbackState<'a> {
     Finished,
+    // INVARIANT: The second field holds the target only in Holding or Moving mode.
     Fresh(&'a [f64], Option<&'a [f64]>),
     Unavailable,
 }
@@ -138,15 +144,26 @@ impl Diagnostics {
             .saturating_add(u64::from(missed_deadline));
         self.window.longest_cycle = self.window.longest_cycle.max(cycle);
         let mut arms_without_feedback = 0;
+        #[cfg(feature = "host")]
+        let mut enabled = Some(false);
         for ((last_feedback, arm), state) in self
             .last_feedback
             .iter_mut()
             .zip(&mut self.arms)
             .zip(feedback)
         {
+            // WHY: Without a fresh sample, only another enabled arm can settle the group state.
+            #[cfg(feature = "host")]
+            if !matches!(state, FeedbackState::Fresh(..)) && enabled != Some(true) {
+                enabled = None;
+            }
             match state {
                 FeedbackState::Finished => arm.reset(),
                 FeedbackState::Fresh(positions, command) => {
+                    #[cfg(feature = "host")]
+                    if command.is_some() {
+                        enabled = Some(true);
+                    }
                     *last_feedback = Some(now);
                     arm.observe(positions, command, cycle, &mut self.window.motion);
                 }
@@ -169,6 +186,7 @@ impl Diagnostics {
         self.next_report = now + REPORT_INTERVAL;
         #[cfg(feature = "host")]
         {
+            self.window.enabled = enabled;
             self.window.sampled_at_unix_seconds = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_secs());
@@ -197,6 +215,46 @@ mod tests {
         }
         .write_metrics(&path)?;
         assert!(std::fs::read_to_string(path)?.contains("rua_pi_motor_sample_unixtime 123\n"));
+        Ok(())
+    }
+
+    #[cfg(feature = "host")]
+    #[test]
+    fn enabled_tracks_the_latest_cycle_and_preserves_unknown_feedback() -> anyhow::Result<()> {
+        let (reports, received) = sync_channel(1);
+        let mut diagnostics = Diagnostics {
+            reports,
+            arms: vec![Arm::new(1), Arm::new(1)],
+            last_feedback: vec![None; 2],
+            next_report: Instant::now() + REPORT_INTERVAL,
+            window: Window::default(),
+        };
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("health.prom");
+        let holding = || FeedbackState::Fresh(&[0.0], Some(&[0.0]));
+        let idle = || FeedbackState::Fresh(&[0.0], None);
+        diagnostics.observe(Duration::ZERO, false, [holding(), idle()].into_iter());
+        for (states, expected) in [
+            ([idle(), idle()], Some("rua_pi_motor_enabled 0")),
+            ([idle(), holding()], Some("rua_pi_motor_enabled 1")),
+            (
+                [holding(), FeedbackState::Unavailable],
+                Some("rua_pi_motor_enabled 1"),
+            ),
+            ([FeedbackState::Unavailable, idle()], None),
+            ([idle(), FeedbackState::Finished], None),
+        ] {
+            diagnostics.next_report = Instant::now();
+            diagnostics.observe(Duration::ZERO, false, states.into_iter());
+            received.try_recv()?.write_metrics(&path)?;
+            let contents = std::fs::read_to_string(&path)?;
+            assert_eq!(
+                contents
+                    .lines()
+                    .find(|line| line.starts_with("rua_pi_motor_enabled ")),
+                expected
+            );
+        }
         Ok(())
     }
 

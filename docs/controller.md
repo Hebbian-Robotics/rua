@@ -466,6 +466,12 @@ feedback. Compare `rua_pi_motor_sample_unixtime` with the current time to
 exclude stale snapshots from stopped runtimes. File writes run on the
 diagnostics worker outside the control loop.
 
+The `rua_pi_motor_enabled` gauge samples controller mode at publication.
+It is 1 if any arm with fresh feedback is holding or moving, and 0 if all
+arms have fresh feedback and none are in those modes. Otherwise the field
+is absent. Treat missing or stale samples as unknown. This gauge cannot
+confirm individual motor torque or whether an arm is safe to handle.
+
 The same file includes per-controller motion statistics from measured joint
 positions. Counters reset when the motor loop restarts.
 
