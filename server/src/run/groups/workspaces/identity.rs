@@ -117,7 +117,7 @@ pub(in super::super) struct Provider {
     operator_subject: String,
     client: Client,
     introspection: Arc<Semaphore>,
-    failures: moka::future::Cache<IpAddr, Arc<AtomicUsize>>,
+    failures: moka::future::Cache<CredentialDigest, Arc<AtomicUsize>>,
     public_requests: Arc<Admission>,
     cli_client_id: String,
     client_ip_header: Option<HeaderName>,
@@ -500,7 +500,7 @@ impl Provider {
         let actor = recent
             .get_or_try_init(|| async {
                 // WHY: Clients behind a shared gateway queue for verification. Only
-                // failed credentials consume the peer's abuse budget.
+                // repeated failures for the same credential share a budget.
                 let _verification = self
                     .introspection
                     .acquire()
@@ -508,7 +508,7 @@ impl Provider {
                     .map_err(|_| workspace_unavailable())?;
                 if self
                     .failures
-                    .get(&ip)
+                    .get(&key)
                     .await
                     .is_some_and(|count| count.load(Ordering::Relaxed) >= MAX_AUTH_FAILURES)
                 {
@@ -516,7 +516,7 @@ impl Provider {
                 }
                 let Some(verified) = self.verify_api_credential(token, workspaces).await? else {
                     self.failures
-                        .get_with(ip, async { Arc::new(AtomicUsize::new(0)) })
+                        .get_with(key, async { Arc::new(AtomicUsize::new(0)) })
                         .await
                         .fetch_add(1, Ordering::Relaxed);
                     return Err(unauthorized());

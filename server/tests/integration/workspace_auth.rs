@@ -1048,6 +1048,16 @@ async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Re
         assert_eq!(response_status, StatusCode::UNAUTHORIZED);
     }
     assert_eq!(response_status, StatusCode::TOO_MANY_REQUESTS);
+    // A stale client must not block other credentials behind the same gateway.
+    assert_eq!(
+        client
+            .get(&arms)
+            .bearer_auth(format!("rua_account_{}", "1".repeat(64)))
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(
         client
             .get(arms)
