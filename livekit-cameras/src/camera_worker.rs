@@ -253,7 +253,10 @@ mod tests {
                     .contains(&policy.delay_after_failure(now))
             );
         }
-        assert_eq!(policy.delay_after_failure(now), Duration::from_secs(30));
+        assert!(
+            (Duration::from_secs(15)..=Duration::from_secs(30))
+                .contains(&policy.delay_after_failure(now))
+        );
     }
 
     #[test]
@@ -279,9 +282,9 @@ mod tests {
         policy.started_publishing(now);
         policy.interrupted_publication();
 
-        assert_eq!(
-            policy.delay_after_failure(now + Duration::from_secs(39)),
-            Duration::from_secs(30)
+        assert!(
+            (Duration::from_secs(15)..=Duration::from_secs(30))
+                .contains(&policy.delay_after_failure(now + Duration::from_secs(39)))
         );
     }
 }

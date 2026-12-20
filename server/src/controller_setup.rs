@@ -80,9 +80,11 @@ pub(crate) fn download_arms(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let channel = runtime
+        .block_on(async { hebbian_rua_controller_cloud::controller_channel(endpoint.clone()) });
     let configuration = runtime
         .block_on(fetch_controller_manifest(
-            endpoint.clone(),
+            channel.clone(),
             credential,
             CONFIGURATION_LIMIT,
         ))
@@ -98,7 +100,7 @@ pub(crate) fn download_arms(
         );
     install_configuration(configuration, directory, wait_for_usb, |digest| {
         runtime.block_on(cached_controller_model(
-            endpoint,
+            &channel,
             credential,
             &cache_directory,
             digest,
@@ -169,7 +171,7 @@ fn model_name(digest: &[u8; 32]) -> Result<String, std::fmt::Error> {
 }
 
 pub(crate) async fn cached_controller_model(
-    endpoint: &tonic::transport::Endpoint,
+    channel: &tonic::transport::Channel,
     credential: &str,
     cache: &Path,
     digest: [u8; 32],
@@ -195,7 +197,7 @@ pub(crate) async fn cached_controller_model(
         return Ok(model);
     }
 
-    let model = fetch_controller_model(endpoint.clone(), credential, &digest, CONFIGURATION_LIMIT)
+    let model = fetch_controller_model(channel.clone(), credential, &digest, CONFIGURATION_LIMIT)
         .await
         .context("Cannot download the assigned controller model")?;
     let mut temporary = tempfile::NamedTempFile::new_in(cache)?;

@@ -405,14 +405,22 @@ pub async fn redeem_controller_pairing_code(
     Ok(uuid::Uuid::parse_str(&response.into_inner().credential)?)
 }
 
+pub fn controller_channel(endpoint: tonic::transport::Endpoint) -> tonic::transport::Channel {
+    endpoint
+        .connect_timeout(HANDSHAKE_TIMEOUT)
+        // WHY: Arm feedback and the hardware guard enforce their own deadlines.
+        // HTTP/2 pings detect a dead transport without racing those checks.
+        .http2_keep_alive_interval(Duration::from_secs(15))
+        .keep_alive_timeout(Duration::from_secs(10))
+        .connect_lazy()
+}
+
 pub async fn fetch_controller_manifest(
-    endpoint: tonic::transport::Endpoint,
+    channel: tonic::transport::Channel,
     credential: &str,
     limit: usize,
 ) -> anyhow::Result<wire::ControllerConfiguration> {
-    let mut client = ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT))
-        .await?
-        .max_decoding_message_size(limit);
+    let mut client = ControllerLinkClient::new(channel).max_decoding_message_size(limit);
     let request = authenticated_request(wire::ConfigurationRequest {}, credential)?;
     Ok(tokio::time::timeout(
         CONFIGURATION_DOWNLOAD_TIMEOUT,
@@ -423,14 +431,12 @@ pub async fn fetch_controller_manifest(
 }
 
 pub async fn fetch_controller_model(
-    endpoint: tonic::transport::Endpoint,
+    channel: tonic::transport::Channel,
     credential: &str,
     digest: &[u8; 32],
     limit: usize,
 ) -> anyhow::Result<wire::ControllerModel> {
-    let mut client = ControllerLinkClient::connect(endpoint.connect_timeout(HANDSHAKE_TIMEOUT))
-        .await?
-        .max_decoding_message_size(limit);
+    let mut client = ControllerLinkClient::new(channel).max_decoding_message_size(limit);
     let request = authenticated_request(
         wire::ModelRequest {
             digest: digest.to_vec(),
@@ -454,8 +460,15 @@ pub async fn connect_controller(
     arms: Vec<String>,
     configuration_id: uuid::Uuid,
 ) -> anyhow::Result<GrpcConnection<ServerFrame, ControllerFrame>> {
-    let stream =
-        attach_controller(endpoint, credential, instance, arms, configuration_id, None).await?;
+    let stream = attach_controller(
+        controller_channel(endpoint),
+        credential,
+        instance,
+        arms,
+        configuration_id,
+        None,
+    )
+    .await?;
     Ok(GrpcConnection::new(
         stream.incoming,
         stream.outgoing,
@@ -470,20 +483,14 @@ pub struct ControllerStream {
 }
 
 pub async fn attach_controller(
-    endpoint: tonic::transport::Endpoint,
+    channel: tonic::transport::Channel,
     credential: &str,
     instance: ControllerInstanceId,
     arms: Vec<String>,
     configuration_id: uuid::Uuid,
     board_serial: Option<String>,
 ) -> anyhow::Result<ControllerStream> {
-    let endpoint = endpoint
-        .connect_timeout(HANDSHAKE_TIMEOUT)
-        // WHY: Arm feedback and the hardware guard enforce their own deadlines.
-        // HTTP/2 pings detect a dead transport without racing those checks.
-        .http2_keep_alive_interval(Duration::from_secs(15))
-        .keep_alive_timeout(Duration::from_secs(10));
-    let mut client = ControllerLinkClient::connect(endpoint).await?;
+    let mut client = ControllerLinkClient::new(channel);
     let (outgoing, frames) = mpsc::channel(STREAM_BUFFER);
     outgoing
         .send(ControllerFrame {

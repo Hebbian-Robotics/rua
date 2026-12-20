@@ -1438,8 +1438,12 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
     let credential = super::remote_credential("pair")?;
     let _original = Server::configured(temporary.path(), &authority, Some(address), false).await?;
     let endpoint = controller_endpoint(address)?;
-    let manifest =
-        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let manifest = fetch_controller_manifest(
+        hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
+        &credential,
+        CONFIGURATION_LIMIT,
+    )
+    .await?;
     let writer = Server::configured(other.path(), &authority, None, false).await?;
     let mut single = writer
         .ready(&["left", "right"])
@@ -1463,9 +1467,13 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
         rejected.downcast::<tonic::Status>()?.code(),
         tonic::Code::Unavailable
     );
-    let rejected = fetch_controller_manifest(endpoint, &credential, CONFIGURATION_LIMIT)
-        .await
-        .unwrap_err();
+    let rejected = fetch_controller_manifest(
+        hebbian_rua_controller_cloud::controller_channel(endpoint),
+        &credential,
+        CONFIGURATION_LIMIT,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
         rejected.downcast::<tonic::Status>()?.code(),
         tonic::Code::Unavailable
@@ -1485,8 +1493,12 @@ async fn a_controller_waiting_for_feedback_can_be_reconfigured() -> Result<()> {
     let credential = super::remote_credential("pair")?;
     let server = Server::start(temporary.path(), Some(address)).await?;
     let endpoint = controller_endpoint(address)?;
-    let manifest =
-        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let manifest = fetch_controller_manifest(
+        hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
+        &credential,
+        CONFIGURATION_LIMIT,
+    )
+    .await?;
     let _connection = connect_controller(
         endpoint,
         &credential,
@@ -1739,6 +1751,10 @@ struct SupervisedPair {
 }
 
 async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
+    pair_with_gateway(directory, None).await
+}
+
+async fn pair_with_gateway(directory: &Path, gateway: Option<u16>) -> Result<SupervisedPair> {
     use std::os::unix::fs::PermissionsExt;
     let private = directory.join("motor");
     std::fs::create_dir(&private)?;
@@ -1775,7 +1791,10 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
         .arg("--motor-runtime")
         .arg(&private)
         .arg("--server-endpoint")
-        .arg(format!("https://localhost:{}", address.port()))
+        .arg(format!(
+            "https://localhost:{}",
+            gateway.unwrap_or(address.port())
+        ))
         .env("RUA_CONTROLLER_CREDENTIAL", &credential)
         .env(
             "SSL_CERT_FILE",
@@ -1793,6 +1812,88 @@ async fn supervised_pair(directory: &Path) -> Result<SupervisedPair> {
         endpoint: controller_endpoint(address)?,
         credential,
     })
+}
+
+#[tokio::test]
+async fn worker_survives_a_gateway_outage_and_reactivates_the_same_motor() -> Result<()> {
+    exercise_gateway_outage(Duration::from_secs(2)).await
+}
+
+#[tokio::test]
+#[ignore = "wall-clock outage rehearsal"]
+async fn worker_recovers_after_five_minutes_offline() -> Result<()> {
+    exercise_gateway_outage(Duration::from_mins(5)).await
+}
+
+#[tokio::test]
+#[ignore = "wall-clock outage rehearsal"]
+async fn worker_recovers_after_thirty_seconds_offline() -> Result<()> {
+    exercise_gateway_outage(Duration::from_secs(30)).await
+}
+
+async fn exercise_gateway_outage(outage: Duration) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let gateway = TcpListener::bind("127.0.0.1:0").await?;
+    let port = gateway.local_addr()?.port();
+    let SupervisedPair {
+        server,
+        endpoint,
+        mut controller,
+        mut motor,
+        worker_health,
+        ..
+    } = pair_with_gateway(directory.path(), Some(port)).await?;
+    let origin = endpoint.uri().port_u16().context("Missing origin port")?;
+    let forward = |gateway: TcpListener| {
+        tokio::spawn(async move {
+            let mut streams = tokio::task::JoinSet::new();
+            while let Ok((mut downstream, _)) = gateway.accept().await {
+                streams.spawn(async move {
+                    let mut upstream =
+                        tokio::net::TcpStream::connect(("127.0.0.1", origin)).await?;
+                    tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await
+                });
+            }
+        })
+    };
+    let proxy = forward(gateway);
+    let mut worker = controller
+        .arg("--health-address")
+        .arg(worker_health.to_string())
+        .spawn()?;
+    let initial = server.ready(&["left", "right"]).await?;
+    server.connect().await?;
+    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    server.end_session().await?;
+    proxy.abort();
+    let _ = proxy.await;
+    wait_for_readiness(&server.http, worker_health, StatusCode::SERVICE_UNAVAILABLE).await?;
+    sleep(outage).await;
+    let replacement = forward(TcpListener::bind(("127.0.0.1", port)).await?);
+    wait_for_readiness(&server.http, worker_health, StatusCode::OK).await?;
+    let resumed = wait_pair(&server, ArmMode::Holding).await?;
+    let metrics = server
+        .http
+        .get(format!("http://{worker_health}/metrics"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(metrics.lines().any(|line| line == "rua_controller_ready 1"));
+    assert!(
+        metrics
+            .lines()
+            .any(|line| line == "rua_controller_disconnects_total 1")
+    );
+    assert!(initial.motor_runtime_id.is_some());
+    assert_eq!(initial.motor_runtime_id, resumed.motor_runtime_id);
+    server.connect().await?;
+    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
+    stop_service(&mut worker).await?;
+    stop_service(&mut motor.0).await?;
+    replacement.abort();
+    Ok(())
 }
 
 #[tokio::test]
@@ -1817,8 +1918,12 @@ async fn healthy_motor_loops_hold_through_a_controller_outage() -> Result<()> {
     server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     let socket = temporary.path().join("motor/motor.sock");
-    let configuration =
-        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let configuration = fetch_controller_manifest(
+        hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
+        &credential,
+        CONFIGURATION_LIMIT,
+    )
+    .await?;
     let enrollment = motor_enrollment(&endpoint, &credential);
     let competing = attach_motor(
         &socket,
@@ -2224,10 +2329,14 @@ async fn a_remote_controller_names_the_board_its_robot_already_ran_on() -> Resul
     let server = Server::start(temporary.path(), Some(address)).await?;
     let before = server.robot();
     let endpoint = controller_endpoint(address)?;
-    let manifest =
-        fetch_controller_manifest(endpoint.clone(), &credential, CONFIGURATION_LIMIT).await?;
+    let manifest = fetch_controller_manifest(
+        hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
+        &credential,
+        CONFIGURATION_LIMIT,
+    )
+    .await?;
     let _connection = attach_controller(
-        endpoint,
+        hebbian_rua_controller_cloud::controller_channel(endpoint),
         &credential,
         ControllerInstanceId([5; 16]),
         manifest.arms.into_iter().map(|arm| arm.name).collect(),

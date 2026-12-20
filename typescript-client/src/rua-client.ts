@@ -1,5 +1,5 @@
 import { context, isSpanContextValid, trace } from "@opentelemetry/api";
-import { Effect, Schedule, Semaphore } from "effect";
+import { Effect, Semaphore } from "effect";
 import type { HttpClient } from "effect/http";
 import type { z } from "zod";
 import {
@@ -42,7 +42,11 @@ import {
 } from "./robot-session.js";
 import { attempt, startBackground } from "./sdk-effect.js";
 import { RuaTimeoutError } from "./server-errors.js";
-import { createServerLifecycle, type LiveServer } from "./server-lifecycle.js";
+import {
+  createServerLifecycle,
+  type LiveServer,
+  reconnectSchedule,
+} from "./server-lifecycle.js";
 import { type BearerToken, createServerTransport } from "./server-request.js";
 import type {
   CommandAnswer,
@@ -324,7 +328,7 @@ export function createRuaClient(
   ): Effect.Effect<Result, unknown, Requirements> {
     return request.pipe(
       Effect.retry({
-        schedule: Schedule.spaced(100),
+        schedule: reconnectSchedule,
         while: (error) =>
           error instanceof TypeError || error instanceof RuaTimeoutError,
       }),

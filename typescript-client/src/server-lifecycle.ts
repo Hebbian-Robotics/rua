@@ -29,6 +29,20 @@ type ConnectionPhase =
 
 const RECONNECT_CAP_MILLISECONDS = 1000;
 const RECONNECT_FIRST_BACKOFF_MILLISECONDS = 100;
+export const reconnectSchedule = Schedule.exponential(
+  RECONNECT_FIRST_BACKOFF_MILLISECONDS,
+).pipe(
+  Schedule.jittered,
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(
+      Math.max(
+        RECONNECT_FIRST_BACKOFF_MILLISECONDS,
+        Math.min(Duration.toMillis(duration), RECONNECT_CAP_MILLISECONDS),
+      ),
+    ),
+  ),
+);
+
 /** How long to wait for a connection, or for the first state. */
 const CONNECT_TIMEOUT_MILLISECONDS = 10_000;
 const EVENT_READ_TIMEOUT_MILLISECONDS = 30_000;
@@ -409,22 +423,7 @@ export function createServerLifecycle(
             return wasConnected ? Effect.void : Effect.fail(error);
           }),
         ),
-        Effect.retry(
-          Schedule.exponential(RECONNECT_FIRST_BACKOFF_MILLISECONDS).pipe(
-            Schedule.jittered,
-            Schedule.modifyDelay(({ duration }) =>
-              Effect.succeed(
-                Math.max(
-                  RECONNECT_FIRST_BACKOFF_MILLISECONDS,
-                  Math.min(
-                    Duration.toMillis(duration),
-                    RECONNECT_CAP_MILLISECONDS,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+        Effect.retry(reconnectSchedule),
         Effect.forever,
       ),
       "Server event reconnect stopped",
