@@ -264,6 +264,30 @@ async fn verify_workspace_revocation(
     Ok(())
 }
 
+async fn verify_route_refusal_isolated(
+    client: &Client,
+    base: &str,
+    endpoint: &str,
+    token: &str,
+) -> anyhow::Result<()> {
+    assert_eq!(
+        client
+            .get(endpoint)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    client
+        .get(format!("{base}/v1/robots"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
 async fn verify_account_token_api(
     client: &Client,
     base: &str,
@@ -282,6 +306,7 @@ async fn verify_account_token_api(
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(created.headers()["cache-control"], "no-store");
     let created: hebbian_contracts::CreatedAccountToken = created.json().await?;
+    verify_route_refusal_isolated(client, base, &endpoint, &created.token).await?;
     for (credential, method) in [
         ("teammate-cli", "session"),
         (created.token.as_str(), "api_token"),
@@ -1034,20 +1059,37 @@ async fn open_controller_events(
 async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Result<()> {
     let arms = format!("{base}/v1/robots");
     let forged = format!("rua_account_{}", "0".repeat(64));
-    let mut response_status = StatusCode::UNAUTHORIZED;
     for _ in 0..33 {
-        response_status = client
+        assert_eq!(
+            client
+                .get(&arms)
+                .bearer_auth(&forged)
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for attempt in 1..32 {
+        assert_eq!(
+            client
+                .get(&arms)
+                .bearer_auth(format!("rua_account_{attempt:064x}"))
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        client
             .get(&arms)
-            .bearer_auth(&forged)
+            .bearer_auth(format!("rua_account_{}", "1".repeat(64)))
             .send()
             .await?
-            .status();
-        if response_status == StatusCode::TOO_MANY_REQUESTS {
-            break;
-        }
-        assert_eq!(response_status, StatusCode::UNAUTHORIZED);
-    }
-    assert_eq!(response_status, StatusCode::TOO_MANY_REQUESTS);
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
     assert_eq!(
         client
             .get(arms)
