@@ -317,14 +317,9 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
                 .ok_or_else(|| anyhow::anyhow!("Controller connection ended unexpectedly"))?;
             let detached = Instant::now();
             let mut deadline = match pending_deadline {
-                Some(end) if !acknowledged => {
-                    ensure!(
-                        controller_connection_closed(&error)
-                            || error.kind() == std::io::ErrorKind::TimedOut,
-                        "Controller replacement failed: {error}"
-                    );
-                    end
-                }
+                // INVARIANT: A candidate cannot command motion before activation. Its
+                // failure neither terminates a settled hold nor extends the deadline.
+                Some(end) if !acknowledged => end,
                 _ => recovery.handoff_deadline(&error, &self.arms, detached)?,
             };
             if recovery == Recovery::ReplaceController {
