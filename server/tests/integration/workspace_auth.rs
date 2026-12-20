@@ -264,6 +264,30 @@ async fn verify_workspace_revocation(
     Ok(())
 }
 
+async fn verify_route_refusal_isolated(
+    client: &Client,
+    base: &str,
+    endpoint: &str,
+    token: &str,
+) -> anyhow::Result<()> {
+    assert_eq!(
+        client
+            .get(endpoint)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    client
+        .get(format!("{base}/v1/robots"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
+}
+
 async fn verify_account_token_api(
     client: &Client,
     base: &str,
@@ -282,21 +306,7 @@ async fn verify_account_token_api(
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(created.headers()["cache-control"], "no-store");
     let created: hebbian_contracts::CreatedAccountToken = created.json().await?;
-    assert_eq!(
-        client
-            .get(&endpoint)
-            .bearer_auth(&created.token)
-            .send()
-            .await?
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    client
-        .get(format!("{base}/v1/robots"))
-        .bearer_auth(&created.token)
-        .send()
-        .await?
-        .error_for_status()?;
+    verify_route_refusal_isolated(client, base, &endpoint, &created.token).await?;
     for (credential, method) in [
         ("teammate-cli", "session"),
         (created.token.as_str(), "api_token"),
