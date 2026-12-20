@@ -19,7 +19,8 @@ use hebbian_rua_controller::{
     controller_transport::ControllerInstanceId, plant::Plant,
 };
 use hebbian_rua_controller_cloud::{
-    assets::install_assets, connect_controller, fetch_controller_manifest, fetch_controller_model,
+    assets::install_assets, connect_controller, controller_channel, fetch_controller_manifest,
+    fetch_controller_model,
 };
 use hebbian_rua_so101::open_uart_plant;
 use prost::Message;
@@ -73,8 +74,9 @@ fn run_controller() -> Result<()> {
     let endpoint = settings.endpoint()?;
 
     let credential = runtime.block_on(settings.enroll(&mut storage, endpoint.clone()))?;
+    let channel = runtime.block_on(async { controller_channel(endpoint.clone()) });
     let configuration = runtime.block_on(fetch_controller_manifest(
-        endpoint.clone(),
+        channel.clone(),
         &credential,
         ASSIGNMENT_LIMIT,
     ))?;
@@ -93,7 +95,7 @@ fn run_controller() -> Result<()> {
         .context("Missing assigned arm")?;
     let name = assigned_arm.name.clone();
     let model = runtime.block_on(fetch_controller_model(
-        endpoint.clone(),
+        channel,
         &credential,
         &assigned_arm.expected_model_digest()?,
         model_limit,
