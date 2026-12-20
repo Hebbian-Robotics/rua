@@ -494,6 +494,9 @@ impl Provider {
         workspaces: Option<&Workspaces>,
     ) -> std::result::Result<Option<Actor>, Response> {
         let ip = self.client_ip(peer, headers).ok_or_else(invalid_peer)?;
+        if workspaces.is_none() && tokens::is_api_token(token) {
+            return Ok(None);
+        }
         let key = (ip, Sha256::digest(token.as_bytes()).into());
         // WHY: A viewer fetches model assets, state and history together. Charge
         // the peer for one identity lookup per burst. Never cache catalog grants.

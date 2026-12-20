@@ -282,6 +282,21 @@ async fn verify_account_token_api(
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(created.headers()["cache-control"], "no-store");
     let created: hebbian_contracts::CreatedAccountToken = created.json().await?;
+    assert_eq!(
+        client
+            .get(&endpoint)
+            .bearer_auth(&created.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    client
+        .get(format!("{base}/v1/robots"))
+        .bearer_auth(&created.token)
+        .send()
+        .await?
+        .error_for_status()?;
     for (credential, method) in [
         ("teammate-cli", "session"),
         (created.token.as_str(), "api_token"),
