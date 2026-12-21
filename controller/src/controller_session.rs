@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,17 +25,79 @@ pub struct SessionArm {
     pub(crate) recycled: Option<SyncSender<Sample>>,
 }
 
+type PendingMessages = Arc<std::sync::Mutex<std::collections::VecDeque<ControllerMessage>>>;
+
+#[derive(Clone)]
+pub(crate) struct Outbound {
+    pending: PendingMessages,
+    notify: SyncSender<()>,
+    capacity: usize,
+}
+
+impl Outbound {
+    // INVARIANT: One token per queued message, including after replacement. No socket I/O is
+    // performed under this lock, even when the peer stops reading.
+    pub(crate) fn publish(
+        &self,
+        message: ControllerMessage,
+    ) -> io::Result<Option<ControllerMessage>> {
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| io::Error::other("Controller output poisoned"))?;
+        let replaced = crate::feedback::enqueue(&mut pending, message, delivery);
+        if pending.len() > self.capacity {
+            // WHY: Make space for reliable outcomes before dropping any of them.
+            let Some(index) = pending
+                .iter()
+                .position(|frame| matches!(delivery(frame), crate::feedback::Delivery::Sample(_)))
+            else {
+                pending.pop_back();
+                return Err(io::Error::other("Controller output full"));
+            };
+            return Ok(pending.remove(index));
+        }
+        if replaced.is_none() {
+            self.notify
+                .try_send(())
+                .map_err(|_| io::Error::other("Controller output closed"))?;
+        }
+        Ok(replaced)
+    }
+}
+
+struct Messages {
+    pending: PendingMessages,
+    wake: Receiver<()>,
+}
+
+impl Iterator for Messages {
+    type Item = ControllerMessage;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.wake.recv().ok()?;
+        self.pending.lock().ok()?.pop_front()
+    }
+}
+
 pub struct ControllerEvents {
     pub(crate) stopped: Arc<AtomicBool>,
-    pub(crate) outbound: SyncSender<ControllerMessage>,
-    messages: Receiver<ControllerMessage>,
+    pub(crate) outbound: Outbound,
+    messages: Messages,
     capacity: usize,
 }
 
 impl ControllerEvents {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
-        let (outbound, messages) = sync_channel(capacity);
+        let (notify, wake) = sync_channel(capacity);
+        let pending = PendingMessages::default();
+        let outbound = Outbound {
+            pending: pending.clone(),
+            notify,
+            capacity,
+        };
+        let messages = Messages { pending, wake };
         Self {
             stopped: Arc::new(AtomicBool::new(false)),
             outbound,
@@ -82,16 +144,13 @@ impl ControllerEvents {
         let socket = std::sync::Mutex::new(socket);
         move |event| {
             let message = ControllerMessage::Event(ControllerEvent::new(arm.clone(), event));
-            match outbound.try_send(message) {
-                Ok(()) => {}
-                Err(TrySendError::Full(ControllerMessage::Event(ControllerEvent {
-                    event,
-                    ..
-                }))) if matches!(*event, Event::State(_)) => {
+            match outbound.publish(message) {
+                Ok(Some(ControllerMessage::Event(ControllerEvent { event, .. }))) => {
                     if let (Some(recycle), Event::State(sample)) = (&recycle_sample, *event) {
                         let _ = recycle.try_send(sample);
                     }
                 }
+                Ok(_) => {}
                 Err(_) => {
                     if !stopped.swap(true, Ordering::AcqRel)
                         && let Ok(socket) = socket.lock()
@@ -139,10 +198,23 @@ fn startup_ready(sample: &Sample, independent_motor: bool) -> Result<bool, &'sta
     Ok(true)
 }
 
+fn delivery(message: &ControllerMessage) -> crate::feedback::Delivery<'_> {
+    use crate::feedback::Delivery;
+    match message {
+        ControllerMessage::Answer { .. } => Delivery::Reply,
+        ControllerMessage::Event(event) if event.is_sample() => Delivery::Sample(&event.arm),
+        ControllerMessage::Ready(_)
+        | ControllerMessage::Activated(_)
+        | ControllerMessage::Shutdown
+        | ControllerMessage::Request { .. }
+        | ControllerMessage::Event(_) => Delivery::Ordered,
+    }
+}
+
 fn write_controller_messages(
     mut transport: impl ControllerConnection,
     instance: ControllerInstanceId,
-    messages: std::sync::mpsc::Receiver<ControllerMessage>,
+    messages: Messages,
     arms: &BTreeMap<String, SessionArm>,
     ready_to_accept: &AtomicBool,
     startup_event_limit: usize,
@@ -333,7 +405,7 @@ pub fn serve_controller_session(
                 .map_or_else(Ok, crate::controller_bridge::PendingLoopAnswer::wait)
             {
                 Ok(answer) => outbound
-                    .send(ControllerMessage::Answer { request_id, answer })
+                    .publish(ControllerMessage::Answer { request_id, answer })
                     .is_ok(),
                 Err(error) => {
                     tracing::error!(%error, "The control loop dropped a request without answering");
@@ -401,6 +473,42 @@ pub fn run_arm_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saturated_output_keeps_latest_state_per_arm_and_sends_reply_first() -> io::Result<()> {
+        let ControllerEvents {
+            outbound, messages, ..
+        } = ControllerEvents::new(3);
+        for position in 0..100 {
+            for arm in ["left", "right"] {
+                let mut sample = Sample::blank();
+                sample.positions = vec![f64::from(position)];
+                outbound.publish(ControllerMessage::Event(ControllerEvent::new(
+                    arm.into(),
+                    Event::State(sample),
+                )))?;
+            }
+        }
+        outbound.publish(ControllerMessage::Answer {
+            request_id: ControllerRequestId(1),
+            answer: ControllerAnswer::CancelledCommand,
+        })?;
+        drop(outbound);
+        let mut delivered = messages;
+        assert!(matches!(
+            delivered.next(),
+            Some(ControllerMessage::Answer { .. })
+        ));
+        for expected_arm in ["left", "right"] {
+            let Some(ControllerMessage::Event(event)) = delivered.next() else {
+                panic!("Missing sample")
+            };
+            assert_eq!(event.arm, expected_arm);
+            assert!(matches!(*event.event, Event::State(ref sample) if sample.positions == [99.0]));
+        }
+        assert!(delivered.next().is_none());
+        Ok(())
+    }
 
     #[test]
     fn only_an_idle_independent_motor_can_attach_without_positions() {

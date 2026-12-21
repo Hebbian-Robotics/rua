@@ -70,6 +70,7 @@ pub(super) fn run(
             let result = match connection {
                 Ok((stream, cloud, assignment)) => {
                     let traces = assignment.trace_directories(directory);
+                    *activated.trace_directories.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(traces.clone());
                     tokio::select! {
                         result = relay(stream, cloud, shutdown, &activated, disconnected_since) => result,
                         () = keep_shipping(target.clone(), traces) => anyhow::bail!("Trace shipping stopped"),

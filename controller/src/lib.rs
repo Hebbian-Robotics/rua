@@ -13,6 +13,7 @@ pub mod controller_session;
 pub mod controller_transport;
 pub mod corner_path;
 pub(crate) mod cycle;
+pub mod feedback;
 pub(crate) mod gripper;
 #[cfg(feature = "host")]
 pub mod guard;

@@ -47,13 +47,16 @@ impl TryFrom<&ControllerMessage> for ControllerFrame {
                 request_id: request_id.0,
                 payload: encode_payload(answer)?,
             }),
-            ControllerMessage::Event(ControllerEvent {
-                arm,
-                event,
-                rest_gripper_angle,
-            }) => Message::Feedback(wire::Feedback {
+            ControllerMessage::Event(
+                feedback @ ControllerEvent {
+                    arm,
+                    event,
+                    rest_gripper_angle,
+                },
+            ) => Message::Feedback(wire::Feedback {
                 arm: arm.clone(),
                 payload: encode_payload(event)?,
+                state_sample: feedback.is_sample(),
                 rest_gripper_angle: *rest_gripper_angle,
             }),
             ControllerMessage::Request { .. }
@@ -482,6 +485,43 @@ pub struct ControllerStream {
     pub outgoing: mpsc::Sender<ControllerFrame>,
 }
 
+struct FeedbackStream {
+    frames: mpsc::Receiver<ControllerFrame>,
+    pending: std::collections::VecDeque<ControllerFrame>,
+}
+
+impl tokio_stream::Stream for FeedbackStream {
+    type Item = ControllerFrame;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use hebbian_rua_controller::feedback::{Delivery, enqueue};
+        use std::task::Poll;
+        if self.pending.is_empty() {
+            let Some(first) = std::task::ready!(self.frames.poll_recv(context)) else {
+                return Poll::Ready(None);
+            };
+            self.pending.push_back(first);
+            for _ in 1..STREAM_BUFFER {
+                let Ok(frame) = self.frames.try_recv() else {
+                    break;
+                };
+                enqueue(&mut self.pending, frame, |frame| match &frame.message {
+                    Some(controller_frame::Message::Feedback(feedback))
+                        if feedback.state_sample =>
+                    {
+                        Delivery::Sample(&feedback.arm)
+                    }
+                    Some(controller_frame::Message::Reply(_)) => Delivery::Reply,
+                    _ => Delivery::Ordered,
+                });
+            }
+        }
+        Poll::Ready(self.pending.pop_front())
+    }
+}
+
 pub async fn attach_controller(
     channel: tonic::transport::Channel,
     credential: &str,
@@ -502,7 +542,13 @@ pub async fn attach_controller(
             })),
         })
         .await?;
-    let request = authenticated_request(ReceiverStream::new(frames), credential)?;
+    let request = authenticated_request(
+        FeedbackStream {
+            frames,
+            pending: std::collections::VecDeque::new(),
+        },
+        credential,
+    )?;
     let incoming = tokio::time::timeout(HANDSHAKE_TIMEOUT, client.attach(request))
         .await??
         .into_inner();
@@ -514,6 +560,70 @@ mod tests {
     use hebbian_rua_controller::controller_transport::ControllerRequest;
 
     use super::*;
+
+    #[tokio::test]
+    async fn slow_reader_gets_replies_and_latest_samples_without_crossing_logged_events() {
+        use controller_frame::Message;
+        use tokio_stream::StreamExt;
+        let sample = |arm: &str, sequence| {
+            Message::Feedback(wire::Feedback {
+                arm: arm.into(),
+                payload: vec![sequence],
+                state_sample: true,
+                rest_gripper_angle: None,
+            })
+        };
+        let reply = |request_id| {
+            Message::Reply(wire::Reply {
+                request_id,
+                payload: vec![],
+            })
+        };
+        let logged = Message::Feedback(wire::Feedback {
+            arm: "left".into(),
+            payload: vec![4],
+            state_sample: false,
+            rest_gripper_angle: None,
+        });
+        let (sender, frames) = mpsc::channel(STREAM_BUFFER);
+        for message in [
+            sample("left", 1),
+            sample("right", 2),
+            reply(1),
+            sample("left", 3),
+            logged.clone(),
+            sample("left", 5),
+            reply(2),
+            reply(3),
+            sample("left", 6),
+        ] {
+            sender
+                .try_send(ControllerFrame {
+                    message: Some(message),
+                })
+                .unwrap();
+        }
+        drop(sender);
+        let stream = FeedbackStream {
+            frames,
+            pending: std::collections::VecDeque::new(),
+        };
+        assert_eq!(
+            stream
+                .map(|frame| frame.message.unwrap())
+                .collect::<Vec<_>>()
+                .await,
+            [
+                reply(1),
+                sample("left", 3),
+                sample("right", 2),
+                logged,
+                reply(2),
+                reply(3),
+                sample("left", 6)
+            ]
+        );
+    }
 
     fn action_step_frame(gripper: &serde_json::Value) -> ServerFrame {
         let payload = serde_json::to_vec(&serde_json::json!({

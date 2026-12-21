@@ -59,6 +59,7 @@ message Feedback {
   string arm = 1;
   bytes payload = 2;
   optional double rest_gripper_angle = 3;
+  bool state_sample = 4;
 }
 
 message ConfigurationRequest {
