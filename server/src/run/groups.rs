@@ -327,17 +327,16 @@ impl Group {
     ) -> sessions::SessionService {
         job_runtime.require_session(self.sessions.clone());
         let service = sessions::SessionService::new(self, job_runtime, &mounted.recording);
+        let maintenance = Arc::clone(&self.maintenance);
         let availability: Vec<_> = api
             .controllers
             .supervisors
             .values()
             .map(hebbian_rua_server::controller_supervisor::ControllerSupervisor::availability_reader)
             .collect();
-        job_runtime.spawn_until_retired(
-            service
-                .clone()
-                .watch_controller(move || availability.iter().all(|available| available())),
-        );
+        job_runtime.spawn_until_retired(service.clone().watch_controller(move || {
+            maintenance.controller_updating() || availability.iter().all(|available| available())
+        }));
         job_runtime.spawn_until_retired(service.clone().close_ended_sessions());
         job_runtime.spawn_until_retired(service.clone().store_sessions());
         job_runtime.spawn_until_retired(service.clone().end_idle_sessions());

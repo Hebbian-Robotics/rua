@@ -70,6 +70,12 @@ impl Maintenance {
         reservation
     }
 
+    pub(super) fn controller_updating(&self) -> bool {
+        self.current()
+            .as_ref()
+            .is_some_and(|held| held.scope == MaintenanceScope::ControllerUpdate)
+    }
+
     pub(super) fn remaining(&self) -> Option<u64> {
         self.current().as_ref().map(|held| {
             held.deadline
@@ -754,7 +760,9 @@ impl OperatorApi {
         active: Option<&Installed>,
         scope: MaintenanceScope,
     ) -> Result<Option<OwnedSemaphorePermit>> {
-        self.require_closed_session()?;
+        if scope == MaintenanceScope::Configuration {
+            self.require_closed_session()?;
+        }
         let Some(installed) = active else {
             return Ok(None);
         };
@@ -771,7 +779,9 @@ impl OperatorApi {
                 "An active command, reservation or job holds this controller",
             ));
         }
-        if !installed.mounted.recording.ready_for_maintenance() {
+        if scope == MaintenanceScope::Configuration
+            && !installed.mounted.recording.ready_for_maintenance()
+        {
             return Err(Problem::blocked(
                 "A recording is active or still finalizing",
             ));

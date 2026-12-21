@@ -2042,7 +2042,6 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     }
     server.connect().await?;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
-    server.end_session().await?;
     assert!(server.group.reserve(1).await.is_err());
     let receipt_path = temporary.path().join("motor/motor.lock");
     let public_id = Uuid::parse_str(initial.motor_runtime_id.as_deref().context("runtime")?)?;
@@ -2061,7 +2060,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         StatusCode::SERVICE_UNAVAILABLE
     );
     stop_service(&mut first).await?;
-    sleep(Duration::from_secs(6)).await;
+    sleep(Duration::from_secs(17)).await;
     assert!(motor.0.try_wait()?.is_none());
     wait_for_readiness(&server.http, motor_health, StatusCode::SERVICE_UNAVAILABLE).await?;
     let offline = server.group.status_in_maintenance(&reservation).await?;
@@ -2114,6 +2113,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     );
     assert!(server.group.verify(1, Some(&reservation)).await.is_err());
     server.group.release(1, &reservation).await?;
+    server.end_session().await?;
     server.group.verify(1, None).await?;
     stop_service(&mut motor.0).await?;
     wait_for_readiness(&server.http, worker_health, StatusCode::SERVICE_UNAVAILABLE).await?;
