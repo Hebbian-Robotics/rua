@@ -503,20 +503,19 @@ impl tokio_stream::Stream for FeedbackStream {
                 return Poll::Ready(None);
             };
             self.pending.push_back(first);
-            for _ in 1..STREAM_BUFFER {
-                let Ok(frame) = self.frames.try_recv() else {
-                    break;
-                };
-                enqueue(&mut self.pending, frame, |frame| match &frame.message {
-                    Some(controller_frame::Message::Feedback(feedback))
-                        if feedback.state_sample =>
-                    {
-                        Delivery::Sample(&feedback.arm)
-                    }
-                    Some(controller_frame::Message::Reply(_)) => Delivery::Reply,
-                    _ => Delivery::Ordered,
-                });
-            }
+        }
+        // WHY: Refresh between polls while retaining bounded backpressure.
+        for _ in self.pending.len()..STREAM_BUFFER {
+            let Ok(frame) = self.frames.try_recv() else {
+                break;
+            };
+            enqueue(&mut self.pending, frame, |frame| match &frame.message {
+                Some(controller_frame::Message::Feedback(feedback)) if feedback.state_sample => {
+                    Delivery::Sample(&feedback.arm)
+                }
+                Some(controller_frame::Message::Reply(_)) => Delivery::Reply,
+                _ => Delivery::Ordered,
+            });
         }
         Poll::Ready(self.pending.pop_front())
     }
@@ -586,8 +585,24 @@ mod tests {
             rest_gripper_angle: None,
         });
         let (sender, frames) = mpsc::channel(STREAM_BUFFER);
+        let mut stream = FeedbackStream {
+            frames,
+            pending: std::collections::VecDeque::new(),
+        };
+        let send = |message| {
+            sender
+                .try_send(ControllerFrame {
+                    message: Some(message),
+                })
+                .unwrap()
+        };
+        send(sample("right", 0));
+        send(sample("left", 1));
+        assert_eq!(
+            stream.next().await.unwrap().message,
+            Some(sample("right", 0))
+        );
         for message in [
-            sample("left", 1),
             sample("right", 2),
             reply(1),
             sample("left", 3),
@@ -597,17 +612,9 @@ mod tests {
             reply(3),
             sample("left", 6),
         ] {
-            sender
-                .try_send(ControllerFrame {
-                    message: Some(message),
-                })
-                .unwrap();
+            send(message);
         }
         drop(sender);
-        let stream = FeedbackStream {
-            frames,
-            pending: std::collections::VecDeque::new(),
-        };
         assert_eq!(
             stream
                 .map(|frame| frame.message.unwrap())
