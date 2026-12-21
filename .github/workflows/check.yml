@@ -102,7 +102,7 @@ jobs:
         run: |
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -config-file .github/actionlint.yaml \
             .github/workflows/check.yml .github/workflows/publish.yml .github/workflows/build-artifacts.yml
-          shellcheck .github/scripts/install_mold.sh tooling/build-native-executable.sh deploy/container/build-image.sh \
+          shellcheck .github/scripts/cached_tool_archive.sh .github/scripts/install_mold.sh tooling/build-native-executable.sh deploy/container/build-image.sh \
             scripts/build-standalone-cli.sh scripts/find-release-cli-artifacts.sh
           docker build --check --file deploy/container/Dockerfile deploy/container
 
@@ -181,16 +181,12 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust == 'true'
         run: |
           directory="$(mktemp -d "$RUNNER_TEMP/cargo-checkers.XXXXXX")"
-          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 30 --retry 2 \
-            --output "$directory/cargo-machete.tar.gz" \
-            https://github.com/bnjbvr/cargo-machete/releases/download/v0.9.2/cargo-machete-v0.9.2-x86_64-unknown-linux-musl.tar.gz
-          echo "48200087f54c55aabcd4db4af1e25742b49846c02a1b1bfa134711945b35b2e9  $directory/cargo-machete.tar.gz" | sha256sum --check
-          tar -xzf "$directory/cargo-machete.tar.gz" --strip-components=1 -C "$directory" "cargo-machete-v0.9.2-x86_64-unknown-linux-musl/cargo-machete"
-          curl --fail --silent --show-error --location --connect-timeout 10 --max-time 30 --retry 2 \
-            --output "$directory/cargo-deny.tar.gz" \
-            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
-          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $directory/cargo-deny.tar.gz" | sha256sum --check
-          tar -xzf "$directory/cargo-deny.tar.gz" --strip-components=1 -C "$directory" "cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny"
+          archive="$(bash .github/scripts/cached_tool_archive.sh "48200087f54c55aabcd4db4af1e25742b49846c02a1b1bfa134711945b35b2e9" \
+            https://github.com/bnjbvr/cargo-machete/releases/download/v0.9.2/cargo-machete-v0.9.2-x86_64-unknown-linux-musl.tar.gz)"
+          tar -xzf "$archive" --strip-components=1 -C "$directory" "cargo-machete-v0.9.2-x86_64-unknown-linux-musl/cargo-machete"
+          archive="$(bash .github/scripts/cached_tool_archive.sh "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f" \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz)"
+          tar -xzf "$archive" --strip-components=1 -C "$directory" "cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny"
           printf '%s\n' "$directory" >> "$GITHUB_PATH"
       - run: uv run --no-sync rua-dev check-architecture
         if: matrix.os == 'ubuntu-24.04' && needs.changes.outputs.rust_full == 'true'
@@ -215,10 +211,9 @@ jobs:
             *) exit 1 ;;
           esac
           directory="$(mktemp -d "$RUNNER_TEMP/nextest.XXXXXX")"
-          curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 -o "$directory/nextest.tar.gz" \
-            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-$target.tar.gz"
-          echo "$checksum  $directory/nextest.tar.gz" | shasum -a 256 -c -
-          tar -xzf "$directory/nextest.tar.gz" -C "$directory" cargo-nextest
+          archive="$(bash .github/scripts/cached_tool_archive.sh "$checksum" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-$target.tar.gz")"
+          tar -xzf "$archive" -C "$directory" cargo-nextest
           echo "$directory" >> "$GITHUB_PATH"
       - name: Select affected Rust packages
         id: packages
