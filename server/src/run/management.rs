@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::ensure;
-use axum::extract::{Request, State, rejection::JsonRejection};
+use axum::extract::{Query, Request, State, rejection::JsonRejection};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -38,7 +38,19 @@ struct OperatorApi {
     editing: Mutex<()>,
 }
 
-const MAINTENANCE_PERIOD: Duration = Duration::from_secs(120);
+#[derive(serde::Deserialize, Default)]
+struct MaintenanceOptions {
+    duration_seconds: Option<std::num::NonZeroU32>,
+}
+
+impl MaintenanceOptions {
+    fn duration(&self) -> Duration {
+        Duration::from_secs(
+            self.duration_seconds
+                .map_or(120, |seconds| u64::from(seconds.get())),
+        )
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MaintenanceScope {
@@ -79,7 +91,11 @@ impl Maintenance {
         })
     }
 
-    fn reserve(&self, scope: MaintenanceScope) -> Result<MaintenanceReservation> {
+    fn reserve(
+        &self,
+        scope: MaintenanceScope,
+        duration: Duration,
+    ) -> Result<MaintenanceReservation> {
         let mut current = self.current();
         if current.is_some() {
             return Err(Problem::blocked(
@@ -89,12 +105,12 @@ impl Maintenance {
         let id = uuid::Uuid::new_v4();
         *current = Some(Reservation {
             id,
-            deadline: Instant::now() + MAINTENANCE_PERIOD,
+            deadline: Instant::now() + duration,
             scope,
         });
         Ok(MaintenanceReservation {
             id: id.to_string(),
-            expires_in_seconds: MAINTENANCE_PERIOD.as_secs(),
+            expires_in_seconds: duration.as_secs(),
         })
     }
 
@@ -412,20 +428,26 @@ async fn verify(State(api): State<Arc<OperatorApi>>, headers: HeaderMap) -> Resu
     .await
 }
 
-async fn reserve(State(api): State<Arc<OperatorApi>>, headers: HeaderMap) -> Result<Response> {
-    reserve_for(api, &headers, MaintenanceScope::Configuration).await
+async fn reserve(
+    State(api): State<Arc<OperatorApi>>,
+    Query(options): Query<MaintenanceOptions>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    reserve_for(api, &headers, options, MaintenanceScope::Configuration).await
 }
 
 async fn reserve_controller_update(
+    Query(options): Query<MaintenanceOptions>,
     State(api): State<Arc<OperatorApi>>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    reserve_for(api, &headers, MaintenanceScope::ControllerUpdate).await
+    reserve_for(api, &headers, options, MaintenanceScope::ControllerUpdate).await
 }
 
 async fn reserve_for(
     api: Arc<OperatorApi>,
     headers: &HeaderMap,
+    options: MaintenanceOptions,
     scope: MaintenanceScope,
 ) -> Result<Response> {
     let conditions = Conditions::parse(headers)?;
@@ -455,7 +477,7 @@ async fn reserve_for(
                 })?,
             )?;
         }
-        Ok(Json(api.group.maintenance.reserve(scope)?).into_response())
+        Ok(Json(api.group.maintenance.reserve(scope, options.duration())?).into_response())
     })
     .await
 }
@@ -754,7 +776,9 @@ impl OperatorApi {
         active: Option<&Installed>,
         scope: MaintenanceScope,
     ) -> Result<Option<OwnedSemaphorePermit>> {
-        self.require_closed_session()?;
+        if scope == MaintenanceScope::Configuration {
+            self.require_closed_session()?;
+        }
         let Some(installed) = active else {
             return Ok(None);
         };
@@ -771,7 +795,9 @@ impl OperatorApi {
                 "An active command, reservation or job holds this controller",
             ));
         }
-        if !installed.mounted.recording.ready_for_maintenance() {
+        if scope == MaintenanceScope::Configuration
+            && !installed.mounted.recording.ready_for_maintenance()
+        {
             return Err(Problem::blocked(
                 "A recording is active or still finalizing",
             ));
@@ -947,17 +973,26 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn expired_maintenance_cannot_modify_a_new_reservation() -> Result<()> {
         let maintenance = Maintenance::default();
-        let first = maintenance.reserve(MaintenanceScope::ControllerUpdate)?;
+        let first =
+            maintenance.reserve(MaintenanceScope::ControllerUpdate, Duration::from_secs(47))?;
+        assert_eq!(first.expires_in_seconds, 47);
         let expired = first.id.parse().map_err(|_| Problem::unavailable())?;
         assert!(
             maintenance
-                .reserve(MaintenanceScope::Configuration)
+                .reserve(
+                    MaintenanceScope::Configuration,
+                    MaintenanceOptions::default().duration()
+                )
                 .is_err()
         );
         assert!(maintenance.check_configuration(Some(expired)).is_err());
         tokio::time::advance(Duration::from_secs(first.expires_in_seconds)).await;
         assert_eq!(maintenance.remaining(), None);
-        let second = maintenance.reserve(MaintenanceScope::Configuration)?;
+        let second = maintenance.reserve(
+            MaintenanceScope::Configuration,
+            MaintenanceOptions::default().duration(),
+        )?;
+        assert_eq!(second.expires_in_seconds, 120);
         assert!(maintenance.check(Some(expired)).is_err());
         assert!(maintenance.release(expired).is_err());
         assert!(maintenance.check(None).is_err());

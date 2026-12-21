@@ -178,7 +178,6 @@ struct Session<Connection> {
 }
 
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const UPDATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) fn ready_for_update(sample: &Sample) -> bool {
     if sample.mode == ArmMode::Disconnected {
@@ -221,21 +220,7 @@ impl Recovery {
                 )
             });
         settle_group(arms, detached + RECONNECT_TIMEOUT, planned)?;
-        // ROBOT-SAFETY: Recheck the live loop locally before extending the ordinary
-        // disconnect deadline. No command can enter between this check and reattachment.
-        if planned
-            && arms.values().all(|arm| {
-                arm.wait_for_fresh_sample(
-                    MAX_LIVE_FEEDBACK_AGE.min(RECONNECT_TIMEOUT.saturating_sub(detached.elapsed())),
-                )
-                .as_ref()
-                .is_some_and(ready_for_update)
-            })
-        {
-            Ok(detached + UPDATE_TIMEOUT)
-        } else {
-            Ok(detached + RECONNECT_TIMEOUT)
-        }
+        Ok(detached + RECONNECT_TIMEOUT)
     }
 }
 

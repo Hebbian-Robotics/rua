@@ -387,7 +387,16 @@ impl RobotSessions {
         self.state.send_if_modified(|state| state.disconnect(id));
     }
 
-    pub fn end_for_everyone(&self, expected: Option<&SessionId>, reason: SessionEndReason) {
+    pub fn request_end(&self, expected: &SessionId) {
+        self.end_for_everyone(Some(expected), SessionEndReason::Requested);
+    }
+
+    pub fn end_reassigned(&self) {
+        self.end_for_everyone(None, SessionEndReason::ControllerReassigned);
+    }
+
+    // INVARIANT: Controller availability governs work admission, never session ownership.
+    fn end_for_everyone(&self, expected: Option<&SessionId>, reason: SessionEndReason) {
         self.state.send_if_modified(|state| {
             let Some(record) = active_record_if_expected(state, expected) else {
                 return false;
@@ -648,11 +657,11 @@ mod tests {
         let sessions = RobotSessions::default();
         let first = connect(&sessions, "viewer").await.session;
         connect(&sessions, "script").await;
-        sessions.end_for_everyone(Some(&first.id), SessionEndReason::Requested);
+        sessions.request_end(&first.id);
         assert_eq!(end_reason(&sessions), Some(SessionEndReason::Requested));
         sessions.finish_end(&first.id);
         connect(&sessions, "viewer").await;
-        sessions.end_for_everyone(Some(&first.id), SessionEndReason::Requested);
+        sessions.request_end(&first.id);
         assert_eq!(end_reason(&sessions), None);
     }
 }

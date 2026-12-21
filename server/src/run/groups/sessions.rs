@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hebbian_contracts::{
     ConnectRequest, ConnectionId, DisconnectRequest, EndSessionRequest, RobotSession,
-    SessionConnection, SessionEndReason, SessionId, SessionMatches, SessionPhase, SessionQuery,
+    SessionConnection, SessionId, SessionMatches, SessionPhase, SessionQuery,
 };
 use hebbian_rua_core::runtime::{
     CONNECTION_REQUIRED, ClientAccount, ClientIdentity, JobRuntime, RobotSessions, SessionOrigin,
@@ -24,8 +24,6 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::Group;
 use super::workspaces::Catalog;
 
-const CONTROLLER_POLL_INTERVAL: Duration = Duration::from_secs(1);
-const CONTROLLER_OFFLINE_GRACE: Duration = Duration::from_secs(15);
 // WHY: A computer that loses power or its network never closes its stream, and a
 // proxy can hide that. Opening the next stream proves the client is still there.
 const LIVE_STREAM_LIMIT: Duration = Duration::from_secs(60);
@@ -261,8 +259,7 @@ impl SessionService {
     }
 
     pub(super) fn end_reassigned(&self) {
-        self.sessions
-            .end_for_everyone(None, SessionEndReason::ControllerReassigned);
+        self.sessions.end_reassigned();
     }
 
     pub(super) async fn close_retired_session(&self) {
@@ -272,22 +269,6 @@ impl SessionService {
         }
         if let Err(error) = self.store().await {
             tracing::warn!(%error, "Cannot store the end of the robot session");
-        }
-    }
-
-    pub(super) async fn watch_controller(self, online: impl Fn() -> bool + Send + 'static) {
-        let mut offline_since = None;
-        while !self.job_runtime.is_shutting_down() {
-            tokio::time::sleep(CONTROLLER_POLL_INTERVAL).await;
-            if online() {
-                offline_since = None;
-                continue;
-            }
-            let since = *offline_since.get_or_insert_with(tokio::time::Instant::now);
-            if since.elapsed() >= CONTROLLER_OFFLINE_GRACE {
-                self.sessions
-                    .end_for_everyone(None, SessionEndReason::ControllerOffline);
-            }
         }
     }
 }
@@ -383,9 +364,7 @@ async fn end_session(
     State(service): State<SessionService>,
     Json(request): Json<EndSessionRequest>,
 ) -> Json<Option<RobotSession>> {
-    service
-        .sessions
-        .end_for_everyone(Some(&request.session_id), SessionEndReason::Requested);
+    service.sessions.request_end(&request.session_id);
     Json(service.sessions.latest())
 }
 

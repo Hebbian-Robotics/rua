@@ -243,7 +243,7 @@ impl Installed {
                     .ok_or("Waiting for the assigned controller to connect")
             }));
         }
-        let sessions = group.attach_sessions(&api, &job_runtime, &mounted);
+        let sessions = group.attach_sessions(&job_runtime, &mounted);
         let routes = routes.merge(sessions.clone().routes());
         let mut installed = Self {
             revision,
@@ -321,23 +321,11 @@ fn composed_devices(composition: hebbian_contracts::Composition) -> Vec<SessionD
 impl Group {
     fn attach_sessions(
         self: &Arc<Self>,
-        api: &RunningApi,
         job_runtime: &Arc<JobRuntime>,
         mounted: &web::Mounted,
     ) -> sessions::SessionService {
         job_runtime.require_session(self.sessions.clone());
         let service = sessions::SessionService::new(self, job_runtime, &mounted.recording);
-        let availability: Vec<_> = api
-            .controllers
-            .supervisors
-            .values()
-            .map(hebbian_rua_server::controller_supervisor::ControllerSupervisor::availability_reader)
-            .collect();
-        job_runtime.spawn_until_retired(
-            service
-                .clone()
-                .watch_controller(move || availability.iter().all(|available| available())),
-        );
         job_runtime.spawn_until_retired(service.clone().close_ended_sessions());
         job_runtime.spawn_until_retired(service.clone().store_sessions());
         job_runtime.spawn_until_retired(service.clone().end_idle_sessions());

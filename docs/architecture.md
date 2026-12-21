@@ -113,6 +113,23 @@ The [history routes](../server-core/src/server_api/history_http.rs) use the
 durable history store and server instance ID to ingest agent events, search
 history, and stream change notifications.
 
+## Lifecycle ownership
+
+A worker outage changes what the robot can do. It does not change who
+owns the [session](sessions.md#how-a-session-ends). Keep each decision with
+the component that has the evidence to make it.
+
+- The session runtime decides when a session ends. A client ending a
+  session must identify it so a delayed request cannot end its successor.
+- The job runtime admits work and records outcomes. Reconnecting a
+  transport must never replay interrupted motion.
+- The motor runtime uses local feedback to decide whether it can keep
+  holding. An external service manager restarts independently deployed processes.
+
+When adding a timeout, identify the resource it protects and test what
+stays alive when it expires. The [controller tests](../server/tests/controller_process/management.rs)
+exercise both worker loss and planned replacement.
+
 ## Server and companion processes
 
 Each controller owns the motor buses and control loop for its assigned

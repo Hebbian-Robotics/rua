@@ -101,9 +101,11 @@ A session ends when:
 - the last client disconnects
 - someone ends it for everyone
 - nobody uses the robot for 30 minutes
-- the robot's controller is offline for more than 15 seconds or is assigned elsewhere
+- the robot’s controller is reassigned
 - the server shuts down
 - a hosted service stops allowing the workspace to use the robot. Commands then say why.
+
+A controller outage can interrupt a job. The session stays open while the client remains connected and the usual idle deadline still applies.
 
 A running job finishes first. Meanwhile the session is `ending` and refuses new
 work. Ending a session never turns off an arm. Disable the arms before you

@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use async_trait::async_trait;
 use hebbian_contracts::{
-    AssignWorkspaceArmRequest, ControllerDescriptor, UpdateWorkspaceMemberRequest,
+    AssignWorkspaceArmRequest, ControllerDescriptor, SessionEndReason, UpdateWorkspaceMemberRequest,
 };
 use hebbian_rua_server::web::TelemetrySource;
 use hebbian_rua_server::workspace_catalog::{
