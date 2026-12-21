@@ -79,16 +79,21 @@ export function CameraInviteSetup() {
           Camera name
           <Input
             id="camera-invite-label"
+            aria-describedby="camera-name-hint"
             value={label}
             onChange={(event) => setLabel(event.currentTarget.value)}
             placeholder="e.g. table_left"
-            pattern="[a-z0-9_]{1,40}"
-            title="Use 1–40 lowercase letters, digits or underscores. Choose a unique name."
+            pattern="(?!sim_)[a-z0-9_]{1,40}"
+            title="Use 1–40 lowercase letters, digits or underscores. The sim_ prefix is reserved for simulator views."
             autoCapitalize="none"
             autoComplete="off"
             required
           />
         </label>
+        <p id="camera-name-hint" className="m-0 text-xs text-muted-foreground">
+          Choose a unique name. The <code>sim_</code> prefix is reserved for
+          simulator views.
+        </p>
         <Button
           type="submit"
           className="w-fit"
