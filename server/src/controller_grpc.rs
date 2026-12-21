@@ -367,10 +367,26 @@ async fn ship_arm(
     arm: &str,
     directory: &std::path::Path,
 ) -> anyhow::Result<()> {
+    let mut traces = completed_traces(directory).await?;
+    traces.sort_unstable_by_key(|trace| trace.timestamp);
+    for trace in traces {
+        upload_controller_trace(endpoint.clone(), credential, arm, &trace.path).await?;
+        tokio::fs::remove_file(&trace.path).await?;
+    }
+    Ok(())
+}
+
+struct CompletedTrace {
+    timestamp: u128,
+    path: std::path::PathBuf,
+    metadata: std::fs::Metadata,
+}
+
+async fn completed_traces(directory: &std::path::Path) -> std::io::Result<Vec<CompletedTrace>> {
     let mut entries = match tokio::fs::read_dir(directory).await {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
     let mut traces = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
@@ -383,16 +399,35 @@ async fn ship_arm(
         else {
             continue;
         };
-        if entry.file_type().await?.is_file() && entry.metadata().await?.len() > 0 {
-            traces.push((timestamp, entry.path()));
+        // WHY: A successful upload can remove the segment during a scrape.
+        let metadata = match entry.metadata().await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.is_file() && metadata.len() > 0 {
+            traces.push(CompletedTrace {
+                timestamp,
+                path: entry.path(),
+                metadata,
+            });
         }
     }
-    traces.sort_unstable_by_key(|(timestamp, _)| *timestamp);
-    for (_, trace) in traces {
-        upload_controller_trace(endpoint.clone(), credential, arm, &trace).await?;
-        tokio::fs::remove_file(&trace).await?;
+    Ok(traces)
+}
+
+pub(crate) async fn trace_backlog(
+    directories: &[(String, std::path::PathBuf)],
+) -> std::io::Result<(u64, Duration)> {
+    let mut bytes = 0;
+    let mut oldest = Duration::ZERO;
+    for (_, directory) in directories {
+        for trace in completed_traces(directory).await? {
+            bytes += trace.metadata.len();
+            oldest = oldest.max(trace.metadata.modified()?.elapsed().unwrap_or_default());
+        }
     }
-    Ok(())
+    Ok((bytes, oldest))
 }
 
 #[cfg(test)]
@@ -619,8 +654,10 @@ mod tests {
         let spool = [("arm".into(), controller.path().to_owned())];
         ship_controller_traces(&endpoint, "invalid credential", &spool).await;
         assert!(trace.exists());
+        assert_eq!(trace_backlog(&spool).await?.0, size);
         ship_controller_traces(&endpoint, &credential, &spool).await;
         assert!(!trace.exists());
+        assert_eq!(trace_backlog(&spool).await?, (0, Duration::ZERO));
         assert!(pending.exists());
         assert_eq!(std::fs::read_dir(directory.path())?.count(), 1);
         server.abort();

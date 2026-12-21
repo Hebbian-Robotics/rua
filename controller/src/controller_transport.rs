@@ -79,6 +79,11 @@ pub struct ControllerEvent {
 
 impl ControllerEvent {
     #[must_use]
+    pub fn is_sample(&self) -> bool {
+        matches!(*self.event, Event::State(_))
+    }
+
+    #[must_use]
     pub fn new(arm: String, event: Event) -> Self {
         let rest_gripper_angle = if let Event::State(sample) = &event {
             sample.rest_gripper_angle

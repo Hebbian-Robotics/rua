@@ -6,7 +6,7 @@ use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -397,7 +397,7 @@ pub fn serve_server_connection(
 fn forward_events(
     arm: String,
     link: &LinkHandle,
-    messages: SyncSender<ControllerMessage>,
+    messages: crate::controller_session::Outbound,
     socket: impl ControllerConnection,
     stopped: Arc<AtomicBool>,
 ) -> u64 {
@@ -408,18 +408,9 @@ fn forward_events(
                 continue;
             }
             let message = ControllerMessage::Event(ControllerEvent::new(arm.clone(), frame.event));
-            match messages.try_send(message) {
-                Ok(()) => {}
-                // INVARIANT: Samples may be skipped, but losing a logged outcome would make
-                // the server's command history unreliable.
-                Err(TrySendError::Full(ControllerMessage::Event(ControllerEvent {
-                    event,
-                    ..
-                }))) if matches!(*event, Event::State(_)) => {}
-                Err(_) => {
-                    close_connection(&socket, &stopped);
-                    return;
-                }
+            if messages.publish(message).is_err() {
+                close_connection(&socket, &stopped);
+                return;
             }
         }
         if !stopped.load(Ordering::Acquire) {

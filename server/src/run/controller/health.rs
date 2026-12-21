@@ -10,6 +10,7 @@ pub(super) const MOTOR_READINESS_SOCKET: &str = "RUA_INTERNAL_MOTOR_READINESS_SO
 #[derive(Default)]
 pub(super) struct Health {
     ready: AtomicBool,
+    pub(super) trace_directories: std::sync::Mutex<Option<Vec<(String, std::path::PathBuf)>>>,
     disconnects: AtomicU64,
     last_activation_ms: AtomicU64,
 }
@@ -31,14 +32,34 @@ impl Health {
         was_ready
     }
 
-    fn metrics(&self) -> String {
-        format!(
+    async fn metrics(&self) -> String {
+        use std::fmt::Write;
+        let mut metrics = format!(
             "rua_controller_ready {}\nrua_controller_disconnects_total {}\nrua_controller_last_activation_seconds {}\n",
             u8::from(self.ready.load(Ordering::Acquire)),
             self.disconnects.load(Ordering::Relaxed),
             std::time::Duration::from_millis(self.last_activation_ms.load(Ordering::Relaxed))
                 .as_secs_f64()
-        )
+        );
+        let directories = self
+            .trace_directories
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(directories) = directories {
+            match crate::controller_grpc::trace_backlog(&directories).await {
+                Ok((bytes, oldest)) => {
+                    let _ = writeln!(metrics, "rua_controller_trace_pending_bytes {bytes}");
+                    let _ = writeln!(
+                        metrics,
+                        "rua_controller_trace_oldest_seconds {}",
+                        oldest.as_secs_f64()
+                    );
+                }
+                Err(error) => tracing::warn!(%error, "Cannot measure pending traces"),
+            }
+        }
+        metrics
     }
 }
 
@@ -51,7 +72,10 @@ pub(super) async fn listen(address: Option<SocketAddr>) -> anyhow::Result<Arc<He
         // WHY: The worker serves probes on the same single-thread runtime as the relay.
         // A blocked event loop fails liveness. Waiting for a peer does not.
         let routes = Router::new()
-            .route("/metrics", get(move || async move { metrics.metrics() }))
+            .route(
+                "/metrics",
+                get(move || async move { metrics.metrics().await }),
+            )
             .route("/livez", get(|| async { StatusCode::OK }))
             .route(
                 "/readyz",

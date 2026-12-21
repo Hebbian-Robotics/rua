@@ -242,7 +242,14 @@ active connection. A missing peer can make a healthy process unready. Use only
 `/livez` for restart decisions. The worker serves this probe on its relay event
 loop and reconnects with jitter. Each new stream gets a fresh controller
 identity. Interrupted motion is never replayed. Scrape `/metrics` for readiness,
-disconnect count and time to the latest activation.
+disconnect count and time to the latest activation. After attachment,
+`rua_controller_trace_pending_bytes` and `rua_controller_trace_oldest_seconds`
+report completed trace files awaiting upload for that assignment, even during
+a disconnect. The age uses the oldest file’s last write time.
+
+Under backpressure, replies can pass queued state samples. The controller
+keeps the newest sample per arm among pending updates and preserves the order
+of logged events and readiness transitions.
 
 The controller connects to the motor runtime using bidirectional gRPC over
 `motor.sock`. This private Unix socket requires no TCP port. Deploy both
