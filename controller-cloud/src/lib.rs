@@ -594,7 +594,7 @@ mod tests {
                 .try_send(ControllerFrame {
                     message: Some(message),
                 })
-                .unwrap()
+                .unwrap();
         };
         send(sample("right", 0));
         send(sample("left", 1));
