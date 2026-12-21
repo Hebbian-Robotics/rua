@@ -40,22 +40,27 @@ WITH submissions AS (
 ), links AS (
     SELECT submissions.*,
            (SELECT event_id FROM agent_events turn WHERE turn.task_id = submissions.task_id
+              AND turn.robot_id IS jobs.robot_id
               AND turn.payload ->> '$.event.kind' = 'model_turn'
               AND turn.payload ->> '$.event.turn_id' = submissions.turn_id
             ORDER BY sequence DESC LIMIT 1) AS model_event_id,
            (SELECT event_id FROM agent_events result WHERE result.task_id = submissions.task_id
+              AND result.robot_id IS jobs.robot_id
               AND result.payload ->> '$.event.kind' = 'tool_result'
               AND result.payload ->> '$.event.turn_id' = submissions.turn_id
               AND result.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
             ORDER BY sequence DESC LIMIT 1) AS tool_result_event_id,
            (SELECT event_id FROM agent_events call WHERE call.task_id = submissions.task_id
+              AND call.robot_id IS jobs.robot_id
               AND call.payload ->> '$.event.kind' = 'app_tool_call'
               AND call.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
             ORDER BY sequence DESC LIMIT 1) AS app_tool_call_event_id,
            (SELECT event_id FROM agent_events outcome WHERE outcome.task_id = submissions.task_id
+              AND outcome.robot_id IS jobs.robot_id
               AND outcome.payload ->> '$.event.kind' = 'task_finished'
             ORDER BY sequence DESC LIMIT 1) AS task_outcome_event_id
     FROM submissions
+    JOIN job_submissions jobs ON jobs.run_id = submissions.run_id
 )
 SELECT links.*,
        CASE

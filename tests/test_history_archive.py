@@ -28,6 +28,48 @@ from tests.fixture_server import (
 )
 
 
+def test_archive_trace_links_events_only_to_the_submitting_robot(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "recordings"
+    source.mkdir()
+    with closing(sqlite3.connect(source / "history.sqlite3")) as history:
+        history.executescript(
+            """
+            CREATE TABLE job_submissions (run_id TEXT PRIMARY KEY, robot_id TEXT);
+            CREATE TABLE job_events (run_id TEXT, kind TEXT, payload TEXT);
+            CREATE TABLE agent_events (
+                sequence INTEGER PRIMARY KEY, event_id TEXT, task_id TEXT, robot_id TEXT, payload TEXT
+            );
+            INSERT INTO job_submissions VALUES ('first', 'a'), ('second', 'b'), ('local', NULL);
+            INSERT INTO job_events SELECT run_id, 'submitted',
+                '{"trace_context":{"task_id":"pick","turn_id":"t","tool_call_id":"call"}}'
+                FROM job_submissions;
+            INSERT INTO agent_events (event_id, task_id, robot_id, payload) VALUES
+                ('turn', 'pick', 'a', '{"event":{"kind":"model_turn","turn_id":"t"}}'),
+                ('result', 'pick', 'a', '{"event":{"kind":"tool_result","turn_id":"t","tool_call_id":"call"}}'),
+                ('outcome', 'pick', 'a', '{"event":{"kind":"task_finished"}}'),
+                ('app', 'pick', NULL, '{"event":{"kind":"app_tool_call","tool_call_id":"call"}}');
+            """
+        )
+
+    archive = tmp_path / "export"
+    export_history(source, archive)
+    with closing(sqlite3.connect(archive / "history.sqlite3")) as exported:
+        traces = exported.execute(
+            """
+            SELECT run_id, model_event_id, tool_result_event_id, app_tool_call_event_id,
+                   task_outcome_event_id, capture
+            FROM history_archive_job_trace ORDER BY run_id
+            """
+        ).fetchall()
+    assert traces == [
+        ("first", "turn", "result", None, "outcome", "linked"),
+        ("local", None, None, "app", None, "linked"),
+        ("second", None, None, None, None, "partial"),
+    ]
+
+
 def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
     server_binary: Path, tmp_path: Path
 ) -> None:
