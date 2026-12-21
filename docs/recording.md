@@ -57,7 +57,7 @@ Check `GET /recording/status`, or `rua debug recording`, for state and warnings.
 
 | Event | Recording behavior |
 | --- | --- |
-| Controller disconnect | Reconnect within 15 seconds to continue. Otherwise the session ends and the server saves the recording. Both cases flag the telemetry gap. |
+| Controller disconnect | The recording stays open with the session and flags the telemetry gap. |
 | Event stream disconnect | Arm and agent events resume independently. An expired cursor leaves a gap marker before the new baseline. |
 | Server shutdown | The session ends. The server finishes the active recording and waits for a final LiveKit announcement or timeout. |
 | Unexpected server exit | The recorder marks the file incomplete when possible. |

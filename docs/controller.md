@@ -278,11 +278,13 @@ that process and its guards running throughout a controller update.
 3. Reserve `POST /v1/controllers/{id}/configuration/maintenance/controller-update`
    with the management credential, the quoted revision in `If-Match` and
    the second UUID from the locked file in `X-Rua-Motor-Attachment`.
-   This blocks new work and cannot authorize configuration writes.
+   This blocks new work and cannot authorize configuration writes. Both maintenance
+   endpoints accept `?duration_seconds=180` to change the reservation expiry
+   for that request (default 120 seconds).
 4. Send `SIGTERM` to the network controller only. Start the replacement
    immediately with the same arguments and enrollment. Remote control and
-   telemetry pause while it reconnects. The first activation window lasts
-   up to 30 seconds. Healthy loops can keep waiting in five-second intervals.
+   telemetry pause while it reconnects. The motor runtime checks for fresh, settled
+   feedback every five seconds while it waits.
 5. Read the locked file again. Require the same motor process and a new
    attachment. Check status with that new UUID in `X-Rua-Motor-Attachment`
    and the reservation ID in `X-Rua-Maintenance`. Require fresh

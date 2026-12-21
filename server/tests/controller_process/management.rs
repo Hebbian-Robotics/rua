@@ -2017,12 +2017,28 @@ async fn wait_for_motor_receipt(
     .context("Waiting for the motor to publish a new attachment")?
 }
 
-#[tokio::test]
-async fn controller_update_preserves_the_supervised_pair_and_rejects_configuration_writes()
--> Result<()> {
+async fn reject_incompatible_worker(socket: &std::path::Path) -> Result<()> {
     use hebbian_rua_controller_cloud::wire::{
         MotorHello, MotorInput, motor_input::Message, motor_runtime_client::MotorRuntimeClient,
     };
+    let mut invalid = MotorRuntimeClient::connect(format!("unix://{}", socket.display())).await?;
+    let incompatible = MotorInput {
+        message: Some(Message::Hello(MotorHello {
+            protocol: u32::MAX,
+            ..MotorHello::default()
+        })),
+    };
+    let rejection = invalid
+        .attach(tokio_stream::iter([incompatible]))
+        .await
+        .unwrap_err();
+    assert_eq!(rejection.code(), tonic::Code::FailedPrecondition);
+    Ok(())
+}
+
+#[tokio::test]
+async fn controller_update_preserves_the_supervised_pair_and_rejects_configuration_writes()
+-> Result<()> {
     let temporary = tempfile::tempdir()?;
     let SupervisedPair {
         server,
@@ -2040,7 +2056,20 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     for address in [motor_health, worker_health] {
         wait_for_readiness(&server.http, address, StatusCode::OK).await?;
     }
-    server.connect().await?;
+    let original = server.connect().await?.session;
+    let assert_active_session = async || -> Result<()> {
+        let current: RobotSession = server
+            .http
+            .get(server.url("session"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(current.id, original.id);
+        assert_eq!(current.phase, SessionPhase::Active);
+        Ok(())
+    };
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     assert!(server.group.reserve(1).await.is_err());
     let receipt_path = temporary.path().join("motor/motor.lock");
@@ -2063,27 +2092,17 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     sleep(Duration::from_secs(17)).await;
     assert!(motor.0.try_wait()?.is_none());
     wait_for_readiness(&server.http, motor_health, StatusCode::SERVICE_UNAVAILABLE).await?;
+    assert_active_session().await?;
     let offline = server.group.status_in_maintenance(&reservation).await?;
     assert!(!matches!(offline.controller, ControllerStatus::Online));
     // INVARIANT: An invalid candidate must leave the original handoff window open for rollback.
-    let socket = temporary.path().join("motor/motor.sock");
-    let mut invalid = MotorRuntimeClient::connect(format!("unix://{}", socket.display())).await?;
-    let incompatible = MotorInput {
-        message: Some(Message::Hello(MotorHello {
-            protocol: u32::MAX,
-            ..MotorHello::default()
-        })),
-    };
-    let rejection = invalid
-        .attach(tokio_stream::iter([incompatible]))
-        .await
-        .unwrap_err();
-    assert_eq!(rejection.code(), tonic::Code::FailedPrecondition);
+    reject_incompatible_worker(&temporary.path().join("motor/motor.sock")).await?;
     let mut second = controller.spawn()?;
     let resumed = wait_pair(&server, ArmMode::Holding).await?;
     for address in [motor_health, worker_health] {
         wait_for_readiness(&server.http, address, StatusCode::OK).await?;
     }
+    assert_active_session().await?;
     assert_eq!(initial.configuration_id, resumed.configuration_id);
     assert!(initial.motor_runtime_id.is_some());
     assert_eq!(initial.motor_runtime_id, resumed.motor_runtime_id);
