@@ -247,6 +247,20 @@ impl Server {
         Ok(connected)
     }
 
+    async fn assert_active_session(&self, original: &RobotSession) -> Result<()> {
+        let current: RobotSession = self
+            .http
+            .get(self.url("session"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(current.id, original.id);
+        assert_eq!(current.phase, SessionPhase::Active);
+        Ok(())
+    }
+
     async fn end_session(&self) -> Result<RobotSession> {
         let robot = self.robot();
         let session: RobotSession = self
@@ -1915,7 +1929,7 @@ async fn healthy_motor_loops_hold_through_a_controller_outage() -> Result<()> {
     } = supervised_pair(temporary.path()).await?;
     let mut connection = controller.spawn()?;
     server.ready(&["left", "right"]).await?;
-    server.connect().await?;
+    let original = server.connect().await?.session;
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     let socket = temporary.path().join("motor/motor.sock");
     let configuration = fetch_controller_manifest(
@@ -1988,6 +2002,7 @@ async fn healthy_motor_loops_hold_through_a_controller_outage() -> Result<()> {
     assert!(motor.0.try_wait()?.is_none());
     let mut replacement = controller.spawn()?;
     wait_pair(&server, ArmMode::Holding).await?;
+    server.assert_active_session(&original).await?;
     stop_service(&mut motor.0).await?;
     stop_service(&mut replacement).await?;
     Ok(())
@@ -2057,19 +2072,6 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         wait_for_readiness(&server.http, address, StatusCode::OK).await?;
     }
     let original = server.connect().await?.session;
-    let assert_active_session = async || -> Result<()> {
-        let current: RobotSession = server
-            .http
-            .get(server.url("session"))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        assert_eq!(current.id, original.id);
-        assert_eq!(current.phase, SessionPhase::Active);
-        Ok(())
-    };
     set_pair_mode(&server, "enable", ArmMode::Holding).await?;
     assert!(server.group.reserve(1).await.is_err());
     let receipt_path = temporary.path().join("motor/motor.lock");
@@ -2092,7 +2094,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     sleep(Duration::from_secs(17)).await;
     assert!(motor.0.try_wait()?.is_none());
     wait_for_readiness(&server.http, motor_health, StatusCode::SERVICE_UNAVAILABLE).await?;
-    assert_active_session().await?;
+    server.assert_active_session(&original).await?;
     let offline = server.group.status_in_maintenance(&reservation).await?;
     assert!(!matches!(offline.controller, ControllerStatus::Online));
     // INVARIANT: An invalid candidate must leave the original handoff window open for rollback.
@@ -2102,7 +2104,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     for address in [motor_health, worker_health] {
         wait_for_readiness(&server.http, address, StatusCode::OK).await?;
     }
-    assert_active_session().await?;
+    server.assert_active_session(&original).await?;
     assert_eq!(initial.configuration_id, resumed.configuration_id);
     assert!(initial.motor_runtime_id.is_some());
     assert_eq!(initial.motor_runtime_id, resumed.motor_runtime_id);
