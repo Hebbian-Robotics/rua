@@ -7,6 +7,7 @@ from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TextIO
+from uuid import uuid4
 
 DATABASE_NAME = "history.sqlite3"
 MCAP_MAGIC = b"\x89MCAP0\r\n"
@@ -29,7 +30,17 @@ LEFT JOIN history_archive_artifacts artifacts
 WHERE events.kind = 'recording';
 DROP VIEW IF EXISTS history_archive_job_trace;
 CREATE VIEW history_archive_job_trace AS
-WITH submissions AS (
+WITH trace_events AS NOT MATERIALIZED (
+    SELECT jobs.run_id, events.*
+    FROM job_submissions jobs
+    JOIN agent_events events ON events.robot_id IS jobs.robot_id
+    WHERE jobs.robot_id IS NOT NULL OR EXISTS (
+        SELECT 1 FROM history_archive_trace_sources job
+        JOIN history_archive_trace_sources event USING (source)
+        WHERE job.kind = 'job' AND job.id = jobs.run_id
+          AND event.kind = 'event' AND event.id = events.event_id
+    )
+), submissions AS (
     SELECT events.run_id,
            events.payload ->> '$.operator.holder' AS operator,
            events.payload ->> '$.trace_context.task_id' AS task_id,
@@ -39,24 +50,24 @@ WITH submissions AS (
     WHERE events.kind = 'submitted'
 ), links AS (
     SELECT submissions.*,
-           (SELECT event_id FROM agent_events turn WHERE turn.task_id = submissions.task_id
-              AND turn.robot_id IS jobs.robot_id
+           (SELECT event_id FROM trace_events turn WHERE turn.task_id = submissions.task_id
+              AND turn.run_id = jobs.run_id
               AND turn.payload ->> '$.event.kind' = 'model_turn'
               AND turn.payload ->> '$.event.turn_id' = submissions.turn_id
             ORDER BY sequence DESC LIMIT 1) AS model_event_id,
-           (SELECT event_id FROM agent_events result WHERE result.task_id = submissions.task_id
-              AND result.robot_id IS jobs.robot_id
+           (SELECT event_id FROM trace_events result WHERE result.task_id = submissions.task_id
+              AND result.run_id = jobs.run_id
               AND result.payload ->> '$.event.kind' = 'tool_result'
               AND result.payload ->> '$.event.turn_id' = submissions.turn_id
               AND result.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
             ORDER BY sequence DESC LIMIT 1) AS tool_result_event_id,
-           (SELECT event_id FROM agent_events call WHERE call.task_id = submissions.task_id
-              AND call.robot_id IS jobs.robot_id
+           (SELECT event_id FROM trace_events call WHERE call.task_id = submissions.task_id
+              AND call.run_id = jobs.run_id
               AND call.payload ->> '$.event.kind' = 'app_tool_call'
               AND call.payload ->> '$.event.tool_call_id' = submissions.tool_call_id
             ORDER BY sequence DESC LIMIT 1) AS app_tool_call_event_id,
-           (SELECT event_id FROM agent_events outcome WHERE outcome.task_id = submissions.task_id
-              AND outcome.robot_id IS jobs.robot_id
+           (SELECT event_id FROM trace_events outcome WHERE outcome.task_id = submissions.task_id
+              AND outcome.run_id = jobs.run_id
               AND outcome.payload ->> '$.event.kind' = 'task_finished'
             ORDER BY sequence DESC LIMIT 1) AS task_outcome_event_id
     FROM submissions
@@ -96,6 +107,46 @@ def _read_history(directory: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
 
 
+def _merge_trace_sources(
+    target: sqlite3.Connection, source: sqlite3.Connection
+) -> None:
+    # WHY: Neither a robot nor a session is required at recording time. Only
+    # submissions have a server instance, so keep anonymous rows together by input.
+    if source.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'history_archive_trace_sources'"
+    ).fetchone():
+        if source is not target:
+            target.executemany(
+                "INSERT INTO history_archive_trace_sources VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                source.execute(
+                    "SELECT kind, id, source FROM history_archive_trace_sources"
+                ),
+            )
+        return
+
+    # CONSTRAINT: Older archives have no record of their original merge boundaries.
+    # A job or event can occur in several overlapping snapshots.
+    target.execute(
+        """
+        CREATE TABLE IF NOT EXISTS history_archive_trace_sources (
+            kind TEXT NOT NULL, id TEXT NOT NULL, source TEXT NOT NULL,
+            PRIMARY KEY (kind, id, source)
+        ) STRICT, WITHOUT ROWID
+        """
+    )
+    target.executemany(
+        "INSERT INTO history_archive_trace_sources VALUES (?, ?, ?)",
+        source.execute(
+            """
+            SELECT 'job', run_id, ?1 FROM job_submissions WHERE robot_id IS NULL
+            UNION ALL
+            SELECT 'event', event_id, ?1 FROM agent_events WHERE robot_id IS NULL
+            """,
+            (uuid4().hex,),
+        ),
+    )
+
+
 def _snapshot(source: Path, destination: Path) -> None:
     with (
         closing(_read_history(source)) as history,
@@ -103,6 +154,8 @@ def _snapshot(source: Path, destination: Path) -> None:
     ):
         history.backup(snapshot)
         snapshot.execute("PRAGMA journal_mode = DELETE")
+        with snapshot:
+            _merge_trace_sources(snapshot, snapshot)
 
 
 def _finalized_recording(directory: Path, name: str) -> Path | None:
@@ -275,6 +328,7 @@ def merge_history(sources: Sequence[Path], destination: Path) -> None:
                         source.execute("BEGIN")
                         _merge_agent_events(target, source)
                         _merge_job_runs(target, source)
+                        _merge_trace_sources(target, source)
             _copy_recordings(target, sources, destination)
 
 
