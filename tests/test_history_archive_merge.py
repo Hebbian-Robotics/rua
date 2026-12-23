@@ -14,6 +14,8 @@ def _history_archive(
     robot_id: str,
     session_id: str,
     agent_event: bool = False,
+    agent_robot_id: str | None = None,
+    agent_session_id: str | None = None,
 ) -> Path:
     directory.mkdir()
     with closing(sqlite3.connect(directory / "history.sqlite3")) as history:
@@ -57,7 +59,11 @@ def _history_archive(
                 "INSERT INTO agent_events "
                 "(event_id, task_id, received_unix_nano, payload, robot_id, session_id) "
                 "VALUES (?, 'task', '100', '{}', ?, ?)",
-                (f"event-{run_id}", robot_id, session_id),
+                (
+                    f"event-{run_id}",
+                    robot_id if agent_robot_id is None else agent_robot_id,
+                    session_id if agent_session_id is None else agent_session_id,
+                ),
             )
         history.commit()
     return directory
@@ -115,3 +121,51 @@ def test_history_merge_preserves_robot_and_session_identity(tmp_path: Path) -> N
         ).fetchone()
     assert submission_identity == ("robot-b", "session-b")
     assert event_identity == ("robot-b", "session-b")
+
+
+@pytest.mark.parametrize(
+    ("second_robot_id", "second_session_id", "conflicts"),
+    [
+        ("robot-a", "session-a", False),
+        ("robot-b", "session-a", True),
+        ("robot-a", "session-b", True),
+    ],
+)
+def test_history_merge_checks_duplicate_agent_event_identity(
+    tmp_path: Path,
+    second_robot_id: str,
+    second_session_id: str,
+    conflicts: bool,
+) -> None:
+    first = _history_archive(
+        tmp_path / "first",
+        run_id="shared-run",
+        robot_id="job-robot",
+        session_id="job-session",
+        agent_event=True,
+        agent_robot_id="robot-a",
+        agent_session_id="session-a",
+    )
+    second = _history_archive(
+        tmp_path / "second",
+        run_id="shared-run",
+        robot_id="job-robot",
+        session_id="job-session",
+        agent_event=True,
+        agent_robot_id=second_robot_id,
+        agent_session_id=second_session_id,
+    )
+    merged = tmp_path / "merged"
+
+    if conflicts:
+        with pytest.raises(HistoryArchiveError, match="Conflicting agent event ID"):
+            merge_history([first, second], merged)
+    else:
+        merge_history([first, second], merged)
+
+        with closing(sqlite3.connect(merged / "history.sqlite3")) as history:
+            events = history.execute(
+                "SELECT event_id, task_id, payload, robot_id, session_id "
+                "FROM agent_events WHERE event_id = 'event-shared-run'"
+            ).fetchall()
+        assert events == [("event-shared-run", "task", "{}", "robot-a", "session-a")]
