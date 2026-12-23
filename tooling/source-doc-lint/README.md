@@ -1,12 +1,12 @@
 # Source Doc Lint
 
-Install the version used in RUA CI with Cargo and a C compiler:
+Install the version used in RUA CI with Rust 1.98 or later and a C compiler:
 
 ```sh
-cargo install --git https://github.com/Hebbian-Robotics/source-doc-lint --tag v0.1.0 --locked
+cargo install --git https://github.com/kstonekuan/source-doc-lint --tag v0.2.0 --locked
 ```
 
-Prebuilt binaries are available from the [v0.1.0 release](https://github.com/Hebbian-Robotics/source-doc-lint/releases/tag/v0.1.0).
+Prebuilt binaries are available from the [v0.2.0 release](https://github.com/kstonekuan/source-doc-lint/releases/tag/v0.2.0).
 From the repository root, run:
 
 ```sh
@@ -26,5 +26,5 @@ in `typings/**`, and `examples/python/**`, `examples/applications/**`, and
 
 Keep useful implementation rationale in a classified comment beside the code.
 Put consumer-facing documentation and schema descriptions in the owning public
-interface. See the [CLI documentation](https://github.com/Hebbian-Robotics/source-doc-lint)
+interface. See the [CLI documentation](https://github.com/kstonekuan/source-doc-lint)
 for supported languages, schema syntax, and configuration options.
