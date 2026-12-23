@@ -54,6 +54,9 @@ VIEWER_LANES = TYPESCRIPT_LANES | {"viewer"}
 PYTHON_LANES = {"comments", "python"}
 
 FILE_LANES = {
+    "source-doc-lint.toml": {"comments"},
+    "tooling/source-doc-lint/install-ci.sh": {"comments"},
+    "tooling/source-doc-lint/SHA256SUMS": {"comments"},
     ".github/actionlint.yaml": {"release_workflow"},
     ".github/workflows/build-artifacts.yml": {"release_workflow"},
     ".github/workflows/publish.yml": {"release_workflow", "wheel"},
