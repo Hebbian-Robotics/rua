@@ -179,8 +179,8 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@hebbian/mcap-tools':
-        specifier: github:Hebbian-Robotics/mcap-tools#b83919921703795d0455f89e3b171965635931df
-        version: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/b83919921703795d0455f89e3b171965635931df
+        specifier: github:Hebbian-Robotics/mcap-tools#d58d1f0dcac2d5768520b6906b1c1eef58b7441c
+        version: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/d58d1f0dcac2d5768520b6906b1c1eef58b7441c
       '@hebbian/so101-model':
         specifier: github:Hebbian-Robotics/so101#cebc667f5c8df182d08f248ce0760b8e4e2e71a0
         version: https://codeload.github.com/Hebbian-Robotics/so101/tar.gz/cebc667f5c8df182d08f248ce0760b8e4e2e71a0(react@19.3.1)(three@0.187.0)(urdf-loader@0.13.1(three@0.187.0))
@@ -910,8 +910,8 @@ packages:
     resolution: {integrity: sha512-f/P3qigd7P9BW/R4siYzR2WPJ1TPNmKvnN4ZuAQc0GFDn+wtfRGk/Osus9QJVUKR+s0qrrPweP91WI2X3Lq8WA==}
     engines: {node: '>= 22'}
 
-  '@hebbian/mcap-tools@https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/b83919921703795d0455f89e3b171965635931df':
-    resolution: {gitHosted: true, integrity: sha512-qaTy3va0UKkPntaMhl7ZS/ABg3VOCupVPxytDqA8e//Tq5aHj1PyvAzGWxLlx4neamhxyh06uDLZxlahbBh1ww==, tarball: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/b83919921703795d0455f89e3b171965635931df}
+  '@hebbian/mcap-tools@https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/d58d1f0dcac2d5768520b6906b1c1eef58b7441c':
+    resolution: {gitHosted: true, integrity: sha512-pWgCOYDcjJszBxz2IplLeEp8Efjh0EiXD+tnV2n8jdPcg+YeU17DeWATc5oojlkX469kuPdLo4/SEQASW9dT5A==, tarball: https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/d58d1f0dcac2d5768520b6906b1c1eef58b7441c}
     version: 0.1.0
     engines: {node: '>=22.22'}
 
@@ -5314,7 +5314,7 @@ snapshots:
 
   '@gunshi/plugin@0.37.3': {}
 
-  '@hebbian/mcap-tools@https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/b83919921703795d0455f89e3b171965635931df':
+  '@hebbian/mcap-tools@https://codeload.github.com/Hebbian-Robotics/mcap-tools/tar.gz/d58d1f0dcac2d5768520b6906b1c1eef58b7441c':
     dependencies:
       '@mcap/core': 2.4.0
       ky: 2.3.0
