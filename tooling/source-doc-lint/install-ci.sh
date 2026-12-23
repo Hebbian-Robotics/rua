@@ -7,7 +7,7 @@ case "$(uname -s):$(uname -m)" in
   Linux:aarch64)
     # The pinned release has no Linux ARM64 archive.
     cargo install --git https://github.com/kstonekuan/source-doc-lint \
-      --rev 99193d471b5ae77b9f2fdc6157a72dccc96326e6 --locked \
+      --rev fff6f62584b5f90ce42a501d071a9ff81bb5c3dc --locked \
       --root "$RUNNER_TEMP/source-doc-lint"
     printf '%s\n' "$RUNNER_TEMP/source-doc-lint/bin" >> "$GITHUB_PATH"
     exit 0
