@@ -9,6 +9,7 @@ mod interactive;
 mod oauth;
 mod operator;
 mod output;
+mod paths;
 mod target;
 mod telemetry;
 mod update;
