@@ -432,13 +432,20 @@ jobs:
           UV_OFFLINE=1 uv run --no-sync rua-dev package check "$wheel" --dependency-lock "$dependency_lock"
 
   integration:
-    needs: [changes, server-integration, installed-wheel, arm64-installed-wheel, contracts, release-workflow]
-    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' || needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true' || needs.changes.outputs.release_workflow == 'true')
+    needs: [changes, windows-client, server-integration, installed-wheel, arm64-installed-wheel, contracts, release-workflow]
+    if: >-
+      always() && (needs.changes.result != 'success' ||
+      needs.changes.outputs.windows_client == 'true' ||
+      needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' ||
+      needs.changes.outputs.wheel == 'true' || needs.changes.outputs.contracts == 'true' ||
+      needs.changes.outputs.release_workflow == 'true')
     runs-on: ubuntu-24.04
     steps:
       - name: Require selected integration checks to pass
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
+          WINDOWS_CLIENT_REQUIRED: ${{ needs.changes.outputs.windows_client }}
+          WINDOWS_CLIENT_RESULT: ${{ needs.windows-client.result }}
           SERVER_REQUIRED: ${{ needs.changes.outputs.server == 'true' || needs.changes.outputs.viewer == 'true' }}
           WHEEL_REQUIRED: ${{ needs.changes.outputs.wheel }}
           CONTRACT_REQUIRED: ${{ needs.changes.outputs.contracts }}
@@ -450,6 +457,7 @@ jobs:
           RELEASE_WORKFLOW_RESULT: ${{ needs.release-workflow.result }}
         run: |
           [[ "$CHANGES_RESULT" == success ]]
+          [[ "$WINDOWS_CLIENT_REQUIRED" == false || "$WINDOWS_CLIENT_RESULT" == success ]]
           [[ "$SERVER_REQUIRED" == false || "$SERVER_RESULT" == success ]]
           [[ "$WHEEL_REQUIRED" == false || ( "$WHEEL_RESULT" == success && "$ARM64_WHEEL_RESULT" == success ) ]]
           [[ "$CONTRACT_REQUIRED" == false || "$CONTRACT_RESULT" == success ]]

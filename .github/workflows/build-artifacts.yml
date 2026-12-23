@@ -9,6 +9,13 @@ on:
       - '!docs/**'
       - '!.github/ISSUE_TEMPLATE/**'
       - '!.markdownlint-cli2.jsonc'
+      - '!.github/workflows/check.yml'
+      - '!.github/scripts/check_lanes.py'
+      - '!.github/scripts/rust_packages.py'
+      - '!.github/actionlint.yaml'
+      - '!tests/test_check_lanes.py'
+      - '!source-doc-lint.toml'
+      - '!tooling/source-doc-lint/**'
       # Runtime bundles include these notices.
       - 'THIRD_PARTY_NOTICES.md'
       - 'licenses/media-notices.md'

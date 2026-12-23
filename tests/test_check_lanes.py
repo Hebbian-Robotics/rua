@@ -148,6 +148,19 @@ def test_windows_client_tracks_rust_sdk_inputs(
     assert classify_push(checkout, before, after)["windows_client"] == expected
 
 
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "source-doc-lint.toml",
+        "tooling/source-doc-lint/install-ci.sh",
+        "tooling/source-doc-lint/SHA256SUMS",
+    ],
+)
+def test_linter_changes_only_select_comment_checks(filename: str) -> None:
+    file_lanes = runpy.run_path(str(CLASSIFIER))["file_lanes"]
+    assert file_lanes(filename) == {"comments"}
+
+
 def test_compiler_changes_cover_runtime_and_server_cli() -> None:
     select_packages = runpy.run_path(str(CLASSIFIER.with_name("rust_packages.py")))[
         "affected_packages"
