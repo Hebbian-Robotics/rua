@@ -4,14 +4,6 @@ set -euo pipefail
 version=v0.2.0
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64) target=x86_64-unknown-linux-gnu ;;
-  Linux:aarch64)
-    # The pinned release has no Linux ARM64 archive.
-    cargo install --git https://github.com/kstonekuan/source-doc-lint \
-      --rev fff6f62584b5f90ce42a501d071a9ff81bb5c3dc --locked \
-      --root "$RUNNER_TEMP/source-doc-lint"
-    printf '%s\n' "$RUNNER_TEMP/source-doc-lint/bin" >> "$GITHUB_PATH"
-    exit 0
-    ;;
   Darwin:arm64) target=aarch64-apple-darwin ;;
   Darwin:x86_64) target=x86_64-apple-darwin ;;
   *)
