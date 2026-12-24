@@ -1123,7 +1123,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=cebc667f5c8df182d08f248ce0760b8e4e2e71a0#cebc667f5c8df182d08f248ce0760b8e4e2e71a0"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=513bdfdeee7c95995fe65bbc00017a15796461cd#513bdfdeee7c95995fe65bbc00017a15796461cd"
 dependencies = [
  "anyhow",
  "hdrhistogram",

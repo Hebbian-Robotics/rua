@@ -13,18 +13,17 @@ default = []
 host = [
     "hebbian-rua-controller/host",
     "hebbian-so101/local-arm-discovery-and-commissioning",
-    "dep:serialport",
 ]
 
 [dependencies]
 anyhow = "1.0.105"
 hebbian-rua-controller = { path = "../../controller", default-features = false }
-hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "cebc667f5c8df182d08f248ce0760b8e4e2e71a0" }
+hebbian-so101 = { default-features = false, git = "https://github.com/Hebbian-Robotics/so101", rev = "513bdfdeee7c95995fe65bbc00017a15796461cd" }
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
-serialport = { optional = true, version = "4.10.1", default-features = false }
 
 [dev-dependencies]
+serialport = { version = "4.10.1", default-features = false }
 tempfile = "3"
 
 [lints]
