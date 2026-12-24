@@ -228,10 +228,10 @@
   },
   {
     "name": "livekit-common",
-    "version": "0.2.4",
+    "version": "0.2.2",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
-    "directory": "sources/livekit-3e9c6ef26537",
+    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
+    "directory": "sources/livekit-505e01afc625",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -239,10 +239,10 @@
   },
   {
     "name": "livekit-data-stream",
-    "version": "0.3.4",
+    "version": "0.3.2",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
-    "directory": "sources/livekit-3e9c6ef26537",
+    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
+    "directory": "sources/livekit-505e01afc625",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -282,17 +282,6 @@
     ]
   },
   {
-    "name": "livekit-protocol",
-    "version": "0.13.0",
-    "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
-    "directory": "sources/livekit-3e9c6ef26537",
-    "files": [
-      "LICENSE",
-      "NOTICE"
-    ]
-  },
-  {
     "name": "livekit-region",
     "version": "0.1.2",
     "repository": "https://github.com/livekit/rust-sdks",
@@ -305,10 +294,10 @@
   },
   {
     "name": "livekit-rpc",
-    "version": "0.4.4",
+    "version": "0.4.2",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
-    "directory": "sources/livekit-3e9c6ef26537",
+    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
+    "directory": "sources/livekit-505e01afc625",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -316,10 +305,10 @@
   },
   {
     "name": "livekit-signaling",
-    "version": "0.4.3",
+    "version": "0.4.1",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
-    "directory": "sources/livekit-3e9c6ef26537",
+    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
+    "directory": "sources/livekit-505e01afc625",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -327,10 +316,10 @@
   },
   {
     "name": "livekit-token",
-    "version": "0.6.3",
+    "version": "0.6.1",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
-    "directory": "sources/livekit-3e9c6ef26537",
+    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
+    "directory": "sources/livekit-505e01afc625",
     "files": [
       "LICENSE",
       "NOTICE"
