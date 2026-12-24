@@ -1112,7 +1112,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=513bdfdeee7c95995fe65bbc00017a15796461cd#513bdfdeee7c95995fe65bbc00017a15796461cd"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=5e35fa43ffa8072403939925d96d61ede91fc5ea#5e35fa43ffa8072403939925d96d61ede91fc5ea"
 dependencies = [
  "anyhow",
  "hdrhistogram",
@@ -2028,7 +2028,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "rustypot"
 version = "1.16.0"
-source = "git+https://github.com/Hebbian-Robotics/rustypot?rev=f64467383ef69d5f793184a2b02a9bfb5434b07d#f64467383ef69d5f793184a2b02a9bfb5434b07d"
+source = "git+https://github.com/Hebbian-Robotics/rustypot?rev=3a1f2119e47d936ca7f4ebd43e7d34af481c4fe2#3a1f2119e47d936ca7f4ebd43e7d34af481c4fe2"
 dependencies = [
  "log",
  "num_enum",
