@@ -5,9 +5,12 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from typing import get_type_hints
 
 import pytest
 
+from hebbian_rua import InteractiveJob
+from hebbian_rua.bindings import _native
 from hebbian_rua.client.contract.server_api import (
     ArmMode,
     CommandCompletion,
@@ -36,6 +39,10 @@ from hebbian_rua.client.rua_client import (
 from hebbian_rua.client.server_types import CameraUnavailable
 from tests.fixture_server import ARM, running_server
 from tests.fixture_server_http import ROBOT_LISTING, ROBOT_PREFIX
+
+
+def test_interactive_job_annotation_resolves_to_the_native_class() -> None:
+    assert get_type_hints(InteractiveJob)["_motion"] is _native.NativeInteractiveJob
 
 
 def test_closing_a_client_ends_its_telemetry_stream() -> None:
