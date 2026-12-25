@@ -65,6 +65,9 @@ set `SCCACHE_BASEDIRS` to the same absolute path.
 
 The [Check workflow](../.github/workflows/check.yml) and
 [lane classifier](../.github/scripts/check_lanes.py) define CI coverage.
+The required integration check includes the Windows client whenever selected.
+Changes limited to the source-doc-lint installer, checksums or policy run the
+comment check without building SDKs.
 Changes limited to the Rust SDK or Python bindings run focused Rust checks on
 both CI platforms. For other Rust pull requests limited to `src/**/*.rs` files
 inside workspace packages, the [package selector](../.github/scripts/rust_packages.py)

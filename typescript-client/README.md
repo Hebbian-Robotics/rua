@@ -316,6 +316,11 @@ your task needs a different view; see
 [model output](../docs/model-output.md#choose-what-the-model-sees) for the language-specific
 accessors and composition examples.
 
+`observe()` and `observeWhenReady()` pass an `observation` to the formatter.
+For a current `observe_robot` call, `execute()` passes the captured images
+directly to the `result` formatter. Apply camera filters to both kinds of
+output if you want the same cameras in both views.
+
 Compose output transforms before rendering, independently of tool selection:
 
 ```ts

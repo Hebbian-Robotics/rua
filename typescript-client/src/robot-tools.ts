@@ -64,6 +64,7 @@ class ObservationChanged extends Error {
   }
 }
 
+type ObservationMode = "immediate" | "ready";
 type ToolCompletion = "returned" | "incomplete";
 type ToolInterruption =
   "none" | "faulted" | "interrupted" | "faulted_and_interrupted";
@@ -314,10 +315,7 @@ function createRobotToolsCore(
       );
   }
 
-  function captureObservation(
-    text: ObservationText,
-    mode: "immediate" | "ready",
-  ) {
+  function captureObservation(mode: ObservationMode) {
     return Effect.gen(function* () {
       const selection = {
         arms:
@@ -352,14 +350,8 @@ function createRobotToolsCore(
         case "observation_captured": {
           const state = robotStateSchema.parse(capture.state);
           requireNoInterlock(armOf(state));
-          const output: Extract<RobotOutput, { kind: "observation" }> = {
-            kind: "observation",
+          return {
             data: state,
-            selectedArm: arm,
-            notes: [
-              ...(text.extraLines ?? []),
-              ...(text.note ? [text.note] : []),
-            ],
             cameras: Object.fromEntries(
               Object.entries(capture.cameras).map(([name, frame]) => [
                 name,
@@ -370,18 +362,6 @@ function createRobotToolsCore(
             ),
             missingOptionalCameras: capture.missing_optional_cameras,
           };
-          const content = formatter(structuredClone(output));
-          return {
-            data: state,
-            text: content.text,
-            cameras: content.cameras ?? {},
-            revisions: Object.fromEntries(
-              state.arms.map((candidate) => [
-                candidate.arm,
-                candidate.revision,
-              ]),
-            ),
-          };
         }
       }
       throw new Error(
@@ -390,8 +370,35 @@ function createRobotToolsCore(
     });
   }
 
-  function observe(text: ObservationText = {}) {
-    return captureObservation(text, "immediate");
+  function observe(
+    text: ObservationText = {},
+    mode: ObservationMode = "immediate",
+  ) {
+    return captureObservation(mode).pipe(
+      Effect.map((capture) => {
+        const output: RobotOutput = {
+          ...capture,
+          kind: "observation",
+          selectedArm: arm,
+          notes: [
+            ...(text.extraLines ?? []),
+            ...(text.note ? [text.note] : []),
+          ],
+        };
+        const content = formatter(structuredClone(output));
+        return {
+          data: capture.data,
+          text: content.text,
+          cameras: content.cameras ?? {},
+          revisions: Object.fromEntries(
+            capture.data.arms.map((candidate) => [
+              candidate.arm,
+              candidate.revision,
+            ]),
+          ),
+        };
+      }),
+    );
   }
 
   /**
@@ -401,7 +408,7 @@ function createRobotToolsCore(
   function observeWhenReady(text: ObservationText = {}) {
     return Effect.gen(function* () {
       while (true) {
-        const observation = yield* captureObservation(text, "ready").pipe(
+        const observation = yield* observe(text, "ready").pipe(
           Effect.catch((error) =>
             error instanceof ObservationWaitTimedOut
               ? Effect.succeed(null)
@@ -597,7 +604,7 @@ function createRobotToolsCore(
               { jobImages: history },
             );
           }
-          const observation = yield* observe();
+          const observation = yield* captureObservation("immediate");
           return result(item.call, observation.data, "returned", {
             cameras: observation.cameras,
           });

@@ -199,6 +199,48 @@ test("observation views select presentation while retaining complete server data
   }
 });
 
+test("current observation tool results can select different cameras from direct observations", async () => {
+  const connection = createRuaClient("http://server");
+  const kinds: RobotOutput["kind"][] = [];
+  const capture = vi.spyOn(connection, "captureObservation").mockResolvedValue(
+    observationAnswerSchema.parse({
+      status: "observation_captured",
+      state: stateMessage([{}]).state,
+      cameras: {
+        table: { jpeg_base64: "AQ==", retrieved_between_unix_seconds: [1, 2] },
+        wrist: { jpeg_base64: "Ag==", retrieved_between_unix_seconds: [2, 3] },
+      },
+      missing_optional_cameras: [],
+    }),
+  );
+  const robot = createRobotTools({
+    connection,
+    arm: "follower",
+    cameras: ["table", "wrist"],
+  }).withOutputFormatter((output) => {
+    kinds.push(output.kind);
+    return renderOutput(
+      selectOutputCameras(output, [
+        output.kind === "observation" ? "table" : "wrist",
+      ]),
+    );
+  });
+  try {
+    const observation = await robot.observe();
+    expect(observation.cameras).toEqual({ table: new Uint8Array([1]) });
+    const [result] = await robot.execute([
+      { id: "see", name: "observe_robot", arguments: { source: "current" } },
+    ]);
+    expect(result).toMatchObject({ isError: false, interrupted: false });
+    expect(result?.cameras).toEqual({ wrist: new Uint8Array([2]) });
+    expect(kinds).toEqual(["observation", "result"]);
+    expect(capture).toHaveBeenCalledTimes(2);
+  } finally {
+    robot.close();
+    capture.mockRestore();
+  }
+});
+
 test("camera selection filters historical images as well as current images", () => {
   const output: RobotOutput = {
     kind: "observation",

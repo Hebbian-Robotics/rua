@@ -61,6 +61,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<model_tools::NativeTools>()?;
     module.add_function(wrap_pyfunction!(model_tools::tool_catalog, module)?)?;
     module.add_class::<server::NativeRuaClient>()?;
+    module.add_class::<server::NativeInteractiveJob>()?;
     module.add_class::<server::Telemetry>()?;
     module.add_function(wrap_pyfunction!(model_response, module)?)?;
     module.add_function(wrap_pyfunction!(concise_response, module)?)?;
