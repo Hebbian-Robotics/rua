@@ -158,7 +158,7 @@ pub fn load_registered_profile(
         settings.max_voltage_volts = 5.5;
     }
     settings.ports = [(arm_name.clone(), registered.controller.port.clone())].into();
-    settings.calibration_ids = [(arm_name, format!("so101_{}", setup.serial))].into();
+    settings.calibration_ids = [(arm_name, (&registered.controller.serial).into())].into();
     let (joint_motor_ids, gripper_motor_id) = setup.motor_ids.motor_ids_in_joint_order();
     settings.motor_ids = joint_motor_ids.into();
     settings.gripper_motor_id = Some(gripper_motor_id);
