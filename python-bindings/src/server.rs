@@ -81,7 +81,7 @@ impl NativeRuaClient {
 }
 
 #[pyclass(module = "hebbian_rua.bindings._native")]
-struct NativeInteractiveJob {
+pub struct NativeInteractiveJob {
     id: String,
     motion: Arc<Mutex<Option<hebbian_rua::InteractiveJob>>>,
     closed: watch::Receiver<bool>,
