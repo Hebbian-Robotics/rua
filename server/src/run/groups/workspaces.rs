@@ -1,5 +1,6 @@
 use hebbian_contracts::RobotId;
 use hebbian_rua_server::workspace_catalog::{AccountTokenStore, ViewerGrantJournal};
+mod access;
 mod catalog;
 mod identity;
 mod live;
