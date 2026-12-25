@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
 use crate::oauth::{self, OidcProvider, Provider, SessionTokens};
+use crate::paths::configuration_directory;
 
 #[derive(Serialize, Deserialize)]
 struct Session {
@@ -60,24 +61,10 @@ fn now() -> Result<u64> {
         .as_secs())
 }
 
-/// Where the CLI keeps its sign-in and saved robot.
-pub(super) fn configuration_directory() -> Result<PathBuf> {
-    session_directory()
-}
-
-fn session_directory() -> Result<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|path| path.join("rua"))
-        .ok_or_else(|| Error::Connection("RUA needs a home directory to store the sign-in".into()))
-}
-
 // WHY: Without a home directory nothing can have been saved, so lookups find
 // nothing instead of failing. Only saving a sign-in needs the directory.
 fn saved_session_directory() -> Option<PathBuf> {
-    session_directory().ok()
+    configuration_directory().ok()
 }
 
 fn io_error(error: &std::io::Error) -> Error {
@@ -231,7 +218,7 @@ pub(super) async fn login(discovery_origin: &str) -> Result<Url> {
             ));
         }
     };
-    let directory = session_directory()?;
+    let directory = configuration_directory()?;
     let tokens = oauth::sign_in(provider(auth_origin.as_ref(), oidc.as_ref())?, &client_id).await?;
     let expires_at = now()?.saturating_add(tokens.expires_in);
     SessionStore::lock(&directory)?.write(&Session {
@@ -248,7 +235,7 @@ pub(super) async fn login(discovery_origin: &str) -> Result<Url> {
 }
 
 pub(super) fn logout() -> Result<()> {
-    SessionStore::lock(&session_directory()?)?.clear()
+    SessionStore::lock(&configuration_directory()?)?.clear()
 }
 
 pub(super) async fn resolve_account(api_origin: Option<&str>) -> Result<(Url, String)> {
@@ -278,7 +265,7 @@ fn default_api_origin_for_token(token: &str) -> Result<Url> {
 }
 
 pub(super) async fn resolve_saved_account(required_origin: Option<&Url>) -> Result<(Url, String)> {
-    let session = saved_bearer(session_directory()?, required_origin, true)
+    let session = saved_bearer(configuration_directory()?, required_origin, true)
         .await?
         .ok_or_else(sign_in_required)?;
     Ok((session.origin, session.access_token))
@@ -340,7 +327,7 @@ impl From<Session> for SavedBearer {
 
 pub(super) async fn account_token(api_origin: &str) -> Result<(String, u64)> {
     let origin = parse_origin(api_origin)?;
-    let session = saved_bearer(session_directory()?, Some(&origin), true)
+    let session = saved_bearer(configuration_directory()?, Some(&origin), true)
         .await?
         .ok_or_else(sign_in_required)?;
     Ok((session.access_token, session.expires_at))
@@ -356,7 +343,7 @@ impl RobotSession {
     pub(super) fn new(origin: Url) -> Result<Self> {
         Ok(Self {
             origin,
-            directory: session_directory()?,
+            directory: configuration_directory()?,
             refresh: Mutex::new(None),
         })
     }

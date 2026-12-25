@@ -12,6 +12,7 @@ use hebbian_rua::{ConnectOptions, Error, RobotSelector, RuaApi, RuaClient};
 use serde::{Deserialize, Serialize};
 
 use crate::hosted_session;
+use crate::paths::configuration_directory;
 
 /// The API and the robot a command operates.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +66,7 @@ fn same_api(left: &str, right: &str) -> bool {
 }
 
 fn saved_target_path() -> Result<PathBuf, Error> {
-    Ok(hosted_session::configuration_directory()?.join("robot.json"))
+    Ok(configuration_directory()?.join("robot.json"))
 }
 
 fn read_saved() -> Result<Option<SavedTarget>, Error> {
