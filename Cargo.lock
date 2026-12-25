@@ -1982,7 +1982,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=5e35fa43ffa8072403939925d96d61ede91fc5ea#5e35fa43ffa8072403939925d96d61ede91fc5ea"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=18ae879bc080e28bc3aa82bbabf57f5e2c8cf072#18ae879bc080e28bc3aa82bbabf57f5e2c8cf072"
 dependencies = [
  "anyhow",
  "directories-next",
