@@ -15,6 +15,7 @@ from pathlib import Path
 from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.server_api import (
     CompiledJob,
+    ControlGroupState,
     Job,
     JobCompiled,
     JobJointsGoal,
@@ -66,12 +67,14 @@ def simulator_peer(socket_path: Path, stopped: threading.Event) -> None:
                     return
 
 
-async def check_compiler(server: RuaClient, joints: list[float]) -> None:
+async def check_compiler(server: RuaClient, sample: ControlGroupState) -> None:
     source = Job(
         steps=[
             JobStep(
                 control_groups={
-                    "control_group": JobMove(goal=JobJointsGoal(joints=joints))
+                    sample.control_group: JobMove(
+                        goal=JobJointsGoal(joints=sample.measured_joints)
+                    )
                 }
             )
         ],
@@ -100,7 +103,7 @@ async def check_compiler(server: RuaClient, joints: list[float]) -> None:
         and execution.phase.failure.reason == RejectionReason.not_enabled
     ):
         raise RuntimeError(
-            "Compiled execution bypassed disabled-control group preparation"
+            "Compiled execution bypassed preparation for a disabled control group"
         )
     print(
         "Installed SDK and native compiler agree on import, identity and live preparation"
@@ -122,7 +125,7 @@ async def check_client(address: str) -> None:
                     print(
                         "Installed SDK received control group feedback from a user-owned socket connection"
                     )
-                    await check_compiler(server, list(state.measured_joints))
+                    await check_compiler(server, state)
                     return
         await asyncio.sleep(0.05)
     raise RuntimeError(
@@ -138,8 +141,8 @@ def check_server_cli(server_cli: str, address: str) -> None:
         check=True,
     )
     control_group_names = [
-        control_group["control_group"]
-        for control_group in json.loads(result.stdout)["control_groups"]
+        sample["control_group"]
+        for sample in json.loads(result.stdout)["control_groups"]
     ]
     if control_group_names != ["arm"]:
         raise RuntimeError(

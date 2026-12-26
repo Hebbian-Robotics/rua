@@ -1,4 +1,4 @@
-// INVARIANT: Expired feedback must be presented as unavailable or faulted, never as a live control_group.
+// INVARIANT: Expired feedback must be presented as unavailable or faulted, never as live state.
 
 use std::collections::BTreeMap;
 

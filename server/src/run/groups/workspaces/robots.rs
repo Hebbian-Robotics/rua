@@ -257,7 +257,7 @@ async fn observe_control_groups(
         return feedback;
     };
     let mut capabilities = runtime.control_group_capabilities().unwrap_or_default();
-    // INVARIANT: Start every observation before waiting on a stalled control_group.
+    // INVARIANT: Start every observation before waiting on a stalled control group.
     let observations = control_groups.iter_mut().map(|control_group| {
         control_group.capabilities = capabilities.remove(&control_group.role);
         let link = links.get(&control_group.role);

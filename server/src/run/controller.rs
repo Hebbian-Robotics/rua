@@ -552,7 +552,7 @@ fn wait_for_hardware(
                 let event = hebbian_contracts::Event::ControllerUnavailable {
                     reason: format!("Waiting for motor feedback: {error:#}"),
                 };
-                // CONSTRAINT: The startup report describes the group and is routed through one assigned control_group.
+                // CONSTRAINT: The startup report describes the group and is routed through one assigned control group.
                 socket
                     .send_message(
                         instance,

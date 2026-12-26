@@ -33,7 +33,7 @@ pub(crate) fn bus_timing_json(timing: &BusTiming) -> serde_json::Value {
 
 pub(crate) fn print_timing(control_group: &str, report: &Report, bus: Option<serde_json::Value>) {
     let mut timing = millisecond_percentiles(&report.cycle_microseconds);
-    timing.insert("arm".to_owned(), control_group.into());
+    timing.insert("control_group".to_owned(), control_group.into());
     timing.insert("cycles".to_owned(), report.cycle_microseconds.len().into());
     timing.insert("overruns".to_owned(), report.overruns.into());
     timing.insert("tripped".to_owned(), report.trip.clone().into());

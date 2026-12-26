@@ -695,8 +695,7 @@ export function WorkspaceApp({
         </details>
         <details className="run-diagnostics">
           <summary id="workspace-activity" className="workspace-jump-target">
-            Run details{" "}
-            <span>Plan, notes, robot actions and trace</span>
+            Run details <span>Plan, notes, robot actions and trace</span>
           </summary>
           <RunPanels
             traceOnly
