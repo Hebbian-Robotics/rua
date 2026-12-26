@@ -6,6 +6,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     Job,
@@ -68,6 +70,88 @@ def test_archive_trace_links_events_only_to_the_submitting_robot(
         ("local", None, None, "app", None, "linked"),
         ("second", None, None, None, None, "partial"),
     ]
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+@pytest.mark.parametrize("snapshots", ["export", "legacy", "overlap"])
+def test_merged_traces_keep_unidentified_robots_separate(
+    tmp_path: Path, *, reverse: bool, snapshots: str
+) -> None:
+    archives = []
+    for run_id in ("local", "other"):
+        source = tmp_path / run_id
+        source.mkdir()
+        with closing(sqlite3.connect(source / "history.sqlite3")) as history:
+            history.executescript(
+                """
+                CREATE TABLE job_submissions (
+                    run_id TEXT PRIMARY KEY, server_instance_id TEXT,
+                    submitted_unix_nano TEXT, robot_id TEXT, session_id TEXT
+                );
+                CREATE TABLE job_events (
+                    sequence INTEGER PRIMARY KEY, run_id TEXT, received_unix_nano TEXT,
+                    kind TEXT, payload TEXT
+                );
+                CREATE TABLE agent_events (
+                    sequence INTEGER PRIMARY KEY, event_id TEXT UNIQUE, task_id TEXT,
+                    received_unix_nano TEXT, robot_id TEXT, session_id TEXT, payload TEXT
+                );
+                """
+            )
+            history.execute(
+                "INSERT INTO job_submissions VALUES (?, ?, '1', NULL, NULL)",
+                (run_id, run_id),
+            )
+            history.execute(
+                """
+                INSERT INTO job_events VALUES (1, ?, '1', 'submitted',
+                    '{"trace_context":{"task_id":"pick","turn_id":"t","tool_call_id":"call"}}')
+                """,
+                (run_id,),
+            )
+            if run_id == "local":
+                if snapshots == "overlap":
+                    history.commit()
+                    early = tmp_path / "before-agent-events"
+                    export_history(source, early)
+                    archives.append(early)
+                history.execute(
+                    """
+                    INSERT INTO agent_events VALUES
+                        (1, 'turn', 'pick', '1', NULL, NULL, '{"event":{"kind":"model_turn","turn_id":"t"}}'),
+                        (2, 'result', 'pick', '2', NULL, NULL, '{"event":{"kind":"tool_result","turn_id":"t","tool_call_id":"call"}}'),
+                        (3, 'app', 'pick', '3', NULL, NULL, '{"event":{"kind":"app_tool_call","tool_call_id":"call"}}'),
+                        (4, 'outcome', 'pick', '4', NULL, NULL, '{"event":{"kind":"task_finished"}}')
+                    """
+                )
+            history.commit()
+        # WHY: Older snapshots have only the original history tables for trace lookup.
+        if snapshots == "legacy":
+            archives.append(source)
+        else:
+            archive = tmp_path / f"{run_id}-archive"
+            export_history(source, archive)
+            archives.append(archive)
+
+    merged = tmp_path / "merged"
+    ordered = archives[::-1] if reverse else archives
+    merge_history(ordered, merged)
+    combined = tmp_path / "combined"
+    merge_history([ordered[0], merged] if reverse else [merged, ordered[0]], combined)
+
+    for directory in (merged, combined):
+        with closing(sqlite3.connect(directory / "history.sqlite3")) as history:
+            traces = history.execute(
+                """
+                SELECT run_id, model_event_id, tool_result_event_id, app_tool_call_event_id,
+                       task_outcome_event_id, capture
+                FROM history_archive_job_trace ORDER BY run_id
+                """
+            ).fetchall()
+        assert traces == [
+            ("local", "turn", "result", "app", "outcome", "linked"),
+            ("other", None, None, None, None, "partial"),
+        ]
 
 
 def test_archives_merge_two_robots_and_reconstruct_a_model_decision(

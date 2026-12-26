@@ -4,15 +4,19 @@ from pathlib import Path
 
 import pytest
 
-from hebbian_rua.history_archive import HistoryArchiveError, merge_history
+from hebbian_rua.history_archive import (
+    HistoryArchiveError,
+    export_history,
+    merge_history,
+)
 
 
 def _history_archive(
     directory: Path,
     *,
     run_id: str,
-    robot_id: str,
-    session_id: str,
+    robot_id: str | None,
+    session_id: str | None,
     agent_event: bool = False,
     agent_robot_id: str | None = None,
     agent_session_id: str | None = None,
@@ -169,3 +173,31 @@ def test_history_merge_checks_duplicate_agent_event_identity(
                 "FROM agent_events WHERE event_id = 'event-shared-run'"
             ).fetchall()
         assert events == [("event-shared-run", "task", "{}", "robot-a", "session-a")]
+
+
+@pytest.mark.parametrize("missing_kind", ["job", "event"])
+def test_incomplete_trace_sources_cannot_silently_break_links(
+    tmp_path: Path, missing_kind: str
+) -> None:
+    original = _history_archive(
+        tmp_path / "original",
+        run_id="anonymous",
+        robot_id=None,
+        session_id=None,
+        agent_event=True,
+    )
+    archive = tmp_path / "archive"
+    export_history(original, archive)
+    # WHY: Older mergers copied the first input's source table but added rows
+    # from later inputs without their source memberships.
+    with closing(sqlite3.connect(archive / "history.sqlite3")) as history, history:
+        history.execute(
+            "DELETE FROM history_archive_trace_sources WHERE kind = ?", (missing_kind,)
+        )
+
+    destination = tmp_path / "combined"
+    with pytest.raises(HistoryArchiveError, match="original exports"):
+        export_history(archive, destination)
+    with pytest.raises(HistoryArchiveError, match="original exports"):
+        merge_history([original, archive], destination)
+    merge_history([original, original], destination)
