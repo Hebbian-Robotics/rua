@@ -100,7 +100,8 @@ temporary directory it leaves after stopping the processes. Use a short
 local `TMPDIR` for Unix sockets. A missing media service warning is expected
 because the example disables camera discovery.
 
-- `report.json` summarizes the checks. `comparison.json` pairs SDK readings
+- Both modes check that discovery and live state report `newton_metres`.
+  `report.json` summarizes the checks. `comparison.json` pairs SDK readings
   with MuJoCo `qpos`, `qvel` and `qfrc_actuator` from `physics.jsonl`.
   The tolerance is `1e-10` in radians, radians per second and newton metres.
 - The observer requires six distinct steps with movement on every joint.

@@ -673,9 +673,11 @@ pub struct ControlGroupState {
     pub measured_joints: Vec<f64>,
     /// Measured joint velocities in radians per second, in `measured_joints` order.
     pub measured_joint_velocities: Vec<f64>,
-    /// Measured joint efforts in the hardware profile's effort units, in
-    /// `measured_joints` order.
+    /// Measured joint efforts in `measured_joints` order.
     pub measured_joint_efforts: Vec<f64>,
+    /// Unit of `measured_joint_efforts`, absent when the source does not declare one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_unit: Option<crate::EffortUnit>,
     /// Joint setpoint sent in the latest sample, if the control group was commanded.
     pub commanded_joints: Option<Vec<f64>>,
     /// The tool's pose at the measured joints, its orientation in grasp terms,

@@ -1,4 +1,5 @@
 use super::{RecorderError, unix_nanoseconds};
+use hebbian_contracts::{ControlGroupState, EffortUnit, Sample};
 use hebbian_mcap::{
     GroupedWriter, WriterOptions,
     messages::{self, VIDEO_SCHEMA, joint_state},
@@ -6,7 +7,7 @@ use hebbian_mcap::{
 use mcap::records::MessageHeader;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{BufWriter, Seek, Write},
     path::Path,
@@ -16,16 +17,16 @@ use std::{
 
 #[derive(Clone, Copy)]
 enum Payload {
-    Json,
+    Json(Option<EffortUnit>),
     Video,
-    JointState,
+    JointState(Option<EffortUnit>),
 }
 
 pub(super) struct Archive {
     writer: GroupedWriter<Box<dyn WriteSeek>>,
     video_schema: u16,
     joint_state_schema: u16,
-    channels: BTreeMap<String, u16>,
+    channels: HashMap<Option<EffortUnit>, BTreeMap<String, u16>>,
     started_at: u64,
     controller_interrupted: bool,
     notify_ready: bool,
@@ -75,7 +76,7 @@ impl RecordingArchive {
             writer,
             video_schema,
             joint_state_schema,
-            channels: BTreeMap::new(),
+            channels: HashMap::new(),
             started_at: unix_nanoseconds(),
             controller_interrupted: false,
             notify_ready,
@@ -105,17 +106,29 @@ impl RecordingArchive {
     pub fn json(&self, topic: &str, data: &Value, timestamp: u64) -> Result<(), RecorderError> {
         self.write(
             topic,
-            "json",
             timestamp,
             &serde_json::to_vec(data)?,
-            Payload::Json,
+            Payload::Json(None),
+        )
+    }
+
+    pub fn control_sample(
+        &self,
+        control_group: &str,
+        sample: &Sample,
+        timestamp: u64,
+    ) -> Result<(), RecorderError> {
+        self.write(
+            &format!("/server/control/{control_group}"),
+            timestamp,
+            &serde_json::to_vec(sample)?,
+            Payload::Json(sample.effort_unit),
         )
     }
 
     pub fn video(&self, camera: &str, timestamp: u64, packet: &[u8]) -> Result<(), RecorderError> {
         self.write(
             &format!("/cameras/{camera}/video"),
-            "protobuf",
             timestamp,
             &messages::encode_compressed_video(timestamp, camera, packet, "h264"),
             Payload::Video,
@@ -125,58 +138,68 @@ impl RecordingArchive {
     // CONSTRAINT: ROS JointState velocities and efforts are each empty or one per joint.
     pub fn joint_states(
         &self,
-        control_group: &str,
+        sample: &ControlGroupState,
         timestamp: u64,
-        names: &[String],
-        positions: &[f64],
-        velocities: &[f64],
-        efforts: &[f64],
     ) -> Result<(), RecorderError> {
+        fn one_per_joint(values: &[f64], joint_count: usize) -> &[f64] {
+            if values.len() == joint_count {
+                values
+            } else {
+                &[]
+            }
+        }
+        let joint_count = sample.joint_names.len();
         self.write(
-            &format!("/{control_group}/joint_states"),
-            "cdr",
+            &format!("/{}/joint_states", sample.control_group),
             timestamp,
             &joint_state::encode(
                 timestamp,
-                control_group,
-                names,
-                positions,
-                velocities,
-                efforts,
+                &sample.control_group,
+                &sample.joint_names,
+                &sample.measured_joints,
+                one_per_joint(&sample.measured_joint_velocities, joint_count),
+                one_per_joint(&sample.measured_joint_efforts, joint_count),
             )?,
-            Payload::JointState,
+            Payload::JointState(sample.effort_unit),
         )
     }
 
     fn write(
         &self,
         topic: &str,
-        encoding: &str,
         timestamp: u64,
         data: &[u8],
         payload: Payload,
     ) -> Result<(), RecorderError> {
         let mut archive = self.0.lock().map_err(|_| RecorderError::WriterPoisoned)?;
-        let schema = match payload {
-            Payload::Json => 0,
-            Payload::Video => archive.video_schema,
-            Payload::JointState => archive.joint_state_schema,
+        let (schema, encoding, group, effort_unit) = match payload {
+            Payload::Json(unit) => (0, "json", "telemetry", unit),
+            Payload::Video => (archive.video_schema, "protobuf", "video", None),
+            Payload::JointState(unit) => (archive.joint_state_schema, "cdr", "telemetry", unit),
         };
-        let group = match payload {
-            Payload::Video => "video",
-            Payload::Json | Payload::JointState => "telemetry",
-        };
-        let channel_id = if let Some(channel_id) = archive.channels.get(topic) {
+        // INVARIANT: Channel metadata describes every message on the channel, even
+        // if a replacement source reuses the topic with different units.
+        let Archive {
+            writer, channels, ..
+        } = &mut *archive;
+        let channels = channels.entry(effort_unit).or_default();
+        let channel_id = if let Some(channel_id) = channels.get(topic) {
             *channel_id
         } else {
-            let channel_id =
-                archive
-                    .writer
-                    .add_channel(schema, topic, encoding, &BTreeMap::new(), group)?;
-            archive.channels.insert(topic.into(), channel_id);
+            let mut metadata = BTreeMap::new();
+            if let Some(unit) = effort_unit {
+                let Value::String(name) = serde_json::to_value(unit)? else {
+                    return Err(RecorderError::InvalidData(
+                        "Expected an effort unit name".into(),
+                    ));
+                };
+                metadata.insert("effort_unit".into(), name);
+            }
+            let channel_id = writer.add_channel(schema, topic, encoding, &metadata, group)?;
+            channels.insert(topic.into(), channel_id);
             channel_id
         };
-        archive.writer.write_message(
+        writer.write_message(
             MessageHeader {
                 channel_id,
                 sequence: 0,

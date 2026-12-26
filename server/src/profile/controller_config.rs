@@ -245,6 +245,7 @@ pub fn controller_config_input(
             robot: profile.name.clone(),
             description: profile.description.clone(),
             joint_names: profile.joint_names.clone(),
+            effort_unit: Some(profile.effort.unit),
         }),
     };
     Ok(config)

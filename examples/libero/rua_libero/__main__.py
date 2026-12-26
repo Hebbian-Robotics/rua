@@ -7,7 +7,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from hebbian_rua import RuaClient
-from hebbian_rua.client.contract.server_api import ControlGroupMode, ControlGroupState
+from hebbian_rua.client.contract.server_api import (
+    ControlGroupMode,
+    ControlGroupState,
+    EffortUnit,
+)
 
 from .client import Motion, largest_error, move_and_rehome, observe
 from .launch import private_server
@@ -34,6 +38,7 @@ async def exercise(origin: str, mode: Mode) -> Motion | list[ControlGroupState]:
         assert group.feedback_fresh
         assert capability is not None
         assert capability.profile == panda.profile == f"libero-{mode}"
+        assert capability.effort_unit == panda.effort_unit == EffortUnit.newton_metres
         assert panda.joint_names == capability.joint_names
         assert capability.joint_names == [
             f"robot0_joint{index}" for index in range(1, 8)

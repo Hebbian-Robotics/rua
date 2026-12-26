@@ -385,7 +385,12 @@ backends, joint limits come from the URDF. Check them against the installed arm.
 
 Before powered motion, verify feedback through the server API. Report joints
 in profile order, positions in radians, velocities in rad/s and effort in
-the profile's units.
+the profile's units. Each control group's capabilities expose the configured
+`effort_unit`. Read the group's `effort_unit` alongside `measured_joint_efforts`
+in state or `efforts` in a controller sample. One group can report
+`newton_metres` while another reports `percent_of_rated_load`.
+Treat a missing or null unit as unknown. A controller without a profile
+can supply the unit with its feedback.
 
 ## Diagnostic logs
 

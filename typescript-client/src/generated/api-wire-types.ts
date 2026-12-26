@@ -425,6 +425,11 @@ export type ControlGroupRecoveryIssue = {
 };
 
 /**
+ * @description The units used for the profile's effort feedback and limits.
+ */
+export type EffortUnit = "newton_metres" | "percent_of_rated_load";
+
+/**
  * @description One control cycle's state; a sample, so a slow client may miss some.
  */
 export type Sample = {
@@ -455,7 +460,11 @@ export type Sample = {
    */
   disconnected_while_disabled?: boolean;
   /**
-   * @description Joint efforts in the profile's effort unit, in the same order as positions.
+   * @description Unit of `efforts`, absent when the source does not declare one.
+   */
+  effort_unit?: EffortUnit | null;
+  /**
+   * @description Measured joint efforts in the same order as `positions`.
    */
   efforts: number[];
   /**

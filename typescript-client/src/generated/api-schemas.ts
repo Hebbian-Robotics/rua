@@ -1533,6 +1533,12 @@ export const controllerKindSchema = z.enum(["joints", "ik", "policy"]);
 
 export type ControllerKindSchemaType = z.infer<typeof controllerKindSchema>;
 
+export const effortUnitSchema = z
+  .enum(["newton_metres", "percent_of_rated_load"])
+  .describe("The units used for the profile's effort feedback and limits.");
+
+export type EffortUnitSchemaType = z.infer<typeof effortUnitSchema>;
+
 export const fixedJointOriginSchema = z
   .object({
     joint: z.string().describe("Joint name as listed in server state."),
@@ -1619,6 +1625,12 @@ export const controlGroupStateSchema = z
       .describe(
         "What a model is told about this robot: layout, frames, reach.",
       ),
+    effort_unit: z
+      .union([effortUnitSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "Unit of `measured_joint_efforts`, absent when the source does not declare one.",
+      ),
     fault: z.string().nullable(),
     fixed_joint_origins: z
       .array(fixedJointOriginSchema)
@@ -1650,9 +1662,7 @@ export const controlGroupStateSchema = z
       .describe("Maximum joint speed for this group, in radians per second."),
     measured_joint_efforts: z
       .array(z.number())
-      .describe(
-        "Measured joint efforts in the hardware profile's effort units, in\n`measured_joints` order.",
-      ),
+      .describe("Measured joint efforts in `measured_joints` order."),
     measured_joint_velocities: z
       .array(z.number())
       .describe(
@@ -1993,11 +2003,15 @@ export const sampleSchema = z
       .describe(
         "Positive evidence from the motor loop that the bus was lost with torque\ndisabled. A powered hold under inspection also reports disconnected.",
       ),
+    effort_unit: z
+      .union([effortUnitSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "Unit of `efforts`, absent when the source does not declare one.",
+      ),
     efforts: z
       .array(z.number())
-      .describe(
-        "Joint efforts in the profile's effort unit, in the same order as positions.",
-      ),
+      .describe("Measured joint efforts in the same order as `positions`."),
     fault: z
       .string()
       .nullable()
@@ -3383,6 +3397,12 @@ export type RevokeAccountTokenResponseSchemaType = z.infer<
 
 export const robotControlGroupCapabilitiesSchema = z.object({
   description: z.string().nullish(),
+  effort_unit: z
+    .union([effortUnitSchema, z.null().nullable()])
+    .optional()
+    .describe(
+      "Unit configured for this group's joint efforts, when known before feedback.",
+    ),
   gripper_access: z
     .union([plantAccessSchema, z.null().nullable()])
     .optional()

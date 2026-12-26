@@ -67,6 +67,9 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
         measured_joints: sample.map_or_default(|sample| sample.positions.clone()),
         measured_joint_velocities: sample.map_or_default(|sample| sample.velocities.clone()),
         measured_joint_efforts: sample.map_or_default(|sample| sample.efforts.clone()),
+        effort_unit: sample
+            .and_then(|sample| sample.effort_unit)
+            .or_else(|| config.effort_unit()),
         commanded_joints: sample.and_then(|sample| sample.commanded_positions.clone()),
         tool,
         controller,

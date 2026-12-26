@@ -76,7 +76,8 @@ mv bench/next.json bench/angles.json
 ```
 
 Repeat the state request after a cycle. For `bench`, `measured_joints`
-changes from `[0.125, -0.25]` to `[-0.5, 0.25]`. In the inventory,
+changes from `[0.125, -0.25]` to `[-0.5, 0.25]`. This group's
+`effort_unit` is `newton_metres` in both state and capabilities. In the inventory,
 `control_groups[0].capabilities` reports `supports_joint_moves` and
 `supports_pose_moves` as false and `gripper_access` as null. A healthy
 observer reports `ready` with its motors disabled. The separate `can_control`

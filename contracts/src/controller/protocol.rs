@@ -44,8 +44,11 @@ pub struct Sample {
     /// Joint setpoint successfully sent this cycle, if any.
     pub commanded_positions: Option<Vec<f64>>,
     pub velocities: Vec<f64>,
-    /// Joint efforts in the profile's effort unit, in the same order as positions.
+    /// Measured joint efforts in the same order as `positions`.
     pub efforts: Vec<f64>,
+    /// Unit of `efforts`, absent when the source does not declare one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_unit: Option<crate::EffortUnit>,
     /// The last reading of each driven motor, the gripper's last; empty in
     /// simulation. Sent while tripped too, so a holding control group that heats shows.
     pub temperatures_celsius: Vec<f64>,
@@ -100,6 +103,7 @@ impl Sample {
             commanded_positions: None,
             velocities: Vec::new(),
             efforts: Vec::new(),
+            effort_unit: None,
             temperatures_celsius: Vec::new(),
             voltages_volts: Vec::new(),
             gripper_angle: None,

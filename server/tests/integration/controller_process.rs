@@ -1364,6 +1364,11 @@ async fn verify_rotary_joint(
     assert_eq!(initial.profile, capabilities.profile);
     assert_eq!(initial.description, capabilities.description);
     assert_eq!(capabilities.joint_names, ["rotation"]);
+    assert_eq!(
+        capabilities.effort_unit,
+        Some(hebbian_contracts::EffortUnit::NewtonMetres)
+    );
+    assert_eq!(initial.effort_unit, capabilities.effort_unit);
     assert!(capabilities.supports_joint_moves);
     assert!(!capabilities.supports_pose_moves);
     assert_eq!(capabilities.gripper_access, None);

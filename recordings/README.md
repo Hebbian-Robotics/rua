@@ -45,9 +45,12 @@ mixed archives should select the topic present in each file.
 A recording session can include multiple jobs or none. Job events describe
 execution history. Dataset pipelines choose training intervals independently.
 
-Joint positions are in radians and velocities in radians per second. Effort
-uses the hardware profile’s units. Unreported velocity or effort arrays are
-empty.
+Joint positions are in radians and velocities in radians per second.
+Read `effort_unit` from each group's `/server/state` entry or the metadata
+of its `/<name>/joint_states` and `/server/control/<name>` channels.
+The value can be `newton_metres` or `percent_of_rated_load`. The recorder
+preserves the reported numbers. Treat a missing unit as unknown, including
+in earlier recordings. Unreported velocity or effort arrays are empty.
 
 A recording can contain telemetry even when video is unavailable. Check
 `/server/recording_errors` and `/recording/metadata` for interruptions. Run

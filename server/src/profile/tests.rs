@@ -277,6 +277,9 @@ fn a_feetech_arm_takes_its_limits_and_motors_from_its_calibration() {
     assert_eq!(feetech.gripper.as_ref().unwrap().motor.id, 6);
     assert_eq!(config.driven_joints.last().unwrap(), "gripper");
     assert!(config.guard.is_some() && config.enable_checks.is_some());
+    assert_eq!(config.effort_unit(), Some(EffortUnit::PercentOfRatedLoad));
+    let deployed = serde_json::to_value(&config).unwrap();
+    assert!(deployed["server"].get("effort_unit").is_none());
 }
 
 #[test]
@@ -534,6 +537,7 @@ force_fraction = 0.2
     .unwrap();
     let profile = load_robot_profile(&bundled_profiles(), profile_path.to_str().unwrap()).unwrap();
     let config = controller_config(&profile, "arm", JointLimitSource::Urdf, &directory).unwrap();
+    assert_eq!(config.effort_unit(), Some(EffortUnit::NewtonMetres));
     let resolved = serde_json::to_value(config).unwrap();
     assert_eq!(
         resolved["simulation_model"],

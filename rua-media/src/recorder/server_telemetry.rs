@@ -360,7 +360,7 @@ fn record_frame(
     match &frame.event {
         Event::Record(record) if delivery == Delivery::Event => record_command(control_group, record, archive, emitted_at)?,
         Event::State(sample) => {
-            archive.json(&format!("/server/control/{control_group}"), &serde_json::to_value(sample)?, emitted_at)?;
+            archive.control_sample(control_group, sample, emitted_at)?;
             if let Some(positions) = &sample.commanded_positions {
                 archive.json(&format!("/{control_group}/commanded_positions"), &serde_json::json!({"position": positions}), emitted_at)?;
             }
@@ -549,15 +549,6 @@ fn command_span(control_group: &str, record: &hebbian_contracts::CommandRecord) 
     }
 }
 
-// CONSTRAINT: A plant that reports no velocity or effort leaves that array out of the message.
-fn one_per_joint(values: &[f64], joint_count: usize) -> &[f64] {
-    if values.len() == joint_count {
-        values
-    } else {
-        &[]
-    }
-}
-
 fn record_state(
     archive: &RecordingArchive,
     state: &hebbian_contracts::RobotState,
@@ -568,14 +559,7 @@ fn record_state(
         if sample.sampled_unix_nano.is_some()
             && sample.measured_joints.len() == sample.joint_names.len()
         {
-            archive.joint_states(
-                &sample.control_group,
-                now,
-                &sample.joint_names,
-                &sample.measured_joints,
-                one_per_joint(&sample.measured_joint_velocities, sample.joint_names.len()),
-                one_per_joint(&sample.measured_joint_efforts, sample.joint_names.len()),
-            )?;
+            archive.joint_states(sample, now)?;
         }
     }
     Ok(())
@@ -588,15 +572,23 @@ mod tests {
     #[tokio::test]
     async fn different_joint_layouts_reach_their_own_recording_channels()
     -> Result<(), Box<dyn std::error::Error>> {
+        use hebbian_contracts::{EffortUnit, SimulationModelConfig};
         use hebbian_rua_controller::{
             config::ControllerConfig, control_link::Link, motion_authority::MotionAuthority,
         };
         use std::sync::Arc;
 
-        let pair_config = ControllerConfig::parse(include_str!(
+        let mut pair_config = ControllerConfig::parse(include_str!(
             "../../../server-core/tests/support/two_joint_config.json"
-        ))?;
-        let mut axis = pair_config.clone().into_input();
+        ))?
+        .into_input();
+        let mut axis = pair_config.clone();
+        pair_config.simulation_model = Some(SimulationModelConfig {
+            effort_unit: EffortUnit::PercentOfRatedLoad,
+            initial_joint_positions_radians: None,
+            gripper_force_fraction: None,
+        });
+        let pair_config = ControllerConfig::try_from(pair_config)?;
         axis.driven_joints = vec!["spin".into()];
         axis.joint_count = 1;
         axis.lower_limits.truncate(1);
@@ -607,13 +599,16 @@ mod tests {
         let (pair, _pair_server) = Link::for_server(&pair_config, Arc::clone(&authority))?;
         let (table, _table_server) =
             Link::for_server(&ControllerConfig::try_from(axis)?, authority)?;
+        let (_, mut pair_frames) = pair.handle().connect(1);
         let mut sample = hebbian_contracts::Sample::blank();
         sample.positions = vec![0.1, 0.2];
+        sample.efforts = vec![5.0, -6.0];
         pair.publish_sample(sample);
         let mut rotation = hebbian_contracts::Sample::blank();
         rotation.positions = vec![0.75];
         rotation.velocities = vec![0.5];
         rotation.efforts = vec![0.25];
+        rotation.effort_unit = Some(EffortUnit::NewtonMetres);
         table.publish_sample(rotation.clone());
 
         let links = BTreeMap::from([
@@ -623,6 +618,7 @@ mod tests {
         let state = hebbian_rua_core::runtime::server_state(&links)
             .await
             .ok_or("missing state")?;
+        let pair_frame = pair_frames.try_recv()?;
         rotation.mode = hebbian_contracts::ControlGroupMode::Disconnected;
         table.publish_sample(rotation);
         let outage = hebbian_rua_core::runtime::server_state(&links)
@@ -634,18 +630,25 @@ mod tests {
             return Err("expected two groups".into());
         };
         assert_eq!(pair.joint_names, ["a", "b"]);
+        assert_eq!(pair.effort_unit, Some(EffortUnit::PercentOfRatedLoad));
         assert_eq!(table.joint_names, ["spin"]);
+        assert_eq!(table.effort_unit, Some(EffortUnit::NewtonMetres));
         assert!(table.max_joint_speed < pair.max_joint_speed);
         assert_eq!(outage.control_groups[1].measured_joints, [0.75]);
         assert_eq!(outage.control_groups[1].sampled_unix_nano, None);
 
         let directory = tempfile::tempdir()?;
         let archive = RecordingArchive::create(directory.path(), false)?;
+        record_frame("pair", &pair_frame, &archive, Delivery::Event)?;
         record_state(&archive, &state)?;
         record_state(&archive, &outage)?;
         archive.finish()?;
         let bytes = std::fs::read(directory.path().join("recording.mcap"))?;
-        let messages = mcap::MessageStream::new(&bytes)?.collect::<Result<Vec<_>, _>>()?;
+        verify_recorded_joint_feedback(&bytes)
+    }
+
+    fn verify_recorded_joint_feedback(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        let messages = mcap::MessageStream::new(bytes)?.collect::<Result<Vec<_>, _>>()?;
         let count = |topic| {
             messages
                 .iter()
@@ -655,10 +658,33 @@ mod tests {
         assert_eq!(count("/server/state"), 2);
         assert_eq!(count("/pair/joint_states"), 2);
         assert_eq!(count("/table/joint_states"), 1);
-        let recorded = messages
-            .iter()
-            .find(|message| message.channel.topic == "/table/joint_states")
-            .ok_or("missing turntable feedback")?;
+        let first = |topic| {
+            messages
+                .iter()
+                .find(|message| message.channel.topic == topic)
+                .ok_or("missing recorded topic")
+        };
+        let snapshot = serde_json::from_slice::<serde_json::Value>(&first("/server/state")?.data)?;
+        assert_eq!(
+            snapshot["control_groups"][0]["effort_unit"],
+            "percent_of_rated_load"
+        );
+        assert_eq!(
+            snapshot["control_groups"][1]["effort_unit"],
+            "newton_metres"
+        );
+        let raw = first("/server/control/pair")?;
+        assert_eq!(raw.channel.metadata["effort_unit"], "percent_of_rated_load");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&raw.data)?["effort_unit"],
+            "percent_of_rated_load"
+        );
+        assert_eq!(
+            first("/pair/joint_states")?.channel.metadata["effort_unit"],
+            "percent_of_rated_load"
+        );
+        let recorded = first("/table/joint_states")?;
+        assert_eq!(recorded.channel.metadata["effort_unit"], "newton_metres");
         let expected = hebbian_mcap::messages::joint_state::encode(
             recorded.log_time,
             "table",
@@ -668,6 +694,39 @@ mod tests {
             &[0.25],
         )?;
         assert_eq!(recorded.data.as_ref(), expected);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reused_control_topic_preserves_each_declared_unit_and_unknown_readings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use hebbian_contracts::{EffortUnit, Sample};
+        let directory = tempfile::tempdir()?;
+        let archive = RecordingArchive::create(directory.path(), false)?;
+        let mut sample = Sample::blank();
+        sample.efforts = vec![0.5];
+        for (timestamp, unit) in [
+            (10, None),
+            (20, Some(EffortUnit::NewtonMetres)),
+            (30, Some(EffortUnit::PercentOfRatedLoad)),
+            (40, Some(EffortUnit::NewtonMetres)),
+        ] {
+            sample.effort_unit = unit;
+            archive.control_sample("table", &sample, timestamp)?;
+        }
+        archive.finish()?;
+        let bytes = std::fs::read(directory.path().join("recording.mcap"))?;
+        let messages = mcap::MessageStream::new(&bytes)?.collect::<Result<Vec<_>, _>>()?;
+        let [unknown, torque, load, torque_again] = messages.as_slice() else {
+            return Err("missing control samples".into());
+        };
+        assert!(!unknown.channel.metadata.contains_key("effort_unit"));
+        assert_eq!(torque.channel.metadata["effort_unit"], "newton_metres");
+        assert_eq!(
+            load.channel.metadata["effort_unit"],
+            "percent_of_rated_load"
+        );
+        assert_eq!(torque.channel.id, torque_again.channel.id);
         Ok(())
     }
 

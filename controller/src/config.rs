@@ -230,6 +230,19 @@ impl ControllerConfig {
     }
 
     #[must_use]
+    pub fn effort_unit(&self) -> Option<hebbian_contracts::EffortUnit> {
+        self.server
+            .as_ref()
+            .and_then(|setup| setup.effort_unit)
+            .or_else(|| {
+                self.simulation_model
+                    .as_ref()
+                    .filter(|_| self.backend.is_none())
+                    .map(|model| model.effort_unit)
+            })
+    }
+
+    #[must_use]
     pub fn server_joint_names(&self) -> &[String] {
         self.server.as_ref().map_or_else(
             || {
@@ -371,6 +384,19 @@ pub(crate) const TEST_CONFIG: &str = include_str!("../tests/support/minimal_cont
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_backend_properties_do_not_declare_joint_effort_units() {
+        let mut input: ControllerConfigInput = serde_json::from_str(TEST_CONFIG).unwrap();
+        input.backend = Some(BackendConfig {
+            name: "vendor".into(),
+            settings: serde_json::json!({"effort_unit": "newton_metres"}),
+        });
+        assert_eq!(
+            ControllerConfig::try_from(input).unwrap().effort_unit(),
+            None
+        );
+    }
 
     #[test]
     fn jaw_yaw_roll_references_must_name_an_arm_joint() {

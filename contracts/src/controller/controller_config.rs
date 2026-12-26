@@ -161,7 +161,7 @@ pub struct BasePose {
 }
 
 /// The units used for the profile's effort feedback and limits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EffortUnit {
     NewtonMetres,
@@ -272,6 +272,10 @@ pub struct RobotSetupDescription {
     pub description: String,
     /// The control group's joints, without any control group prefix, in order.
     pub joint_names: Vec<String>,
+    // WHY: The server retains the profile's unit without adding a second setting
+    // to the serialized controller configuration or changing deployment identities.
+    #[serde(skip)]
+    pub effort_unit: Option<EffortUnit>,
 }
 
 #[must_use]

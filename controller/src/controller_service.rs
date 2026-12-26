@@ -220,6 +220,17 @@ fn publish_controller_event(
         )
     })?;
     if let Event::State(mut sample) = *event {
+        if let (Some(configured), Some(reported)) =
+            (link.configured_effort_unit(), sample.effort_unit)
+            && configured != reported
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Control group {control_group} reported effort in {reported:?}, expected {configured:?}"
+                ),
+            ));
+        }
         sample.rest_gripper_angle = rest_gripper_angle;
         feedback_times.insert(control_group, Some(Instant::now()));
         link.publish_sample(sample);
@@ -504,6 +515,32 @@ mod tests {
                 thread::sleep(Duration::from_millis(10));
             }
         })
+    }
+
+    #[test]
+    fn conflicting_effort_units_cannot_refresh_controller_feedback() {
+        use hebbian_contracts::{EffortUnit, Sample, SimulationModelConfig};
+
+        let mut input = ControllerConfig::parse(TEST_CONFIG).unwrap().into_input();
+        input.simulation_model = Some(SimulationModelConfig {
+            effort_unit: EffortUnit::NewtonMetres,
+            initial_joint_positions_radians: None,
+            gripper_force_fraction: None,
+        });
+        let config = ControllerConfig::try_from(input).unwrap();
+        let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
+        let links = BTreeMap::from([("arm".to_owned(), Arc::new(link))]);
+        let mut feedback_times = BTreeMap::from([("arm".to_owned(), None)]);
+        let mut sample = Sample::blank();
+        sample.positions = vec![0.0, 0.0];
+        sample.velocities = vec![0.0, 0.0];
+        sample.efforts = vec![0.1, 0.2];
+        sample.effort_unit = Some(EffortUnit::PercentOfRatedLoad);
+        let event = ControllerEvent::new("arm".to_owned(), Event::State(sample));
+        let error = publish_controller_event(&links, &mut feedback_times, event).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("effort"));
+        assert_eq!(feedback_times["arm"], None);
     }
 
     #[test]

@@ -837,6 +837,11 @@ class EffectiveMotionLimits(BaseModel):
     max_joint_speed: StrictFloat
 
 
+class EffortUnit(StrEnum):
+    newton_metres = "newton_metres"
+    percent_of_rated_load = "percent_of_rated_load"
+
+
 class EndSessionRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1942,6 +1947,12 @@ class RobotControlGroupCapabilities(BaseModel):
         frozen=True,
     )
     description: str | None = None
+    effort_unit: Annotated[
+        EffortUnit | None,
+        Field(
+            description="Unit configured for this group's joint efforts, when known before feedback."
+        ),
+    ] = None
     gripper_access: Annotated[
         PlantAccess | None,
         Field(
@@ -2074,11 +2085,15 @@ class Sample(BaseModel):
             description="Positive evidence from the motor loop that the bus was lost with torque\ndisabled. A powered hold under inspection also reports disconnected."
         ),
     ] = None
+    effort_unit: Annotated[
+        EffortUnit | None,
+        Field(
+            description="Unit of `efforts`, absent when the source does not declare one."
+        ),
+    ] = None
     efforts: Annotated[
         list[StrictFloat],
-        Field(
-            description="Joint efforts in the profile's effort unit, in the same order as positions."
-        ),
+        Field(description="Measured joint efforts in the same order as `positions`."),
     ]
     fault: Annotated[
         str | None,
@@ -3674,6 +3689,12 @@ class ControlGroupState(BaseModel):
             description="What a model is told about this robot: layout, frames, reach."
         ),
     ]
+    effort_unit: Annotated[
+        EffortUnit | None,
+        Field(
+            description="Unit of `measured_joint_efforts`, absent when the source does not declare one."
+        ),
+    ] = None
     fault: str | None
     fixed_joint_origins: Annotated[
         list[FixedJointOrigin],
@@ -3714,9 +3735,7 @@ class ControlGroupState(BaseModel):
     ]
     measured_joint_efforts: Annotated[
         list[StrictFloat],
-        Field(
-            description="Measured joint efforts in the hardware profile's effort units, in\n`measured_joints` order."
-        ),
+        Field(description="Measured joint efforts in `measured_joints` order."),
     ]
     measured_joint_velocities: Annotated[
         list[StrictFloat],

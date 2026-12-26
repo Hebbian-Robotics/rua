@@ -14,6 +14,7 @@ import pytest
 from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.server_api import (
     ControlGroupMode,
+    EffortUnit,
     PosePreviewCandidate,
     PreviewPose,
     RejectionReason,
@@ -99,6 +100,7 @@ async def verify_observations(
         description = (await client.describe_robot()).control_groups["bench"]
         assert description.profile == "two-axis-head"
         assert description.joint_names == ["pan", "tilt"]
+        assert description.effort_unit == EffortUnit.newton_metres
         assert not description.supports_joint_moves
         assert not description.supports_pose_moves
         assert description.gripper_access is None
@@ -110,6 +112,7 @@ async def verify_observations(
         initial = await group.state()
         assert initial.sampled_unix_nano is not None
         assert initial.measured_joints == [0.125, -0.25]
+        assert initial.effort_unit == description.effort_unit
         assert initial.tool is not None
         await verify_preview([0.125, -0.25])
         refused = await group.enable()
@@ -128,6 +131,7 @@ async def verify_observations(
             )
             [disconnected] = outage.control_groups
             assert disconnected.sampled_unix_nano is None
+            assert disconnected.effort_unit == initial.effort_unit
             assert disconnected.tool is None
             [offline] = await client.list_robots()
             assert offline.readiness == RobotReadiness.offline

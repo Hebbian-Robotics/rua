@@ -134,6 +134,7 @@ impl JobRuntime {
                         description,
                         joint_names: config.server_joint_names().to_vec(),
                         joint_count: target.joint_count,
+                        effort_unit: config.effort_unit(),
                         supports_joint_moves: target.control_mode.supports_joint_moves(),
                         supports_pose_moves: target.control_mode.supports_pose_moves(),
                         gripper_access: target.gripper_access(),

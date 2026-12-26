@@ -136,6 +136,11 @@ pub enum Reconnection {
 // allows; one that cannot be released keeps holding its last goal. A simulator
 // that is gone ends the loop; a bus can reconnect and verify its hold.
 pub trait Plant {
+    /// Unit declared by a feedback source independently of the server profile.
+    fn effort_unit(&self) -> Option<hebbian_contracts::EffortUnit> {
+        None
+    }
+
     fn inspect_startup(&mut self) -> anyhow::Result<RecoveryObservation> {
         self.observe_recovery()
     }
@@ -217,6 +222,10 @@ pub trait Plant {
 
 /// Feedback source for a backend that never writes actuator commands.
 pub trait ObservationSource {
+    fn effort_unit(&self) -> Option<hebbian_contracts::EffortUnit> {
+        None
+    }
+
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()>;
 }
 
@@ -232,6 +241,10 @@ impl ObservationOnlyPlant {
 }
 
 impl Plant for ObservationOnlyPlant {
+    fn effort_unit(&self) -> Option<hebbian_contracts::EffortUnit> {
+        self.source.effort_unit()
+    }
+
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
         self.source.read_feedback_into(feedback)
     }
@@ -264,6 +277,10 @@ impl Plant for ObservationOnlyPlant {
 }
 
 impl<P: Plant + ?Sized> Plant for Box<P> {
+    fn effort_unit(&self) -> Option<hebbian_contracts::EffortUnit> {
+        (**self).effort_unit()
+    }
+
     fn inspect_startup(&mut self) -> anyhow::Result<RecoveryObservation> {
         (**self).inspect_startup()
     }

@@ -1153,6 +1153,7 @@ impl<P: Plant> Runner<'_, P> {
         );
         sample.velocities.clone_from(&feedback.velocities);
         sample.efforts.clone_from(&feedback.efforts);
+        sample.effort_unit = self.plant.effort_unit();
         sample
             .temperatures_celsius
             .clone_from(&feedback.temperatures_celsius);

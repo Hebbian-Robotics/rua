@@ -703,10 +703,12 @@ impl Link {
         let changes = Arc::new(tokio::sync::watch::Sender::new(None));
         let writer = {
             let changes = Arc::clone(&changes);
+            let effort_unit = config.effort_unit();
             let pending_samples = Arc::clone(&pending_samples);
             let closing = Arc::clone(&closing);
             std::thread::spawn(move || {
                 let mut hub = Hub {
+                    effort_unit,
                     recycle_sample: Some(recycle_sample),
                     changes: Some(changes),
                     ..Hub::default()
@@ -780,6 +782,10 @@ impl Link {
         }
     }
 
+    pub(crate) fn configured_effort_unit(&self) -> Option<hebbian_contracts::EffortUnit> {
+        self.shared.config.effort_unit()
+    }
+
     pub fn publish_sample(&self, sample: Sample) {
         publish_sample(&self.shared.outgoing, &self.pending_samples, sample);
     }
@@ -811,6 +817,7 @@ struct SampleReceipt {
 
 #[derive(Default)]
 struct Hub {
+    effort_unit: Option<hebbian_contracts::EffortUnit>,
     clients: HashMap<u64, ClientSink>,
     log: VecDeque<Frame>,
     next_seq: u64,
@@ -907,7 +914,9 @@ impl Hub {
         }
     }
 
-    fn receive_sample(&mut self, sample: Sample, pending_samples: &AtomicUsize) {
+    fn receive_sample(&mut self, mut sample: Sample, pending_samples: &AtomicUsize) {
+        // WHY: A remote controller can supply a unit even without a server profile.
+        sample.effort_unit = sample.effort_unit.or(self.effort_unit);
         let changed = self.latest_sample_at.is_none()
             || self.latest_sample.as_ref().is_none_or(|previous| {
                 previous.mode != sample.mode

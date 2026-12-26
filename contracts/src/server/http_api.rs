@@ -46,6 +46,9 @@ pub struct RobotControlGroupCapabilities {
     pub description: Option<String>,
     pub joint_names: Vec<String>,
     pub joint_count: usize,
+    /// Unit configured for this group's joint efforts, when known before feedback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_unit: Option<crate::EffortUnit>,
     pub supports_joint_moves: bool,
     pub supports_pose_moves: bool,
     /// None when the group has no gripper. Only a commandable gripper accepts job targets.

@@ -42,6 +42,7 @@ fn config(has_gripper: bool) -> ControllerConfig {
         robot: "head".into(),
         description: String::new(),
         joint_names: vec!["pan".into(), "tilt".into()],
+        effort_unit: None,
     });
     if has_gripper {
         input.driven_joints.push("gripper".into());
@@ -180,6 +181,7 @@ fn fresh_measurements_follow_each_request_and_disconnection_requires_a_new_hands
             assert_eq!(feedback.positions, [0.125, -0.25]);
             assert_eq!(feedback.velocities, [0.5, 1.0]);
             assert_eq!(feedback.efforts, [0.75, 0.625]);
+            assert_eq!(source.effort_unit(), Some(EffortUnit::NewtonMetres));
             assert_eq!(feedback.gripper_angle, Some(0.375));
             assert!(feedback.fault.is_none());
             let failure = source.read_feedback_into(&mut feedback).unwrap_err();

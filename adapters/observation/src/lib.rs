@@ -328,6 +328,10 @@ impl ExternalObservation {
 }
 
 impl ObservationSource for ExternalObservation {
+    fn effort_unit(&self) -> Option<EffortUnit> {
+        Some(self.effort_unit)
+    }
+
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
         let deadline = Instant::now()
             .checked_add(self.read_budget)

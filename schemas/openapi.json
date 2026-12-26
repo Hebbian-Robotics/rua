@@ -2447,6 +2447,17 @@
               "null"
             ]
           },
+          "effort_unit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EffortUnit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unit of `measured_joint_efforts`, absent when the source does not declare one."
+          },
           "fault": {
             "type": [
               "string",
@@ -2509,7 +2520,7 @@
             "type": "number"
           },
           "measured_joint_efforts": {
-            "description": "Measured joint efforts in the hardware profile's effort units, in\n`measured_joints` order.",
+            "description": "Measured joint efforts in `measured_joints` order.",
             "items": {
               "format": "double",
               "type": "number"
@@ -3153,6 +3164,14 @@
           "max_joint_jerk"
         ],
         "type": "object"
+      },
+      "EffortUnit": {
+        "description": "The units used for the profile's effort feedback and limits.",
+        "enum": [
+          "newton_metres",
+          "percent_of_rated_load"
+        ],
+        "type": "string"
       },
       "EndSessionRequest": {
         "additionalProperties": false,
@@ -7336,6 +7355,17 @@
               "null"
             ]
           },
+          "effort_unit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EffortUnit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unit configured for this group's joint efforts, when known before feedback."
+          },
           "gripper_access": {
             "anyOf": [
               {
@@ -7787,8 +7817,19 @@
             "description": "Positive evidence from the motor loop that the bus was lost with torque\ndisabled. A powered hold under inspection also reports disconnected.",
             "type": "boolean"
           },
+          "effort_unit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EffortUnit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unit of `efforts`, absent when the source does not declare one."
+          },
           "efforts": {
-            "description": "Joint efforts in the profile's effort unit, in the same order as positions.",
+            "description": "Measured joint efforts in the same order as `positions`.",
             "items": {
               "format": "double",
               "type": "number"
