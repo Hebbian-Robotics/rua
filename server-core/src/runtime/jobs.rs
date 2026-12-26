@@ -130,10 +130,8 @@ impl JobRuntime {
                     RobotArmCapabilities {
                         joint_names: links[arm].config().server_joint_names().to_vec(),
                         joint_count: target.joint_count,
-                        supports_joint_moves: target.control_mode
-                            == hebbian_contracts::ArmControlMode::PlannedIk,
-                        supports_pose_moves: target.control_mode
-                            != hebbian_contracts::ArmControlMode::ObservationOnly,
+                        supports_joint_moves: target.control_mode.supports_joint_moves(),
+                        supports_pose_moves: target.control_mode.supports_pose_moves(),
                         has_gripper: target.has_gripper,
                     },
                 )

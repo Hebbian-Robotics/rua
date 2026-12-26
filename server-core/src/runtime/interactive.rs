@@ -119,7 +119,11 @@ impl JobRuntime {
                 "Arm revision changed. Read the current state before starting an interactive job",
             ));
         }
-        if link.has_policy() && speed.is_some() {
+        let control_mode = self.compilation_targets()?[arm].control_mode;
+        if !control_mode.supports_pose_moves() {
+            return Err(refused("This arm does not support pose movements"));
+        }
+        if control_mode == hebbian_contracts::ArmControlMode::LearnedPolicy && speed.is_some() {
             return Err(refused(
                 "Learned controllers choose their own speed. Omit max_joint_speed",
             ));

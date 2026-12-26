@@ -178,7 +178,7 @@ fn check_goal(goal: &MoveGoal, target: Option<&CompilationTarget>, report: &mut 
                 report("Joint targets must be finite");
             }
             if let Some(target) = target {
-                if target.control_mode != ArmControlMode::PlannedIk {
+                if !target.control_mode.supports_joint_moves() {
                     report("This arm does not support joint movements");
                 }
                 if joints.len() != target.joint_count {
@@ -202,7 +202,7 @@ fn check_goal(goal: &MoveGoal, target: Option<&CompilationTarget>, report: &mut 
             if position.iter().any(|coordinate| !coordinate.is_finite()) {
                 report("Pose positions must be finite");
             }
-            if target.is_some_and(|target| target.control_mode == ArmControlMode::ObservationOnly) {
+            if target.is_some_and(|target| !target.control_mode.supports_pose_moves()) {
                 report("This arm does not support pose movements");
             }
             let axis = target.map_or(hebbian_contracts::JawClosingAxis::X, |target| {
@@ -259,7 +259,11 @@ fn check_action(
     grouped: bool,
     report: &mut impl FnMut(&str),
 ) {
-    let planned = target.is_none_or(|target| target.control_mode == ArmControlMode::PlannedIk);
+    if target.is_some_and(|target| target.control_mode == ArmControlMode::ObservationOnly) {
+        report("This arm is observation-only");
+        return;
+    }
+    let planned = target.is_none_or(|target| target.control_mode.supports_joint_moves());
     if grouped {
         check_grouped_action(action, target, planned, report);
     }

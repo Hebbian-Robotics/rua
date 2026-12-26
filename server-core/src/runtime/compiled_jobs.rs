@@ -10,7 +10,7 @@ use hebbian_contracts::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use hebbian_rua_controller::control_link::LinkHandle;
+use hebbian_rua_controller::control_link::{LinkHandle, PlantAccess};
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
@@ -68,12 +68,17 @@ pub(crate) fn server_targets(
                     configuration_identity: hex::encode(Sha256::digest(configuration)),
                     joint_count: link.config().joint_count,
                     jaw_closing_axis: link.config().jaw_closing_axis,
-                    control_mode: if link.has_policy() {
-                        ArmControlMode::LearnedPolicy
-                    } else if link.planner().is_some() {
-                        ArmControlMode::PlannedIk
-                    } else {
-                        ArmControlMode::ObservationOnly
+                    // A read-only model can still have a planner for geometry and previews.
+                    control_mode: match link.plant_access() {
+                        PlantAccess::Commandable if link.has_policy() => {
+                            ArmControlMode::LearnedPolicy
+                        }
+                        PlantAccess::Commandable if link.planner().is_some() => {
+                            ArmControlMode::PlannedIk
+                        }
+                        PlantAccess::Commandable | PlantAccess::ObservationOnly => {
+                            ArmControlMode::ObservationOnly
+                        }
                     },
                     joint_limits: link
                         .config()
@@ -444,7 +449,7 @@ mod tests {
                     configuration_identity: "configuration-a".into(),
                     joint_count: 1,
                     jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                    control_mode: ArmControlMode::ObservationOnly,
+                    control_mode: ArmControlMode::PlannedIk,
                     joint_limits: vec![[-1.0, 1.0]],
                     max_joint_speed: 1.0,
                     trajectory_limits: hebbian_contracts::TrajectoryLimits {
