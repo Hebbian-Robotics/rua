@@ -68,7 +68,7 @@ pub(crate) fn server_targets(
                     configuration_identity: hex::encode(Sha256::digest(configuration)),
                     joint_count: link.config().joint_count,
                     jaw_closing_axis: link.config().jaw_closing_axis,
-                    // A read-only model can still have a planner for geometry and previews.
+                    // WHY: A read-only model can still have a planner for geometry and previews.
                     control_mode: match link.plant_access() {
                         PlantAccess::Commandable if link.has_policy() => {
                             ArmControlMode::LearnedPolicy

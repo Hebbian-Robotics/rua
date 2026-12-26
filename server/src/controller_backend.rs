@@ -109,7 +109,7 @@ pub(crate) fn plant_access(config: &ControllerConfig) -> PlantAccess {
         Some(selection) if registered_backend(&selection.name).is_some_and(Backend::is_powered) => {
             PlantAccess::Commandable
         }
-        // A remote driver unknown to the server has no verified write capability.
+        // WHY: A remote driver unknown to the server has no verified write capability.
         Some(_) => PlantAccess::ObservationOnly,
     }
 }

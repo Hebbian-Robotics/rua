@@ -65,7 +65,7 @@ struct SampleRequest {
 // CONSTRAINT: Disconnect clients whose output queue is full so one slow reader cannot stall other clients.
 type ClientSink = tokio::sync::mpsc::Sender<Frame>;
 
-/// Static actuator access selected by the plant owner, independent of live torque state.
+// INVARIANT: Static actuator access selected by the plant owner, independent of live torque state.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PlantAccess {
     ObservationOnly,
