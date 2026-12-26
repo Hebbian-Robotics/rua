@@ -52,7 +52,7 @@ def check_release_versions(repository: Path, *, tag: str | None = None) -> None:
         "simulator-adapter": ("adapters/simulator/Cargo.toml", "package"),
         "so101-adapter": ("adapters/so101/Cargo.toml", "package"),
         "server-core": ("server-core/Cargo.toml", "package"),
-        "media": ("livekit-cameras/Cargo.toml", "package"),
+        "media": ("rua-media/Cargo.toml", "package"),
         "python-bindings": ("python-bindings/Cargo.toml", "package"),
         "rust-sdk": ("sdk/Cargo.toml", "package"),
         "rust-contracts": ("contracts/Cargo.toml", "package"),

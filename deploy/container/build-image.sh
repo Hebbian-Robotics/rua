@@ -27,7 +27,7 @@ if [[ -z "$image_context" ]]; then
     uv sync --locked --no-install-package hebbian-rua
     uv run --no-sync rua-dev setup
     time CC="${CC:-clang-21}" CXX="${CXX:-clang++-21}" cargo build --locked --release \
-        --target-dir "$target_directory" -p hebbian-rua-server -p livekit-cameras \
+        --target-dir "$target_directory" -p hebbian-rua-server -p rua-media \
         --message-format=json-render-diagnostics >"$build_messages"
 
     uv run --no-sync python - "$image_context" "$build_messages" <<'PYTHON'

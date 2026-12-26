@@ -21,7 +21,7 @@ pub struct ServeArguments {
     #[command(flatten)]
     pub publishing: livekit_camera_publisher::config::PublishingOptions,
     #[command(flatten)]
-    pub telemetry: livekit_cameras::recorder::TelemetryArguments,
+    pub telemetry: rua_media::recorder::TelemetryArguments,
     /// Exit if the server that launched this service exits.
     #[arg(long)]
     pub server_pid: Option<u32>,

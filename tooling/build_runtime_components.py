@@ -12,7 +12,7 @@ from rua_dev.licenses.rust import collect_rust_licenses
 from rua_dev.licenses.webrtc import collect_webrtc_license
 from rua_dev.packaging import host_target, stage_robot_assets
 
-COMPONENT_PACKAGES = {"server": "hebbian-rua-server", "media": "livekit-cameras"}
+COMPONENT_PACKAGES = {"server": "hebbian-rua-server", "media": "rua-media"}
 
 BINARIES = {"server": "hebbian-rua-server", "media": "hebbian-rua-media"}
 PLATFORMS = {

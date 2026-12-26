@@ -137,7 +137,7 @@ def stage_container_notices(
     )
     collect_rust_licenses(
         repository,
-        "livekit-cameras",
+        "rua-media",
         image_context / ContainerNotice.MEDIA_DEPENDENCIES,
         target,
     )
@@ -169,7 +169,7 @@ def stage_media_assets(
         media_assets / "licenses/recording-schema",
     )
     collect_rust_licenses(
-        repository, "livekit-cameras", media_assets / "licenses/rust", target
+        repository, "rua-media", media_assets / "licenses/rust", target
     )
     with tempfile.TemporaryDirectory(prefix="rua-media-build-") as temporary:
         build_messages = Path(temporary) / "messages.jsonl"
@@ -181,7 +181,7 @@ def stage_media_assets(
                     "--locked",
                     "--release",
                     "-p",
-                    "livekit-cameras",
+                    "rua-media",
                     "--message-format=json",
                 ],
                 cwd=repository,
@@ -249,11 +249,11 @@ def build_component_wheel(
                 )
             }
             with fresh_staging_directory(
-                repository / "livekit-cameras/wheel-data"
+                repository / "rua-media/wheel-data"
             ) as staging:
                 stage_media_assets(repository, staging, target, media_environment)
                 subprocess.run(
-                    [*build_arguments, "--manifest-path", "livekit-cameras/Cargo.toml"],
+                    [*build_arguments, "--manifest-path", "rua-media/Cargo.toml"],
                     cwd=repository,
                     env=media_environment,
                     check=True,

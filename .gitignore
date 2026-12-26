@@ -36,7 +36,7 @@ __pycache__/
 .gemini-key*
 /server/wheel-data/
 /station/wheel-data/
-/livekit-cameras/wheel-data/
+/rua-media/wheel-data/
 /cli/wheel-data/
 
 # Agent server run records

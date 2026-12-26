@@ -35,7 +35,7 @@ project.
 
 ## Recording schema
 
-`livekit-cameras/schemas/CompressedVideo.bin` contains protobuf descriptors for
+The media companion uses [CompressedVideo.bin](https://github.com/Hebbian-Robotics/mcap-tools/blob/b192fdc7629fa676f71623582401df5064608905/crates/mcap-tools/schemas/CompressedVideo.bin) from `hebbian-mcap` for the protobuf descriptors of
 `foxglove.CompressedVideo` and `google.protobuf.Timestamp`. The checked-in
 descriptor is reproduced byte for byte with `protoc` 29.3 and `--include_imports`
 using these definitions from the [Foxglove SDK](https://github.com/foxglove/foxglove-sdk/blob/8dc7525eda8c9b8cbe1b64cc885a14452db832b5/schemas/proto/foxglove/CompressedVideo.proto)

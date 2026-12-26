@@ -5,7 +5,7 @@ deny = [
     { crate = "libwebrtc", reason = "Native media belongs in the supervised media process." },
     "webrtc-sys",
     "livekit",
-    "livekit-cameras",
+    "rua-media",
     "cameras",
     { crate = "hebbian-rua", reason = "Server implementations must not depend on client SDKs." },
 ]

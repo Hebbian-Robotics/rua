@@ -218,7 +218,7 @@ Use a trusted network because reachable clients can issue a stop. See the
 | Profile resolution | [Profile loader](../server/src/profile/mod.rs) | Models, per-arm hardware mapping and configured limits |
 | Robot geometry | [Geometry library](../robot-geometry/README.md) | Robot models, kinematics and collision queries used by the planner |
 | Camera access | [Server access](../server-access/README.md) | Camera credentials, token grants and invites |
-| Camera companion | [Media CLI](../livekit-cameras/src/main.rs) | Capture, snapshots, publishing and recording video |
+| Camera companion | [Media CLI](../rua-media/src/main.rs) | Capture, snapshots, publishing and recording video |
 | Recording library | [Recording library](../recordings/src/library.rs) | Retained recordings and playback access |
 
 The controller commands hardware and simulators through the same

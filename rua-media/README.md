@@ -13,7 +13,7 @@ The server starts one media service. By default the service publishes native
 cameras and reads snapshot frames from the LiveKit room. Start the server with
 `--local-only-no-remote-cameras` to serve local snapshots without LiveKit.
 
-Run `cargo test --locked -p livekit-cameras` to exercise synthetic video and telemetry
+Run `cargo test --locked -p rua-media` to exercise synthetic video and telemetry
 against a simulated server. Verify device access, encoding, reconnects, and live
 playback with the intended camera and host.
 
@@ -65,7 +65,7 @@ submission age, and sample time. Use one path per publisher process.
 | --- | --- |
 | Child process shutdown | [Process group ownership](../server/src/child_process_group.rs) |
 | Service behavior | [Media supervision](../server/src/media.rs), [recording sessions](../server/src/recording.rs) |
-| Snapshot routes, camera names and expiry | [Snapshots](../livekit-cameras/src/snapshots.rs) |
+| Snapshot routes, camera names and expiry | [Snapshots](src/snapshots.rs) |
 | Server telemetry, MCAP topic mapping and resume | [Server stream adapter](src/recorder/server_telemetry.rs) |
-| Video channels and archive layout | [Recorder output](../livekit-cameras/src/recorder/video_output.rs), [archive](../livekit-cameras/src/recorder/archive.rs) |
+| Video channels and archive layout | [Recorder output](src/recorder/video_output.rs), [archive](src/recorder/archive.rs) |
 | Presentation and playback | [Recording library](../recordings/src/library.rs) |

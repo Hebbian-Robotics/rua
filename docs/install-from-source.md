@@ -46,13 +46,13 @@ beside its own binary, including when serving local snapshots.
 On Linux, install Clang 21 and CMake. On x86, also install NASM for TurboJPEG SIMD support.
 
 ```sh
-CC=clang-21 CXX=clang++-21 cargo build --locked -p livekit-cameras
+CC=clang-21 CXX=clang++-21 cargo build --locked -p rua-media
 ```
 
 On macOS, use Apple Clang.
 
 ```sh
-CC=clang CXX=clang++ cargo build --locked -p livekit-cameras
+CC=clang CXX=clang++ cargo build --locked -p rua-media
 ```
 
 ## Start the server

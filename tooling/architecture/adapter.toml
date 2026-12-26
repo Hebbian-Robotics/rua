@@ -9,7 +9,7 @@ deny = [
     "hebbian-rua-controller-cloud",
     "axum",
     "recordings",
-    "livekit-cameras",
+    "rua-media",
 ]
 
 [[bans.features]]

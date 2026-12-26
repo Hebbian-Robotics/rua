@@ -43,8 +43,8 @@ directories = [
     "contracts",
     "cli/src/commands",
     "server/src/commands",
-    "livekit-cameras/src/config.rs",
-    "livekit-cameras/src/lib.rs",
-    "livekit-cameras/src/main.rs",
-    "livekit-cameras/src/recorder/mod.rs",
+    "rua-media/src/config.rs",
+    "rua-media/src/lib.rs",
+    "rua-media/src/main.rs",
+    "rua-media/src/recorder/mod.rs",
 ]

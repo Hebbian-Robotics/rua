@@ -14,7 +14,7 @@ recordings because the archive could not be read.
 The archive stores H.264 video as `foxglove.CompressedVideo` on
 `/cameras/<camera>/video` and measured joints as ROS 2
 `sensor_msgs/msg/JointState` on `/<name>/joint_states`. The
-[archive writer](../livekit-cameras/src/recorder/archive.rs) owns the encodings.
+[archive writer](../rua-media/src/recorder/archive.rs) owns the encodings.
 
 Every finalized recording includes a `/recording/status` message with the
 outcome `complete` or `incomplete`. The viewer requires this message when

@@ -11,7 +11,7 @@ deny = [
     "hebbian-so101",
     "serialport",
     "recordings",
-    "livekit-cameras",
+    "rua-media",
 ]
 
 [[bans.features]]

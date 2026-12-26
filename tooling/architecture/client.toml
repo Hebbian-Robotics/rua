@@ -8,5 +8,5 @@ deny = [
     "hebbian-rua-controller",
     "libwebrtc",
     "webrtc-sys",
-    "livekit-cameras",
+    "rua-media",
 ]

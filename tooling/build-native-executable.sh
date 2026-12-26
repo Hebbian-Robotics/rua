@@ -7,7 +7,7 @@ output_directory=${3:?Provide an output directory}
 case "$component" in
     server) package=hebbian-rua-server; binary=hebbian-rua-server; executable=hebbian-rua-server ;;
     client) package=hebbian-rua; binary=rua; executable=rua ;;
-    media) package=livekit-cameras; binary=hebbian-rua-media; executable=hebbian-rua-media ;;
+    media) package=rua-media; binary=hebbian-rua-media; executable=hebbian-rua-media ;;
     *) echo 'Expected server, client, or media.' >&2; exit 1 ;;
 esac
 case "$platform:$(uname -s):$(uname -m)" in
@@ -57,7 +57,7 @@ bundle = Path(bundle_path)
 collect_rust_licenses(Path.cwd(), package, bundle / "licenses" / "rust", host_target())
 if package == "hebbian-rua-server":
     stage_robot_assets(Path.cwd(), bundle)
-if package == "livekit-cameras":
+if package == "rua-media":
     shutil.copy2("licenses/media-notices.md", bundle / "licenses")
     shutil.copytree("licenses/recording-schema", bundle / "licenses" / "recording-schema")
     collect_webrtc_license(Path(messages), bundle / "licenses" / "webrtc")

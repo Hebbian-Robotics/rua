@@ -127,7 +127,7 @@ def test_release_workflow_changes_keep_wheel_checks_without_unrelated_suites(
         ("adapters/so101/src/lib.rs", "false"),
         ("adapters/simulator/src/lib.rs", "false"),
         ("server-core/src/lib.rs", "false"),
-        ("livekit-cameras/src/main.rs", "false"),
+        ("rua-media/src/main.rs", "false"),
         ("recordings/src/archive.rs", "false"),
         ("contracts/src/execution/job.rs", "true"),
         ("sdk/tests/config.rs", "true"),

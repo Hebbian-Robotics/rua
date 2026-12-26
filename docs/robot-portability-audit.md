@@ -141,11 +141,11 @@ converts stored data offline.
   backup and dry run. Verify IDs, revisions and outcomes. Invalidate compiled
   artifacts when their schema or configuration identity changes. Never
   resubmit a saved command as part of conversion.
-- **MCAP.** The [writer](../livekit-cameras/src/recorder/archive.rs) now uses
+- **MCAP.** The [writer](../rua-media/src/recorder/archive.rs) now uses
   `/<name>/joint_states` and `/<name>/commanded_positions`. Keep those names
   and `/server/control/<name>`. Earlier archives can contain
   `/arms/<name>/joint_states`. Use the channel metadata when reading them.
-  [Telemetry](../livekit-cameras/src/recorder/server_telemetry.rs) now uses
+  [Telemetry](../rua-media/src/recorder/server_telemetry.rs) now uses
   `x-rua-expected-control-groups`. The [viewer](../examples/typescript/viewer/src/recording-timeline.ts)
   reads both generations of archived state without modifying the original MCAP.
   [Archive keys](../recordings/src/archive.rs) also use the name in storage

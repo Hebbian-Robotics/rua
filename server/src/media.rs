@@ -262,7 +262,7 @@ async fn supervise(
                     tracing::warn!(
                         executable = %executable.display(),
                         "Media executable not found; build it with `CC=clang-21 \
-                         CXX=clang++-21 cargo build -p livekit-cameras` or set HEBBIAN_MEDIA"
+                         CXX=clang++-21 cargo build -p rua-media` or set HEBBIAN_MEDIA"
                     );
                     reported_missing = true;
                 }

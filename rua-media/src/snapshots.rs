@@ -1,4 +1,4 @@
-use livekit_cameras::read_rooms;
+use rua_media::read_rooms;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,

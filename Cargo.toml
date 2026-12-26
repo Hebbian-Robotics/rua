@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["python-bindings", "robot-geometry", "contracts", "compiler", "controller", "adapters/simulator", "adapters/so101", "controller-cloud", "server-core", "server", "server-access", "server-schema", "recordings", "livekit-cameras", "sdk"]
+members = ["python-bindings", "robot-geometry", "contracts", "compiler", "controller", "adapters/simulator", "adapters/so101", "controller-cloud", "server-core", "server", "server-access", "server-schema", "recordings", "rua-media", "sdk"]
 default-members = ["robot-geometry", "contracts", "compiler", "controller", "adapters/simulator", "adapters/so101", "controller-cloud", "server-core", "server", "server-access", "recordings", "sdk"]
-# livekit-cameras links libwebrtc (needs clang 21); build it with `-p livekit-cameras`.
+# rua-media links libwebrtc (needs clang 21); build it with `-p rua-media`.
 
 [workspace.package]
 rust-version = "1.98"
@@ -60,7 +60,7 @@ opt-level = 3
 [profile.dev.package.simba]
 opt-level = 3
 
-[profile.dev.package.livekit-cameras]
+[profile.dev.package.rua-media]
 opt-level = 2
 
 # panic = "abort" removes unwinding, so a panic in the loop ends the controller

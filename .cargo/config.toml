@@ -8,7 +8,7 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 [target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 
-# libwebrtc (livekit-cameras) must be built with clang 21+, not GCC. Set CC and CXX in
+# libwebrtc (rua-media) must be built with clang 21+, not GCC. Set CC and CXX in
 # your shell to override, e.g. `CC=clang CXX=clang++` on macOS, where Apple clang is the
 # default and `clang-21` does not exist.
 # [env]

@@ -3,7 +3,7 @@ mod camera_worker;
 mod config;
 mod snapshots;
 
-use livekit_cameras::error;
+use rua_media::error;
 
 use clap::{Parser, Subcommand};
 
@@ -25,7 +25,7 @@ enum MediaCommand {
     },
     #[command(hide = true)]
     ProbeLivekit,
-    Record(livekit_cameras::recorder::Arguments),
+    Record(rua_media::recorder::Arguments),
     Serve(config::ServeArguments),
 }
 
@@ -58,7 +58,7 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
         let telemetry_stopped = stopped.clone();
         publishing_tasks.spawn(async move {
             if let Err(error) =
-                livekit_cameras::follow_server(&arguments.telemetry, telemetry_stopped).await
+                rua_media::follow_server(&arguments.telemetry, telemetry_stopped).await
             {
                 tracing::warn!(%error, "Server telemetry stopped");
             }
@@ -105,7 +105,7 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {},
                 _ = termination.recv() => {},
-                () = livekit_cameras::parent_process::wait_for_server_exit(arguments.server_pid) => {},
+                () = rua_media::parent_process::wait_for_server_exit(arguments.server_pid) => {},
             }
             shutdown.cancel();
         })
@@ -123,9 +123,8 @@ async fn serve(arguments: ServeArguments) -> Result<(), PublisherError> {
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new("warn,livekit_cameras=info")
-            }),
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,rua_media=info")),
         )
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -174,15 +173,13 @@ async fn run() -> Result<ExitCode, PublisherError> {
         }
         MediaCommand::ProbeLivekit => probe_livekit().await?,
         MediaCommand::Serve(arguments) => serve(arguments).await?,
-        MediaCommand::Record(arguments) => {
-            match livekit_cameras::recorder::record(arguments).await? {
-                None => {}
-                Some(RecordingWarning::ControllerInterrupted) => {
-                    tracing::warn!("Recording finalized with a gap in control group telemetry");
-                    return Ok(ExitCode::from(RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE));
-                }
+        MediaCommand::Record(arguments) => match rua_media::recorder::record(arguments).await? {
+            None => {}
+            Some(RecordingWarning::ControllerInterrupted) => {
+                tracing::warn!("Recording finalized with a gap in control group telemetry");
+                return Ok(ExitCode::from(RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE));
             }
-        }
+        },
     }
     Ok(ExitCode::SUCCESS)
 }
