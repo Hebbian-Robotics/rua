@@ -73,9 +73,19 @@ impl Report {
     }
 }
 
-#[cfg(feature = "host")]
+#[cfg(all(feature = "host", target_os = "linux"))]
+fn host_load_averages() -> Option<[f64; 3]> {
+    let (one, five, fifteen) = nix::sys::sysinfo::sysinfo().ok()?.load_average();
+    Some([one, five, fifteen])
+}
+
+#[cfg(all(feature = "host", not(target_os = "linux")))]
 fn host_load_averages() -> Option<[f64; 3]> {
     let mut averages = [0.0_f64; 3];
+    #[expect(
+        unsafe_code,
+        reason = "Keep native load averages on hosts without Linux sysinfo"
+    )]
     // SAFETY: getloadavg writes at most 3 doubles into the buffer it is given.
     let written = unsafe { libc::getloadavg(averages.as_mut_ptr(), 3) };
     (written == 3).then_some(averages)
