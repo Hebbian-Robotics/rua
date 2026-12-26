@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use super::access::authorized_robot;
 use super::identity::{Provider, request_bearer};
 use super::{Actor, Workspaces, live, robots};
 
@@ -272,7 +273,7 @@ impl RobotToolServer {
         robot_id: Uuid,
     ) -> Result<(), ToolRefusal> {
         let caller = self.reauthorized(caller.clone()).await?;
-        match live::authorized_robot(&self.state, &caller.actor, robot_id).await {
+        match authorized_robot(&self.state, &caller.actor, robot_id).await {
             Ok(_) => Ok(()),
             Err(response) => Err(response_body(response)
                 .await

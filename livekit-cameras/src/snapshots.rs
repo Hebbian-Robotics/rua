@@ -15,9 +15,9 @@ use axum::{
     routing::get,
 };
 use hebbian_contracts::{CameraListing, CameraStatus, MediaState, MediaStatusReport};
-use livekit::webrtc::video_frame::VideoRotation;
 use livekit_camera_frames::{CameraFrame, CameraFrames, LatestFrame, TrackIdentity, camera_frame};
 use livekit_camera_publisher::capture::CapturedI420Frame;
+use livekit_camera_publisher::{config::CameraRotation, publisher::livekit_frame};
 use serde::Deserialize;
 use server_access::{Credentials, WatcherRole};
 use tokio::{
@@ -93,24 +93,12 @@ impl Snapshots {
     }
 
     pub(super) fn store_local_frame(&self, name: &str, frame: &CapturedI420Frame) {
-        let planes = frame.i420.planes();
-        let width = frame.i420.width();
-        let height = frame.i420.height();
-        let chroma_stride = width.div_ceil(2);
-        let mut buffer = livekit::webrtc::video_frame::I420Buffer::with_strides(
-            width,
-            height,
-            width,
-            chroma_stride,
-            chroma_stride,
-        );
-        let (y, u, v) = buffer.data_mut();
-        y.copy_from_slice(planes.y);
-        u.copy_from_slice(planes.u);
-        v.copy_from_slice(planes.v);
+        let Ok(video_frame) = livekit_frame(frame, CameraRotation::Degrees0) else {
+            return;
+        };
         if let Ok(image) = camera_frame(
-            &buffer,
-            VideoRotation::VideoRotation0,
+            &video_frame.buffer,
+            video_frame.rotation,
             Some(frame.captured_at_unix_ns),
             Instant::now(),
         ) {
@@ -482,14 +470,16 @@ mod tests {
             local_list,
             serde_json::json!([{"name":"wrist","available":true}])
         );
-        snapshots.frames.insert("local:wrist", frame(*b"later"));
-        let still_image = client
-            .get(format!("{base}/cameras/wrist"))
-            .send()
-            .await?
-            .bytes()
-            .await?;
-        assert_eq!(still_image.as_ref(), b"later");
+        snapshots.store_local_frame(
+            "wrist",
+            &CapturedI420Frame {
+                captured_at_unix_ns: 987_654_321,
+                i420: camera_media::I420Frame::new(16, 8, [vec![80; 128], vec![128; 64]].concat())?,
+            },
+        );
+        let still_image = client.get(format!("{base}/cameras/wrist")).send().await?;
+        assert_eq!(still_image.headers()["x-captured-at-unix-ns"], "987654321");
+        assert!(still_image.bytes().await?.starts_with(&[0xff, 0xd8]));
         server.abort();
         Ok(())
     }

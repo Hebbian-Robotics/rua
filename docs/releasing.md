@@ -64,7 +64,10 @@ of the deployment revision.
 ## Build artifacts from main
 
 The [artifact workflow](../.github/workflows/build-artifacts.yml) runs
-on pushes to `main`. It builds Linux x86-64 and ARM64 server and media bundles
+on pushes to `main` unless all changed paths are excluded. Documentation,
+the Check workflow, its check selectors, workflow lint configuration and
+source-doc-lint tooling are
+excluded. Bundled notices still trigger builds. The workflow builds Linux x86-64 and ARM64 server and media bundles
 and builds the CLI independently for both Linux architectures and Apple Silicon.
 Publish reuses the standalone archive and its CLI-only wheel from the tagged
 commit. The CLI-only wheel supplies the binary bundled into the Python release

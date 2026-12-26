@@ -19,8 +19,8 @@ use tokio_stream::StreamExt as _;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use super::access::authorized_robot;
 use super::identity::{Provider, request_bearer};
-use super::live::authorized_robot;
 use super::{Actor, Workspaces, participant_error};
 use crate::run::groups::{Group, reset_request_scope};
 

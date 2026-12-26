@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::commands::ConnectArgs;
-use crate::hosted_session;
 use crate::output::{Failure, json_value};
+use crate::paths::configuration_directory;
 use crate::target::Target;
 
 const STARTING_LIMIT: Duration = Duration::from_secs(60);
@@ -43,7 +43,7 @@ fn hash_connection_identity_for_file_name(robot_url: &str, name: Option<&ClientN
 
 impl ConnectionFiles {
     fn locate(robot_url: &str, name: Option<&ClientName>) -> Result<Self, Error> {
-        let directory = hosted_session::configuration_directory()?.join("connections");
+        let directory = configuration_directory()?.join("connections");
         let file_name = hash_connection_identity_for_file_name(robot_url, name);
         Ok(Self {
             saved: directory.join(format!("{file_name}.json")),

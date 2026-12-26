@@ -4,7 +4,7 @@
     reason = "This adapter translates control-loop operations to the standalone hardware driver."
 )]
 
-use std::io::{self, Read};
+use std::io::Read;
 use std::path::Path;
 
 use anyhow::ensure;
@@ -15,27 +15,7 @@ use hebbian_rua_controller::guard::{self, GuardOutcome, GuardedArm, GuardedPlant
 use hebbian_rua_controller::plant::{CommunicationFailure, Feedback, Plant};
 use hebbian_so101::config::FeetechConfig;
 pub use hebbian_so101::driver::BusTiming;
-use hebbian_so101::driver::{SerialBus, Servos};
-
-fn serial_bus_may_be_busy(error: &anyhow::Error) -> bool {
-    let retryable_io_kind = |kind| {
-        matches!(
-            kind,
-            io::ErrorKind::WouldBlock | io::ErrorKind::ResourceBusy
-        )
-    };
-    error
-        .downcast_ref::<io::Error>()
-        .is_some_and(|error| retryable_io_kind(error.kind()))
-        || error
-            .downcast_ref::<serialport::Error>()
-            .is_some_and(|error| match error.kind() {
-                // WHY: serialport also maps failures to acquire exclusivity to NoDevice.
-                serialport::ErrorKind::NoDevice => true,
-                serialport::ErrorKind::Io(kind) => retryable_io_kind(kind),
-                serialport::ErrorKind::InvalidInput | serialport::ErrorKind::Unknown => false,
-            })
-}
+use hebbian_so101::driver::{SerialBus, SerialPortFailure, Servos, serial_port_failure};
 
 pub type HardwarePlant = GuardedPlant<ServoPlant<SerialBus>>;
 
@@ -55,29 +35,6 @@ fn open_servos(config: &ControllerConfig) -> anyhow::Result<Servos<SerialBus>> {
     Servos::open(hardware_bus(config)?)
 }
 
-const SERVO_TUNING_REGISTERS: &[&str] = &[
-    "p_coefficient",
-    "i_coefficient",
-    "d_coefficient",
-    "acceleration",
-    "maximum_acceleration",
-    "acceleration_multiplier",
-    "minimum_startup_force",
-    "cw_dead_zone",
-    "ccw_dead_zone",
-    "return_delay_time",
-    "torque_limit",
-    "max_torque_limit",
-    "protective_torque",
-    "overload_torque",
-    "protection_current",
-    "protection_time",
-    "goal_speed",
-    "maximum_velocity_limit",
-    "operating_mode",
-    "unloading_condition",
-];
-
 pub struct HardwareInspection<'a> {
     pub motor_ids: &'a [u8],
     pub registers: Vec<(String, Result<Vec<i64>, String>)>,
@@ -90,7 +47,7 @@ pub fn inspect_hardware(
     report: impl FnOnce(HardwareInspection<'_>),
 ) -> anyhow::Result<()> {
     let servos = open_servos(config).map_err(|error| {
-        if serial_bus_may_be_busy(&error) {
+        if serial_port_failure(&error) == Some(SerialPortFailure::PossiblyBusy) {
             error.context("A running RUA server or another process may be holding the serial port")
         } else {
             error
@@ -99,7 +56,7 @@ pub fn inspect_hardware(
     let mut plant = ServoPlant::new(servos);
     plant.preflight()?;
     let feedback = plant.read_feedback()?;
-    let registers = plant.servos.dump_registers(SERVO_TUNING_REGISTERS);
+    let registers = plant.servos.inspect_tuning();
     report(HardwareInspection {
         motor_ids: plant.servos.driven_ids(),
         registers,
@@ -118,17 +75,7 @@ pub fn open_hardware_plant(
     config_path: &Path,
 ) -> anyhow::Result<HardwarePlant> {
     let servos = open_servos(config).map_err(|error| {
-        let unavailable_port = error
-            .downcast_ref::<serialport::Error>()
-            .is_some_and(|error| {
-                matches!(
-                    error.kind(),
-                    serialport::ErrorKind::Io(
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::TimedOut
-                    )
-                )
-            });
-        if unavailable_port || serial_bus_may_be_busy(&error) {
+        if serial_port_failure(&error).is_some() {
             let message = error.to_string();
             error.context(CommunicationFailure(message))
         } else {
@@ -160,7 +107,7 @@ pub fn run_hardware_guard(
 
 impl GuardedArm for ServoPlant<SerialBus> {
     fn bus_may_be_busy(error: &anyhow::Error) -> bool {
-        serial_bus_may_be_busy(error)
+        serial_port_failure(error) == Some(SerialPortFailure::PossiblyBusy)
     }
 
     fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)> {

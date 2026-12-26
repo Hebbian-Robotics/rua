@@ -65,6 +65,9 @@ set `SCCACHE_BASEDIRS` to the same absolute path.
 
 The [Check workflow](../.github/workflows/check.yml) and
 [lane classifier](../.github/scripts/check_lanes.py) define CI coverage.
+The required integration check includes the Windows client whenever selected.
+Changes limited to the source-doc-lint installer, checksums or policy run the
+comment check without building SDKs.
 Changes limited to the Rust SDK or Python bindings run focused Rust checks on
 both CI platforms. For other Rust pull requests limited to `src/**/*.rs` files
 inside workspace packages, the [package selector](../.github/scripts/rust_packages.py)
@@ -216,6 +219,12 @@ uv lock --upgrade --project examples/mujoco_sim
 pnpm update --recursive --include-workspace-root --lockfile-only
 cargo update
 ```
+
+After a Cargo refresh, check `cargo tree --locked -p livekit-cameras -d` for
+multiple versions of `livekit-protocol`. The pinned LiveKit SDK exchanges protocol
+types with its helper crates. If a helper update pulls in a different protocol
+version, use `cargo update -p <crate> --precise <version>` to keep the helpers
+aligned with the SDK and run the media tests.
 
 For dependencies we maintain, make and validate generic fixes upstream before
 changing manifest versions or Git revisions and refreshing the corresponding locks.

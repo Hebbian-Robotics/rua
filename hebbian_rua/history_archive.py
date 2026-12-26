@@ -228,21 +228,23 @@ def _copy_recording(
 
 
 def _merge_agent_events(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
-    for event_id, task_id, received, payload, robot_id in source.execute(
-        "SELECT event_id, task_id, received_unix_nano, payload, robot_id "
+    for event_id, task_id, received, payload, robot_id, session_id in source.execute(
+        "SELECT event_id, task_id, received_unix_nano, payload, robot_id, session_id "
         "FROM agent_events ORDER BY sequence"
     ):
         existing = target.execute(
-            "SELECT task_id, payload FROM agent_events WHERE event_id = ?", (event_id,)
+            "SELECT task_id, payload, robot_id, session_id "
+            "FROM agent_events WHERE event_id = ?",
+            (event_id,),
         ).fetchone()
         if existing is None:
             target.execute(
                 "INSERT INTO agent_events "
-                "(event_id, task_id, received_unix_nano, payload, robot_id) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (event_id, task_id, received, payload, robot_id),
+                "(event_id, task_id, received_unix_nano, payload, robot_id, session_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (event_id, task_id, received, payload, robot_id, session_id),
             )
-        elif existing != (task_id, payload):
+        elif existing != (task_id, payload, robot_id, session_id):
             raise HistoryArchiveError(f"Conflicting agent event ID {event_id}")
 
 
@@ -268,22 +270,24 @@ def _merge_job_events(
 
 
 def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> None:
-    for run_id, instance_id, submitted, robot_id in source.execute(
-        "SELECT run_id, server_instance_id, submitted_unix_nano, robot_id FROM job_submissions"
+    for run_id, instance_id, submitted, robot_id, session_id in source.execute(
+        "SELECT run_id, server_instance_id, submitted_unix_nano, robot_id, session_id "
+        "FROM job_submissions"
     ):
         existing = target.execute(
-            "SELECT server_instance_id, submitted_unix_nano FROM job_submissions "
+            "SELECT server_instance_id, submitted_unix_nano, robot_id, session_id "
+            "FROM job_submissions "
             "WHERE run_id = ?",
             (run_id,),
         ).fetchone()
         if existing is None:
             target.execute(
                 "INSERT INTO job_submissions "
-                "(run_id, server_instance_id, submitted_unix_nano, robot_id) "
-                "VALUES (?, ?, ?, ?)",
-                (run_id, instance_id, submitted, robot_id),
+                "(run_id, server_instance_id, submitted_unix_nano, robot_id, session_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (run_id, instance_id, submitted, robot_id, session_id),
             )
-        elif existing != (instance_id, submitted):
+        elif existing != (instance_id, submitted, robot_id, session_id):
             raise HistoryArchiveError(f"Conflicting job run ID {run_id}")
         _merge_job_events(target, source, run_id)
 

@@ -118,9 +118,19 @@ impl JobStep {
     }
 }
 
+/// The role attributed to a job in execution history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OperatorRole {
+    /// A model loop, started from the terminal or the agent server.
+    Agent,
+    /// A person driving the arms from the viewer's manual controls.
+    Manual,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobOperator {
-    pub holder: crate::OperatorRole,
+    pub holder: OperatorRole,
     pub label: String,
 }
 
