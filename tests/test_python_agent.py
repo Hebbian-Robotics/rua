@@ -1,12 +1,15 @@
 import asyncio
 import json
+import math
 import os
 import subprocess
 import sys
 from base64 import b64encode
-from collections.abc import Awaitable, Callable
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
+from contextlib import aclosing, asynccontextmanager, contextmanager
+from functools import partial
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from opentelemetry import trace
@@ -14,6 +17,8 @@ from opentelemetry import trace
 from examples.python.agent_quickstart import (
     AgentRobotTools,
     Provider,
+    UnavailableControlGroup,
+    agent_policy,
     run_anthropic,
     run_gemini,
     run_openai,
@@ -24,15 +29,26 @@ from hebbian_rua import (
     RobotTools,
     RuaClient,
     agent_task,
+    create_robot_tool_catalog,
 )
 from hebbian_rua.client.contract.server_api import (
     AgentTaskFinished,
     AgentTaskStarted,
+    ControlGroupMode,
     HistoryQuery,
     JobRunCanceled,
     JobRunRunning,
+    PlantAccess,
+    RobotControlGroupCapabilities,
+    RobotDescription,
 )
-from tests.fixture_server import CONTROL_GROUP, running_server
+from tests.fixture_server import (
+    CONTROL_GROUP,
+    REPOSITORY_ROOT,
+    ServerProcess,
+    running_server,
+    wait_until_server_live,
+)
 from tests.fixture_server_http import scripted_http_server, state_message
 
 
@@ -224,16 +240,17 @@ def test_finish_reports_completion_and_rejects_combined_robot_actions(
         asyncio.run(exercise())
 
 
-def provider_reply(provider: Provider, first_turn: bool) -> dict[str, object]:
-    calls = (
-        [
-            ("live", "observe_robot", {}),
-            ("progress", "task_progress", {}),
-            ("missing-history", "observe_robot", {"source": "last_job_run"}),
-        ]
-        if first_turn
-        else []
-    )
+def provider_reply(
+    provider: Provider,
+    first_turn: bool,
+    *,
+    initial_calls: Sequence[tuple[str, str, object]] = (
+        ("live", "observe_robot", {}),
+        ("progress", "task_progress", {}),
+        ("missing-history", "observe_robot", {"source": "last_job_run"}),
+    ),
+) -> dict[str, object]:
+    calls = initial_calls if first_turn else ()
     match provider:
         case "openai":
             return {
@@ -286,6 +303,195 @@ def provider_reply(provider: Provider, first_turn: bool) -> dict[str, object]:
             }
 
 
+@asynccontextmanager
+async def scripted_provider(
+    requests: list[str], reply: Callable[[bool], dict[str, object]]
+) -> AsyncGenerator[str]:
+    async def respond(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        try:
+            headers = (await reader.readuntil(b"\r\n\r\n")).decode().splitlines()
+            lengths = [
+                int(line.split(":", 1)[1])
+                for line in headers
+                if line.lower().startswith("content-length:")
+            ]
+            requests.append((await reader.readexactly(lengths[0])).decode())
+            payload = json.dumps(reply(len(requests) == 1)).encode()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                + f"Content-Length: {len(payload)}\r\n\r\n".encode()
+                + payload
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async with await asyncio.start_server(respond, "127.0.0.1", 0) as server:
+        yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+
+
+@contextmanager
+def example_server(
+    executable: Path,
+    directory: Path,
+    example: Literal["rotary_joint", "observation_only"],
+) -> Generator[str]:
+    profile = REPOSITORY_ROOT / "examples" / example
+    server = ServerProcess(
+        [
+            "--config",
+            str(profile / "server.json"),
+            "--configuration-directory",
+            str(profile / "configuration"),
+            "--work-directory",
+            str(directory / "work"),
+            "--recordings-directory",
+            str(directory / "recordings"),
+            "--trace-directory",
+            str(directory / "traces"),
+            "--local-only-no-remote-cameras",
+            "--http-address",
+            "127.0.0.1:0",
+            "--media-address",
+            "127.0.0.1:0",
+        ],
+        executable,
+        directory / "workspaces.sqlite3",
+    )
+    try:
+        address = server.http_server()
+        wait_until_server_live(address)
+        yield address
+    finally:
+        server.stop()
+
+
+def test_agent_prefers_pose_goals_and_scopes_gripper_access_by_group() -> None:
+    def pose_group(access: PlantAccess) -> RobotControlGroupCapabilities:
+        return RobotControlGroupCapabilities(
+            joint_count=2,
+            joint_names=["pan", "tilt"],
+            supports_pose_moves=True,
+            supports_joint_moves=True,
+            gripper_access=access,
+        )
+
+    description = RobotDescription(
+        control_groups={
+            "left": pose_group(PlantAccess.commandable),
+            "right": pose_group(PlantAccess.observation_only),
+        }
+    )
+    for group_name in ("left", "right"):
+        policy = agent_policy(description, group_name)
+        tools = {
+            tool.name: tool for tool in create_robot_tool_catalog(policy.configuration)
+        }
+        assert "preview_pose" in tools
+        assert "rehome" not in tools
+        schema = json.dumps(tools["run_job"].parameters_schema)
+        assert "position_mm" in schema
+        assert "joints_degrees" not in schema
+        assert ("gripper_opening" in schema) == (group_name == "left")
+
+
+@pytest.mark.server
+def test_agent_rejects_read_only_feedback_before_enable_or_model_call(
+    server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[str] = []
+
+    async def exercise(address: str) -> None:
+        async with (
+            scripted_provider(requests, partial(provider_reply, "openai")) as origin,
+            RuaClient(address) as client,
+            client.session(record=False),
+        ):
+            monkeypatch.setenv("OPENAI_BASE_URL", origin)
+            monkeypatch.setenv("OPENAI_API_KEY", "local-test-key")
+            with pytest.raises(UnavailableControlGroup, match="observation-only"):
+                await run_task(
+                    client,
+                    "openai",
+                    "fixture-model",
+                    "Open the gripper",
+                    "arm",
+                    [],
+                    tracer_provider=trace.NoOpTracerProvider(),
+                )
+            state = await client.control_group("arm").state()
+            assert state.mode == ControlGroupMode.disabled
+            assert state.last_command is None
+            assert requests == []
+
+    with example_server(server_binary, tmp_path, "observation_only") as address:
+        asyncio.run(exercise(address))
+
+
+@pytest.mark.server
+def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
+    server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[str] = []
+    reply = partial(
+        provider_reply,
+        "openai",
+        initial_calls=(
+            ("preview", "preview_pose", {}),
+            ("grip", "run_job", {"purpose": "Open", "steps": [{"gripper_opening": 1}]}),
+            (
+                "rotate",
+                "run_job",
+                {
+                    "purpose": "Turn 30 degrees",
+                    "steps": [{"goal": {"joints_degrees": [30]}}],
+                },
+            ),
+        ),
+    )
+
+    async def exercise(address: str) -> None:
+        async with (
+            asyncio.timeout(30),
+            scripted_provider(requests, reply) as origin,
+            RuaClient(address) as client,
+            client.session(record=False),
+        ):
+            monkeypatch.setenv("OPENAI_BASE_URL", origin)
+            monkeypatch.setenv("OPENAI_API_KEY", "local-test-key")
+            await run_task(
+                client,
+                "openai",
+                "fixture-model",
+                "Rotate",
+                "turntable",
+                [],
+                tracer_provider=trace.NoOpTracerProvider(),
+            )
+            state = await client.control_group("turntable").state()
+            assert state.measured_joints == pytest.approx([math.pi / 6], abs=0.01)
+
+    with example_server(server_binary, tmp_path, "rotary_joint") as address:
+        asyncio.run(exercise(address))
+    first, second = map(json.loads, requests)
+    tools = {tool["name"]: tool for tool in first["tools"]}
+    assert set(tools) == {"run_job", "stop", "observe_robot", "task_progress", "finish"}
+    assert '["rotation"]' in first["instructions"]
+    assert "SO-101" not in first["instructions"]
+    schema = json.dumps(tools["run_job"]["parameters"])
+    assert "joints_degrees" in schema
+    assert "position_mm" not in schema
+    assert "gripper_opening" not in schema
+    preview, grip, rotate, observation = second["input"]
+    assert "not available" in preview["output"]
+    assert "not available" in grip["output"]
+    assert json.loads(rotate["output"])["phase"]["state"] == "completed"
+    assert "measured_joints_degrees" in observation["content"][0]["text"]
+
+
 @pytest.mark.parametrize(
     ("provider", "run_agent", "base_url_variable"),
     [
@@ -302,28 +508,6 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
 ) -> None:
     requests: list[str] = []
     expected_ids = ["live", "progress", "missing-history"]
-
-    async def respond(
-        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
-        try:
-            headers = (await reader.readuntil(b"\r\n\r\n")).decode().splitlines()
-            lengths = [
-                int(line.split(":", 1)[1])
-                for line in headers
-                if line.lower().startswith("content-length:")
-            ]
-            requests.append((await reader.readexactly(lengths[0])).decode())
-            payload = json.dumps(provider_reply(provider, len(requests) == 1)).encode()
-            writer.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
-                + f"Content-Length: {len(payload)}\r\n\r\n".encode()
-                + payload
-            )
-            await writer.drain()
-        finally:
-            writer.close()
-            await writer.wait_closed()
 
     async def capture_observation() -> object:
         sampled_at, frame = (
@@ -350,11 +534,10 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
     async def exercise() -> None:
         async with (
             asyncio.timeout(10),
-            await asyncio.start_server(respond, "127.0.0.1", 0) as provider_server,
+            scripted_provider(requests, partial(provider_reply, provider)) as origin,
             scripted_http_server(capture_observation=capture_observation) as server,
         ):
-            port = provider_server.sockets[0].getsockname()[1]
-            monkeypatch.setenv(base_url_variable, f"http://127.0.0.1:{port}")
+            monkeypatch.setenv(base_url_variable, origin)
             monkeypatch.setenv(f"{provider.upper()}_API_KEY", "local-test-key")
             monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "false")
             monkeypatch.delenv("GOOGLE_API_KEY", raising=False)

@@ -12,6 +12,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
+from dataclasses import dataclass
 from functools import partial
 from itertools import count
 from typing import Annotated, Literal, TypedDict, cast
@@ -29,28 +30,33 @@ from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from hebbian_rua import (
     AgentTask,
     RobotToolCall,
+    RobotToolConfiguration,
     RobotToolResult,
     RobotTools,
     RobotToolSpec,
     RuaClient,
     TaskOutcome,
     agent_task,
-    filter_job_actions,
 )
 from hebbian_rua.client.contract.server_api import (
     CommandRefused,
     ControlGroupMode,
     JobTraceContext,
+    PlantAccess,
     RejectionReason,
+    RobotDescription,
 )
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.robot_tools import CallWrapper
+from hebbian_rua.client.llm.tool_catalog import JobAction, RobotToolName
 from hebbian_rua.client.rua_client import commands_parented_to
 from hebbian_rua.client.server_types import jobs_traced_with
 
 CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 
 Set a model-provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY).
+Select one commandable group with --control-group. The agent enables it
+before handing the model its motion tools.
 Connect to a server with a physical robot whenever available. Reserve simulation
 for testing without hardware.
 Select available views with --camera wrist --camera overhead.
@@ -141,6 +147,58 @@ class TaskProgressArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     plan: PlanArguments | None = None
     notes: list[str] | None = None
+
+
+class UnavailableControlGroup(LookupError):
+    pass
+
+
+@dataclass(frozen=True)
+class AgentPolicy:
+    configuration: RobotToolConfiguration
+    instructions: str
+
+
+def agent_policy(description: RobotDescription, control_group: str) -> AgentPolicy:
+    capabilities = description.control_groups.get(control_group)
+    if capabilities is None:
+        raise UnavailableControlGroup(
+            f"The server has no control group {control_group}"
+        )
+
+    actions: set[JobAction] = set()
+    tools: list[RobotToolName] = ["run_job"]
+    instructions = [f"Operate only control group {json.dumps(control_group)}."]
+    if capabilities.supports_pose_moves:
+        actions.add("pose")
+        tools.append("preview_pose")
+        instructions.append(
+            "Use Cartesian targets in the server world frame. Preview answers a "
+            "specific feasibility question without moving. For a limited move, "
+            "pose_limited.advice, when present, describes the shortfall, where "
+            "the tool went, and a reachable alternative."
+        )
+    elif capabilities.supports_joint_moves:
+        actions.add("joints")
+        instructions.append(
+            "For each goal and waypoint, supply joints_degrees as an array of "
+            f"length {capabilities.joint_count} in the order "
+            f"{json.dumps(capabilities.joint_names)}."
+        )
+    if capabilities.gripper_access == PlantAccess.commandable:
+        actions.add("gripper")
+        instructions.append("Set gripper_opening from 0 (closed) to 1 (fully open).")
+    if not actions:
+        raise UnavailableControlGroup(
+            f"Control group {control_group!r} is observation-only. "
+            "Select a commandable group with --control-group."
+        )
+    return AgentPolicy(
+        configuration=RobotToolConfiguration(
+            job_actions=frozenset(actions), tools=(*tools, "stop", "observe_robot")
+        ),
+        instructions=" ".join(instructions),
+    )
 
 
 def must_stop_after_tools(results: Sequence[RobotToolResult]) -> bool:
@@ -343,7 +401,7 @@ class AgentRobotTools(RobotTools):
             and await self.observation_is_stale(expected_revisions)
         ):
             detail = (
-                "The arm changed before this batch ran. "
+                "The control group changed before this batch ran. "
                 "Re-evaluate from the fresh observation."
             )
             return [
@@ -674,39 +732,56 @@ async def run_task(
     async with agent_task(
         server, task, report_error=lambda message: print(message, file=sys.stderr)
     ) as lifecycle:
+        description = await server.describe_robot()
+        policy = agent_policy(description, control_group_name)
         robot = lifecycle.robot_tools(
             AgentRobotTools(
-                server, control_group_name, optional_cameras=cameras
-            ).map_tools(filter_job_actions(lambda action: action != "joints"))
+                server,
+                control_group_name,
+                optional_cameras=cameras,
+                configuration=policy.configuration,
+            )
         )
         robot.tracer_provider = tracer_provider
         robot.task = lifecycle
+        # WHY: The general pose conventions include tool frames and jaw orientation.
+        context = (
+            await robot.context() if "pose" in policy.configuration.job_actions else {}
+        )
+        if len(description.control_groups) > 1:
+            # WHY: A robot-wide description may belong to another group's profile.
+            context["server"] = description.control_groups[
+                control_group_name
+            ].model_dump(mode="json")
+        elif not context:
+            context["server"] = {
+                "robot": description.robot,
+                "description": description.description,
+            }
         instructions = (
             "Use the robot tools to carry out the task. You are operating in a "
-            "supervised development workspace. Operate the configured SO-101 using "
-            "Cartesian targets and gripper actions. Pose targets are in the server "
-            "world frame. In the standard SO-101 layout, +X is forward, +Y is left "
-            "when facing +X, and +Z is up. Camera image directions depend on the camera "
-            "pose. Choose the next useful action for the task. Preview "
-            "answers a specific feasibility question without moving the arm. The loop "
-            "supplies arm state and available camera images after action batches when "
+            f"supervised development workspace. {policy.instructions} "
+            "Camera image directions depend on the camera pose. Check workspace "
+            "clearance before moving. The loop supplies control group state "
+            "and available camera images after action batches when "
             "the run continues. Observe can supply an additional view or wait for a "
-            "scene change. For a limited move, pose_limited.advice, when present, "
-            "describes the shortfall, where the arm went, and a reachable alternative. "
-            "A stopped_short move settled outside tolerance. Its completion detail "
-            "describes the remaining error, which does not identify the cause on its "
-            "own. Use the outcome and observations to decide whether to revise the "
-            "target or finish. Use task_progress to keep the task plan and the run's "
-            "notes; it may accompany robot tools in the same turn. Call it with no "
-            "fields to read both back if earlier turns were summarized away. "
+            "scene change. A stopped_short move settled outside tolerance. Its "
+            "completion detail describes the remaining error, which does not identify "
+            "the cause on its own. Use the outcome and observations to decide "
+            "whether to revise the target or finish. Use task_progress to keep the "
+            "task plan and the run's notes. It may accompany robot tools in the "
+            "same turn. Call it with no fields to read both back if earlier "
+            "turns were summarized away. "
             "Call finish alone to report the task outcome. "
-            "Robot context: " + json.dumps(await robot.context())
+            "Robot context: " + json.dumps(context)
         )
         control_group = server.control_group(control_group_name)
         if (await control_group.state()).mode != ControlGroupMode.holding:
             enabled = await control_group.enable()
             if not enabled.completed:
-                raise RuntimeError(f"Could not enable the arm: {enabled}")
+                raise RuntimeError(
+                    f"Could not enable {control_group_name!r}: {enabled}"
+                )
         match provider:
             case "openai":
                 await run_openai(
@@ -752,7 +827,8 @@ async def main(
         bool, Parameter(help="Use GPT-6.3 Astra persistent reasoning.", negative=False)
     ] = False,
     control_group: Annotated[
-        str | None, Parameter(help="Arm name. Defaults to the server's sole arm.")
+        str | None,
+        Parameter(help="Control group name. Defaults to the server's sole group."),
     ] = None,
     camera: Annotated[
         tuple[str, ...],
@@ -819,17 +895,21 @@ async def main(
             except ValueError as error:
                 command_line.error_console.print(str(error), markup=False)
                 return 2
-            async with client.session(record=record):
-                await run_task(
-                    client,
-                    provider,
-                    model,
-                    task,
-                    control_group_name,
-                    list(camera),
-                    tracer_provider=tracer_provider,
-                    persistent_reasoning=persistent_reasoning,
-                )
+            try:
+                async with client.session(record=record):
+                    await run_task(
+                        client,
+                        provider,
+                        model,
+                        task,
+                        control_group_name,
+                        list(camera),
+                        tracer_provider=tracer_provider,
+                        persistent_reasoning=persistent_reasoning,
+                    )
+            except UnavailableControlGroup as error:
+                command_line.error_console.print(str(error), markup=False)
+                return 2
     return None
 
 

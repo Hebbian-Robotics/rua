@@ -43,8 +43,11 @@ If hardware is unavailable, use the [simulation quickstart](../../docs/simulatio
 
 Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY` in the environment
 or `.env`. Configure LiveKit on the server for the normal camera workflow.
-[`agent_quickstart.py`](agent_quickstart.py) enables the arm and gives the model
-motion tools. Pass the provider. OpenAI defaults to GPT-6.3 Astra. Other providers require a model ID.
+[`agent_quickstart.py`](agent_quickstart.py) enables one control group and
+gives the model motion tools. If the server has several groups, select one
+with `--control-group NAME`. The example exits before enabling a read-only
+group. Pass the provider. OpenAI defaults to GPT-6.3 Astra. Other providers
+require a model ID.
 
 ```sh
 uv run agent_quickstart.py --provider openai \
@@ -52,11 +55,22 @@ uv run agent_quickstart.py --provider openai \
     "Describe what you see. Keep the arm still."
 ```
 
+For a server built from this checkout, use the matching SDK from the
+repository root with `uv run --locked python examples/python/agent_quickstart.py`
+and the same arguments.
+
 Add `--persistent-reasoning` to opt in on GPT-6.3 Astra. The example polls
 OpenAI in background mode and includes the hosted clock on each turn. The
 deadline is 24 hours and includes time spent waiting on robot tools.
 
-Run `uv run agent_quickstart.py --help` for arm, camera, server, and model
+The example checks the selected group's capabilities with `describe_robot()`.
+It offers Cartesian goals and pose previews when available. For a
+[joint-only group](../rotary_joint/README.md), it asks the model for
+`joints_degrees` in the group's reported joint order. It offers gripper
+actions only when `gripper_access` is `commandable`. The same tool configuration
+limits both the model's choices and the calls the agent accepts.
+
+Run `uv run agent_quickstart.py --help` for control group, camera, server, and model
 options. See [Write your own loop](../../docs/write-your-own-loop.md) and
 [Model output](../../docs/model-output.md) when adapting the example.
 
