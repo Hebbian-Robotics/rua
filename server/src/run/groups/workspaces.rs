@@ -7,6 +7,7 @@ mod live;
 mod mcp;
 mod recordings;
 mod robots;
+mod routes;
 mod session_limits;
 mod tokens;
 mod viewers;
@@ -274,7 +275,7 @@ pub(super) fn routes(
             .with_state(state)
             .layer(Extension(Actor::Local))
             .route_layer(middleware::from_fn_with_state(address, local_operator)),
-        Access::SharedIdentity(provider) => identity::routes(*provider, state, minimum),
+        Access::SharedIdentity(provider) => routes::routes(*provider, state, minimum),
     }
 }
 
