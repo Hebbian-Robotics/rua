@@ -73,9 +73,9 @@ def test_archive_trace_links_events_only_to_the_submitting_robot(
 
 
 @pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
-@pytest.mark.parametrize("legacy", [False, True], ids=["export", "legacy"])
+@pytest.mark.parametrize("snapshots", ["export", "legacy", "overlap"])
 def test_merged_traces_keep_unidentified_robots_separate(
-    tmp_path: Path, *, reverse: bool, legacy: bool
+    tmp_path: Path, *, reverse: bool, snapshots: str
 ) -> None:
     archives = []
     for run_id in ("local", "other"):
@@ -86,7 +86,7 @@ def test_merged_traces_keep_unidentified_robots_separate(
                 """
                 CREATE TABLE job_submissions (
                     run_id TEXT PRIMARY KEY, server_instance_id TEXT,
-                    submitted_unix_nano TEXT, robot_id TEXT
+                    submitted_unix_nano TEXT, robot_id TEXT, session_id TEXT
                 );
                 CREATE TABLE job_events (
                     sequence INTEGER PRIMARY KEY, run_id TEXT, received_unix_nano TEXT,
@@ -94,12 +94,13 @@ def test_merged_traces_keep_unidentified_robots_separate(
                 );
                 CREATE TABLE agent_events (
                     sequence INTEGER PRIMARY KEY, event_id TEXT UNIQUE, task_id TEXT,
-                    received_unix_nano TEXT, robot_id TEXT, payload TEXT
+                    received_unix_nano TEXT, robot_id TEXT, session_id TEXT, payload TEXT
                 );
                 """
             )
             history.execute(
-                "INSERT INTO job_submissions VALUES (?, ?, '1', NULL)", (run_id, run_id)
+                "INSERT INTO job_submissions VALUES (?, ?, '1', NULL, NULL)",
+                (run_id, run_id),
             )
             history.execute(
                 """
@@ -109,18 +110,23 @@ def test_merged_traces_keep_unidentified_robots_separate(
                 (run_id,),
             )
             if run_id == "local":
+                if snapshots == "overlap":
+                    history.commit()
+                    early = tmp_path / "before-agent-events"
+                    export_history(source, early)
+                    archives.append(early)
                 history.execute(
                     """
                     INSERT INTO agent_events VALUES
-                        (1, 'turn', 'pick', '1', NULL, '{"event":{"kind":"model_turn","turn_id":"t"}}'),
-                        (2, 'result', 'pick', '2', NULL, '{"event":{"kind":"tool_result","turn_id":"t","tool_call_id":"call"}}'),
-                        (3, 'app', 'pick', '3', NULL, '{"event":{"kind":"app_tool_call","tool_call_id":"call"}}'),
-                        (4, 'outcome', 'pick', '4', NULL, '{"event":{"kind":"task_finished"}}')
+                        (1, 'turn', 'pick', '1', NULL, NULL, '{"event":{"kind":"model_turn","turn_id":"t"}}'),
+                        (2, 'result', 'pick', '2', NULL, NULL, '{"event":{"kind":"tool_result","turn_id":"t","tool_call_id":"call"}}'),
+                        (3, 'app', 'pick', '3', NULL, NULL, '{"event":{"kind":"app_tool_call","tool_call_id":"call"}}'),
+                        (4, 'outcome', 'pick', '4', NULL, NULL, '{"event":{"kind":"task_finished"}}')
                     """
                 )
             history.commit()
         # WHY: Older snapshots have only the original history tables for trace lookup.
-        if legacy:
+        if snapshots == "legacy":
             archives.append(source)
         else:
             archive = tmp_path / f"{run_id}-archive"
