@@ -22,14 +22,12 @@ use tokio::io::BufReader;
 use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
 
+use super::http_error::HttpFailure;
 use super::http_state::ServerHttpState;
 use super::job_http;
 use crate::runtime::{
-    CommandError, JobRuntime, PosePreviewBatchError, RequestError, SHUTTING_DOWN, ServerEvent,
-    SnapshotSubscription,
+    JobRuntime, PosePreviewBatchError, SHUTTING_DOWN, ServerEvent, SnapshotSubscription,
 };
-
-pub(super) type HttpFailure = (StatusCode, String);
 
 const WORKER_THREADS: usize = 2;
 pub(super) const OPERATION_WAIT: Duration = Duration::from_secs(20);
@@ -316,36 +314,6 @@ async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Res
         cameras,
     })
     .into_response()
-}
-
-pub(super) fn request_status(error: RequestError) -> StatusCode {
-    match error {
-        RequestError::InvalidOperationId => StatusCode::BAD_REQUEST,
-        RequestError::InstanceChanged => StatusCode::CONFLICT,
-    }
-}
-
-impl From<CommandError> for HttpFailure {
-    fn from(error: CommandError) -> Self {
-        let status = match &error {
-            CommandError::Request(request) => request_status(*request),
-            CommandError::ArmsUnavailable
-            | CommandError::AssignmentUnavailable(_)
-            | CommandError::StateUnavailable
-            | CommandError::AdmissionUnavailable
-            | CommandError::Full
-            | CommandError::LedgerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
-            CommandError::Conflict
-            | CommandError::Refused(_)
-            | CommandError::SessionRequired(_) => StatusCode::CONFLICT,
-            CommandError::Expired => StatusCode::GONE,
-            CommandError::NotRetained(_) => StatusCode::NOT_FOUND,
-            CommandError::OutcomeLost | CommandError::CommandOutcome(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
-        };
-        (status, error.to_string())
-    }
 }
 
 async fn read_operation(
