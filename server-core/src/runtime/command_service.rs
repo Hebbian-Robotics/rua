@@ -466,7 +466,7 @@ mod tests {
         let authority = Arc::new(MotionAuthority::new());
         let (link, endpoint) = Link::for_server(&config, Arc::clone(&authority)).unwrap();
         let server = JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default());
-        server.install_arms(
+        server.install_control_groups(
             BTreeMap::from([("arm".to_owned(), link.handle())]),
             authority,
         );

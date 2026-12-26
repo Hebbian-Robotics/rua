@@ -1,10 +1,10 @@
 use super::activity::{ActiveGroupMember, Activity, GroupReference, MotionStatus};
 use super::runner::{GroupWrite, PendingCycle, Runner};
-use crate::arm::{GroupMembership, Now};
+use crate::arm::{Now, SynchronizedMoveMembership};
 use crate::config::ControllerConfig;
 use crate::corner_path::{MotionSupervisor, ValidatedPlan};
 use crate::limits::Trip;
-use crate::motion_values::GroupId;
+use crate::motion_values::SynchronizedMoveId;
 use crate::plant::Plant;
 use crate::reference_filter::Reference;
 use hebbian_contracts::{Checkpoint, CommandOutcome, CornerPlan, Segment};
@@ -17,7 +17,7 @@ impl<P: Plant> Runner<'_, P> {
         }
     }
 
-    pub(super) fn last_group_failure(&self, group_id: &GroupId) -> Option<String> {
+    pub(super) fn last_group_failure(&self, group_id: &SynchronizedMoveId) -> Option<String> {
         let arm = &self.state.core;
         let record = arm
             .last_finished()
@@ -40,7 +40,7 @@ impl<P: Plant> Runner<'_, P> {
 const GROUP_SEGMENT_LABEL: &str = "group_target";
 
 pub(super) struct ActiveGroup {
-    id: GroupId,
+    id: SynchronizedMoveId,
     members: Vec<usize>,
     joint_counts: Vec<usize>,
     supervisor: MotionSupervisor,
@@ -51,7 +51,7 @@ pub(super) struct ActiveGroup {
 
 impl ActiveGroup {
     pub(super) fn form(
-        id: &GroupId,
+        id: &SynchronizedMoveId,
         members: Vec<usize>,
         plans: &[&ValidatedPlan],
         configs: &[&ControllerConfig],
@@ -175,7 +175,7 @@ impl ActiveGroup {
         &self.shares[index]
     }
 
-    fn matches(&self, group_id: &GroupId) -> bool {
+    fn matches(&self, group_id: &SynchronizedMoveId) -> bool {
         self.id == *group_id
     }
 
@@ -312,7 +312,7 @@ impl ActiveGroup {
 // into a group together, but each begins on its own cycle, so a group forms on
 // the first cycle when all of them have.
 pub(super) fn form_groups<P: Plant>(runners: &mut [Runner<'_, P>], groups: &mut Vec<ActiveGroup>) {
-    let mut candidates: Vec<GroupMembership> = Vec::new();
+    let mut candidates: Vec<SynchronizedMoveMembership> = Vec::new();
     for runner in runners.iter() {
         if let Some(member) = runner.group_member()
             && member.stop_reason.is_none()

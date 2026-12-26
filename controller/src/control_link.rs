@@ -14,7 +14,8 @@ use crate::arm_requests::{ArmHandle, arm_channel};
 use crate::config::ControllerConfig;
 use crate::controller_endpoint::ControllerEndpoint;
 use crate::motion_authority::{
-    ArmAdmission, ArmGate, CommandAuthority, GenerationTicket, MotionAuthority, SharedInterlocks,
+    CommandAuthority, ControlGroupAdmission, ControlGroupGate, GenerationTicket, MotionAuthority,
+    SharedInterlocks,
 };
 use crate::planning::Planner;
 use crate::preview::{Preview, PreviewRequest};
@@ -230,8 +231,8 @@ impl LinkHandle {
     }
 
     #[must_use]
-    pub fn gate(&self, expected_revision: Option<u64>) -> ArmGate {
-        ArmGate {
+    pub fn gate(&self, expected_revision: Option<u64>) -> ControlGroupGate {
+        ControlGroupGate {
             interlocks: Arc::clone(&self.shared.interlocks),
             expected_revision,
         }
@@ -360,11 +361,6 @@ impl LinkHandle {
             .find_map(|ticket| ticket.expected_for(&self.shared.generation))
     }
 
-    #[must_use]
-    pub fn fence_prior_submissions(&self) -> GenerationTicket {
-        GenerationTicket::fence(&self.shared.generation)
-    }
-
     pub fn submit_command_async(
         &self,
         command: hebbian_contracts::Command,
@@ -415,7 +411,7 @@ impl LinkHandle {
         actions: Vec<crate::action_step::PreparedArmAction>,
         fencing_tokens: BTreeMap<String, u64>,
         authority: SubmissionAuthority<'_>,
-        gates: &[ArmGate],
+        gates: &[ControlGroupGate],
         trace_context: Option<hebbian_contracts::TraceContext>,
         cancellation: &tokio::sync::watch::Receiver<bool>,
     ) -> Result<
@@ -424,20 +420,26 @@ impl LinkHandle {
         >,
         crate::arm::Rejection,
     > {
-        enqueue_with_lease(&self.shared, authority, ArmAdmission::Normal, gates, || {
-            // INVARIANT: Cancellation must acquire its fence after motion authority.
-            // Acquire the cancellation fence second and retain it through enqueue.
-            let cancelled = cancellation.borrow();
-            if *cancelled {
-                return Err(crate::arm::Rejection {
-                    reason: hebbian_contracts::RejectionReason::ArmBusy,
-                    detail: "Motion submission canceled".into(),
-                });
-            }
-            self.shared
-                .arm
-                .action_step_async(actions, fencing_tokens, trace_context)
-        })
+        enqueue_with_lease(
+            &self.shared,
+            authority,
+            ControlGroupAdmission::Normal,
+            gates,
+            || {
+                // INVARIANT: Cancellation must acquire its fence after motion authority.
+                // Acquire the cancellation fence second and retain it through enqueue.
+                let cancelled = cancellation.borrow();
+                if *cancelled {
+                    return Err(crate::arm::Rejection {
+                        reason: hebbian_contracts::RejectionReason::ArmBusy,
+                        detail: "Motion submission canceled".into(),
+                    });
+                }
+                self.shared
+                    .arm
+                    .action_step_async(actions, fencing_tokens, trace_context)
+            },
+        )
     }
 
     pub fn interrupt_async(
@@ -695,7 +697,7 @@ impl Link {
             config: Arc::new(config.clone()),
             next_client: Arc::new(AtomicU64::new(1)),
         };
-        shared.motion_authority.register_controller_arm(
+        shared.motion_authority.register_control_group(
             Arc::clone(&shared.generation),
             shared.controller_group.clone(),
         );
@@ -1034,8 +1036,8 @@ impl Hub {
 fn enqueue_with_lease<R>(
     shared: &Shared,
     authority: SubmissionAuthority<'_>,
-    admission: ArmAdmission,
-    gates: &[ArmGate],
+    admission: ControlGroupAdmission,
+    gates: &[ControlGroupGate],
     enqueue: impl FnOnce() -> Result<R, crate::arm::Rejection>,
 ) -> Result<R, crate::arm::Rejection> {
     shared.motion_authority.admit_generation(
@@ -1182,8 +1184,9 @@ mod tests {
         let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
         let (link, _link_endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let handle = link.handle();
-        let previous_execution = handle.fence_prior_submissions();
-        let current_execution = handle.fence_prior_submissions();
+        let previous_execution = handle.submission_generation();
+        let _stop = handle.interrupt_async(None).unwrap();
+        let current_execution = handle.submission_generation();
 
         assert!(handle.stop_run(&previous_execution).is_none());
 

@@ -120,7 +120,7 @@ impl JobRuntime {
         &self,
     ) -> Result<BTreeMap<String, hebbian_contracts::RobotArmCapabilities>, JobError> {
         use hebbian_contracts::RobotArmCapabilities;
-        let links = &self.assigned_arms()?.links;
+        let links = &self.assigned_control_groups()?.links;
         Ok(self
             .compilation_targets()?
             .iter()
@@ -140,7 +140,7 @@ impl JobRuntime {
     }
 
     pub fn compilation_targets(&self) -> Result<&BTreeMap<String, CompilationTarget>, JobError> {
-        let arms = &self.assigned_arms()?.links;
+        let arms = &self.assigned_control_groups()?.links;
         self.compilation_targets
             .get_or_init(|| {
                 super::compiled_jobs::server_targets(arms).map_err(|error| error.to_string())

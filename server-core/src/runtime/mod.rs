@@ -99,7 +99,7 @@ pub struct SnapshotSubscription {
     pub updates: broadcast::Receiver<ServerEvent>,
 }
 
-struct ArmAssignment {
+struct ControlGroupAssignment {
     links: BTreeMap<String, LinkHandle>,
     authority: Arc<MotionAuthority>,
 }
@@ -111,7 +111,7 @@ pub struct JobRuntime {
     assignment_invalidated: CancellationToken,
     current_assignment: OnceLock<AssignmentCheck>,
     sessions: OnceLock<RobotSessions>,
-    assignment: OnceLock<ArmAssignment>,
+    assignment: OnceLock<ControlGroupAssignment>,
     camera_inventory: OnceLock<CameraInventorySource>,
     cameras: OnceLock<JobCameraSource>,
     images: JobImages,
@@ -326,25 +326,25 @@ impl JobRuntime {
         self.assignment.get().map(|assignment| &assignment.links)
     }
 
-    fn assigned_arms(&self) -> Result<&ArmAssignment, JobError> {
+    fn assigned_control_groups(&self) -> Result<&ControlGroupAssignment, JobError> {
         self.assignment
             .get()
             .ok_or(JobError::Unavailable("Robot arms are not ready"))
     }
 
     // INVARIANT: Publish the links and their shared authority as one assignment.
-    fn install_arms(
+    fn install_control_groups(
         &self,
         links: BTreeMap<String, LinkHandle>,
         authority: Arc<MotionAuthority>,
     ) -> bool {
         self.assignment
-            .set(ArmAssignment { links, authority })
+            .set(ControlGroupAssignment { links, authority })
             .is_ok()
     }
 
     pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>, authority: Arc<MotionAuthority>) {
-        if !self.install_arms(arms.clone(), authority) {
+        if !self.install_control_groups(arms.clone(), authority) {
             return;
         }
         let snapshot_arms = arms.clone();

@@ -42,7 +42,7 @@ impl JobRuntime {
     // checks, or a history write must not authorize the request on a new session.
     fn capture_generations(&self) -> Result<SubmissionGenerations, JobError> {
         Ok(self
-            .assigned_arms()?
+            .assigned_control_groups()?
             .links
             .iter()
             .map(|(name, link)| (name.clone(), link.submission_generation()))
@@ -378,7 +378,7 @@ async fn execute_submission(
     trace_context: Option<hebbian_contracts::TraceContext>,
 ) -> Result<String, JobError> {
     runtime.check_accepting_jobs()?;
-    let assignment = runtime.assigned_arms()?;
+    let assignment = runtime.assigned_control_groups()?;
     let prepared = {
         let runtime = Arc::clone(&runtime);
         let program = request.program.clone();

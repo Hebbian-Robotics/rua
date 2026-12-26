@@ -18,21 +18,21 @@ impl<'a> MeasuredPositions<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GroupId(String);
+pub(crate) struct SynchronizedMoveId(String);
 
-impl From<String> for GroupId {
+impl From<String> for SynchronizedMoveId {
     fn from(value: String) -> Self {
         Self(value)
     }
 }
 
-impl From<&str> for GroupId {
+impl From<&str> for SynchronizedMoveId {
     fn from(value: &str) -> Self {
         Self(value.to_owned())
     }
 }
 
-impl GroupId {
+impl SynchronizedMoveId {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }

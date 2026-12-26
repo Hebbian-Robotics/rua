@@ -8,7 +8,9 @@ use hebbian_contracts::{
 };
 use hebbian_rua_controller::action_step::PreparedArmAction;
 use hebbian_rua_controller::control_link::{LinkHandle, SubmissionAuthority};
-use hebbian_rua_controller::motion_authority::{ArmGate, GenerationTicket, MotionAuthority};
+use hebbian_rua_controller::motion_authority::{
+    ControlGroupGate, GenerationTicket, MotionAuthority,
+};
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Duration, Instant, sleep_until};
 
@@ -67,7 +69,7 @@ struct ExecutionAdmission {
     history: JobHistory,
     owner: super::admission::AdmissionOwner,
     links: BTreeMap<String, LinkHandle>,
-    gates: Vec<ArmGate>,
+    gates: Vec<ControlGroupGate>,
     reservation: Arc<[GenerationTicket]>,
 }
 
@@ -971,7 +973,7 @@ pub(super) fn run_compiled_job(
     {
         return Err(ExecutionRefusal::FreshRevisionsRequired);
     }
-    validate_execution_arms(&links, &arms, &mut execution.expected_revisions)?;
+    validate_execution_groups(&links, &arms, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
         compilation_id: Some(execution.artifact.compilation.compilation_id.clone()),
@@ -982,11 +984,11 @@ pub(super) fn run_compiled_job(
         steps: vec![],
     };
     let cancellation_receiver = cancellation.subscribe();
-    let arm_generations = arms
+    let group_generations = arms
         .iter()
         .map(|arm| generations[arm].clone())
         .collect::<Vec<_>>();
-    let reservation = reserve_execution(&motion_authority, &links, &arms, &arm_generations)?;
+    let reservation = reserve_execution(&motion_authority, &group_generations)?;
     let admission = Arc::new(ExecutionAdmission {
         motion_authority,
         camera_checks,
@@ -1012,30 +1014,22 @@ pub(super) fn run_compiled_job(
 
 pub(super) fn reserve_execution(
     motion_authority: &MotionAuthority,
-    links: &BTreeMap<String, LinkHandle>,
-    arms: &[String],
-    arm_generations: &[GenerationTicket],
+    group_generations: &[GenerationTicket],
 ) -> Result<Arc<[GenerationTicket]>, ExecutionRefusal> {
     motion_authority
-        .reserve_run(arm_generations, || {
-            Ok::<_, ExecutionRefusal>(
-                arms.iter()
-                    .map(|arm| links[arm].fence_prior_submissions())
-                    .collect(),
-            )
-        })
-        .map_err(|failure| ExecutionRefusal::Admission(failure.detail))?
+        .reserve_run(group_generations)
+        .map_err(|failure| ExecutionRefusal::Admission(failure.detail))
 }
 
-pub(super) fn validate_execution_arms(
+pub(super) fn validate_execution_groups(
     links: &BTreeMap<String, LinkHandle>,
-    arms: &[String],
+    group_ids: &[String],
     expected_revisions: &mut BTreeMap<String, u64>,
 ) -> Result<(), ExecutionRefusal> {
-    for arm in arms {
+    for group_id in group_ids {
         let link = links
-            .get(arm)
-            .ok_or_else(|| ExecutionRefusal::UnknownArm(arm.clone()))?;
+            .get(group_id)
+            .ok_or_else(|| ExecutionRefusal::UnknownArm(group_id.clone()))?;
         if link.current_mode() == Some(ArmMode::Moving) {
             return Err(ExecutionRefusal::ArmBusy);
         }
@@ -1043,9 +1037,11 @@ pub(super) fn validate_execution_arms(
         if let Some(interlock) = interlocks.first() {
             return Err(ExecutionRefusal::Interlocked(interlock.clone()));
         }
-        expected_revisions.entry(arm.clone()).or_insert(revision);
+        expected_revisions
+            .entry(group_id.clone())
+            .or_insert(revision);
     }
-    expected_revisions.retain(|arm, _| arms.contains(arm));
+    expected_revisions.retain(|group_id, _| group_ids.contains(group_id));
     Ok(())
 }
 
@@ -1190,12 +1186,7 @@ mod tests {
         motion_authority: &MotionAuthority,
     ) -> Arc<[GenerationTicket]> {
         let generations = [handle.submission_generation()];
-        motion_authority
-            .reserve_run(&generations, || {
-                Ok::<_, ()>(Arc::from([handle.fence_prior_submissions()]))
-            })
-            .unwrap()
-            .unwrap()
+        motion_authority.reserve_run(&generations).unwrap()
     }
 
     fn admission_for_one_arm(
@@ -1442,7 +1433,7 @@ mod tests {
             }
         ));
         assert_eq!(recovered.steps, Vec::<Vec<ArmRecord>>::new());
-        let _ = handle.fence_prior_submissions();
+        let _stop = handle.interrupt_async(None).unwrap();
         let (_cancel, cancellation) = watch::channel(false);
         let result = admit_prepared_step(admission, dispatch, cancellation).await;
         assert!(

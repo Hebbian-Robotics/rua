@@ -108,10 +108,10 @@ impl JobRuntime {
         speed: Option<JointSpeed>,
         generation: &GenerationTicket,
     ) -> Result<(LinkHandle, Arc<[GenerationTicket]>), JobError> {
-        let assignment = self.assigned_arms()?;
+        let assignment = self.assigned_control_groups()?;
         let arms = std::slice::from_ref(arm);
         let mut revisions = BTreeMap::new();
-        executor::validate_execution_arms(&assignment.links, arms, &mut revisions)
+        executor::validate_execution_groups(&assignment.links, arms, &mut revisions)
             .map_err(JobError::ExecutionRefused)?;
         let link = assignment.links[arm].clone();
         if revisions[arm] != revision {
@@ -131,13 +131,9 @@ impl JobRuntime {
         if link.current_mode() != Some(ArmMode::Holding) {
             return Err(refused("Enable the arm and wait for it to hold"));
         }
-        let reservation = executor::reserve_execution(
-            &assignment.authority,
-            &assignment.links,
-            arms,
-            std::slice::from_ref(generation),
-        )
-        .map_err(JobError::ExecutionRefused)?;
+        let reservation =
+            executor::reserve_execution(&assignment.authority, std::slice::from_ref(generation))
+                .map_err(JobError::ExecutionRefused)?;
         Ok((link, reservation))
     }
     fn register_interactive(
@@ -225,7 +221,7 @@ impl JobRuntime {
             .map_err(|failure| refused(failure.detail()))?;
         let runtime = Arc::clone(self);
         let capture = request.capture_cameras.clone();
-        let authority = Arc::clone(&self.assigned_arms()?.authority);
+        let authority = Arc::clone(&self.assigned_control_groups()?.authority);
         let admitted = move |state: &mut super::admission::AdmissionState| -> Result<_, JobError> {
             runtime.check_accepting_jobs()?;
             runtime

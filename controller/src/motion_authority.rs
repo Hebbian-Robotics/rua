@@ -1,4 +1,4 @@
-// INVARIANT: Arm generations and active reservations are fenced under one authority lock. See docs/control-model.md for admission and interlock behavior.
+// INVARIANT: Control group generations and active reservations are fenced under one authority lock. See docs/control-model.md for admission and interlock behavior.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -26,7 +26,7 @@ impl GenerationTicket {
         }
     }
 
-    pub(crate) fn fence(generation: &Arc<AtomicU64>) -> Self {
+    fn fence(generation: &Arc<AtomicU64>) -> Self {
         Self {
             generation: Arc::clone(generation),
             expected: generation.fetch_add(1, Ordering::AcqRel) + 1,
@@ -50,7 +50,7 @@ pub(crate) enum CommandAuthority {
     Interrupt,
     Disable,
     ApproveRecovery,
-    Admit(ArmAdmission),
+    Admit(ControlGroupAdmission),
 }
 
 impl CommandAuthority {
@@ -59,40 +59,40 @@ impl CommandAuthority {
             Command::Stop | Command::Shutdown => Self::Interrupt,
             Command::ApproveRecovery => Self::ApproveRecovery,
             Command::Disable => Self::Disable,
-            Command::ClearFault => Self::Admit(ArmAdmission::ClearFault),
+            Command::ClearFault => Self::Admit(ControlGroupAdmission::ClearFault),
             Command::Enable
             | Command::Move { .. }
             | Command::StartLiveMotion { .. }
             | Command::FinishLiveMotion { .. }
             | Command::UpdateLiveMotion { .. }
             | Command::ReachPose { .. }
-            | Command::SetGripper { .. } => Self::Admit(ArmAdmission::Normal),
+            | Command::SetGripper { .. } => Self::Admit(ControlGroupAdmission::Normal),
         }
     }
 }
 
 #[derive(Debug, Default)]
-pub struct ArmInterlocks {
+pub struct ControlGroupInterlocks {
     active: Vec<Interlock>,
     revision: u64,
 }
 
-pub type SharedInterlocks = Arc<Mutex<ArmInterlocks>>;
+pub type SharedInterlocks = Arc<Mutex<ControlGroupInterlocks>>;
 
 #[derive(Clone)]
-pub struct ArmGate {
+pub struct ControlGroupGate {
     pub interlocks: SharedInterlocks,
     pub expected_revision: Option<u64>,
 }
 
 pub struct MotionAuthority {
     authority: Mutex<AuthorityState>,
-    arms: Mutex<Vec<RegisteredArm>>,
-    controller_groups: Mutex<BTreeMap<Arc<str>, bool>>,
     authority_changes: tokio::sync::watch::Sender<()>,
 }
 
 struct AuthorityState {
+    control_groups: Vec<RegisteredControlGroup>,
+    controller_readiness: BTreeMap<Arc<str>, bool>,
     controller: ControllerPresence,
     runs: Vec<Weak<[GenerationTicket]>>,
 }
@@ -114,13 +114,13 @@ enum ControllerPresence {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ArmAdmission {
+pub(crate) enum ControlGroupAdmission {
     Normal,
     Disable,
     ClearFault,
 }
 
-impl ArmAdmission {
+impl ControlGroupAdmission {
     fn blocks_on_interlocks(self) -> bool {
         match self {
             Self::Normal => true,
@@ -130,84 +130,75 @@ impl ArmAdmission {
 }
 
 #[derive(Clone)]
-struct RegisteredArm {
+struct RegisteredControlGroup {
     generation: Arc<AtomicU64>,
-    controller_group: Option<Arc<str>>,
+    controller_id: Option<Arc<str>>,
 }
 
 impl MotionAuthority {
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            authority: Mutex::new(AuthorityState {
-                runs: Vec::new(),
-                controller: ControllerPresence::Ready,
-            }),
-            arms: Mutex::new(Vec::new()),
-            controller_groups: Mutex::new(BTreeMap::new()),
-            authority_changes: tokio::sync::watch::Sender::new(()),
-        }
+        Self::with_controllers(ControllerPresence::Ready, BTreeMap::new())
     }
 
     #[must_use]
     pub fn for_controller_groups(groups: impl IntoIterator<Item = Arc<str>>) -> Self {
-        let mut motion_authority = Self::new();
-        motion_authority.authority = Mutex::new(AuthorityState {
-            runs: Vec::new(),
-            controller: ControllerPresence::Lost,
-        });
-        motion_authority.controller_groups =
-            Mutex::new(groups.into_iter().map(|name| (name, false)).collect());
-        motion_authority
+        Self::with_controllers(
+            ControllerPresence::Lost,
+            groups.into_iter().map(|name| (name, false)).collect(),
+        )
     }
 
-    pub fn controller_group_lost(&self, group: &str) {
+    fn with_controllers(
+        controller: ControllerPresence,
+        controller_readiness: BTreeMap<Arc<str>, bool>,
+    ) -> Self {
+        Self {
+            authority: Mutex::new(AuthorityState {
+                runs: Vec::new(),
+                controller,
+                control_groups: Vec::new(),
+                controller_readiness,
+            }),
+            authority_changes: tokio::sync::watch::Sender::new(()),
+        }
+    }
+
+    pub fn controller_group_lost(&self, controller_id: &str) {
+        self.set_controller_readiness(controller_id, false);
+    }
+
+    pub(crate) fn controller_group_ready(&self, controller_id: &str) {
+        self.set_controller_readiness(controller_id, true);
+    }
+
+    fn set_controller_readiness(&self, controller_id: &str, ready: bool) {
         let mut authority = self.authority.lock_unpoisoned();
-        let mut groups = self.controller_groups.lock_unpoisoned();
-        let Some(ready) = groups.get_mut(group) else {
+        let Some(previous) = authority.controller_readiness.get_mut(controller_id) else {
             return;
         };
-        if !std::mem::replace(ready, false) {
+        if std::mem::replace(previous, ready) == ready {
             return;
         }
-        for arm in self
-            .arms
-            .lock_unpoisoned()
-            .iter()
-            .filter(|arm| arm.controller_group.as_deref() == Some(group))
-        {
-            arm.generation.fetch_add(1, Ordering::AcqRel);
-        }
-        if !groups.values().any(|ready| *ready) {
-            authority.controller = ControllerPresence::Lost;
-        }
-        self.authority_changes.send_replace(());
-    }
-
-    pub(crate) fn controller_group_ready(&self, group: &str) {
-        let mut authority = self.authority.lock_unpoisoned();
-        if let Some(ready) = self.controller_groups.lock_unpoisoned().get_mut(group)
-            && !std::mem::replace(ready, true)
-        {
-            // INVARIANT: Work scoped to an offline arm must not carry over to its new session.
-            for arm in self
-                .arms
-                .lock_unpoisoned()
-                .iter()
-                .filter(|arm| arm.controller_group.as_deref() == Some(group))
-            {
-                arm.generation.fetch_add(1, Ordering::AcqRel);
+        // INVARIANT: Neither pre-disconnect work nor work captured offline survives a reconnect.
+        for group in &authority.control_groups {
+            if group.controller_id.as_deref() == Some(controller_id) {
+                group.generation.fetch_add(1, Ordering::AcqRel);
             }
-            authority.controller = ControllerPresence::Ready;
-            self.authority_changes.send_replace(());
         }
+        authority.controller = if authority.controller_readiness.values().any(|ready| *ready) {
+            ControllerPresence::Ready
+        } else {
+            ControllerPresence::Lost
+        };
+        self.authority_changes.send_replace(());
     }
 
     pub fn controller_lost(&self) {
         let mut authority = self.authority.lock_unpoisoned();
         authority.controller = ControllerPresence::Lost;
-        for arm in self.arms.lock_unpoisoned().iter() {
-            arm.generation.fetch_add(1, Ordering::AcqRel);
+        for control_group in &authority.control_groups {
+            control_group.generation.fetch_add(1, Ordering::AcqRel);
         }
         self.authority_changes.send_replace(());
     }
@@ -217,30 +208,64 @@ impl MotionAuthority {
         authority.controller = ControllerPresence::Ready;
     }
 
-    pub(crate) fn register_controller_arm(
+    pub(crate) fn register_control_group(
         &self,
         generation: Arc<AtomicU64>,
-        controller_group: Option<Arc<str>>,
+        controller_id: Option<Arc<str>>,
     ) {
-        self.arms.lock_unpoisoned().push(RegisteredArm {
-            generation,
-            controller_group,
-        });
+        self.authority
+            .lock_unpoisoned()
+            .control_groups
+            .push(RegisteredControlGroup {
+                generation,
+                controller_id,
+            });
     }
 
     pub fn authority_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.authority_changes.subscribe()
     }
 
-    pub fn reserve_run<E>(
+    pub fn reserve_run(
         &self,
-        arm_generations: &[GenerationTicket],
-        reserve: impl FnOnce() -> Result<Arc<[GenerationTicket]>, E>,
-    ) -> Result<Result<Arc<[GenerationTicket]>, E>, Rejection> {
+        groups: &[GenerationTicket],
+    ) -> Result<Arc<[GenerationTicket]>, Rejection> {
         let mut authority = self.authority.lock_unpoisoned();
-        Self::check_controller_generation(authority.controller, arm_generations)?;
+        Self::check_controller_generation(authority.controller, groups)?;
         authority.runs.retain(|run| run.strong_count() != 0);
-        if arm_generations
+        if groups.is_empty() {
+            return Err(crate::arm::rejection(
+                RejectionReason::InvalidTarget,
+                "A reservation requires at least one control group",
+            ));
+        }
+        for (index, ticket) in groups.iter().enumerate() {
+            let Some(group) = authority
+                .control_groups
+                .iter()
+                .find(|group| Arc::ptr_eq(&group.generation, &ticket.generation))
+            else {
+                return Err(crate::arm::rejection(
+                    RejectionReason::InvalidTarget,
+                    "The control group is not registered with this authority",
+                ));
+            };
+            if groups[..index]
+                .iter()
+                .any(|prior| Arc::ptr_eq(&prior.generation, &ticket.generation))
+            {
+                return Err(crate::arm::rejection(
+                    RejectionReason::InvalidTarget,
+                    "A reservation cannot repeat a control group",
+                ));
+            }
+            if let Some(controller_id) = &group.controller_id
+                && authority.controller_readiness.get(controller_id) != Some(&true)
+            {
+                return Err(crate::arm_requests::loop_not_running());
+            }
+        }
+        if groups
             .iter()
             .any(|ticket| authority.reserved_for_run(&ticket.generation))
         {
@@ -249,10 +274,12 @@ impl MotionAuthority {
                 "An arm is reserved by a running job",
             ));
         }
-        let reservation = reserve();
-        if let Ok(tickets) = &reservation {
-            authority.runs.push(Arc::downgrade(tickets));
-        }
+        // INVARIANT: Fence exactly the groups checked above, only after all of them pass.
+        let reservation: Arc<[GenerationTicket]> = groups
+            .iter()
+            .map(|ticket| GenerationTicket::fence(&ticket.generation))
+            .collect();
+        authority.runs.push(Arc::downgrade(&reservation));
         Ok(reservation)
     }
 
@@ -272,12 +299,16 @@ impl MotionAuthority {
             .any(|run| run.strong_count() != 0)
     }
 
-    pub fn run_authorized(&self, generations: &Arc<[GenerationTicket]>, gates: &[ArmGate]) -> bool {
+    pub fn run_authorized(
+        &self,
+        generations: &Arc<[GenerationTicket]>,
+        gates: &[ControlGroupGate],
+    ) -> bool {
         self.admit_generation(
             Some(generations),
             gates,
             generations,
-            ArmAdmission::Normal,
+            ControlGroupAdmission::Normal,
             || (),
         )
         .is_ok()
@@ -333,19 +364,19 @@ impl MotionAuthority {
 
     pub(crate) fn interrupt_if_current<T>(
         &self,
-        arm_generation: &AtomicU64,
+        group_generation: &AtomicU64,
         generations: &[GenerationTicket],
         enqueue: impl FnOnce(u64) -> T,
     ) -> Result<T, Rejection> {
         let authority = self.authority.lock_unpoisoned();
         Self::check_controller_generation(authority.controller, generations)?;
-        Ok(self.fence_and_enqueue(arm_generation, enqueue))
+        Ok(self.fence_and_enqueue(group_generation, enqueue))
     }
 
     pub(crate) fn admit_disable<T>(
         &self,
-        arm_generation: &AtomicU64,
-        gate: &ArmGate,
+        group_generation: &AtomicU64,
+        gate: &ControlGroupGate,
         generations: &[GenerationTicket],
         enqueue: impl FnOnce(u64) -> T,
     ) -> Result<T, Rejection> {
@@ -353,8 +384,8 @@ impl MotionAuthority {
             None,
             std::slice::from_ref(gate),
             generations,
-            ArmAdmission::Disable,
-            || self.fence_and_enqueue(arm_generation, enqueue),
+            ControlGroupAdmission::Disable,
+            || self.fence_and_enqueue(group_generation, enqueue),
         )
     }
 
@@ -396,9 +427,9 @@ impl MotionAuthority {
     pub(crate) fn admit_generation<T>(
         &self,
         reservation: Option<&Arc<[GenerationTicket]>>,
-        gates: &[ArmGate],
+        gates: &[ControlGroupGate],
         generations: &[GenerationTicket],
-        admission: ArmAdmission,
+        admission: ControlGroupAdmission,
         act: impl FnOnce() -> T,
     ) -> Result<T, Rejection> {
         let authority = self.authority.lock_unpoisoned();
@@ -443,7 +474,7 @@ impl MotionAuthority {
             Self::check_controller_generation(authority.controller, run)?;
             return Ok(act());
         }
-        if matches!(admission, ArmAdmission::Normal)
+        if matches!(admission, ControlGroupAdmission::Normal)
             && generations
                 .iter()
                 .any(|ticket| authority.reserved_for_run(&ticket.generation))
@@ -497,38 +528,97 @@ mod tests {
     fn a_run_reserves_its_arm_until_release_and_is_fenced_by_stop() {
         let motion_authority = MotionAuthority::new();
         let generation = Arc::new(AtomicU64::new(0));
-        motion_authority.register_controller_arm(Arc::clone(&generation), None);
+        motion_authority.register_control_group(Arc::clone(&generation), None);
         let current = [GenerationTicket::capture(&generation)];
-        let run = motion_authority
-            .reserve_run(&current, || {
-                Ok::<_, ()>(Arc::from([GenerationTicket::fence(&generation)]))
-            })
-            .unwrap()
-            .unwrap();
-
+        let run = motion_authority.reserve_run(&current).unwrap();
         assert!(motion_authority.run_authorized(&run, &[]));
-        assert!(
-            motion_authority
-                .reserve_run(&run, || Ok::<_, ()>(Arc::clone(&run)))
-                .is_err()
-        );
-
+        assert!(motion_authority.reserve_run(&run).is_err());
         motion_authority.interrupt(&generation, |_| ());
         assert!(!motion_authority.run_authorized(&run, &[]));
         motion_authority.release_run(&run);
         let next = [GenerationTicket::capture(&generation)];
+        assert!(motion_authority.reserve_run(&next).is_ok());
+    }
+
+    #[test]
+    fn a_refused_multi_group_job_leaves_independent_work_admissible() {
+        let authority = MotionAuthority::new();
+        let left = Arc::new(AtomicU64::new(0));
+        let right = Arc::new(AtomicU64::new(0));
+        authority.register_control_group(Arc::clone(&left), None);
+        authority.register_control_group(Arc::clone(&right), None);
+        let pending = GenerationTicket::capture(&left);
+        let running = authority
+            .reserve_run(&[GenerationTicket::capture(&right)])
+            .unwrap();
+        assert_eq!(
+            authority
+                .reserve_run(&[pending.clone(), running[0].clone()])
+                .unwrap_err()
+                .reason,
+            RejectionReason::ArmBusy
+        );
+        assert_eq!(
+            authority
+                .reserve_run(&[pending.clone(), pending.clone()])
+                .unwrap_err()
+                .reason,
+            RejectionReason::InvalidTarget
+        );
+        let other_controller = MotionAuthority::new();
+        assert_eq!(
+            other_controller
+                .reserve_run(std::slice::from_ref(&pending))
+                .unwrap_err()
+                .reason,
+            RejectionReason::InvalidTarget
+        );
+        let independent = authority.reserve_run(&[pending]).unwrap();
+        assert!(authority.run_authorized(&running, &[]));
+        assert!(authority.run_authorized(&independent, &[]));
+    }
+
+    #[test]
+    fn controller_loss_and_recovery_only_fence_its_own_groups() {
+        let authority = MotionAuthority::for_controller_groups(["mobile".into(), "bench".into()]);
+        let base = Arc::new(AtomicU64::new(0));
+        let arm = Arc::new(AtomicU64::new(0));
+        authority.register_control_group(Arc::clone(&base), Some("mobile".into()));
+        authority.register_control_group(Arc::clone(&arm), Some("bench".into()));
+        authority.controller_group_ready("mobile");
+        authority.controller_group_ready("bench");
+        let driving = authority
+            .reserve_run(&[GenerationTicket::capture(&base)])
+            .unwrap();
+        let holding = authority
+            .reserve_run(&[GenerationTicket::capture(&arm)])
+            .unwrap();
+
+        authority.controller_group_lost("mobile");
+        assert!(!authority.run_authorized(&driving, &[]));
+        assert!(authority.run_authorized(&holding, &[]));
+        authority.release_run(&driving);
+        let offline = [GenerationTicket::capture(&base)];
+        assert_eq!(
+            authority.reserve_run(&offline).unwrap_err().reason,
+            RejectionReason::NotEnabled
+        );
+
+        authority.controller_group_ready("mobile");
+        assert!(authority.reserve_run(&offline).is_err());
         assert!(
-            motion_authority
-                .reserve_run(&next, || Ok::<_, ()>(Arc::from(next.clone())))
+            authority
+                .reserve_run(&[GenerationTicket::capture(&base)])
                 .is_ok()
         );
+        assert!(authority.run_authorized(&holding, &[]));
     }
 
     #[test]
     fn controller_reconnect_rejects_old_shutdown_and_recovery_approvals() {
         let motion_authority = MotionAuthority::new();
         let generation = Arc::new(AtomicU64::new(0));
-        motion_authority.register_controller_arm(Arc::clone(&generation), None);
+        motion_authority.register_control_group(Arc::clone(&generation), None);
         let captured = vec![GenerationTicket::capture(&generation)];
         motion_authority.controller_lost();
         motion_authority.controller_ready();
@@ -567,12 +657,24 @@ mod tests {
 
         assert!(
             motion_authority
-                .admit_generation(None, &[], &first_submission, ArmAdmission::Normal, || (),)
+                .admit_generation(
+                    None,
+                    &[],
+                    &first_submission,
+                    ControlGroupAdmission::Normal,
+                    || (),
+                )
                 .is_err()
         );
         assert!(
             motion_authority
-                .admit_generation(None, &[], &second_submission, ArmAdmission::Normal, || (),)
+                .admit_generation(
+                    None,
+                    &[],
+                    &second_submission,
+                    ControlGroupAdmission::Normal,
+                    || (),
+                )
                 .is_ok()
         );
     }
@@ -584,12 +686,12 @@ mod tests {
     ) -> Result<(), Rejection> {
         motion_authority.admit_generation(
             None,
-            &[ArmGate {
+            &[ControlGroupGate {
                 interlocks: Arc::clone(arm),
                 expected_revision,
             }],
             &[],
-            ArmAdmission::Normal,
+            ControlGroupAdmission::Normal,
             || (),
         )
     }
