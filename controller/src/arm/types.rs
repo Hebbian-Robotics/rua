@@ -87,8 +87,8 @@ impl Now {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct GroupMembership {
-    pub id: crate::motion_values::GroupId,
+pub(crate) struct SynchronizedMoveMembership {
+    pub id: crate::motion_values::SynchronizedMoveId,
     pub arms: Vec<String>,
 }
 

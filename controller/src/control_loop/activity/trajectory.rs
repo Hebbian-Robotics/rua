@@ -1,6 +1,6 @@
 use super::super::TrajectoryTracking;
 use super::{Activity, Loop, MotionCompletion, MotionEffects, MotionOutput};
-use crate::arm::{AdmittedPlan, GroupMembership};
+use crate::arm::{AdmittedPlan, SynchronizedMoveMembership};
 use crate::corner_path::{MIN_TRACKING_SPEED_FRACTION, MotionEnd, MotionSupervisor};
 use crate::limits::{Trip, max_joint_deviation};
 use crate::plant::Feedback;
@@ -146,7 +146,7 @@ impl ActiveMotion {
 // INVARIANT: This arm's part of a grouped motion. The group's one trajectory is stepped
 // by the loop that runs every arm, not by the arm.
 pub(in crate::control_loop) struct ActiveGroupMember {
-    pub(in crate::control_loop) group: GroupMembership,
+    pub(in crate::control_loop) group: SynchronizedMoveMembership,
     pub(in crate::control_loop) plan: crate::arm::AdmittedPlan,
     pub(in crate::control_loop) stop_reason: Option<String>,
 }
@@ -214,7 +214,7 @@ impl Loop<'_> {
     pub(in crate::control_loop) fn start_group_member(
         &mut self,
         plan: crate::arm::AdmittedPlan,
-        group: GroupMembership,
+        group: SynchronizedMoveMembership,
     ) {
         self.hold_at = None;
         self.activity = Activity::Group(Box::new(ActiveGroupMember {

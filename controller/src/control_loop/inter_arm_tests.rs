@@ -8,7 +8,7 @@ use super::{
     Calls, FollowWrites, ScriptedPlant, at, config, count, powered_runner, request_enable, runner,
     test_link,
 };
-use crate::arm::{GroupMembership, Now, ShortOfTarget};
+use crate::arm::{Now, ShortOfTarget, SynchronizedMoveMembership};
 use crate::control_loop::runner::Begun;
 use crate::control_loop::{InterArmGuard, Runner, run_runner_cycles};
 use crate::plant::Pacing;
@@ -550,7 +550,10 @@ fn verify_stream(case: Scenario) {
     );
 }
 
-fn group_move(arm: &mut Runner<'_, ScriptedPlant>, membership: &GroupMembership) -> CommandId {
+fn group_move(
+    arm: &mut Runner<'_, ScriptedPlant>,
+    membership: &SynchronizedMoveMembership,
+) -> CommandId {
     arm.state
         .core
         .submit_move(
@@ -639,7 +642,7 @@ fn inter_arm_coordinated_peer_brakes_after_the_clash_cycle() {
     attach(&mut left, "left", &left_model);
     attach(&mut right, "right", &right_model);
     attach(&mut obstacle, "obstacle", &obstacle_model);
-    let membership = GroupMembership {
+    let membership = SynchronizedMoveMembership {
         id: "guard".into(),
         arms: vec!["left".to_owned(), "right".to_owned()],
     };

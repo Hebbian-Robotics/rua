@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use portable_atomic::AtomicU64;
 
 use super::types::{
-    GripperCommand, GroupMembership, HeldStreamGoal, Limits, Now, Observation, Poses, PowerState,
-    ReachGoal, Rejection, ShutdownState, StreamGoal, rejection,
+    GripperCommand, HeldStreamGoal, Limits, Now, Observation, Poses, PowerState, ReachGoal,
+    Rejection, ShutdownState, StreamGoal, SynchronizedMoveMembership, rejection,
 };
 use hebbian_contracts::{ArmMode, CommandRecord, LoggedEvent, RejectionReason, TraceContext};
 
@@ -25,7 +25,7 @@ pub(crate) enum ArmTask {
     Move {
         command_id: hebbian_contracts::CommandId,
         plan: super::AdmittedPlan,
-        group: Option<GroupMembership>,
+        group: Option<SynchronizedMoveMembership>,
     },
     Reach {
         command_id: hebbian_contracts::CommandId,

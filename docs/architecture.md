@@ -88,9 +88,15 @@ flowchart TB
    validates static constraints against referenced arm targets and lowers
    valid source into single-arm and synchronized-group steps. The artifact ID
    hashes the source, referenced targets, compiler version, and schema version.
-2. The [executor](../server-core/src/runtime/executor.rs) reserves the
-   program’s arms through the shared motion authority. Each step uses one
-   feedback snapshot per arm for planning. The runtime waits on controller
+2. The [executor](../server-core/src/runtime/executor.rs) requests one
+   reservation for all control groups in the job. Each arm currently
+   registers as one control group. A synchronized move has its own ID and
+   can span several groups on one controller. The shared
+   [motion authority](../controller/src/motion_authority.rs) checks that
+   the groups are registered, distinct, current and available before
+   advancing any generation. A refused reservation leaves other submissions
+   valid. Each step uses one feedback snapshot per arm for planning.
+   The runtime waits on controller
    completions, cancellation, authority changes, and required-camera loss.
 3. The [admission task](../server-core/src/runtime/admission.rs) serializes
    reservations, controller handoff, and outcome publication. It publishes

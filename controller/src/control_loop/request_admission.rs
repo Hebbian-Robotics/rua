@@ -4,8 +4,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 use crate::action_step::{PreparedArmAction, PreparedMovement};
 use crate::arm::{
-    ArmCore, GripperTarget, GroupMembership, MotionScope, MoveDecision, Now, ReachGoal, Rejection,
-    ShortOfTarget,
+    ArmCore, GripperTarget, MotionScope, MoveDecision, Now, ReachGoal, Rejection, ShortOfTarget,
+    SynchronizedMoveMembership,
 };
 use crate::arm_requests::{CommandReply, GroupRequest, SingleArmRequest, loop_not_running};
 use hebbian_contracts::{ArmRecord, Command, RejectionReason, TraceContext};
@@ -523,7 +523,7 @@ fn admit_action_step(
             check_stationary_siblings(checked_siblings, &cores, now)?;
         }
     }
-    let group = grouped.then(|| GroupMembership {
+    let group = grouped.then(|| SynchronizedMoveMembership {
         id: crate::arm::new_identifier().into(),
         arms: actions
             .iter()
@@ -610,7 +610,7 @@ fn check_prepared_clearance(
 impl AdmittedArmAction<'_> {
     fn commit(
         self,
-        group: Option<&GroupMembership>,
+        group: Option<&SynchronizedMoveMembership>,
         now: Now,
         trace_context: Option<&TraceContext>,
         records: &mut Vec<ArmRecord>,

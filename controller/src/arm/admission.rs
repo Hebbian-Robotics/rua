@@ -3,8 +3,8 @@ use super::motion_admission::{
 };
 use super::state::{ArmCore, ArmTask, CommandState, new_identifier};
 use super::types::{
-    GripperCommand, GripperTarget, GroupMembership, HeldStreamGoal, Now, PowerState, ReachGoal,
-    Rejection, ShortOfTarget, ShutdownState, StreamGoal, rejection,
+    GripperCommand, GripperTarget, HeldStreamGoal, Now, PowerState, ReachGoal, Rejection,
+    ShortOfTarget, ShutdownState, StreamGoal, SynchronizedMoveMembership, rejection,
 };
 use crate::corner_path::ValidatedPlan;
 use crate::motion_values::JointSpeed;
@@ -632,7 +632,7 @@ impl ArmCore {
         plan: CornerPlan,
         joint_speed: JointSpeed,
         short: ShortOfTarget,
-        group: Option<GroupMembership>,
+        group: Option<SynchronizedMoveMembership>,
         now: Now,
     ) -> Result<CommandRecord, Rejection> {
         let decision = self.prepare_move(
@@ -652,7 +652,7 @@ impl ArmCore {
         label: &str,
         decision: MoveDecision,
         short: ShortOfTarget,
-        group: Option<GroupMembership>,
+        group: Option<SynchronizedMoveMembership>,
         now: Now,
     ) -> CommandRecord {
         let MoveDecision {

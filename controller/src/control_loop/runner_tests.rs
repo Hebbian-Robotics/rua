@@ -915,7 +915,7 @@ fn every_enable_reading_must_have_the_arms_finite_joint_count() {
 
 fn start_short_move(
     runner: &mut Runner<'_, ScriptedPlant>,
-    group: Option<crate::arm::GroupMembership>,
+    group: Option<crate::arm::SynchronizedMoveMembership>,
 ) -> hebbian_contracts::CommandId {
     let now = Now::current();
     let plan = hebbian_contracts::CornerPlan {
@@ -1135,7 +1135,7 @@ fn a_stream_reports_stopped_only_after_its_braking_write_succeeds() {
 
 #[test]
 fn a_partial_group_write_stops_the_group_without_publishing_completion() {
-    use crate::arm::GroupMembership;
+    use crate::arm::SynchronizedMoveMembership;
     use crate::control_loop::activity::MotionStatus;
     use crate::control_loop::group::{confirm_group_writes, form_groups, step_groups};
     use hebbian_contracts::CommandOutcome;
@@ -1154,7 +1154,7 @@ fn a_partial_group_write_stops_the_group_without_publishing_completion() {
     ];
     runners[0].name = "left".into();
     runners[1].name = "right".into();
-    let membership = GroupMembership {
+    let membership = SynchronizedMoveMembership {
         id: "formation".into(),
         arms: vec!["left".into(), "right".into()],
     };
@@ -1221,7 +1221,7 @@ fn a_partial_group_write_stops_the_group_without_publishing_completion() {
 
 #[test]
 fn inconsistent_group_configuration_fails_all_members_instead_of_waiting_forever() {
-    use crate::arm::{GroupMembership, ShortOfTarget};
+    use crate::arm::{ShortOfTarget, SynchronizedMoveMembership};
     use hebbian_contracts::{CommandOutcome, CornerPlan, Segment};
     let left_config = config("group-formation-left");
     let right_config = config("group-formation-right");
@@ -1240,7 +1240,7 @@ fn inconsistent_group_configuration_fails_all_members_instead_of_waiting_forever
     let mut right = powered_runner(&mut right_plant, &right_config, &right_link);
     left.name = "left".into();
     right.name = "right".into();
-    let membership = GroupMembership {
+    let membership = SynchronizedMoveMembership {
         id: "formation".into(),
         arms: vec!["left".into(), "right".into()],
     };
@@ -2003,7 +2003,7 @@ fn failed_shutdown_release_faults_arm_and_records_trip() {
 
 #[test]
 fn rejected_group_member_fails_waiting_peers_instead_of_stranding_them() {
-    use crate::arm::{GroupMembership, ShortOfTarget};
+    use crate::arm::{ShortOfTarget, SynchronizedMoveMembership};
     use hebbian_contracts::{CommandOutcome, CornerPlan, Segment};
 
     let left_config = config("group-reject-left");
@@ -2019,7 +2019,7 @@ fn rejected_group_member_fails_waiting_peers_instead_of_stranding_them() {
     let mut right = powered_runner(&mut right_plant, &right_config, &right_link);
     left.name = "left".into();
     right.name = "right".into();
-    let membership = GroupMembership {
+    let membership = SynchronizedMoveMembership {
         id: "rejected-member-group".into(),
         arms: vec!["left".into(), "right".into()],
     };
