@@ -9,7 +9,7 @@ import {
 import { createBearerTokenProvider } from "./bearer-token-provider.js";
 
 interface Selection {
-  arm?: string | undefined;
+  control_group?: string | undefined;
   workspace?: string | undefined;
   robot?: string | undefined;
 }
@@ -36,8 +36,8 @@ export async function workspaceViewerConnection(
   )
     throw new Error("The RUA API must be an HTTPS or loopback origin.");
   const apiUrl = origin.origin;
-  if (selection.arm && selection.robot)
-    throw new Error("Select either --robot or --arm.");
+  if (selection.control_group && selection.robot)
+    throw new Error("Select either --robot or --control-group.");
   let credential = bearerToken;
   const login = () =>
     createBearerTokenProvider(
@@ -66,7 +66,7 @@ export async function workspaceViewerConnection(
   }
   if (!robots.length)
     throw new Error(
-      "No robots are available. Ask the workspace administrator to check your membership and arm assignments.",
+      "No robots are available. Ask the workspace administrator to check your membership and control group assignments.",
     );
   const selected = await chooseRobot(robots, selection);
   const api = createRuaApi(apiUrl);
@@ -135,12 +135,16 @@ async function discoverRobots(
 }
 
 async function chooseRobot(robots: RobotSchemaType[], selection: Selection) {
-  if (selection.arm !== undefined) {
+  if (selection.control_group !== undefined) {
     const matches = robots.filter((robot) =>
-      robot.arms.some((arm) => arm.id === selection.arm),
+      robot.control_groups.some(
+        (control_group) => control_group.id === selection.control_group,
+      ),
     );
     if (matches.length !== 1 || !matches[0])
-      throw new Error("Choose a unique assigned arm ID from rua arms list.");
+      throw new Error(
+        "Choose a unique assigned control group ID from rua control-groups list.",
+      );
     return matches[0];
   }
   let requested = selection.robot;

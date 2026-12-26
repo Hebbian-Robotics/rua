@@ -46,17 +46,17 @@ function scriptedSession(record: boolean): RobotSessionSchemaType {
 }
 
 export interface SentCommand {
-  arm: string;
+  control_group: string;
   command: { kind: string };
   trace_context?: { traceparent: string };
 }
 
 export class ScriptedServer {
-  armNames = ["follower"];
+  controlGroupNames = ["follower"];
   revision = 0;
-  armMode = "holding";
-  readonly armModes = new Map<string, string>();
-  armSampledAt: number | null = 1;
+  controlGroupMode = "holding";
+  readonly controlGroupModes = new Map<string, string>();
+  controlGroupSampledAt: number | null = 1;
   events: Record<string, unknown>[] = [];
   spans: WireSpan[] = [];
   commands: SentCommand[] = [];
@@ -92,10 +92,11 @@ export class ScriptedServer {
 
   private serverStateMessage() {
     return stateMessage(
-      this.armNames.map((arm) => ({
-        arm,
-        mode: this.armModes.get(arm) ?? this.armMode,
-        sampledAt: this.armSampledAt,
+      this.controlGroupNames.map((control_group) => ({
+        control_group,
+        mode:
+          this.controlGroupModes.get(control_group) ?? this.controlGroupMode,
+        sampledAt: this.controlGroupSampledAt,
         revision: this.revision,
         ...(this.lastCommandId ? { lastCommandId: this.lastCommandId } : {}),
       })),
@@ -190,12 +191,13 @@ export class ScriptedServer {
     if (path === "/observations") {
       if (
         body["wait"] &&
-        (this.armMode === "disabled" || this.armMode === "faulted")
+        (this.controlGroupMode === "disabled" ||
+          this.controlGroupMode === "faulted")
       ) {
         return Response.json({
           status: "observation_recovery_ended",
-          arm: "follower",
-          mode: this.armMode,
+          control_group: "follower",
+          mode: this.controlGroupMode,
         });
       }
       const names = [
@@ -226,12 +228,19 @@ export class ScriptedServer {
       this.emitState();
       const operationId = String(body["operation_id"]);
       this.completions.set(operationId, {
-        records: [{ arm: command.arm, record: commandRecord(id, 2) }],
+        records: [
+          {
+            control_group: command.control_group,
+            record: commandRecord(id, 2),
+          },
+        ],
         state_sequence: String(this.eventSequence),
       });
       return Response.json({
         status: "accepted",
-        records: [{ arm: command.arm, record: commandRecord(id) }],
+        records: [
+          { control_group: command.control_group, record: commandRecord(id) },
+        ],
       });
     }
     if (path === "/job-runs") {
@@ -249,7 +258,7 @@ export class ScriptedServer {
         id,
         compilation_id: "compilation",
         continuation: null,
-        arms: this.armNames,
+        control_groups: this.controlGroupNames,
         requested_steps: job.steps,
         steps: [],
         phase: { state: "completed" },

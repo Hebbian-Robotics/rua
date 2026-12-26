@@ -27,7 +27,7 @@ export interface RobotObservation {
   data: RobotState;
   text: string;
   cameras: Record<string, Uint8Array>;
-  /** Each arm's revision when observed; commands carry it as `expected_revision`. */
+  /** Each control group's revision when observed; commands carry it as `expected_revision`. */
   revisions: Record<string, number>;
 }
 

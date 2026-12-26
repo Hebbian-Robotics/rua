@@ -4,7 +4,7 @@ use crate::robot::{Robot, interpolate_path_sample, path_sample_fractions};
 use hebbian_robot_geometry::self_collision::{CollisionWorkspace, SelfCollisionModel};
 use std::sync::Arc;
 
-pub(crate) const INTER_ARM_PENETRATION_METERS: f64 = 0.003;
+pub(crate) const INTER_GROUP_PENETRATION_METERS: f64 = 0.003;
 
 pub struct SelfCollisionGuard {
     robot: Arc<Robot>,
@@ -24,10 +24,10 @@ impl SelfCollisionGuard {
 
     pub fn collision(
         &self,
-        arm: &[f64],
+        control_group: &[f64],
         gripper_angle: Option<f64>,
     ) -> anyhow::Result<Option<String>> {
-        let joints = self.robot.driven_values(arm, gripper_angle);
+        let joints = self.robot.driven_values(control_group, gripper_angle);
         self.model.collision(&joints)
     }
 
@@ -89,29 +89,33 @@ impl SelfCollisionGuard {
     #[cfg(any(test, feature = "host"))]
     pub(crate) fn swept_prefix(
         &self,
-        arm_speeds: &[f64],
+        control_group_speeds: &[f64],
         gripper_angle: Option<f64>,
         mut sample: impl FnMut(f64, &mut [f64]),
     ) -> anyhow::Result<Option<(f64, String)>> {
-        let mut speeds = self.robot.driven_values(arm_speeds, gripper_angle);
-        let fixed_jaw = speeds.get_mut(arm_speeds.len()).map(std::mem::take);
+        let mut speeds = self
+            .robot
+            .driven_values(control_group_speeds, gripper_angle);
+        let fixed_jaw = speeds
+            .get_mut(control_group_speeds.len())
+            .map(std::mem::take);
         self.model.swept_prefix(&speeds, |fraction, joints| {
-            sample(fraction, &mut joints[..arm_speeds.len()]);
+            sample(fraction, &mut joints[..control_group_speeds.len()]);
             if let Some(angle) = fixed_jaw {
-                joints[arm_speeds.len()] = angle;
+                joints[control_group_speeds.len()] = angle;
             }
         })
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct GroupCollisionArm {
+pub(crate) struct CollisionParticipant {
     pub(crate) guard: Arc<SelfCollisionGuard>,
     pub(crate) base: nalgebra::Isometry3<f64>,
     pub(crate) gripper_angle: Option<f64>,
 }
 
-impl GroupCollisionArm {
+impl CollisionParticipant {
     pub(crate) fn joints_with_gripper(
         &self,
         joints: &[f64],
@@ -120,8 +124,8 @@ impl GroupCollisionArm {
         self.guard.robot.driven_values(joints, gripper_angle)
     }
 
-    pub(crate) fn has_gripper(&self, arm_joint_count: usize) -> bool {
-        self.guard.robot.driven_joint_count() == arm_joint_count + 1
+    pub(crate) fn has_gripper(&self, motion_joint_count: usize) -> bool {
+        self.guard.robot.driven_joint_count() == motion_joint_count + 1
     }
 
     pub(crate) fn body<'a>(

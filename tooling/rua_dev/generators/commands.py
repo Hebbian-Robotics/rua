@@ -5,8 +5,8 @@ from pathlib import Path
 from rua_dev.models import SdkTarget
 
 RUST_PATH = Path("sdk/src/generated/server_commands.rs")
-PYTHON_PATH = Path("hebbian_rua/client/contract/arm_commands.py")
-TYPESCRIPT_PATH = Path("typescript-client/src/generated/arm-commands.ts")
+PYTHON_PATH = Path("hebbian_rua/client/contract/control_group_commands.py")
+TYPESCRIPT_PATH = Path("typescript-client/src/generated/control-group-commands.ts")
 IMMEDIATE_CONTROL_COMMANDS = frozenset(
     {"enable", "disable", "clear_fault", "approve_recovery", "stop"}
 )
@@ -163,13 +163,13 @@ def rust_control_methods(
         ]
     return [
         *documentation,
-        f"    pub async fn {method}(&self, arm: &str) -> Result<CommandRecord> {{",
-        f"        self.{method}_with(arm, CommandOptions::default()).await",
+        f"    pub async fn {method}(&self, control_group: &str) -> Result<CommandRecord> {{",
+        f"        self.{method}_with(control_group, CommandOptions::default()).await",
         "    }",
         "",
         *documentation,
-        f"    pub async fn {method}_with(&self, arm: &str, options: CommandOptions) -> Result<CommandRecord> {{",
-        f"        self.run_control(arm, {command}, options).await",
+        f"    pub async fn {method}_with(&self, control_group: &str, options: CommandOptions) -> Result<CommandRecord> {{",
+        f"        self.run_control(control_group, {command}, options).await",
         "    }",
         "",
     ]
@@ -194,7 +194,7 @@ def generate_python(variants: list[Variant], definitions: dict) -> str:
     lines += [
         "",
         "",
-        "class ArmPowerCommands:",
+        "class ControlGroupPowerCommands:",
         '    """Power, fault recovery and stop; a subclass supplies `_run_command`."""',
         "",
         "    async def _run_command(",
@@ -254,8 +254,8 @@ def generate_typescript(variants: list[Variant]) -> str:
         "",
         "type ControlCommand = z.input<typeof controlCommandSchema>;",
         "",
-        "/** One method per command for power, fault recovery and stop, each sending its command, and the arm revision it was planned on, through `send`. */",
-        "export function armPowerCommands<Result>(",
+        "/** Send power, recovery and stop commands with the observed control group revision. */",
+        "export function controlGroupPowerCommands<Result>(",
         "  send: (command: ControlCommand, expectedRevision?: number) => Result,",
         ") {",
         "  return {",

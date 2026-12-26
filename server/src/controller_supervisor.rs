@@ -91,7 +91,7 @@ impl ControllerPhase {
             }),
             Self::Online { .. } => Err("The controller is already online"),
             Self::AwaitingInitialRemote | Self::AwaitingRemote { .. } => {
-                Err("Start the assigned controller on the arm host")
+                Err("Start the assigned controller on the control group host")
             }
             Self::Unmanaged => Err("The server does not supervise a controller"),
             Self::Stopping => Err("The controller is stopping"),
@@ -414,7 +414,7 @@ pub struct RemoteControllerListener {
 pub fn start_remote(
     group: Arc<str>,
     configuration: RemoteControllerListener,
-    arms: Vec<(String, std::path::PathBuf)>,
+    control_groups: Vec<(String, std::path::PathBuf)>,
     mut session: ServerSession,
     links: BTreeMap<String, Arc<Link>>,
     motion_authority: Arc<MotionAuthority>,
@@ -436,7 +436,7 @@ pub fn start_remote(
         tokio::net::TcpListener::from_std(listener)?
     };
     let published = crate::controller_bootstrap::PublishedConfiguration::load(
-        arms,
+        control_groups,
         &configuration.usb_serials,
     )?;
     let configuration_id = published.id;

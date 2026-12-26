@@ -14,13 +14,13 @@ describe("provider tool schema", () => {
     }).tools.find((tool) => tool.name === "run_job")?.description;
     expect(motion).toContain("without stopping");
     expect(motion).not.toContain("gripper_opening");
-    expect(motion).not.toContain("single-arm step");
+    expect(motion).not.toContain("single-group step");
 
     const named = createRobotToolCatalog({
       jobActions: ["joints", "gripper"],
-      jobScope: { kind: "named", arms: ["left", "right"] },
+      jobScope: { kind: "named", control_groups: ["left", "right"] },
     }).tools.find((tool) => tool.name === "run_job")?.description;
-    expect(named).toContain("single-arm step");
+    expect(named).toContain("single-group step");
     expect(named).toContain("gripper_opening");
 
     const gripper = createRobotToolCatalog({

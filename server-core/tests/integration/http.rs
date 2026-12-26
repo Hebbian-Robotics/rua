@@ -55,7 +55,7 @@ fn dechunk(mut chunked: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn server_without_arms_reports_unavailable() {
+fn server_without_control_groups_reports_unavailable() {
     let server = HttpServer::start(
         "127.0.0.1:0",
         Vec::new(),
@@ -64,7 +64,7 @@ fn server_without_arms_reports_unavailable() {
         |_, _| Ok(axum::Router::new()),
     )
     .unwrap();
-    server.job_runtime().attach_arms(
+    server.job_runtime().attach_control_groups(
         std::collections::BTreeMap::new(),
         Arc::new(hebbian_rua_controller::motion_authority::MotionAuthority::new()),
     );
@@ -96,9 +96,9 @@ fn same_named_traces_have_distinct_download_ids_across_restarts() {
     let name = "controller-trace.jsonl";
     let left_contents = "{\"cycle\":1}\n".repeat(1000);
     let right_contents = "{\"cycle\":2}\n".repeat(1100);
-    for (arm, contents) in [(&left, &left_contents), (&right, &right_contents)] {
-        std::fs::create_dir(arm).unwrap();
-        std::fs::write(arm.join(name), contents).unwrap();
+    for (control_group, contents) in [(&left, &left_contents), (&right, &right_contents)] {
+        std::fs::create_dir(control_group).unwrap();
+        std::fs::write(control_group.join(name), contents).unwrap();
     }
     std::fs::write(directory.path().join("secret.txt"), "not a trace").unwrap();
     let start_server = |directories| {

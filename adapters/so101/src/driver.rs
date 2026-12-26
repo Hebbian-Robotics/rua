@@ -11,7 +11,7 @@ use anyhow::ensure;
 
 use crate::plant::{ServoPlant, controller_error};
 use hebbian_rua_controller::config::ControllerConfig;
-use hebbian_rua_controller::guard::{self, GuardOutcome, GuardedArm, GuardedPlant};
+use hebbian_rua_controller::guard::{self, GuardOutcome, GuardedControlGroup, GuardedPlant};
 use hebbian_rua_controller::plant::{CommunicationFailure, Feedback, Plant};
 use hebbian_so101::config::FeetechConfig;
 pub use hebbian_so101::driver::BusTiming;
@@ -105,7 +105,7 @@ pub fn run_hardware_guard(
     })
 }
 
-impl GuardedArm for ServoPlant<SerialBus> {
+impl GuardedControlGroup for ServoPlant<SerialBus> {
     fn bus_may_be_busy(error: &anyhow::Error) -> bool {
         serial_port_failure(error) == Some(SerialPortFailure::PossiblyBusy)
     }

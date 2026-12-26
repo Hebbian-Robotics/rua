@@ -37,10 +37,10 @@ import {
 import { errorMessage } from "../../errors.js";
 import {
   decideStart,
-  defaultRunArms,
+  defaultRunControlGroups,
   inferenceModeOptions,
   isRunActive,
-  isRunArmEnabled,
+  isRunControlGroupEnabled,
   type RunFormValues,
   type RunRequest,
   runStatusLine,
@@ -67,9 +67,9 @@ export function AgentControl({
   startingRun,
   onStartRun,
   runError,
-  armName,
+  controlGroupName,
   onRequestEnable,
-  armSelectionLocked = false,
+  controlGroupSelectionLocked = false,
   modelSelection,
   onModelSelectionChange,
   runOptions,
@@ -87,9 +87,9 @@ export function AgentControl({
   startingRun: boolean;
   onStartRun: (request: RunRequest) => Promise<boolean>;
   runError: string;
-  armName: string;
-  onRequestEnable: (arm: string) => void;
-  armSelectionLocked?: boolean;
+  controlGroupName: string;
+  onRequestEnable: (control_group: string) => void;
+  controlGroupSelectionLocked?: boolean;
   modelSelection: AgentModelSelection;
   onModelSelectionChange: (selection: AgentModelSelection) => void;
   runOptions: AgentRunOptions;
@@ -150,36 +150,48 @@ export function AgentControl({
   const inferenceMode = preferredInferenceModeIsSupported
     ? preferredInferenceMode
     : DEFAULT_INFERENCE_MODE;
-  const [selectedRunArms, setSelectedRunArms] = useState<string[] | null>(null);
-  const controllerArms = serverState?.arms ?? [];
-  const armNames = controllerArms.map(({ arm }) => arm);
-  const hasArmPicker = armNames.length > 0;
-  const runArms = selectedRunArms ?? defaultRunArms(controllerArms);
-  const unavailableArm =
-    controllerArms.find(
-      (arm) => runArms.includes(arm.arm) && arm.mode !== "holding",
+  const [selectedRunControlGroups, setSelectedRunControlGroups] = useState<
+    string[] | null
+  >(null);
+  const controllerControlGroups = serverState?.control_groups ?? [];
+  const controlGroupNames = controllerControlGroups.map(
+    ({ control_group }) => control_group,
+  );
+  const hasControlGroupPicker = controlGroupNames.length > 0;
+  const runControlGroups =
+    selectedRunControlGroups ??
+    defaultRunControlGroups(controllerControlGroups);
+  const unavailableControlGroup =
+    controllerControlGroups.find(
+      (control_group) =>
+        runControlGroups.includes(control_group.control_group) &&
+        control_group.mode !== "holding",
     ) ??
-    (runArms.length === 0 &&
-    controllerArms.every(({ mode }) => !isRunArmEnabled(mode))
-      ? (controllerArms.find((arm) => arm.arm === armName) ?? controllerArms[0])
+    (runControlGroups.length === 0 &&
+    controllerControlGroups.every(({ mode }) => !isRunControlGroupEnabled(mode))
+      ? (controllerControlGroups.find(
+          (control_group) => control_group.control_group === controlGroupName,
+        ) ?? controllerControlGroups[0])
       : undefined);
   const form: RunFormValues = {
     task,
-    arm: runArms[0] ?? "",
-    ...(runArms.length > 1 ? { arms: runArms } : {}),
+    control_group: runControlGroups[0] ?? "",
+    ...(runControlGroups.length > 1
+      ? { control_groups: runControlGroups }
+      : {}),
     cameras: cameraNames.filter((name) => cameras[name] ?? true).join(","),
     provider: selectedProvider ?? "",
     model,
     reasoningEffort: reasoning,
     inferenceMode,
   };
-  const decision = decideStart(form, run, armNames, startingRun);
+  const decision = decideStart(form, run, controlGroupNames, startingRun);
   const active = isRunActive(run);
   const runStopping = stoppingRun || run?.phase.state === "stopping";
   const settingsLocked = startingRun || active;
-  const armNeedsEnable =
-    unavailableArm?.mode === "disabled" ||
-    unavailableArm?.mode === "reconnected";
+  const controlGroupNeedsEnable =
+    unavailableControlGroup?.mode === "disabled" ||
+    unavailableControlGroup?.mode === "reconnected";
   let unavailable = "";
   if (!serverState) {
     unavailable = "Connect to the RUA server to start a task.";
@@ -189,17 +201,20 @@ export function AgentControl({
     unavailable = `Could not load model providers: ${providersError}`;
   } else if (providers === null) {
     unavailable = "Checking model providers…";
-  } else if (unavailableArm) {
-    const label = armNames.length > 1 ? unavailableArm.arm : "the arm";
+  } else if (unavailableControlGroup) {
+    const label =
+      controlGroupNames.length > 1
+        ? unavailableControlGroup.control_group
+        : "the control group";
     if (
-      unavailableArm.mode === "disconnected" ||
-      unavailableArm.sampled_unix_nano === null
+      unavailableControlGroup.mode === "disconnected" ||
+      unavailableControlGroup.sampled_unix_nano === null
     ) {
       unavailable = `No live feedback from ${label}. Check the controller connection.`;
-    } else if (unavailableArm.mode === "faulted") {
+    } else if (unavailableControlGroup.mode === "faulted") {
       unavailable = `Clear the fault on ${label} before starting a task.`;
     } else {
-      unavailable = armNeedsEnable
+      unavailable = controlGroupNeedsEnable
         ? `Enable ${label} to start a task.`
         : `Wait for ${label} to hold before starting a task.`;
     }
@@ -212,10 +227,10 @@ export function AgentControl({
   const sendBlocker =
     startBlocker || (decision.kind === "blocked" ? decision.reason : "");
   const blockerLink =
-    armNeedsEnable &&
-    unavailableArm?.arm === armName &&
+    controlGroupNeedsEnable &&
+    unavailableControlGroup?.control_group === controlGroupName &&
     startBlocker === unavailable
-      ? { label: "Open arm controls", href: "#enable-arm" }
+      ? { label: "Open group controls", href: "#enable-control-group" }
       : status === "unreachable" && serverState
         ? { label: "Connection settings", href: "#settings/agent" }
         : noProviders && !unavailable
@@ -356,51 +371,62 @@ export function AgentControl({
               void submitTask();
             }}
           >
-            {hasArmPicker && (
+            {hasControlGroupPicker && (
               <fieldset
                 className="flex flex-wrap gap-x-4 gap-y-2 text-sm"
                 disabled={settingsLocked}
               >
-                <legend className="mb-1 font-medium">Arms for this run</legend>
-                {controllerArms.map(({ arm, mode }) => {
-                  const checked = runArms.includes(arm);
-                  if (!checked && !isRunArmEnabled(mode)) {
+                <legend className="mb-1 font-medium">
+                  ControlGroups for this run
+                </legend>
+                {controllerControlGroups.map(({ control_group, mode }) => {
+                  const checked = runControlGroups.includes(control_group);
+                  if (!checked && !isRunControlGroupEnabled(mode)) {
                     const canEnable =
                       mode === "disabled" || mode === "reconnected";
                     return (
                       <button
-                        key={arm}
+                        key={control_group}
                         type="button"
                         aria-label={
-                          canEnable ? `Enable ${arm} before selecting it` : arm
+                          canEnable
+                            ? `Enable ${control_group} before selecting it`
+                            : control_group
                         }
-                        disabled={!canEnable || armSelectionLocked}
-                        data-reveal-enable-arm={canEnable ? "" : undefined}
+                        disabled={!canEnable || controlGroupSelectionLocked}
+                        data-reveal-enable-control_group={
+                          canEnable ? "" : undefined
+                        }
                         className="flex items-center gap-2 disabled:opacity-50"
-                        onClick={() => onRequestEnable(arm)}
+                        onClick={() => onRequestEnable(control_group)}
                       >
                         <span
                           aria-hidden="true"
                           className="size-3.5 rounded-sm border border-input"
                         />
-                        {arm}
+                        {control_group}
                       </button>
                     );
                   }
                   return (
-                    <label key={arm} className="flex items-center gap-2">
+                    <label
+                      key={control_group}
+                      className="flex items-center gap-2"
+                    >
                       <input
                         type="checkbox"
                         checked={checked}
                         onChange={(event) => {
-                          setSelectedRunArms(
+                          setSelectedRunControlGroups(
                             event.currentTarget.checked
-                              ? [...runArms, arm]
-                              : runArms.filter((name) => name !== arm),
+                              ? [...runControlGroups, control_group]
+                              : runControlGroups.filter(
+                                  (name) => name !== control_group,
+                                ),
                           );
                         }}
                       />
-                      {arm}
+                      {control_group}
                     </label>
                   );
                 })}

@@ -11,12 +11,18 @@ import numpy as np
 import pytest
 
 from examples.mujoco_sim.so101_model import So101MujocoModelPin
-from tests.fixture_server import resolve_simulator_arm
+from tests.fixture_server import resolve_simulator_control_group
 
 if TYPE_CHECKING:
     import mujoco
 
-ARM_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
+CONTROL_GROUP_JOINTS = (
+    "shoulder_pan",
+    "shoulder_lift",
+    "elbow_flex",
+    "wrist_flex",
+    "wrist_roll",
+)
 # CONSTRAINT: The joint ranges the policy's training goals are drawn from.
 GOAL_JOINT_LOWER = np.array([-1.1, -0.6, -0.7, -0.65, -1.0])
 GOAL_JOINT_UPPER = np.array([1.1, 0.7, 0.9, 0.65, 1.0])
@@ -55,7 +61,7 @@ def server_lowest_points(
         json.dumps(
             {
                 "urdf": str(urdf),
-                "driven_joints": list(ARM_JOINTS),
+                "driven_joints": list(CONTROL_GROUP_JOINTS),
                 "samples": samples.tolist(),
             }
         )
@@ -73,16 +79,16 @@ def test_server_and_training_meshes_agree_where_the_arm_is_above_the_table(
     server_binary: Path, tmp_path: Path
 ) -> None:
     mujoco = pytest.importorskip("mujoco")
-    config = resolve_simulator_arm(server_binary)
+    config = resolve_simulator_control_group(server_binary)
     training_model = So101MujocoModelPin.load().model_path
     if not training_model.is_file():
         pytest.skip("SO-101 MuJoCo model not checked out; run the MuJoCo fixture once")
     training = mujoco.MjModel.from_xml_path(str(training_model))
     training_data = mujoco.MjData(training)
-    addresses = [int(training.joint(name).qposadr[0]) for name in ARM_JOINTS]
+    addresses = [int(training.joint(name).qposadr[0]) for name in CONTROL_GROUP_JOINTS]
     random_generator = np.random.default_rng(0)
     samples = random_generator.uniform(
-        GOAL_JOINT_LOWER, GOAL_JOINT_UPPER, (CONFIGURATIONS, len(ARM_JOINTS))
+        GOAL_JOINT_LOWER, GOAL_JOINT_UPPER, (CONFIGURATIONS, len(CONTROL_GROUP_JOINTS))
     )
     differences_millimetres = []
     for joints, server_lowest in zip(

@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
 use hebbian_contracts::{
-    ArmControlMode, COMPILATION_SCHEMA_VERSION, CompilationDiagnostic, CompilationTarget,
-    CompiledJob, Job,
+    COMPILATION_SCHEMA_VERSION, CompilationDiagnostic, CompilationTarget, CompiledJob, Job,
+    MotionStrategy,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -59,10 +59,10 @@ pub(crate) fn server_targets(
 ) -> anyhow::Result<BTreeMap<String, CompilationTarget>> {
     links
         .iter()
-        .map(|(arm, link)| {
+        .map(|(control_group, link)| {
             let configuration = serde_json::to_vec(link.config())?;
             Ok((
-                arm.clone(),
+                control_group.clone(),
                 CompilationTarget {
                     controller_group: link.controller_group().map(str::to_owned),
                     configuration_identity: hex::encode(Sha256::digest(configuration)),
@@ -71,16 +71,16 @@ pub(crate) fn server_targets(
                     // WHY: A read-only model can still have a planner for geometry and previews.
                     control_mode: match link.plant_access() {
                         PlantAccess::Commandable if link.has_policy() => {
-                            ArmControlMode::LearnedPolicy
+                            MotionStrategy::LearnedPolicy
                         }
                         PlantAccess::Commandable if link.planner().is_some() => {
-                            ArmControlMode::PlannedIk
+                            MotionStrategy::PlannedIk
                         }
                         PlantAccess::Commandable if link.gripper().is_some() => {
-                            ArmControlMode::GripperOnly
+                            MotionStrategy::GripperOnly
                         }
                         PlantAccess::Commandable | PlantAccess::ObservationOnly => {
-                            ArmControlMode::ObservationOnly
+                            MotionStrategy::ObservationOnly
                         }
                     },
                     joint_limits: link
@@ -116,9 +116,9 @@ impl CompiledJobStore {
         };
         let structural_compilation_seconds = started.elapsed().as_secs_f64();
         let targets: BTreeMap<_, _> = compiled
-            .arms
+            .control_groups
             .iter()
-            .map(|arm| (arm.clone(), targets[arm].clone()))
+            .map(|control_group| (control_group.clone(), targets[control_group].clone()))
             .collect();
         let compiler_version = hebbian_rua_compiler::VERSION;
         let identity = serde_json::to_vec(&(
@@ -263,7 +263,7 @@ impl CompiledJobStore {
             .compilation
             .targets
             .iter()
-            .all(|(arm, target)| targets.get(arm) == Some(target))
+            .all(|(control_group, target)| targets.get(control_group) == Some(target))
         {
             return ArtifactLookup::Incompatible;
         }
@@ -322,7 +322,7 @@ impl RetainedJobArtifact {
         self: &Arc<Self>,
         job_run_id: &str,
         source_step: usize,
-        actions: &[hebbian_rua_controller::action_step::PreparedArmAction],
+        actions: &[hebbian_rua_controller::action_step::PreparedControlGroupAction],
     ) -> anyhow::Result<()> {
         #[derive(Serialize)]
         struct PreparedStepSnapshot<'a> {
@@ -330,7 +330,8 @@ impl RetainedJobArtifact {
             compilation_id: &'a str,
             job_run_id: &'a str,
             source_step: usize,
-            prepared_actions: &'a [hebbian_rua_controller::action_step::PreparedArmAction],
+            prepared_actions:
+                &'a [hebbian_rua_controller::action_step::PreparedControlGroupAction],
         }
         let contents = serde_json::to_vec(&PreparedStepSnapshot {
             schema_version: COMPILATION_SCHEMA_VERSION,
@@ -432,14 +433,14 @@ impl RetainedJobArtifact {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_contracts::{ArmCommand, JobRun, JobRunPhase, JobStep};
+    use hebbian_contracts::{ControlGroupCommand, JobRun, JobRunPhase, JobStep};
 
     fn inputs() -> (Job, BTreeMap<String, CompilationTarget>) {
         (
             Job {
                 steps: vec![JobStep::single(
                     "left",
-                    ArmCommand::Gripper {
+                    ControlGroupCommand::Gripper {
                         gripper_opening: 0.8,
                         max_joint_speed: None,
                     },
@@ -452,7 +453,7 @@ mod tests {
                     configuration_identity: "configuration-a".into(),
                     joint_count: 1,
                     jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                    control_mode: ArmControlMode::GripperOnly,
+                    control_mode: MotionStrategy::GripperOnly,
                     joint_limits: vec![[-1.0, 1.0]],
                     max_joint_speed: 1.0,
                     trajectory_limits: hebbian_contracts::TrajectoryLimits {
@@ -577,7 +578,7 @@ mod tests {
             artifact.compilation.compilation_id
         );
         assert_eq!(
-            manifest["source"]["steps"][0]["arms"]["left"]["gripper_opening"],
+            manifest["source"]["steps"][0]["control_groups"]["left"]["gripper_opening"],
             0.8
         );
         assert_eq!(
@@ -588,7 +589,7 @@ mod tests {
             continuation: None,
             compilation_id: Some(artifact.compilation.compilation_id.clone()),
             id: "execution-a".into(),
-            arms: vec!["left".into()],
+            control_groups: vec!["left".into()],
             requested_steps: artifact.compilation.source.steps.clone(),
             phase: JobRunPhase::Stopped {
                 failure: hebbian_contracts::ExecutionFailure::Cancellation {
@@ -604,7 +605,7 @@ mod tests {
                 &execution.id,
                 0,
                 &[
-                    hebbian_rua_controller::action_step::PreparedArmAction::gripper(
+                    hebbian_rua_controller::action_step::PreparedControlGroupAction::gripper(
                         "left".into(),
                         hebbian_rua_controller::action_step::PreparedGripper {
                             angle: hebbian_contracts::JawAngle::try_from(0.6).unwrap(),
@@ -630,7 +631,7 @@ mod tests {
         );
         assert_eq!(prepared["job_run_id"], "execution-a");
         assert_eq!(prepared["source_step"], 0);
-        assert_eq!(prepared["prepared_actions"][0]["arm"], "left");
+        assert_eq!(prepared["prepared_actions"][0]["control_group"], "left");
         assert_eq!(prepared["prepared_actions"][0]["gripper"]["angle"], 0.6);
 
         let saved: serde_json::Value = serde_json::from_slice(
@@ -655,9 +656,9 @@ mod tests {
         let (source, targets) = inputs();
         let compile_with_files = |opening| {
             let mut source = source.clone();
-            source.steps[0].arms.insert(
+            source.steps[0].control_groups.insert(
                 "left".into(),
-                ArmCommand::Gripper {
+                ControlGroupCommand::Gripper {
                     gripper_opening: opening,
                     max_joint_speed: None,
                 },

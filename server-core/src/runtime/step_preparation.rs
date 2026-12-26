@@ -1,40 +1,46 @@
 use std::collections::BTreeMap;
 
 use hebbian_contracts::{
-    ArmMode, CompiledSingleArmOp, CompiledWaypoint, GripperOpening, JointSpeed, MoveGoal,
-    PlannedMotion, PoseOrientation, RejectionReason, Sample, Waypoint,
+    CompiledSingleControlGroupOp, CompiledWaypoint, ControlGroupMode, GripperOpening, JointSpeed,
+    MoveGoal, PlannedMotion, PoseOrientation, RejectionReason, Sample, Waypoint,
 };
-use hebbian_rua_controller::action_step::{PreparedArmAction, PreparedGripper, PreparedMovement};
+use hebbian_rua_controller::action_step::{
+    PreparedControlGroupAction, PreparedGripper, PreparedMovement,
+};
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_link::LinkHandle;
 use hebbian_rua_controller::corner_path::StopRequiredWaypoints;
 use hebbian_rua_controller::planning::Planner;
 
-use hebbian_rua_controller::arm::{Rejection, rejection};
+use hebbian_rua_controller::control_group::{Rejection, rejection};
 
 const FEEDBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(super) fn fresh_sample(link: &LinkHandle) -> Result<Sample, Rejection> {
-    link.wait_for_fresh_sample(FEEDBACK_WAIT)
-        .ok_or_else(|| rejection(RejectionReason::ArmBusy, "No fresh feedback from the arm"))
+    link.wait_for_fresh_sample(FEEDBACK_WAIT).ok_or_else(|| {
+        rejection(
+            RejectionReason::ControlGroupBusy,
+            "No fresh feedback from the control group",
+        )
+    })
 }
 
 pub(super) struct StepSnapshot {
-    arms: BTreeMap<String, Sample>,
+    control_groups: BTreeMap<String, Sample>,
 }
 
 pub(super) struct StepLoweringContext<'a> {
-    arms: BTreeMap<&'a str, ArmLoweringTarget<'a>>,
+    control_groups: BTreeMap<&'a str, ControlGroupTarget<'a>>,
 }
 
 #[derive(Clone, Copy)]
-struct ArmLoweringTarget<'a> {
+struct ControlGroupTarget<'a> {
     config: &'a ControllerConfig,
     planner: Option<&'a Planner>,
     gripper: Option<&'a hebbian_rua_controller::config::GripperLimits>,
 }
 
-impl<'a> From<&'a LinkHandle> for ArmLoweringTarget<'a> {
+impl<'a> From<&'a LinkHandle> for ControlGroupTarget<'a> {
     fn from(link: &'a LinkHandle) -> Self {
         Self {
             config: link.config(),
@@ -46,35 +52,39 @@ impl<'a> From<&'a LinkHandle> for ArmLoweringTarget<'a> {
 
 #[derive(Debug)]
 pub(super) struct StepLoweringError {
-    pub arm: String,
+    pub control_group: String,
     pub cause: ActionPreparationError,
 }
 
 pub(super) fn capture_step_snapshot<'a>(
     links: &'a BTreeMap<String, LinkHandle>,
-    arms: impl Iterator<Item = &'a String>,
+    control_groups: impl Iterator<Item = &'a String>,
 ) -> Result<(StepSnapshot, StepLoweringContext<'a>), StepLoweringError> {
     let mut snapshot = StepSnapshot {
-        arms: BTreeMap::new(),
+        control_groups: BTreeMap::new(),
     };
     let mut context = StepLoweringContext {
-        arms: BTreeMap::new(),
+        control_groups: BTreeMap::new(),
     };
-    for arm in arms {
-        let link = links.get(arm).ok_or_else(|| StepLoweringError {
-            arm: arm.clone(),
+    for control_group in control_groups {
+        let link = links.get(control_group).ok_or_else(|| StepLoweringError {
+            control_group: control_group.clone(),
             cause: rejection(
                 RejectionReason::InvalidTarget,
-                format!("No arm named {arm}"),
+                format!("No control group named {control_group}"),
             )
             .into(),
         })?;
         let sample = fresh_sample(link).map_err(|cause| StepLoweringError {
-            arm: arm.clone(),
+            control_group: control_group.clone(),
             cause: cause.into(),
         })?;
-        snapshot.arms.insert(arm.clone(), sample);
-        context.arms.insert(arm, ArmLoweringTarget::from(link));
+        snapshot
+            .control_groups
+            .insert(control_group.clone(), sample);
+        context
+            .control_groups
+            .insert(control_group, ControlGroupTarget::from(link));
     }
     Ok((snapshot, context))
 }
@@ -84,36 +94,41 @@ pub(super) fn lower_compiled_step(
     step: &hebbian_contracts::CompiledStep,
     snapshot: &StepSnapshot,
     targets: &StepLoweringContext<'_>,
-) -> Result<Vec<PreparedArmAction>, StepLoweringError> {
-    let run = |arm: &String, op: &CompiledSingleArmOp| {
-        let lower_arm = || {
-            let target = targets.arms.get(arm.as_str()).ok_or_else(|| {
+) -> Result<Vec<PreparedControlGroupAction>, StepLoweringError> {
+    let run = |control_group: &String, op: &CompiledSingleControlGroupOp| {
+        let lower_control_group = || {
+            let target = targets
+                .control_groups
+                .get(control_group.as_str())
+                .ok_or_else(|| {
+                    rejection(
+                        RejectionReason::InvalidTarget,
+                        format!("No lowering target for {control_group}"),
+                    )
+                })?;
+            let sample = snapshot.control_groups.get(control_group).ok_or_else(|| {
                 rejection(
-                    RejectionReason::InvalidTarget,
-                    format!("No lowering target for {arm}"),
+                    RejectionReason::ControlGroupBusy,
+                    format!("Missing step feedback for {control_group}"),
                 )
             })?;
-            let sample = snapshot.arms.get(arm).ok_or_else(|| {
-                rejection(
-                    RejectionReason::ArmBusy,
-                    format!("Missing step feedback for {arm}"),
-                )
-            })?;
-            prepare_compiled_action(*target, sample, arm, op)
+            prepare_compiled_action(*target, sample, control_group, op)
         };
-        lower_arm().map_err(|cause| StepLoweringError {
-            arm: arm.clone(),
+        lower_control_group().map_err(|cause| StepLoweringError {
+            control_group: control_group.clone(),
             cause,
         })
     };
     match step {
-        hebbian_contracts::CompiledStep::SingleArm { arm, op, .. } => Ok(vec![run(arm, op)?]),
+        hebbian_contracts::CompiledStep::SingleControlGroup {
+            control_group, op, ..
+        } => Ok(vec![run(control_group, op)?]),
         hebbian_contracts::CompiledStep::SynchronizedGroup { moves, .. } => moves
             .iter()
-            .map(|(arm, motion)| {
+            .map(|(control_group, motion)| {
                 run(
-                    arm,
-                    &CompiledSingleArmOp::DirectMove {
+                    control_group,
+                    &CompiledSingleControlGroupOp::DirectMove {
                         goal: motion.goal.clone(),
                         minimum_duration_seconds: None,
                         gripper_opening: None,
@@ -137,20 +152,20 @@ impl<'a> TryFrom<&'a Sample> for HoldingFeedback<'a> {
 
     fn try_from(sample: &'a Sample) -> Result<Self, Rejection> {
         match (sample.mode, sample.hold_pose.as_deref()) {
-            (ArmMode::Holding, Some(pose)) => Ok(Self {
+            (ControlGroupMode::Holding, Some(pose)) => Ok(Self {
                 pose,
                 gripper_angle: sample.gripper_angle,
             }),
-            (ArmMode::Disabled, _) => Err(rejection(
+            (ControlGroupMode::Disabled, _) => Err(rejection(
                 RejectionReason::NotEnabled,
-                "The arm is disabled; send enable, then repeat the command",
+                "The control group is disabled; send enable, then repeat the command",
             )),
-            (ArmMode::Faulted, _) => Err(rejection(
+            (ControlGroupMode::Faulted, _) => Err(rejection(
                 RejectionReason::Faulted,
-                "The arm is faulted; send clear_fault after inspecting it",
+                "The control group is faulted; send clear_fault after inspecting it",
             )),
             _ => Err(rejection(
-                RejectionReason::ArmBusy,
+                RejectionReason::ControlGroupBusy,
                 "Another command is active; send stop first",
             )),
         }
@@ -158,14 +173,14 @@ impl<'a> TryFrom<&'a Sample> for HoldingFeedback<'a> {
 }
 
 fn jaw_angle(
-    target: ArmLoweringTarget<'_>,
-    arm: &str,
+    target: ControlGroupTarget<'_>,
+    control_group: &str,
     opening: hebbian_contracts::GripperOpening,
 ) -> Result<hebbian_contracts::JawAngle, Rejection> {
     let gripper = target.gripper.ok_or_else(|| {
         rejection(
             RejectionReason::InvalidTarget,
-            format!("{arm} has no gripper"),
+            format!("{control_group} has no gripper"),
         )
     })?;
     hebbian_contracts::JawAngle::try_from(gripper.angle(f64::from(opening)))
@@ -176,7 +191,7 @@ fn planner_or_refuse(planner: Option<&Planner>) -> Result<&Planner, Rejection> {
     planner.ok_or_else(|| {
         rejection(
             RejectionReason::InvalidTarget,
-            "This arm has no tool link to plan for",
+            "This control group has no tool link to plan for",
         )
     })
 }
@@ -287,7 +302,7 @@ fn plan_server_movement(
             let rest_pose = sample.rest_pose.as_deref().ok_or_else(|| {
                 rejection(
                     RejectionReason::NotEnabled,
-                    "The arm has no saved home pose; enable it first",
+                    "The control group has no saved home pose; enable it first",
                 )
             })?;
             let joints = config.recovery_limits().clamp(rest_pose).map_err(|error| {
@@ -337,13 +352,13 @@ fn plan_server_movement(
 }
 
 fn prepare_gripper(
-    target: ArmLoweringTarget<'_>,
-    arm: &str,
+    target: ControlGroupTarget<'_>,
+    control_group: &str,
     opening: GripperOpening,
     max_joint_speed: Option<JointSpeed>,
 ) -> Result<PreparedGripper, Rejection> {
     Ok(PreparedGripper {
-        angle: jaw_angle(target, arm, opening)?,
+        angle: jaw_angle(target, control_group, opening)?,
         joint_speed: max_joint_speed,
     })
 }
@@ -361,9 +376,9 @@ impl From<Rejection> for ActionPreparationError {
 }
 
 fn prepare_waypoint_crossings(
-    target: ArmLoweringTarget<'_>,
+    target: ControlGroupTarget<'_>,
     sample: &Sample,
-    arm: &str,
+    control_group: &str,
     movement: &mut PreparedMovement,
     waypoints: &[CompiledWaypoint],
     gripper_opening: Option<GripperOpening>,
@@ -403,12 +418,12 @@ fn prepare_waypoint_crossings(
         segment.pass_through = Some(hebbian_contracts::PassThrough {
             gripper_angle: point
                 .gripper_opening
-                .map(|opening| jaw_angle(target, arm, opening))
+                .map(|opening| jaw_angle(target, control_group, opening))
                 .transpose()?,
         });
     }
     let initial_jaw_goal = gripper_opening
-        .map(|opening| jaw_angle(target, arm, opening))
+        .map(|opening| jaw_angle(target, control_group, opening))
         .transpose()?
         .map(hebbian_contracts::JawAngle::radians);
     planner_or_refuse(target.planner)?
@@ -435,17 +450,17 @@ fn waypoint(goal: &MoveGoal) -> Waypoint {
 }
 
 fn prepare_compiled_action(
-    target: ArmLoweringTarget<'_>,
+    target: ControlGroupTarget<'_>,
     sample: &Sample,
-    arm: &str,
-    action: &CompiledSingleArmOp,
-) -> Result<PreparedArmAction, ActionPreparationError> {
+    control_group: &str,
+    action: &CompiledSingleControlGroupOp,
+) -> Result<PreparedControlGroupAction, ActionPreparationError> {
     let plan = |movement| plan_server_movement(movement, target.config, target.planner, sample);
     let (mut movement, opening, speed, limits, duration, waypoints) = match action {
-        CompiledSingleArmOp::Rehome => {
+        CompiledSingleControlGroupOp::Rehome => {
             (plan(ServerMovement::Rehome)?, None, None, None, None, None)
         }
-        CompiledSingleArmOp::DirectMove {
+        CompiledSingleControlGroupOp::DirectMove {
             goal,
             minimum_duration_seconds,
             gripper_opening,
@@ -459,7 +474,7 @@ fn prepare_compiled_action(
             *minimum_duration_seconds,
             None,
         ),
-        CompiledSingleArmOp::ContinuousMove {
+        CompiledSingleControlGroupOp::ContinuousMove {
             waypoints,
             goal,
             minimum_duration_seconds,
@@ -485,7 +500,7 @@ fn prepare_compiled_action(
                 Some(waypoints.as_slice()),
             )
         }
-        CompiledSingleArmOp::PolicyReach {
+        CompiledSingleControlGroupOp::PolicyReach {
             position,
             orientation,
             gripper_opening,
@@ -505,12 +520,15 @@ fn prepare_compiled_action(
                 None,
             )
         }
-        CompiledSingleArmOp::Gripper {
+        CompiledSingleControlGroupOp::Gripper {
             opening,
             max_joint_speed,
         } => {
-            let gripper = prepare_gripper(target, arm, *opening, *max_joint_speed)?;
-            return Ok(PreparedArmAction::gripper(arm.to_owned(), gripper));
+            let gripper = prepare_gripper(target, control_group, *opening, *max_joint_speed)?;
+            return Ok(PreparedControlGroupAction::gripper(
+                control_group.to_owned(),
+                gripper,
+            ));
         }
     };
     if let PreparedMovement::Trajectory { plan, .. } = &mut movement {
@@ -520,22 +538,29 @@ fn prepare_compiled_action(
         }
     }
     if let Some(waypoints) = waypoints {
-        prepare_waypoint_crossings(target, sample, arm, &mut movement, waypoints, opening)?;
+        prepare_waypoint_crossings(
+            target,
+            sample,
+            control_group,
+            &mut movement,
+            waypoints,
+            opening,
+        )?;
     }
     Ok(match opening {
-        Some(opening) => PreparedArmAction::move_and_gripper(
-            arm.to_owned(),
+        Some(opening) => PreparedControlGroupAction::move_and_gripper(
+            control_group.to_owned(),
             movement,
-            prepare_gripper(target, arm, opening, speed)?,
+            prepare_gripper(target, control_group, opening, speed)?,
         ),
-        None => PreparedArmAction::movement(arm.to_owned(), movement),
+        None => PreparedControlGroupAction::movement(control_group.to_owned(), movement),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_contracts::{CompiledGroupArmMove, CompiledStep, MinimumSectionDuration};
+    use hebbian_contracts::{CompiledStep, CompiledSynchronizedTarget, MinimumSectionDuration};
 
     fn test_config() -> ControllerConfig {
         let mut input: hebbian_rua_controller::config::ControllerConfigInput =
@@ -575,16 +600,16 @@ mod tests {
         }
     }
 
-    fn single(arm: &str, op: CompiledSingleArmOp) -> CompiledStep {
-        CompiledStep::SingleArm {
-            arm: arm.into(),
+    fn single(control_group: &str, op: CompiledSingleControlGroupOp) -> CompiledStep {
+        CompiledStep::SingleControlGroup {
+            control_group: control_group.into(),
             controller_group: None,
             op,
         }
     }
 
-    fn direct(goal: MoveGoal) -> CompiledSingleArmOp {
-        CompiledSingleArmOp::DirectMove {
+    fn direct(goal: MoveGoal) -> CompiledSingleControlGroupOp {
+        CompiledSingleControlGroupOp::DirectMove {
             goal,
             minimum_duration_seconds: None,
             gripper_opening: None,
@@ -595,7 +620,7 @@ mod tests {
 
     fn holding_sample(shoulder: f64) -> Sample {
         let mut sample = Sample::blank();
-        sample.mode = ArmMode::Holding;
+        sample.mode = ControlGroupMode::Holding;
         sample.positions = vec![shoulder, 0.0, 0.0, 0.0, 0.0];
         sample.hold_pose = Some(sample.positions.clone());
         sample.rest_pose = Some(vec![-0.1, 0.0, 0.0, 0.0, 0.0]);
@@ -604,8 +629,8 @@ mod tests {
         sample
     }
 
-    fn continuous_move() -> CompiledSingleArmOp {
-        CompiledSingleArmOp::ContinuousMove {
+    fn continuous_move() -> CompiledSingleControlGroupOp {
+        CompiledSingleControlGroupOp::ContinuousMove {
             goal: joint_goal(0.3),
             waypoints: hebbian_contracts::ContinuousWaypoints::try_from(vec![CompiledWaypoint {
                 at: joint_goal(0.15),
@@ -623,29 +648,29 @@ mod tests {
     #[test]
     fn snapshot_lowers_direct_continuous_rehome_and_grouped_paths() {
         let config = test_config();
-        let planner = Planner::for_arm(&config).unwrap().unwrap();
-        let target = ArmLoweringTarget {
+        let planner = Planner::for_control_group(&config).unwrap().unwrap();
+        let target = ControlGroupTarget {
             config: &config,
             planner: Some(&planner),
             gripper: config.gripper.as_ref(),
         };
         let context = StepLoweringContext {
-            arms: BTreeMap::from([("left", target), ("right", target)]),
+            control_groups: BTreeMap::from([("left", target), ("right", target)]),
         };
         let snapshot = StepSnapshot {
-            arms: BTreeMap::from([
+            control_groups: BTreeMap::from([
                 ("left".into(), holding_sample(0.0)),
                 ("right".into(), holding_sample(0.1)),
             ]),
         };
         let continuous = continuous_move();
-        let group_move = CompiledGroupArmMove {
+        let group_move = CompiledSynchronizedTarget {
             goal: joint_goal(0.3),
             max_joint_speed: None,
         };
         let grouped = CompiledStep::SynchronizedGroup {
             controller_group: None,
-            moves: hebbian_contracts::GroupedArmMoves::try_from(BTreeMap::from([
+            moves: hebbian_contracts::SynchronizedMoves::try_from(BTreeMap::from([
                 ("left".into(), group_move.clone()),
                 ("right".into(), group_move),
             ]))
@@ -658,20 +683,21 @@ mod tests {
             ),
             (single("left", continuous), vec![("left", 0.0, 0.3, 2)]),
             (
-                single("left", CompiledSingleArmOp::Rehome),
+                single("left", CompiledSingleControlGroupOp::Rehome),
                 vec![("left", 0.0, -0.1, 1)],
             ),
             (grouped, vec![("left", 0.0, 0.3, 1), ("right", 0.1, 0.3, 1)]),
         ] {
             let actions = lower_compiled_step(&step, &snapshot, &context).unwrap();
             assert_eq!(actions.len(), expected.len());
-            for (action, (expected_arm, start, end, sections)) in actions.into_iter().zip(expected)
+            for (action, (expected_control_group, start, end, sections)) in
+                actions.into_iter().zip(expected)
             {
-                let (arm, movement, _) = action.into_parts();
+                let (control_group, movement, _) = action.into_parts();
                 let Some(PreparedMovement::Trajectory { plan, .. }) = movement else {
                     panic!("expected a planned trajectory");
                 };
-                assert_eq!(arm, expected_arm);
+                assert_eq!(control_group, expected_control_group);
                 assert_eq!(plan.segments.len(), sections);
                 assert_eq!(plan.segments[0].corners[0][0], start);
                 assert_eq!(
@@ -696,7 +722,7 @@ mod tests {
         let shared_speed = JointSpeed::new(0.01).unwrap();
         let step = single(
             "left",
-            CompiledSingleArmOp::DirectMove {
+            CompiledSingleControlGroupOp::DirectMove {
                 goal: joint_goal(0.3),
                 minimum_duration_seconds: None,
                 gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
@@ -719,9 +745,9 @@ mod tests {
     fn snapshot_lowers_policy_reach_and_gripper() {
         let config = test_config();
         let context = StepLoweringContext {
-            arms: BTreeMap::from([(
+            control_groups: BTreeMap::from([(
                 "arm",
-                ArmLoweringTarget {
+                ControlGroupTarget {
                     config: &config,
                     planner: None,
                     gripper: config.gripper.as_ref(),
@@ -729,7 +755,7 @@ mod tests {
             )]),
         };
         let snapshot = StepSnapshot {
-            arms: BTreeMap::from([("arm".into(), holding_sample(0.0))]),
+            control_groups: BTreeMap::from([("arm".into(), holding_sample(0.0))]),
         };
         let position = [0.4, 0.0, 0.2];
         let orientation = PoseOrientation::Quaternion {
@@ -737,7 +763,7 @@ mod tests {
         };
         let step = single(
             "arm",
-            CompiledSingleArmOp::PolicyReach {
+            CompiledSingleControlGroupOp::PolicyReach {
                 position,
                 orientation,
                 gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
@@ -755,7 +781,7 @@ mod tests {
 
         let step = single(
             "arm",
-            CompiledSingleArmOp::Gripper {
+            CompiledSingleControlGroupOp::Gripper {
                 opening: GripperOpening::try_from(0.5).unwrap(),
                 max_joint_speed: None,
             },

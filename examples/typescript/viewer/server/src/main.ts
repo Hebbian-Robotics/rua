@@ -26,20 +26,20 @@ const { values } = parseArgs({
   options: {
     help: { type: "boolean", short: "h" },
     "api-url": { type: "string" },
-    arm: { type: "string" },
+    control_group: { type: "string" },
     robot: { type: "string" },
     workspace: { type: "string" },
   },
 });
 if (values.help) {
-  console.log(`Usage: pnpm start:viewer [--api-url ORIGIN] [--workspace NAME_OR_ID] [--robot ROBOT | --arm ID]
+  console.log(`Usage: pnpm start:viewer [--api-url ORIGIN] [--workspace NAME_OR_ID] [--robot ROBOT | --control_group ID]
 
 --api-url (or RUA_API_URL) defaults to the local server at http://127.0.0.1:8792, which needs no sign-in.
-Select a robot by alias, location or UUID (or RUA_ROBOT), or by one of its arm IDs. With one robot, it is used.
+Select a robot by alias, location or UUID (or RUA_ROBOT), or by one of its control_group IDs. With one robot, it is used.
 Set RUA_API_TOKEN to a production Hebbian RUA Cloud account token to connect directly. Use --api-url for another instance.
 
 Add a model key in viewer Settings or set one of ${Object.values(API_KEY_VARIABLES).join(", ")} for agent runs.
-Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.
+Connect to a server with a real control_group whenever available. Reserve simulation for testing without hardware.
 Configure LiveKit on the server for live camera previews.`);
   process.exit(0);
 }

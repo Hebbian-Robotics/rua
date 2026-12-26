@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hebbian_contracts::{
-    ArmRecord, Event, Frame, JobRun, LiveRun, MAX_RUN_REPLAY_RECORDS, RobotState, RunEvent,
-    ServerEventSnapshot, ServerMessage, TraceSpan, UnixNanos,
+    ControlGroupRecord, Event, Frame, JobRun, LiveRun, MAX_RUN_REPLAY_RECORDS, RobotState,
+    RunEvent, ServerEventSnapshot, ServerMessage, TraceSpan, UnixNanos,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -96,7 +96,7 @@ pub enum RunUpdate {
 enum Incoming {
     Control(StreamControl),
     Known(Box<ServerMessage>),
-    /// A message this SDK could not decode, including newer variants nested in arm frames.
+    /// A message this SDK could not decode, including newer variants nested in control group frames.
     Unsupported {
         kind: String,
     },
@@ -146,7 +146,7 @@ pub(crate) struct Inner {
     pub(crate) state_count: u64,
     pub(crate) job_run: Option<JobRun>,
     pub(crate) job_run_revision: u64,
-    records: HashMap<hebbian_contracts::CommandId, ArmRecord>,
+    records: HashMap<hebbian_contracts::CommandId, ControlGroupRecord>,
     record_order: VecDeque<hebbian_contracts::CommandId>,
     resume_after: BTreeMap<String, u64>,
     run_after: Option<u64>,
@@ -204,12 +204,12 @@ impl Inner {
         (self.state_count, self.connection_generation)
     }
 
-    pub(crate) fn record(&self, command_id: &str) -> Option<&ArmRecord> {
+    pub(crate) fn record(&self, command_id: &str) -> Option<&ControlGroupRecord> {
         self.records.get(command_id)
     }
 
-    pub(crate) fn keep_record(&mut self, arm_record: ArmRecord) {
-        let record = &arm_record.record;
+    pub(crate) fn keep_record(&mut self, control_group_record: ControlGroupRecord) {
+        let record = &control_group_record.record;
         // INVARIANT: A late, unfinished revision never replaces the finished one.
         if let Some(previous) = self.records.get(&record.command_id)
             && !previous.record.is_pending()
@@ -218,7 +218,11 @@ impl Inner {
             return;
         }
         let id = record.command_id.clone();
-        if self.records.insert(id.clone(), arm_record).is_none() {
+        if self
+            .records
+            .insert(id.clone(), control_group_record)
+            .is_none()
+        {
             self.record_order.push_back(id);
             if self.record_order.len() > RETAINED_RECORDS
                 && let Some(oldest) = self.record_order.pop_front()
@@ -228,18 +232,18 @@ impl Inner {
         }
     }
 
-    fn keep_frame(&mut self, arm: &str, frame: &Frame) {
+    fn keep_frame(&mut self, control_group: &str, frame: &Frame) {
         if frame.seq.is_some_and(|frame_sequence| {
             self.resume_after
-                .get(arm)
+                .get(control_group)
                 .is_some_and(|previous| frame_sequence <= *previous)
         }) {
             return;
         }
         let cursor = match &frame.event {
             Event::Record(record) => {
-                self.keep_record(ArmRecord {
-                    arm: arm.to_owned(),
+                self.keep_record(ControlGroupRecord {
+                    control_group: control_group.to_owned(),
                     record: record.clone(),
                 });
                 frame.seq
@@ -248,11 +252,11 @@ impl Inner {
                 seq, records, log, ..
             } => {
                 for retained in log {
-                    self.keep_frame(arm, retained);
+                    self.keep_frame(control_group, retained);
                 }
                 for record in records {
-                    self.keep_record(ArmRecord {
-                        arm: arm.to_owned(),
+                    self.keep_record(ControlGroupRecord {
+                        control_group: control_group.to_owned(),
                         record: record.clone(),
                     });
                 }
@@ -267,7 +271,7 @@ impl Inner {
             | Event::ControllerAvailable => frame.seq,
         };
         if let Some(cursor) = cursor {
-            self.resume_after.insert(arm.to_owned(), cursor);
+            self.resume_after.insert(control_group.to_owned(), cursor);
         }
     }
 }
@@ -708,8 +712,11 @@ impl Shared {
                     sender.send_replace(job_run);
                 }
             }
-            ServerMessage::Frame { arm, frame } => {
-                self.update_stream(|inner| inner.keep_frame(&arm, &frame));
+            ServerMessage::Frame {
+                control_group,
+                frame,
+            } => {
+                self.update_stream(|inner| inner.keep_frame(&control_group, &frame));
             }
             ServerMessage::RunEvent {
                 seq,

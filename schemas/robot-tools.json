@@ -35,7 +35,7 @@
                 ]
               }
             ],
-            "description": "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context.",
+            "description": "A control group command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and control group context.",
             "properties": {
               "at_seconds": {
                 "anyOf": [
@@ -46,7 +46,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
+                "description": "Earliest reference arrival in seconds from the start of this move.\nFor one planned control group per step. Time every waypoint and the goal in increasing order.",
                 "minimum": 0.0
               },
               "goal": {
@@ -171,7 +171,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Joint acceleration cap in degrees per second squared; defaults to the arm profile.",
+                "description": "Joint acceleration cap in degrees per second squared; defaults to the control group profile.",
                 "exclusiveMinimum": 0.0
               },
               "max_joint_jerk_degrees_per_second_cubed": {
@@ -183,7 +183,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Joint jerk cap in degrees per second cubed; defaults to the arm profile.",
+                "description": "Joint jerk cap in degrees per second cubed; defaults to the control group profile.",
                 "exclusiveMinimum": 0.0
               },
               "max_joint_speed_degrees_per_second": {
@@ -456,7 +456,7 @@
         },
         "PreviewPose": {
           "additionalProperties": false,
-          "description": "Where the arm's controller would take the tool toward a pose, without moving.",
+          "description": "Where the group's controller would take the tool toward a pose, without moving.",
           "properties": {
             "max_joint_acceleration_degrees_per_second_squared": {
               "anyOf": [
@@ -467,7 +467,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Joint acceleration cap in degrees per second squared; defaults to the arm profile.",
+              "description": "Joint acceleration cap in degrees per second squared; defaults to the control group profile.",
               "exclusiveMinimum": 0.0
             },
             "max_joint_jerk_degrees_per_second_cubed": {
@@ -479,7 +479,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Joint jerk cap in degrees per second cubed; defaults to the arm profile.",
+              "description": "Joint jerk cap in degrees per second cubed; defaults to the control group profile.",
               "exclusiveMinimum": 0.0
             },
             "max_joint_speed_degrees_per_second": {
@@ -539,7 +539,7 @@
     }
   },
   {
-    "description": "Open the gripper at its current position, then return this arm to the joint pose and gripper opening recorded when it was enabled.",
+    "description": "Open the gripper at its current position, then return this control group to the joint pose and gripper opening recorded when it was enabled.",
     "name": "rehome",
     "operation": "rehome",
     "parameters": {
@@ -549,7 +549,7 @@
     }
   },
   {
-    "description": "Stop this arm's motion and hold position; this does not disable the motors or end the agent run.",
+    "description": "Stop this control group's motion and hold position; this does not disable the motors or end the agent run.",
     "name": "stop",
     "operation": "stop",
     "parameters": {

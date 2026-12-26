@@ -5,7 +5,7 @@ import type { controlCommandSchema } from "./api-schemas.js";
 type ControlCommand = z.input<typeof controlCommandSchema>;
 
 /** One method per command for power, fault recovery and stop, each sending its command, and the arm revision it was planned on, through `send`. */
-export function armPowerCommands<Result>(
+export function controlGroupPowerCommands<Result>(
   send: (command: ControlCommand, expectedRevision?: number) => Result,
 ) {
   return {
@@ -16,16 +16,16 @@ export function armPowerCommands<Result>(
       return send({ kind: "enable" }, expectedRevision);
     },
     /**
-     * Approve recovery after inspecting and supporting the arm.
+     * Approve recovery after inspecting and supporting the control_group.
      */
     approveRecovery(expectedRevision?: number): Result {
       return send({ kind: "approve_recovery" }, expectedRevision);
     },
     /**
-     * Stop, return to the rest pose, then turn torque off. If the arm cannot
+     * Stop, return to the rest pose, then turn torque off. If the control group cannot
      * reach its rest pose, it stays powered and the command is refused.
      *
-     * `immediately`: Turn torque off where the arm is. An unsupported arm will fall.
+     * `immediately`: Turn torque off where the control group is. An unsupported control group will fall.
      */
     disable(
       options: { immediately?: boolean } = {},
@@ -37,13 +37,13 @@ export function armPowerCommands<Result>(
       );
     },
     /**
-     * End the active motion with outcome stopped and hold where the arm is.
+     * End the active motion with outcome stopped and hold where the control group is.
      */
     stop(expectedRevision?: number): Result {
       return send({ kind: "stop" }, expectedRevision);
     },
     /**
-     * Acknowledge a fault; the arm is already disabled.
+     * Acknowledge a fault; the control group is already disabled.
      */
     clearFault(expectedRevision?: number): Result {
       return send({ kind: "clear_fault" }, expectedRevision);

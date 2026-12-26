@@ -19,7 +19,7 @@ enum IncomingMessage {
 enum SourceGap {
     ResyncRequired {
         detail: Option<String>,
-        arm: Option<String>,
+        control_group: Option<String>,
     },
 }
 
@@ -52,11 +52,11 @@ pub(super) async fn subscribe(
         value.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, value);
     }
-    if !telemetry.expected_controller_arms.is_empty() {
-        let arms = serde_json::to_vec(&telemetry.expected_controller_arms)?;
+    if !telemetry.expected_control_groups.is_empty() {
+        let control_groups = serde_json::to_vec(&telemetry.expected_control_groups)?;
         headers.insert(
-            "x-rua-expected-controller-arms",
-            reqwest::header::HeaderValue::from_bytes(&arms)
+            "x-rua-expected-control-groups",
+            reqwest::header::HeaderValue::from_bytes(&control_groups)
                 .map_err(|error| RecorderError::InvalidData(error.to_string()))?,
         );
     }
@@ -228,11 +228,11 @@ fn record_gap(
     archive: &RecordingArchive,
     detail: &str,
     after: Option<&str>,
-    arm: Option<&str>,
+    control_group: Option<&str>,
 ) -> Result<(), RecorderError> {
     archive.json(
         "/server/recording_errors",
-        &serde_json::json!({"source": "server", "detail": detail, "after": after, "arm": arm}),
+        &serde_json::json!({"source": "server", "detail": detail, "after": after, "control_group": control_group}),
         unix_nanoseconds(),
     )
 }
@@ -285,14 +285,17 @@ fn record_message(
     delivery: Delivery,
 ) -> Result<(), RecorderError> {
     let message = match incoming {
-        IncomingMessage::SourceGap(SourceGap::ResyncRequired { detail, arm }) => {
+        IncomingMessage::SourceGap(SourceGap::ResyncRequired {
+            detail,
+            control_group,
+        }) => {
             return record_gap(
                 archive,
                 detail
                     .as_deref()
                     .unwrap_or("Server source history has a gap"),
                 None,
-                arm.as_deref(),
+                control_group.as_deref(),
             );
         }
         IncomingMessage::Known(message) => *message,
@@ -303,7 +306,10 @@ fn record_message(
     };
     match message {
         ServerMessage::State { state } => record_state(archive, &state)?,
-        ServerMessage::Frame { arm, frame } => record_frame(&arm, &frame, archive, delivery)?,
+        ServerMessage::Frame {
+            control_group,
+            frame,
+        } => record_frame(&control_group, &frame, archive, delivery)?,
         ServerMessage::JobRunState {
             job_run: Some(job_run),
         } => archive.json(
@@ -345,18 +351,18 @@ fn record_message(
 }
 
 fn record_frame(
-    arm: &str,
+    control_group: &str,
     frame: &Frame,
     archive: &RecordingArchive,
     delivery: Delivery,
 ) -> Result<(), RecorderError> {
     let emitted_at = frame.emitted_unix_nano.0;
     match &frame.event {
-        Event::Record(record) if delivery == Delivery::Event => record_command(arm, record, archive, emitted_at)?,
+        Event::Record(record) if delivery == Delivery::Event => record_command(control_group, record, archive, emitted_at)?,
         Event::State(sample) => {
-            archive.json(&format!("/server/control/{arm}"), &serde_json::to_value(sample)?, emitted_at)?;
+            archive.json(&format!("/server/control/{control_group}"), &serde_json::to_value(sample)?, emitted_at)?;
             if let Some(positions) = &sample.commanded_positions {
-                archive.json(&format!("/{arm}/commanded_positions"), &serde_json::json!({"position": positions}), emitted_at)?;
+                archive.json(&format!("/{control_group}/commanded_positions"), &serde_json::json!({"position": positions}), emitted_at)?;
             }
         }
         Event::Snapshot { log, .. } => {
@@ -364,21 +370,21 @@ fn record_frame(
             if let Some(status) = log.iter().rev().find(|entry| matches!(
                 entry.event, Event::ControllerAvailable | Event::ControllerUnavailable { .. }
             )) {
-                record_controller(arm, &status.event, archive, emitted_at, true)?;
+                record_controller(control_group, &status.event, archive, emitted_at, true)?;
             }
         }
         Event::Resync { after, oldest_retained, newest } => archive.json(
             "/server/recording_errors",
-            &serde_json::json!({"source": "server", "arm": arm, "detail": "Arm resume gap", "after": after, "oldest_retained": oldest_retained, "newest": newest}),
+            &serde_json::json!({"source": "server", "control_group": control_group, "detail": "Control group resume gap", "after": after, "oldest_retained": oldest_retained, "newest": newest}),
             emitted_at,
         )?,
         Event::Rejected { reason } | Event::Tripped { reason } => archive.json(
             "/server/rejections",
-            &serde_json::json!({"arm": arm, "detail": reason}),
+            &serde_json::json!({"control_group": control_group, "detail": reason}),
             emitted_at,
         )?,
         Event::ControllerAvailable | Event::ControllerUnavailable { .. } => {
-            record_controller(arm, &frame.event, archive, emitted_at, false)?;
+            record_controller(control_group, &frame.event, archive, emitted_at, false)?;
         }
         Event::Record(_) | Event::Mode { .. } => {}
     }
@@ -386,7 +392,7 @@ fn record_frame(
 }
 
 fn record_controller(
-    arm: &str,
+    control_group: &str,
     event: &Event,
     archive: &RecordingArchive,
     emitted_at: u64,
@@ -395,9 +401,11 @@ fn record_controller(
     let state = match event {
         Event::ControllerUnavailable { reason } => {
             archive.mark_controller_interrupted(emitted_at, baseline)?;
-            serde_json::json!({"arm": arm, "state": "unavailable", "reason": reason})
+            serde_json::json!({"control_group": control_group, "state": "unavailable", "reason": reason})
         }
-        Event::ControllerAvailable => serde_json::json!({"arm": arm, "state": "available"}),
+        Event::ControllerAvailable => {
+            serde_json::json!({"control_group": control_group, "state": "available"})
+        }
         Event::State(_)
         | Event::Snapshot { .. }
         | Event::Resync { .. }
@@ -446,29 +454,32 @@ fn recorded_span(span: &hebbian_contracts::TraceSpan) -> Result<RecordedSpan, Re
 }
 
 fn record_command(
-    arm: &str,
+    control_group: &str,
     record: &hebbian_contracts::CommandRecord,
     archive: &RecordingArchive,
     timestamp: u64,
 ) -> Result<(), RecorderError> {
     archive.json(
         "/server/command_records",
-        &serde_json::to_value(hebbian_contracts::ArmRecord {
-            arm: arm.into(),
+        &serde_json::to_value(hebbian_contracts::ControlGroupRecord {
+            control_group: control_group.into(),
             record: record.clone(),
         })?,
         timestamp,
     )?;
     archive.json(
         "/trace/spans",
-        &serde_json::to_value(command_span(arm, record))?,
+        &serde_json::to_value(command_span(control_group, record))?,
         timestamp,
     )
 }
 
-fn command_span(arm: &str, record: &hebbian_contracts::CommandRecord) -> RecordedSpan {
+fn command_span(control_group: &str, record: &hebbian_contracts::CommandRecord) -> RecordedSpan {
     use sha2::{Digest, Sha256};
-    let digest = hex::encode(Sha256::digest(format!("{arm}\0{}", record.command_id)));
+    let digest = hex::encode(Sha256::digest(format!(
+        "{control_group}\0{}",
+        record.command_id
+    )));
     let parent = record.trace_context.as_ref().and_then(|context| {
         let parts: Vec<_> = context.traceparent.split('-').collect();
         (parts.len() == 4
@@ -499,7 +510,7 @@ fn command_span(arm: &str, record: &hebbian_contracts::CommandRecord) -> Recorde
             .map_or_else(|| digest[..32].into(), |(trace, _)| trace.clone()),
         span_id: digest[32..48].into(),
         parent_span_id: parent.map(|(_, span)| span),
-        name: format!("{arm}: {}", record.label),
+        name: format!("{control_group}: {}", record.label),
         start_time_unix_nano: record.accepted_unix_nano.0.to_string(),
         end_time_unix_nano: record
             .finished_unix_nano()
@@ -507,7 +518,7 @@ fn command_span(arm: &str, record: &hebbian_contracts::CommandRecord) -> Recorde
         attributes: BTreeMap::from([
             ("hebbian.active".into(), record.is_pending().into()),
             ("hebbian.kind".into(), "command".into()),
-            ("arm".into(), arm.into()),
+            ("arm".into(), control_group.into()),
             ("command_id".into(), record.command_id.to_string().into()),
             ("outcome".into(), serde_json::json!(record.outcome())),
             (
@@ -553,15 +564,23 @@ fn record_state(
 ) -> Result<(), RecorderError> {
     let now = unix_nanoseconds();
     archive.json("/server/state", &serde_json::to_value(state)?, now)?;
-    for arm in &state.arms {
-        if arm.sampled_unix_nano.is_some() && arm.measured_joints.len() == state.joint_names.len() {
+    for control_group in &state.control_groups {
+        if control_group.sampled_unix_nano.is_some()
+            && control_group.measured_joints.len() == state.joint_names.len()
+        {
             archive.joint_states(
-                &arm.arm,
+                &control_group.control_group,
                 now,
                 &state.joint_names,
-                &arm.measured_joints,
-                one_per_joint(&arm.measured_joint_velocities, state.joint_names.len()),
-                one_per_joint(&arm.measured_joint_efforts, state.joint_names.len()),
+                &control_group.measured_joints,
+                one_per_joint(
+                    &control_group.measured_joint_velocities,
+                    state.joint_names.len(),
+                ),
+                one_per_joint(
+                    &control_group.measured_joint_efforts,
+                    state.joint_names.len(),
+                ),
             )?;
         }
     }

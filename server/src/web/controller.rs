@@ -11,7 +11,7 @@ use axum::response::Response;
 use crate::web_types::{Refusal, refusal};
 
 // INVARIANT: One shared set per controller; a committed edit replaces it, so
-// requests, status and plans never disagree about which arms belong.
+// requests, status and plans never disagree about which control groups belong.
 pub type Membership = Arc<std::sync::RwLock<BTreeSet<String>>>;
 
 #[derive(Clone)]
@@ -22,10 +22,10 @@ pub struct ControllerScope {
 
 impl ControllerScope {
     #[must_use]
-    pub fn new(id: &str, arms: BTreeSet<String>) -> Self {
+    pub fn new(id: &str, control_groups: BTreeSet<String>) -> Self {
         Self {
             path: format!("/v1/controllers/{id}"),
-            membership: Arc::new(std::sync::RwLock::new(arms)),
+            membership: Arc::new(std::sync::RwLock::new(control_groups)),
         }
     }
 
@@ -35,7 +35,7 @@ impl ControllerScope {
     }
 
     // INVARIANT: A required membership rejects requests that do not state the
-    // provisioned arms they expect.
+    // provisioned control groups they expect.
     pub fn nest(&self, listener: Router, routes: Router, require_membership: bool) -> Router {
         listener.nest(
             &self.path,
@@ -51,7 +51,7 @@ impl ControllerScope {
         };
         routes.layer(middleware::from_fn_with_state(
             membership,
-            check_expected_controller_arms,
+            check_expected_control_groups,
         ))
     }
 }
@@ -62,17 +62,18 @@ enum ControllerMembership {
     Required(Membership),
 }
 
-async fn check_expected_controller_arms(
+async fn check_expected_control_groups(
     State(membership): State<ControllerMembership>,
     request: Request,
     next: Next,
 ) -> Result<Response, Refusal> {
     // INVARIANT: Historical data spans the full membership even when only a
     // subset is running. Bind the gateway grant to that complete set.
-    let expected_memberships = request.headers().get_all("x-rua-expected-controller-arms");
+    let expected_memberships = request.headers().get_all("x-rua-expected-control-groups");
     let mut expected_memberships = expected_memberships.iter();
-    let controller_arms = match &membership {
-        ControllerMembership::Optional(arms) | ControllerMembership::Required(arms) => arms
+    let controller_control_groups = match &membership {
+        ControllerMembership::Optional(control_groups)
+        | ControllerMembership::Required(control_groups) => control_groups
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone(),
@@ -81,10 +82,13 @@ async fn check_expected_controller_arms(
         None => matches!(membership, ControllerMembership::Optional(_)),
         Some(expected) => {
             expected_memberships.next().is_none()
-                && serde_json::from_slice::<Vec<String>>(expected.as_bytes()).is_ok_and(|arms| {
-                    arms.len() == controller_arms.len()
-                        && arms.into_iter().collect::<BTreeSet<_>>() == controller_arms
-                })
+                && serde_json::from_slice::<Vec<String>>(expected.as_bytes()).is_ok_and(
+                    |control_groups| {
+                        control_groups.len() == controller_control_groups.len()
+                            && control_groups.into_iter().collect::<BTreeSet<_>>()
+                                == controller_control_groups
+                    },
+                )
         }
     };
     if !matches_membership {
@@ -140,13 +144,13 @@ impl TelemetrySource {
         }
         let mut arguments = vec!["--server-url".to_owned(), url];
         if let Some(scope) = &self.scope {
-            for arm in scope
+            for control_group in scope
                 .membership
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
             {
-                arguments.push(format!("--expected-controller-arm={arm}"));
+                arguments.push(format!("--expected-control-group={control_group}"));
             }
         }
         arguments

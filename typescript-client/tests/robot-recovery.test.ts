@@ -28,10 +28,12 @@ function steerableConnection() {
     robotStateSchema.parse({
       ...stateMessage([{ mode }]).state,
       robot: "sim",
-      arms: stateMessage([{ mode }]).state.arms.map((arm) => ({
-        ...arm,
-        interlocks: interlocks.map(({ kind }) => ({ kind, motors: [] })),
-      })),
+      control_groups: stateMessage([{ mode }]).state.control_groups.map(
+        (control_group) => ({
+          ...control_group,
+          interlocks: interlocks.map(({ kind }) => ({ kind, motors: [] })),
+        }),
+      ),
     });
   vi.spyOn(connection, "captureObservation").mockImplementation(
     async (selection) => {
@@ -80,16 +82,16 @@ function stubCameras() {
 function toolsFor(connection: RuaClient) {
   return createRobotTools({
     connection,
-    arm: "follower",
+    control_group: "follower",
   });
 }
 
-test("waiting for arm recovery ends when the arm holds again", async () => {
+test("waiting for control group recovery ends when the control group holds again", async () => {
   const { connection, setMode } = steerableConnection();
-  setMode("disconnected", [{ kind: "arm_disconnected" }]);
+  setMode("disconnected", [{ kind: "control_group_disconnected" }]);
   stubCameras();
   const robot = toolsFor(connection);
-  const recovered = robot.waitForArmRecovery();
+  const recovered = robot.waitForControlGroupRecovery();
   let settled = false;
   void recovered.then(() => {
     settled = true;
@@ -104,12 +106,12 @@ test("waiting for arm recovery ends when the arm holds again", async () => {
   robot.close();
 });
 
-test("waiting for arm recovery gives up when the arm faulted", async () => {
+test("waiting for control group recovery gives up when the control group faulted", async () => {
   const faulted = steerableConnection();
   faulted.setMode("faulted");
   stubCameras();
   const robot = toolsFor(faulted.connection);
-  expect(await robot.waitForArmRecovery()).toBe(false);
+  expect(await robot.waitForControlGroupRecovery()).toBe(false);
   robot.close();
 });
 
@@ -118,7 +120,7 @@ test("an observation carries the note and extra lines above the state, and names
   stubCameras();
   const robot = createRobotTools({
     connection,
-    arm: "follower",
+    control_group: "follower",
     cameras: ["phone"],
   });
   const observation = await robot.observe({
@@ -128,14 +130,20 @@ test("an observation carries the note and extra lines above the state, and names
   const lines = observation.text.split("\n");
   expect(lines.slice(0, 2)).toEqual(["Notes:", "- red block"]);
   expect(lines[2]).toBe("After the tools ran.");
-  expect(lines[3]).toBe("Selected arm: follower.");
-  const stateLine = lines.find((line) => line.startsWith("Arm state: "));
+  expect(lines[3]).toBe("Selected control group: follower.");
+  const stateLine = lines.find((line) =>
+    line.startsWith("Control group state: "),
+  );
   expect(stateLine).toBeDefined();
-  const modelState = JSON.parse(stateLine?.slice("Arm state: ".length) ?? "{}");
+  const modelState = JSON.parse(
+    stateLine?.slice("Control group state: ".length) ?? "{}",
+  );
   expect(modelState.robot).toBe("sim");
-  expect(modelState.arms.map((arm: { arm: string }) => arm.arm)).toEqual([
-    "follower",
-  ]);
+  expect(
+    modelState.control_groups.map(
+      (control_group: { control_group: string }) => control_group.control_group,
+    ),
+  ).toEqual(["follower"]);
   expect(lines.filter((line) => line.includes('"arms"'))).toHaveLength(1);
   expect(lines.at(-1)).toBe("Optional cameras unavailable: phone");
   robot.close();

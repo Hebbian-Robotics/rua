@@ -18,8 +18,8 @@ use tonic::transport::Server;
 
 use super::socket::{self, Accepted, MotorService};
 use super::{
-    PlantOptions, PlantStartup, Recovery, load_arms, report_controller_shutdown, retry_connection,
-    run_supervised, shutdown_flag, wait_for_hardware,
+    PlantOptions, PlantStartup, Recovery, load_control_groups, report_controller_shutdown,
+    retry_connection, run_supervised, shutdown_flag, wait_for_hardware,
 };
 use crate::controller_setup::{DEFAULT_STAND_IN_LAG_SECONDS, install_cached_assignment};
 
@@ -163,9 +163,12 @@ fn run_owner(
         &directory.join("models"),
         shutdown,
     )?;
-    let arms = load_arms(&installed.arms)?;
+    let control_groups = load_control_groups(&installed.control_groups)?;
     ensure!(
-        hardware || arms.iter().all(|arm| arm.config.backend.is_none()),
+        hardware
+            || control_groups
+                .iter()
+                .all(|control_group| control_group.config.backend.is_none()),
         "Use motor-runtime --hardware to open hardware"
     );
     let plants = PlantOptions {
@@ -173,7 +176,7 @@ fn run_owner(
         socket_directory: None,
         plant_lag_seconds: DEFAULT_STAND_IN_LAG_SECONDS,
     };
-    let startup = plants.prepare(&arms, true, || shutdown.load(Ordering::Acquire))?;
+    let startup = plants.prepare(&control_groups, true, || shutdown.load(Ordering::Acquire))?;
     let ready = match startup {
         PlantStartup::Ready(ready) => ready,
         PlantStartup::Hardware(group) => {

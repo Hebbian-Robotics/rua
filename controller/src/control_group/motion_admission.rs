@@ -1,14 +1,14 @@
 #![deny(clippy::disallowed_methods)]
 
 // INVARIANT: Pure motion decisions. Record mutation and event publication happen only
-// after a decision succeeds, in `ArmCore`'s imperative admission shell.
+// after a decision succeeds, in `ControlGroupCore`'s imperative admission shell.
 
 use super::{GripperTarget, Limits, Rejection, rejection};
 use crate::corner_path::ValidatedPlan;
 use crate::motion_values::JointSpeed;
 use hebbian_contracts::{CornerPlan, JawAngle, RejectionReason};
 
-// CONSTRAINT: Geometry admitted against one arm's bounds and speed cap, rebased to its
+// CONSTRAINT: Geometry admitted against one control group's bounds and speed cap, rebased to its
 // current start. Collision and physical tracking checks remain with the planner
 // and per-cycle guards; this type does not claim those observations stay valid.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,7 +23,7 @@ impl AdmittedPlan {
         plan.rebase(start)?;
         anyhow::ensure!(
             plan.peak_speed <= limits.max_joint_speed,
-            "Path speed exceeds the arm's maximum"
+            "Path speed exceeds the control group's maximum"
         );
         for (segment_index, segment) in plan.segments.iter().enumerate() {
             for (corner_index, corner) in segment.corners.iter().enumerate() {
@@ -40,7 +40,7 @@ impl AdmittedPlan {
                 {
                     anyhow::ensure!(
                         *value >= lower - tolerance && *value <= upper + tolerance,
-                        "Path joint {joint} is outside the arm's limits"
+                        "Path joint {joint} is outside the control group's limits"
                     );
                 }
             }
@@ -93,7 +93,7 @@ impl MoveDecision {
         if speed.radians_per_second() > limits.max_joint_speed {
             return Err(rejection(
                 RejectionReason::InvalidTarget,
-                "Joint speed exceeds the arm's maximum",
+                "Joint speed exceeds the control group's maximum",
             ));
         }
         let mut plan = plan;
@@ -101,7 +101,7 @@ impl MoveDecision {
             if matches!(scope, MotionScope::Grouped) {
                 return Err(rejection(
                     RejectionReason::InvalidTarget,
-                    "Per-move acceleration and jerk apply to individual arm moves",
+                    "Per-move acceleration and jerk apply to individual control group moves",
                 ));
             }
             plan.trajectory_limits = Some(
@@ -168,13 +168,13 @@ pub(super) fn gripper_target(
     let Some((minimum, maximum)) = limits.gripper else {
         return Err(rejection(
             RejectionReason::InvalidTarget,
-            "This arm has no gripper",
+            "This control group has no gripper",
         ));
     };
     if !holding {
         return Err(rejection(
             RejectionReason::NotEnabled,
-            "The arm is disabled; send enable, then repeat the command",
+            "The control group is disabled; send enable, then repeat the command",
         ));
     }
     let angle = JawAngle::try_from(angle.radians().clamp(minimum, maximum))

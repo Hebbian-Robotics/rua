@@ -1,4 +1,4 @@
-import type { ArmState } from "hebbian-rua";
+import type { ControlGroupState } from "hebbian-rua";
 import { BotIcon, SunIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button.js";
@@ -26,7 +26,7 @@ export function SettingsPage({
   preferences,
   focusOnMount,
   update,
-  arms,
+  control_groups,
   agent,
   section,
 }: {
@@ -34,7 +34,7 @@ export function SettingsPage({
   preferences: ViewerPreferences;
   focusOnMount: boolean;
   update: (next: ViewerPreferences) => void;
-  arms: ArmState[] | null;
+  control_groups: ControlGroupState[] | null;
   agent: ReturnType<typeof useAgentRun>;
   section: string | undefined;
 }) {
@@ -87,16 +87,17 @@ export function SettingsPage({
       </Card>
       <Card className="my-4 gap-2 p-5">
         <h2>
-          <BotIcon aria-hidden="true" /> Arm controller
+          <BotIcon aria-hidden="true" /> ControlGroup controller
         </h2>
-        {arms?.length ? (
-          arms.map((arm) => (
-            <p key={arm.arm}>
-              {arm.arm}: {arm.controller === "ik" ? "IK" : "Policy"}
+        {control_groups?.length ? (
+          control_groups.map((control_group) => (
+            <p key={control_group.control_group}>
+              {control_group.control_group}:{" "}
+              {control_group.controller === "ik" ? "IK" : "Policy"}
             </p>
           ))
         ) : (
-          <p>Connect to the RUA server to see the arm controllers.</p>
+          <p>Connect to the RUA server to see the control_group controllers.</p>
         )}
         <p>Controllers are configured in the robot profile.</p>
       </Card>
@@ -133,7 +134,7 @@ export function SettingsPage({
           >
             <p id="motion-limits-help">
               Applies to planned IK moves from the viewer and its agent runs.
-              Leave a field blank to use the arm profile.
+              Leave a field blank to use the control_group profile.
             </p>
             <fieldset className="grid gap-2">
               <legend className="sr-only">Per-move caps</legend>
@@ -146,7 +147,7 @@ export function SettingsPage({
                     type="number"
                     step="any"
                     min="0"
-                    placeholder="Arm profile"
+                    placeholder="Control group profile"
                     defaultValue={preferences.motionLimits[name] ?? ""}
                     onInput={(event) => {
                       event.currentTarget.setCustomValidity("");

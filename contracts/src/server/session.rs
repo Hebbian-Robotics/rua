@@ -96,13 +96,13 @@ pub enum SessionPhase {
     },
 }
 
-/// An arm or camera in use for a whole session.
+/// A control group or camera in use for a whole session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionDevice {
-    Arm {
+    ControlGroup {
         name: String,
-        /// None for arms without hardware.
+        /// None for control groups without hardware.
         adapter_serial: Option<AdapterSerial>,
     },
     Camera {

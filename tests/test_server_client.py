@@ -24,7 +24,7 @@ from hebbian_rua.client.llm.tool_catalog import RobotToolConfiguration
 from hebbian_rua.client.llm.types import RobotToolCall
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
-    ARM,
+    CONTROL_GROUP,
     RunningServer,
     running_server,
 )
@@ -40,22 +40,22 @@ def server(server_binary: Path) -> Generator[RunningServer]:
 def test_model_can_return_to_the_enable_time_pose(server: RunningServer) -> None:
     async def exercise() -> None:
         async with RuaClient(server.server) as client, client.session(record=False):
-            enabled = await client.arm(ARM).state()
+            enabled = await client.control_group(CONTROL_GROUP).state()
             original = enabled.rest_pose
             assert original is not None
             displaced = list(original)
             displaced[0] += 0.15
-            moved = await client.arm(ARM).run_job(
+            moved = await client.control_group(CONTROL_GROUP).run_job(
                 [JobMove(goal=JobJointsGoal(joints=displaced))],
-                purpose="Displace the arm for rehome",
+                purpose="Displace the control group for rehome",
             )
             assert isinstance(moved.phase, JobRunCompleted)
             tools = RobotTools(
                 client,
-                ARM,
+                CONTROL_GROUP,
                 configuration=RobotToolConfiguration(tools=("rehome",)),
             )
-            revision = (await client.arm(ARM).state()).revision
+            revision = (await client.control_group(CONTROL_GROUP).state()).revision
             outcome = await tools.execute_one(
                 RobotToolCall("rehome", "rehome", {}), expected_revision=revision
             )
@@ -75,9 +75,17 @@ def test_job_execution_round_trips_python_models(
 ) -> None:
     async def exercise() -> None:
         async with RuaClient(server.server) as client, client.session(record=False):
-            joints = list((await client.arm(ARM).state()).measured_joints)
+            joints = list(
+                (await client.control_group(CONTROL_GROUP).state()).measured_joints
+            )
             request = Job(
-                steps=[JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))})],
+                steps=[
+                    JobStep(
+                        control_groups={
+                            CONTROL_GROUP: JobMove(goal=JobJointsGoal(joints=joints))
+                        }
+                    )
+                ],
             )
             compiled = await client.compile_job(request)
             assert isinstance(compiled, JobCompiled)
@@ -130,11 +138,13 @@ def test_unresponsive_optional_camera_does_not_stall_observation(
                     RuaClient(server.server) as client,
                     client.session(record=False),
                 ):
-                    assert (await client.arm(ARM).enable()).completed
-                    robot = RobotTools(client, ARM, cameras=["front"])
+                    assert (
+                        await client.control_group(CONTROL_GROUP).enable()
+                    ).completed
+                    robot = RobotTools(client, CONTROL_GROUP, cameras=["front"])
                     observation = await asyncio.wait_for(robot.observe(), timeout=3)
                     assert requested.is_set()
-                    assert "Arm state:" in observation.text
+                    assert "Control group state:" in observation.text
                     assert "Optional cameras unavailable: front" in observation.text
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=10))
@@ -146,8 +156,8 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
 ) -> None:
     async def exercise() -> None:
         async with RuaClient(server.server) as client, client.session(record=False):
-            arm = client.arm(ARM)
-            direct = await arm.run_job(
+            control_group = client.control_group(CONTROL_GROUP)
+            direct = await control_group.run_job(
                 [JobGripper(gripper_opening=0.005, max_joint_speed=0.04)],
                 purpose="Verify the standalone gripper step",
             )
@@ -155,8 +165,8 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
             record = direct.steps[0][0].record
             assert record.command.kind == "gripper"
             assert record.command.joint_speed == pytest.approx(0.04)
-            joints = (await client.arm(ARM).state()).measured_joints
-            combined = await arm.run_job(
+            joints = (await client.control_group(CONTROL_GROUP).state()).measured_joints
+            combined = await control_group.run_job(
                 [
                     JobMove(
                         goal=JobJointsGoal(joints=joints),
@@ -184,11 +194,11 @@ def test_gripper_uses_shared_arm_speed_for_direct_and_combined_commands(
 def test_preview_preserves_the_python_candidates_id(server: RunningServer) -> None:
     async def exercise() -> None:
         async with RuaClient(server.server) as client, client.session(record=False):
-            arm = client.arm(ARM)
-            pose = (await arm.state()).tool
+            control_group = client.control_group(CONTROL_GROUP)
+            pose = (await control_group.state()).tool
             assert pose is not None
             candidate_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-            previews = await arm.preview_poses(
+            previews = await control_group.preview_poses(
                 [
                     PosePreviewCandidate(
                         id=candidate_id,

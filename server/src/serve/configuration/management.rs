@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use hebbian_contracts::{
-    AdapterSerial, ArmBinding, ArmPart, CalibrationSnapshot, CameraBinding, CameraName, CameraPart,
-    CameraPublisher, CameraRevision, Composition, ConfigurationRevision, ControllerFleet,
-    ControllerProvisioning, ControllerProvisioningRevision, GroupConfiguration, HostIdentity,
-    Identifier,
+    AdapterSerial, ArmPart, CalibrationSnapshot, CameraBinding, CameraName, CameraPart,
+    CameraPublisher, CameraRevision, Composition, ConfigurationRevision, ControlGroupBinding,
+    ControllerFleet, ControllerProvisioning, ControllerProvisioningRevision, GroupConfiguration,
+    HostIdentity, Identifier,
 };
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::media_status::MediaStatus;
@@ -17,14 +17,14 @@ use hebbian_rua_server::recording::SharedRecordingNotice;
 use hebbian_rua_server::web::{MediaCapabilities, SharedCameraRole, SharedCameraRoom};
 
 use crate::commands::ServeArguments;
-use crate::controller_setup::ConfiguredArm;
+use crate::controller_setup::ConfiguredControlGroup;
 use crate::run::{
     Admission, ApiDeployment, ControllerDeployment, ControllerGroup, ControllerSource, Management,
     run_supervised,
 };
-use crate::serve::write_arm_config;
+use crate::serve::write_control_group_config;
 
-use super::arms::validate_controller_arms;
+use super::control_groups::validate_controller_control_groups;
 use super::provisioner::isolated_directory;
 use super::store::Store;
 
@@ -68,10 +68,10 @@ pub(super) fn start(
 }
 
 pub(super) fn defaults<'a>(
-    arms: &[ConfiguredArm],
+    control_groups: &[ConfiguredControlGroup],
     cameras: impl Iterator<Item = &'a String>,
 ) -> Result<GroupConfiguration> {
-    let mut configuration = configuration_for_arms(arms);
+    let mut configuration = configuration_for_control_groups(control_groups);
     for camera in cameras {
         configuration.cameras.insert(
             camera.clone().try_into()?,
@@ -85,17 +85,19 @@ pub(super) fn defaults<'a>(
     Ok(configuration)
 }
 
-fn configuration_for_arms(arms: &[ConfiguredArm]) -> GroupConfiguration {
+fn configuration_for_control_groups(
+    control_groups: &[ConfiguredControlGroup],
+) -> GroupConfiguration {
     GroupConfiguration {
         host: None,
-        arms: arms
+        control_groups: control_groups
             .iter()
-            .map(|arm| {
+            .map(|control_group| {
                 (
-                    arm.name.as_str().to_owned(),
-                    ArmBinding {
-                        serial: arm.adapter_serial.clone(),
-                        base_pose: arm.config.base_pose,
+                    control_group.name.as_str().to_owned(),
+                    ControlGroupBinding {
+                        serial: control_group.adapter_serial.clone(),
+                        base_pose: control_group.config.base_pose,
                     },
                 )
             })
@@ -106,7 +108,8 @@ fn configuration_for_arms(arms: &[ConfiguredArm]) -> GroupConfiguration {
 
 struct ProvisionedGroup {
     deployment: ApiDeployment,
-    hardware_registered_arms: Option<super::arms::RegisteredArmBuilder>,
+    hardware_registered_control_groups:
+        Option<super::control_groups::RegisteredControlGroupBuilder>,
     initial: ConfigurationRevision,
 }
 
@@ -130,7 +133,7 @@ impl GroupManager {
         &self,
         group: &str,
         deployment: &ControllerDeployment,
-        arms: &[ConfiguredArm],
+        control_groups: &[ConfiguredControlGroup],
         configuration: &GroupConfiguration,
         media: &crate::media::MediaPlan,
     ) -> Result<Composition> {
@@ -158,19 +161,19 @@ impl GroupManager {
                 }
             }
         };
-        let arms = arms
+        let control_groups = control_groups
             .iter()
-            .map(|arm| {
-                let calibration = arm
+            .map(|control_group| {
+                let calibration = control_group
                     .config
                     .backend
                     .as_ref()
                     .and_then(|backend| calibration_snapshot(&backend.settings));
                 (
-                    arm.name.as_str().to_owned(),
+                    control_group.name.as_str().to_owned(),
                     ArmPart {
-                        adapter_serial: arm.adapter_serial.clone(),
-                        base_pose: arm.config.base_pose,
+                        adapter_serial: control_group.adapter_serial.clone(),
+                        base_pose: control_group.config.base_pose,
                         calibration,
                     },
                 )
@@ -219,7 +222,7 @@ impl GroupManager {
         }
         Ok(Composition {
             host,
-            arms,
+            arms: control_groups,
             cameras,
         })
     }
@@ -294,10 +297,10 @@ impl GroupManager {
     }
 }
 
-// INVARIANT: The snapshot holds only what calibrating an arm sets: each motor's
+// INVARIANT: The snapshot holds only what calibrating a control group sets: each motor's
 // ID, direction, joint offset and encoder homing and range. Gains, limits, the
 // gripper's force and the port are runtime settings. Any change to what this
-// keeps, or how it is serialized, mints a new robot for every arm in the fleet.
+// keeps, or how it is serialized, mints a new robot for every control group in the fleet.
 fn calibration_snapshot(settings: &serde_json::Value) -> Option<CalibrationSnapshot> {
     let motor = |motor: &serde_json::Value| {
         let calibration = motor.get("calibration")?;
@@ -330,24 +333,24 @@ fn calibration_snapshot(settings: &serde_json::Value) -> Option<CalibrationSnaps
 }
 
 impl GroupManager {
-    fn arms(
+    fn control_groups(
         provisioned: &ProvisionedGroup,
         configuration: &GroupConfiguration,
         deployment: &mut ControllerDeployment,
         directory: &Path,
-    ) -> Result<Vec<ConfiguredArm>> {
+    ) -> Result<Vec<ConfiguredControlGroup>> {
         let source = &provisioned.deployment.group;
-        let mut arms = Vec::new();
-        for arm in &source.arms {
-            let name = arm.name.as_str();
-            let Some(binding) = configuration.arms.get(name) else {
+        let mut control_groups = Vec::new();
+        for control_group in &source.control_groups {
+            let name = control_group.name.as_str();
+            let Some(binding) = configuration.control_groups.get(name) else {
                 continue;
             };
-            let mut input = arm.config.clone().into_input();
+            let mut input = control_group.config.clone().into_input();
             if let Some(pose) = binding.base_pose {
                 input.base_pose = Some(pose);
             }
-            if source.arms.len() > 1 && configuration.arms.len() == 1 {
+            if source.control_groups.len() > 1 && configuration.control_groups.len() == 1 {
                 input.trace_directory = Path::new(&input.trace_directory)
                     .join(name)
                     .to_string_lossy()
@@ -357,7 +360,7 @@ impl GroupManager {
                 &deployment,
                 ControllerDeployment::Local(PlantSelection::ConfiguredHardware)
             );
-            let mut configured = write_arm_config(name, directory, input, uses_hardware)?;
+            let mut configured = write_control_group_config(name, directory, input, uses_hardware)?;
             configured.adapter_serial = match &*deployment {
                 ControllerDeployment::Remote(remote) => remote
                     .usb_serials
@@ -366,46 +369,50 @@ impl GroupManager {
                     .map(AdapterSerial::try_from)
                     .transpose()
                     .map_err(anyhow::Error::msg)?,
-                ControllerDeployment::Local(_) => arm.adapter_serial.clone(),
+                ControllerDeployment::Local(_) => control_group.adapter_serial.clone(),
             };
-            // INVARIANT: A provisioned arm keeps the adapter it was provisioned
+            // INVARIANT: A provisioned control group keeps the adapter it was provisioned
             // with, whether the server or a remote assignment names it.
             ensure!(
                 binding.serial.is_none() || binding.serial == configured.adapter_serial,
-                "Arm {name} is provisioned with a different adapter. Give the new arm a new name."
+                "Control group {name} is provisioned with a different adapter. Give the new control group a new name."
             );
-            arms.push(configured);
+            control_groups.push(configured);
         }
-        // WHY: Any other arm is a registered one, built from the registry by
+        // WHY: Any other control group is a registered one, built from the registry by
         // its serial, so swapping physical arms is a configuration edit.
-        for (name, binding) in &configuration.arms {
-            if source.arms.iter().any(|arm| arm.name.as_str() == name) {
+        for (name, binding) in &configuration.control_groups {
+            if source
+                .control_groups
+                .iter()
+                .any(|control_group| control_group.name.as_str() == name)
+            {
                 continue;
             }
             let serial = binding.serial.as_ref().with_context(|| {
-                format!("Arm {name} is not provisioned here. Name its adapter serial.")
+                format!("Control group {name} is not provisioned here. Name its adapter serial.")
             })?;
             let registered = provisioned
-                .hardware_registered_arms
+                .hardware_registered_control_groups
                 .as_ref()
-                .context("Registered arms need a hardware or remote controller")?;
-            arms.push(registered.build(name, serial, binding.base_pose, directory)?);
+                .context("Registered control groups need a hardware or remote controller")?;
+            control_groups.push(registered.build(name, serial, binding.base_pose, directory)?);
             if let ControllerDeployment::Remote(remote) = deployment {
                 remote.usb_serials.insert(name.clone(), serial.to_string());
             }
         }
-        // INVARIANT: One adapter drives one arm, including adapters a
-        // provisioned arm holds without naming them in the configuration.
+        // INVARIANT: One adapter drives one control group, including adapters a
+        // provisioned control group holds without naming them in the configuration.
         let mut adapters = std::collections::BTreeSet::new();
-        for arm in &arms {
-            if let Some(serial) = &arm.adapter_serial {
+        for control_group in &control_groups {
+            if let Some(serial) = &control_group.adapter_serial {
                 ensure!(
                     adapters.insert(serial.as_str().to_ascii_lowercase()),
-                    "Adapter {serial} is assigned to more than one arm"
+                    "Adapter {serial} is assigned to more than one control group"
                 );
             }
         }
-        Ok(arms)
+        Ok(control_groups)
     }
 }
 
@@ -433,16 +440,16 @@ impl ControllerSource for GroupManager {
     }
 
     // WHY: A controller's group configuration outlives its provisioning, so a
-    // controller that is replaced or restarted keeps the arms operators chose.
+    // controller that is replaced or restarted keeps the control groups operators chose.
     fn admit(&self, controller: &str, provisioning: &ControllerProvisioning) -> Result<Admission> {
         let template = self.provisioner.template(
             controller,
             provisioning,
-            &super::ArmDefinitionSource::Provisioned(&provisioning.arms),
+            &super::ControlGroupDefinitionSource::Provisioned(&provisioning.control_groups),
         )?;
         let media = &template.deployment.media;
         let baseline = defaults(
-            &template.deployment.group.arms,
+            &template.deployment.group.control_groups,
             media.cameras.keys().chain(media.usb_cameras.keys()),
         )?;
         let initial = self.store.load_or_initialize(controller, &baseline)?;
@@ -450,7 +457,7 @@ impl ControllerSource for GroupManager {
             controller.to_owned(),
             ProvisionedGroup {
                 deployment: template.deployment,
-                hardware_registered_arms: template.hardware_registered_arms,
+                hardware_registered_control_groups: template.hardware_registered_control_groups,
                 initial: initial.clone(),
             },
         );
@@ -510,12 +517,12 @@ impl Management for GroupManager {
         self.store.read(group)
     }
 
-    fn provisioned_arms(&self, group: &str) -> Vec<String> {
+    fn provisioned_control_groups(&self, group: &str) -> Vec<String> {
         self.groups()
             .get(group)
             .into_iter()
-            .flat_map(|source| &source.deployment.group.arms)
-            .map(|arm| arm.name.as_str().to_owned())
+            .flat_map(|source| &source.deployment.group.control_groups)
+            .map(|control_group| control_group.name.as_str().to_owned())
             .collect()
     }
 
@@ -546,10 +553,11 @@ impl Management for GroupManager {
         if let ControllerDeployment::Remote(remote) = &mut deployment {
             remote
                 .usb_serials
-                .retain(|name, _| configuration.arms.contains_key(name));
+                .retain(|name, _| configuration.control_groups.contains_key(name));
         }
-        let arms = Self::arms(provisioned, configuration, &mut deployment, directory)?;
-        validate_controller_arms(group, &arms)?;
+        let control_groups =
+            Self::control_groups(provisioned, configuration, &mut deployment, directory)?;
+        validate_controller_control_groups(group, &control_groups)?;
         let mut media = template.media.clone();
         let mut web = template.web.clone();
         web.media_status = MediaStatus::default();
@@ -570,14 +578,14 @@ impl Management for GroupManager {
             .usb_cameras
             .retain(|name, _| configuration.cameras.contains_key(name.as_str()));
         let composition =
-            Some(self.composition(group, &deployment, &arms, configuration, &media)?);
+            Some(self.composition(group, &deployment, &control_groups, configuration, &media)?);
         Ok(ApiDeployment {
             composition,
             activation_directory: Some(Arc::new(activation_directory)),
             storage_id: template.storage_id.clone(),
             group: ControllerGroup {
                 name: group.to_owned(),
-                arms,
+                control_groups,
                 deployment,
             },
             web,

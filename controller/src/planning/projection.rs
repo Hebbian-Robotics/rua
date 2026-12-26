@@ -136,7 +136,7 @@ impl Planner {
             Ok(PathCheck::StartRefused { reason }) => ProjectionOutcome::Unavailable {
                 reason: format!(
                     "{reason}; the measured pose needs its geometry or calibration reviewed \
-                     before the arm can move from it"
+                     before the control_group can move from it"
                 ),
             },
             Ok(PathCheck::StopsAt { last_safe, reason }) => ProjectionOutcome::Projected {

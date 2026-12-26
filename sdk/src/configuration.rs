@@ -194,7 +194,8 @@ impl ConfigurationClient {
     /// Returns the inspection error or a rejected binding.
     pub async fn plan(&self, target: GroupConfiguration) -> Result<ConfigurationPlan> {
         let status = self.status().await?;
-        ConfigurationPlan::new(&status.desired, &status.provisioned_arms, target).map_err(invalid)
+        ConfigurationPlan::new(&status.desired, &status.provisioned_control_groups, target)
+            .map_err(invalid)
     }
 
     /// Reserve one idle group before changing the host. Reservations expire on their own.

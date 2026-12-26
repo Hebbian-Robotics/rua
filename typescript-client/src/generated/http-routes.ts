@@ -34,7 +34,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.serverCapabilitiesSchema.parse(payload),
       );
     },
-    /** Submit an individual arm command. */
+    /** Submit an individual control group command. */
     submitCommandHttp(
       body: z.input<typeof schemas.commandSubmissionRequestSchema>,
     ) {
@@ -197,7 +197,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
-    /** Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway. */
+    /** Issue short-lived camera-only access to the control group’s room through local access or an authenticated gateway. */
     cameraPublishToken(
       body: z.input<typeof schemas.cameraPublishRequestSchema>,
     ) {
@@ -208,7 +208,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
-    /** Capture selected arm state and camera frames under the same observation revisions. */
+    /** Capture selected control group state and camera frames under the same observation revisions. */
     captureObservationHttp(
       body: z.input<typeof schemas.observationRequestSchema>,
     ) {
@@ -228,7 +228,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.operationStatusSchema.parse(payload),
       );
     },
-    /** Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting. */
+    /** Wait for a terminal operation and the event sequence of its reflected control group state. Returns null if still waiting. */
     waitOperationHttp(
       id: string,
       body: z.input<typeof schemas.serverInstanceSchema>,
@@ -245,7 +245,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         body,
       );
     },
-    /** Preview independent pose candidates for one arm in input order. */
+    /** Preview independent pose candidates for one control group in input order. */
     previewPoses(body: z.input<typeof schemas.posePreviewBatchRequestSchema>) {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/pose_previews`),
@@ -270,7 +270,7 @@ export function createServerEffectApi(serverUrl: string | URL) {
         (payload) => schemas.recordingStatusSchema.parse(payload),
       );
     },
-    /** Describe configured arms, supported motions, grippers, and cameras. */
+    /** Describe configured control groups, supported motions, grippers, and cameras. */
     describeRobot() {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/robot`),
@@ -506,7 +506,7 @@ export function createAccountEffectApi(serverUrl: string | URL) {
         body,
       );
     },
-    /** Robots that share a board, an arm's USB controller or a registered camera with this robot, after corrections. */
+    /** Robots that share a board, a control group's USB controller or a registered camera with this robot, after corrections. */
     listRelatedRobots(robotId: string, raw?: string) {
       return serverParsedJsonEffect(
         () =>
@@ -563,7 +563,7 @@ export function createAccountEffectApi(serverUrl: string | URL) {
         (payload) => schemas.workspaceMembershipsSchema.parse(payload),
       );
     },
-    /** List all visible workspace memberships and assigned arms together, including workspaces without arms. */
+    /** List all visible workspace memberships and assigned control groups together, including workspaces without control groups. */
     listWorkspaceAssignments() {
       return serverParsedJsonEffect(
         () => serverRouteUrl(serverUrl, `/v1/workspaces/assignments`),
@@ -571,16 +571,16 @@ export function createAccountEffectApi(serverUrl: string | URL) {
         (payload) => schemas.workspaceAssignmentsSchema.parse(payload),
       );
     },
-    /** List the workspace's arms and the robots that serve them. */
-    listWorkspaceArms(workspaceId: string) {
+    /** List the workspace's control groups and the robots that serve them. */
+    listWorkspaceControlGroups(workspaceId: string) {
       return serverParsedJsonEffect(
         () =>
           serverRouteUrl(
             serverUrl,
-            `/v1/workspaces/${encodeURIComponent(workspaceId)}/arms`,
+            `/v1/workspaces/${encodeURIComponent(workspaceId)}/control-groups`,
           ),
         "GET",
-        (payload) => schemas.workspaceArmsSchema.parse(payload),
+        (payload) => schemas.workspaceControlGroupsSchema.parse(payload),
       );
     },
     /** Return the running server's package version and source revision. */

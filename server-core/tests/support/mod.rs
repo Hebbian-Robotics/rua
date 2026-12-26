@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use hebbian_contracts::{Command, CommandRecord, Event, Frame};
 use hebbian_rua_controller::control_link::{Link, LinkHandle};
-use hebbian_rua_controller::control_loop::{ArmSetup, run_arms};
+use hebbian_rua_controller::control_loop::{ControlGroupSetup, run_control_groups};
 use hebbian_rua_controller::controller_transport::{ControllerAnswer, ControllerRequest};
 use hebbian_rua_controller::plant::Plant;
 use tokio::sync::mpsc::Receiver;
@@ -39,7 +39,7 @@ impl LinkClient {
     }
 
     pub fn submit(&self, request: ControllerRequest) -> ControllerAnswer {
-        match self.handle.controller_loop_arm().submit(request) {
+        match self.handle.controller_loop_control_group().submit(request) {
             Ok(pending) => pending.wait().expect("the control loop answered"),
             Err(refusal) => refusal,
         }
@@ -89,22 +89,23 @@ impl LinkClient {
     }
 }
 
-// INVARIANT: Stop simulated arms as soon as the test finishes, including after a panic.
-pub struct RunningArms {
+// INVARIANT: Stop simulated control groups as soon as the test finishes, including after a panic.
+pub struct RunningControlGroups {
     shutdown_requested: Arc<AtomicBool>,
     loop_thread: Option<JoinHandle<()>>,
 }
 
-impl RunningArms {
-    pub fn start<ArmPlant: Plant + Send + 'static>(
-        arms_and_links: Vec<(ArmSetup<ArmPlant>, Link)>,
+impl RunningControlGroups {
+    pub fn start<ControlGroupPlant: Plant + Send + 'static>(
+        control_groups_and_links: Vec<(ControlGroupSetup<ControlGroupPlant>, Link)>,
     ) -> Self {
-        let (mut arms, links): (Vec<_>, Vec<_>) = arms_and_links.into_iter().unzip();
+        let (mut control_groups, links): (Vec<_>, Vec<_>) =
+            control_groups_and_links.into_iter().unzip();
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let loop_shutdown_requested = Arc::clone(&shutdown_requested);
         let loop_thread = std::thread::spawn(move || {
-            run_arms(
-                &mut arms,
+            run_control_groups(
+                &mut control_groups,
                 Some(Duration::from_secs(30)),
                 &loop_shutdown_requested,
             );
@@ -119,7 +120,7 @@ impl RunningArms {
     }
 }
 
-impl Drop for RunningArms {
+impl Drop for RunningControlGroups {
     fn drop(&mut self) {
         self.shutdown_requested.store(true, Ordering::Relaxed);
         if let Some(loop_thread) = self.loop_thread.take() {

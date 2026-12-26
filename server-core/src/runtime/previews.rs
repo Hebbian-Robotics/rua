@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use hebbian_contracts::{JointSpeed, PoseProjection, PreviewPose, RejectionReason};
-use hebbian_rua_controller::arm::{Rejection, rejection};
 use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_group::{Rejection, rejection};
 use hebbian_rua_controller::control_link::LinkHandle;
 
 use super::JobRuntime;
@@ -23,7 +23,7 @@ impl std::fmt::Display for PosePreviewBatchError {
         formatter.write_str(match self {
             Self::Empty => "Provide at least one pose",
             Self::InvalidIdentifiers => "Pose identifiers must be unique UUID v4 values",
-            Self::ServerUnavailable => "Robot arms are not ready",
+            Self::ServerUnavailable => "Robot control groups are not ready",
             Self::WorkerFailed => "Pose preview worker failed",
         })
     }
@@ -48,8 +48,8 @@ impl JobRuntime {
                 return Err(PosePreviewBatchError::InvalidIdentifiers);
             }
         }
-        let arms = self
-            .arms()
+        let control_groups = self
+            .control_groups()
             .ok_or(PosePreviewBatchError::ServerUnavailable)?
             .clone();
         let mut pending = request.poses.into_iter().enumerate();
@@ -60,10 +60,10 @@ impl JobRuntime {
                 let Some((index, candidate)) = pending.next() else {
                     break;
                 };
-                let arms = arms.clone();
-                let arm = request.arm.clone();
+                let control_groups = control_groups.clone();
+                let control_group = request.control_group.clone();
                 workers.spawn_blocking(move || {
-                    let answer = preview_answer(&arms, &arm, &candidate.pose);
+                    let answer = preview_answer(&control_groups, &control_group, &candidate.pose);
                     (
                         index,
                         hebbian_contracts::PosePreviewCandidateResult {
@@ -101,13 +101,13 @@ fn resolve_trajectory_limits(
 
 fn answer_preview(
     links: &BTreeMap<String, LinkHandle>,
-    arm: &str,
+    control_group: &str,
     pose: &PreviewPose,
 ) -> Result<PoseProjection, Rejection> {
-    let link = links.get(arm).ok_or_else(|| {
+    let link = links.get(control_group).ok_or_else(|| {
         rejection(
             RejectionReason::InvalidTarget,
-            format!("No arm named {arm}"),
+            format!("No control group named {control_group}"),
         )
     })?;
     let config = link.config();
@@ -146,10 +146,10 @@ fn answer_preview(
 
 fn preview_answer(
     links: &BTreeMap<String, LinkHandle>,
-    arm: &str,
+    control_group: &str,
     pose: &PreviewPose,
 ) -> hebbian_contracts::PreviewAnswer {
-    match answer_preview(links, arm, pose) {
+    match answer_preview(links, control_group, pose) {
         Ok(projection) => hebbian_contracts::PreviewAnswer::Projected {
             projection: Box::new(projection),
         },

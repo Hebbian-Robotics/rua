@@ -51,7 +51,7 @@ test("robot clients use the robot URL and the API reads the version at its root"
     workspace_id: "lab",
     alias: "bench",
     location_name: null,
-    arms: [],
+    control_groups: [],
     cameras: null,
     readiness: "ready",
     reservation: "available",

@@ -13,7 +13,7 @@ const run: Run = {
   id: "active-run",
   createdAt: 1000,
   request: {
-    arm: "follower",
+    control_group: "follower",
     task: "stack the cups",
     record: true,
     cameras: [],

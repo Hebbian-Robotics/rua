@@ -215,13 +215,13 @@ impl NativeRuaClient {
         self.api_operation(py, |api| async move { api.list_robots().await })
     }
 
-    fn list_workspace_arms<'py>(
+    fn list_workspace_control_groups<'py>(
         &self,
         py: Python<'py>,
         workspace_id: String,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.api_operation(py, move |api| async move {
-            api.list_workspace_arms(&workspace_id).await
+            api.list_workspace_control_groups(&workspace_id).await
         })
     }
 
@@ -488,7 +488,7 @@ impl NativeRuaClient {
     fn start_interactive_job<'py>(
         &self,
         py: Python<'py>,
-        arm: String,
+        control_group: String,
         revision: u64,
         speed: &Bound<'_, PyAny>,
         cameras: &Bound<'_, PyAny>,
@@ -500,11 +500,11 @@ impl NativeRuaClient {
         future_into_py(py, async move {
             let motion = server
                 .start_interactive_job_with(
-                    &arm,
+                    &control_group,
                     speed,
                     hebbian_rua::JobSubmissionOptions {
                         required_cameras,
-                        expected_revisions: [(arm.clone(), revision)].into(),
+                        expected_revisions: [(control_group.clone(), revision)].into(),
                         ..Default::default()
                     },
                 )
@@ -575,14 +575,14 @@ impl NativeRuaClient {
     fn run_command<'py>(
         &self,
         py: Python<'py>,
-        arm: String,
+        control_group: String,
         command: &Bound<'_, PyAny>,
         options: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let command = depythonize(command)?;
         let options = depythonize(options)?;
         self.operation(py, move |server| async move {
-            server.run_control(&arm, command, options).await
+            server.run_control(&control_group, command, options).await
         })
     }
     fn observation_cursor(&self) -> PyResult<(u64, u64)> {

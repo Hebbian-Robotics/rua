@@ -28,7 +28,7 @@ fn convert_model_arguments_to_server_units(value: &mut Value) -> Result<(), Stri
                 }
             }
             for (key, child) in &mut *object {
-                if key.as_str() == "arms"
+                if key.as_str() == "control_groups"
                     && let Value::Object(targets) = child
                 {
                     for target in targets.values_mut() {

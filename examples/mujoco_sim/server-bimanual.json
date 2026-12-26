@@ -1,9 +1,9 @@
 {
-  "arms": {
-    "left": { "profile": "profiles/bimanual.toml", "profile_arm": "left" },
-    "right": { "profile": "profiles/bimanual.toml", "profile_arm": "right" }
+  "control_groups": {
+    "left": { "profile": "profiles/bimanual.toml", "profile_control_group": "left" },
+    "right": { "profile": "profiles/bimanual.toml", "profile_control_group": "right" }
   },
   "controllers": {
-    "main": { "arms": ["left", "right"], "deployment": { "mode": "simulator" } }
+    "main": { "control_groups": ["left", "right"], "deployment": { "mode": "simulator" } }
   }
 }

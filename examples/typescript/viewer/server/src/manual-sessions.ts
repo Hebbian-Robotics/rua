@@ -54,7 +54,7 @@ function manualJobCommand(
   command: RobotCommand,
   gripperOpening: number | undefined,
 ):
-  | { action: Job["steps"][number]["arms"][string]; purpose: string }
+  | { action: Job["steps"][number]["control_groups"][string]; purpose: string }
   | undefined {
   switch (command.kind) {
     case "move_to_joints":
@@ -81,8 +81,8 @@ function manualJobCommand(
         },
         purpose:
           command.kind === "move_to_pose"
-            ? "Move the arm to the pose selected by the operator."
-            : "Move the arm to the joint positions selected by the operator.",
+            ? "Move the control group to the pose selected by the operator."
+            : "Move the control group to the joint positions selected by the operator.",
       };
     }
     case "set_gripper":
@@ -97,7 +97,7 @@ function manualJobCommand(
     case "rehome":
       return {
         action: { kind: "rehome" },
-        purpose: "Return the arm to its saved home pose.",
+        purpose: "Return the control group to its saved home pose.",
       };
     case "enable":
     case "disable":
@@ -206,7 +206,7 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
         const id = randomUUID();
         const response = await connection.previewPoses(
           {
-            arm: request.arm,
+            control_group: request.control_group,
             poses: [
               {
                 id,
@@ -239,14 +239,14 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
         await connection.disconnectEveryone();
         return context.body(null, 204);
       case "power": {
-        const arm = connection.arm(request.arm, {
+        const control_group = connection.controlGroup(request.control_group, {
           waitForOutcome: request.waitForOutcome,
           signal: context.req.raw.signal,
         });
         return context.json(
           request.action === "disableImmediately"
-            ? await arm.disable({ immediately: true })
-            : await arm[request.action](),
+            ? await control_group.disable({ immediately: true })
+            : await control_group[request.action](),
         );
       }
       case "cancel":
@@ -254,29 +254,29 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
         return context.body(null, 204);
       case "send": {
         const signal = context.req.raw.signal;
-        const armCommand = manualJobCommand(
+        const controlGroupCommand = manualJobCommand(
           request.command,
           request.gripperOpening,
         );
-        if (armCommand) {
+        if (controlGroupCommand) {
           const execution = await connection.startJobExecution(
             {
               steps: [
                 {
-                  arms: {
-                    [request.arm]: armCommand.action,
+                  control_groups: {
+                    [request.control_group]: controlGroupCommand.action,
                   },
                 },
               ],
             },
-            armCommand.purpose,
+            controlGroupCommand.purpose,
             undefined,
             {
               operationId: request.operationId,
               expectedRevisions:
                 request.expectedRevision === undefined
                   ? {}
-                  : { [request.arm]: request.expectedRevision },
+                  : { [request.control_group]: request.expectedRevision },
               signal,
               demonstrationLabel: request.demonstrationLabel,
               operator: { holder: "manual", label: "Viewer" },
@@ -288,7 +288,7 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
             : context.json(answer);
         }
         return context.json(
-          { detail: "Use the arm power route for this action" },
+          { detail: "Use the control group power route for this action" },
           400,
         );
       }

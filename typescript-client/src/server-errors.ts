@@ -62,7 +62,7 @@ export class CameraUnavailableError extends Error {
   }
 }
 
-/** The arm faulted or was disabled before it recovered. */
-export class ArmRecoveryEndedError extends Error {
-  override name = "ArmRecoveryEndedError";
+/** The control group faulted or was disabled before it recovered. */
+export class ControlGroupRecoveryEndedError extends Error {
+  override name = "ControlGroupRecoveryEndedError";
 }

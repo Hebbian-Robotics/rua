@@ -170,7 +170,7 @@ impl ReferenceFilter {
         self.velocities.clone_from(&reference.velocities);
         self.accelerations.clone_from(&reference.accelerations);
         self.recovering_inward.fill(InwardRecovery::Inactive);
-        // INVARIANT: A start just outside a limit (an arm resting against its stop) is the
+        // INVARIANT: A start just outside a limit (a control group resting against its stop) is the
         // new edge of what the filter may output until it is back inside.
         for joint in 0..self.joint_count {
             self.recovery_lower[joint] = self.lower_limits[joint].min(self.positions[joint]);

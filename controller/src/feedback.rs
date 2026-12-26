@@ -21,11 +21,11 @@ pub fn enqueue<T>(
                 position -= 1;
             }
         }
-        Delivery::Sample(arm) => {
+        Delivery::Sample(control_group) => {
             for previous in pending.iter_mut().rev() {
                 match classify(previous) {
                     Delivery::Ordered => break,
-                    Delivery::Sample(other) if arm == other => {
+                    Delivery::Sample(other) if control_group == other => {
                         return Some(std::mem::replace(previous, message));
                     }
                     Delivery::Sample(_) | Delivery::Reply => {}

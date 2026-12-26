@@ -38,9 +38,13 @@ test("a cleared target never restores or authorizes an in-flight preview", async
   const controller = createProjectionController({
     currentRequest: () =>
       target
-        ? { arm: "follower", position: target, pose: { position: target } }
+        ? {
+            control_group: "follower",
+            position: target,
+            pose: { position: target },
+          }
         : null,
-    preview: (_arm, pose) => {
+    preview: (_control_group, pose) => {
       requests.push(pose);
       return new Promise((resolve) => {
         finish = resolve;
@@ -78,13 +82,13 @@ test("a changed target can show an older result but only the latest result is co
   const results: Array<{ position: number[]; confirmed: boolean }> = [];
   const controller = createProjectionController({
     currentRequest: () => ({
-      arm: "follower",
+      control_group: "follower",
       position: target,
       pose: orientation
         ? { position: target, orientation }
         : { position: target },
     }),
-    preview: (_arm, pose) => {
+    preview: (_control_group, pose) => {
       requests.push(pose);
       return new Promise((resolve) => {
         replies.push(resolve);
@@ -140,11 +144,11 @@ test("a refused preview is reported without wedging the next target", async () =
   const confirmed: number[][] = [];
   const controller = createProjectionController({
     currentRequest: () => ({
-      arm: "follower",
+      control_group: "follower",
       position: target,
       pose: { position: target },
     }),
-    preview: (_arm, pose) => {
+    preview: (_control_group, pose) => {
       requests.push(pose);
       return new Promise((resolve) => {
         replies.push(resolve);
@@ -209,7 +213,7 @@ test("an approximate projection preserves the requested pose and exact feasible 
   };
   const result = interpretProjection(
     {
-      arm: "follower",
+      control_group: "follower",
       requestPose: { position: [0.2, 0, 0.1] },
       projection,
       requestedPosition: [0.2, 0, 0.1],
@@ -231,7 +235,7 @@ test("an approximate projection preserves the requested pose and exact feasible 
   expect(
     interpretProjection(
       {
-        arm: "follower",
+        control_group: "follower",
         requestPose: { position: [0.2, 0, 0.1] },
         projection,
         requestedPosition: [0.2, 0, 0.1],
@@ -251,7 +255,7 @@ test("an unavailable preview cannot produce a move", () => {
   expect(
     interpretProjection(
       {
-        arm: "follower",
+        control_group: "follower",
         requestPose: { position: [1, 2, 3] },
         projection,
         requestedPosition: [1, 2, 3],

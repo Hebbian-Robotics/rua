@@ -100,8 +100,12 @@ impl JobRuntime {
         }
 
         let generations = self.capture_generations().map(|mut generations| {
-            if let WorkAuthority::ReturnHome { arm, ticket } = &context.authority {
-                generations.insert(arm.clone(), ticket.clone());
+            if let WorkAuthority::ReturnHome {
+                control_group,
+                ticket,
+            } = &context.authority
+            {
+                generations.insert(control_group.clone(), ticket.clone());
             }
             generations
         });

@@ -35,7 +35,9 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
             companion::run_client("rua configuration", &arguments)
         }
         Command::Auth { arguments } => companion::run_client("rua auth", &arguments),
-        Command::Arms { arguments } => companion::run_client("rua arms", &arguments),
+        Command::ControlGroups { arguments } => {
+            companion::run_client("rua control-groups", &arguments)
+        }
         Command::Camera(commands::CameraCommand::Devices) => media::list_camera_devices(None),
         Command::Camera(commands::CameraCommand::Publish { arguments }) => {
             companion::run_camera_publish(&arguments)
@@ -85,8 +87,8 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
                 require_livekit_video,
             )),
         Command::CameraDevices { media_executable } => media::list_camera_devices(media_executable),
-        Command::CheckArm { config } => tools::check_arm(&config),
-        Command::Disable { config } => tools::disable_arm(&config),
+        Command::CheckControlGroup { config } => tools::check_control_group(&config),
+        Command::Disable { config } => tools::disable_control_group(&config),
         Command::ProbeRobot { trace } => tools::probe_robot(&trace),
         Command::ReplayPolicy { trace } => tools::replay_policy(&trace),
         Command::CheckSetup { arguments, web } => serve::check_setup(*arguments, web.settings()),
@@ -94,13 +96,13 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
         Command::Config {
             profile,
             selection,
-            arm,
+            control_group,
             profile_directory,
             urdf_limits,
         } => tools::print_profile_config(
             &profile,
             &selection,
-            &arm,
+            &control_group,
             profile_directory.as_deref(),
             urdf_limits,
         ),

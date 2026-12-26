@@ -6,7 +6,7 @@ use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
 const RETAINED_EVENTS: usize = 4096;
-const RETAINED_ARM_LOG_FRAMES: usize = 4096;
+const RETAINED_CONTROL_GROUP_LOG_FRAMES: usize = 4096;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
@@ -26,7 +26,7 @@ impl StreamPayload {
 pub enum StreamNotice {
     ResyncRequired {
         #[serde(skip_serializing_if = "Option::is_none")]
-        arm: Option<String>,
+        control_group: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<&'static str>,
     },
@@ -40,8 +40,8 @@ pub struct ServerEvent {
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum SnapshotKey {
-    ArmState(String),
-    ArmSnapshot(String),
+    ControlGroupState(String),
+    ControlGroupSnapshot(String),
     RobotState,
     Job(Vec<String>),
 }
@@ -90,9 +90,9 @@ impl EventJournal {
         self.publish_payload(StreamPayload::Message(message));
     }
 
-    pub fn resync_arm(&self, arm: String) {
+    pub fn resync_control_group(&self, control_group: String) {
         self.publish_payload(StreamPayload::Notice(StreamNotice::ResyncRequired {
-            arm: Some(arm),
+            control_group: Some(control_group),
             detail: None,
         }));
     }
@@ -109,7 +109,10 @@ impl EventJournal {
         }
     }
 
-    pub async fn state_reflecting(&self, records: &[hebbian_contracts::ArmRecord]) -> Option<u64> {
+    pub async fn state_reflecting(
+        &self,
+        records: &[hebbian_contracts::ControlGroupRecord],
+    ) -> Option<u64> {
         let mut states = self.server_state.subscribe();
         // WHY: Controller loss can finish a record without a follow-up sample.
         // Use a later state reporting unavailable feedback in that case.
@@ -122,15 +125,15 @@ impl EventJournal {
                     return false;
                 };
                 records.iter().all(|record| {
-                    state.arms.iter().any(|arm| {
-                        arm.arm == record.arm
-                            && arm
+                    state.control_groups.iter().any(|control_group| {
+                        control_group.control_group == record.control_group
+                            && control_group
                                 .active_command
                                 .as_ref()
                                 .is_none_or(|active| active.command_id != record.record.command_id)
-                            && ((arm.sampled_unix_nano.is_none()
+                            && ((control_group.sampled_unix_nano.is_none()
                                 && Some(event.sequence) > previously_published)
-                                || arm.last_command.as_ref().is_some_and(|last| {
+                                || control_group.last_command.as_ref().is_some_and(|last| {
                                     last.command_id == record.record.command_id
                                         || last.finished_unix_nano()
                                             >= record.record.finished_unix_nano()
@@ -152,7 +155,7 @@ impl EventJournal {
             self.server_state.send_replace(None);
             state.publish(
                 StreamPayload::Notice(StreamNotice::ResyncRequired {
-                    arm: None,
+                    control_group: None,
                     detail: Some("Server state is unavailable"),
                 }),
                 &self.updates,
@@ -232,11 +235,14 @@ impl JournalState {
             .expect("server event sequence exhausted");
         if let StreamPayload::Message(message) = event.payload.as_ref() {
             let key = match message {
-                ServerMessage::Frame { arm, frame } => self.retain_arm_frame(arm, frame, &event),
+                ServerMessage::Frame {
+                    control_group,
+                    frame,
+                } => self.retain_control_group_frame(control_group, frame, &event),
                 ServerMessage::State { .. } => Some(SnapshotKey::RobotState),
                 ServerMessage::JobRunState {
                     job_run: Some(record),
-                } => Some(SnapshotKey::Job(record.arms.clone())),
+                } => Some(SnapshotKey::Job(record.control_groups.clone())),
                 ServerMessage::JobRunState { .. }
                 | ServerMessage::Run { .. }
                 | ServerMessage::RunEvent { .. }
@@ -255,25 +261,29 @@ impl JournalState {
         event
     }
 
-    fn retain_arm_frame(
+    fn retain_control_group_frame(
         &mut self,
-        arm: &str,
+        control_group: &str,
         frame: &Frame,
         event: &ServerEvent,
     ) -> Option<SnapshotKey> {
         match &frame.event {
-            Event::State(_) => return Some(SnapshotKey::ArmState(arm.to_owned())),
+            Event::State(_) => {
+                return Some(SnapshotKey::ControlGroupState(control_group.to_owned()));
+            }
             Event::Snapshot { .. } => {
                 self.records
-                    .retain(|((record_arm, _), _)| record_arm != arm);
-                return Some(SnapshotKey::ArmSnapshot(arm.to_owned()));
+                    .retain(|((record_control_group, _), _)| record_control_group != control_group);
+                return Some(SnapshotKey::ControlGroupSnapshot(control_group.to_owned()));
             }
             Event::Record(record) => {
-                self.records.retain(|((record_arm, command), _)| {
-                    record_arm != arm || command != &record.command_id
+                self.records.retain(|((record_control_group, command), _)| {
+                    record_control_group != control_group || command != &record.command_id
                 });
-                self.records
-                    .push_back(((arm.to_owned(), record.command_id.clone()), event.clone()));
+                self.records.push_back((
+                    (control_group.to_owned(), record.command_id.clone()),
+                    event.clone(),
+                ));
                 if self.records.len() > RETAINED_EVENTS {
                     self.records.pop_front();
                 }
@@ -285,18 +295,18 @@ impl JournalState {
             | Event::ControllerUnavailable { .. }
             | Event::ControllerAvailable => {}
         }
-        self.refresh_arm_snapshot(arm, frame);
+        self.refresh_control_group_snapshot(control_group, frame);
         None
     }
 
     // WHY: Refresh the retained snapshot from the sequenced log so later clients see controller recovery.
-    fn refresh_arm_snapshot(&mut self, arm: &str, frame: &Frame) {
+    fn refresh_control_group_snapshot(&mut self, control_group: &str, frame: &Frame) {
         let Some(frame_sequence) = frame.seq else {
             return;
         };
         let Some(snapshot) = self
             .snapshots
-            .get_mut(&SnapshotKey::ArmSnapshot(arm.to_owned()))
+            .get_mut(&SnapshotKey::ControlGroupSnapshot(control_group.to_owned()))
         else {
             return;
         };
@@ -325,7 +335,7 @@ impl JournalState {
             fault.clone_from(new_fault);
         }
         log.push(frame.clone());
-        if log.len() > RETAINED_ARM_LOG_FRAMES {
+        if log.len() > RETAINED_CONTROL_GROUP_LOG_FRAMES {
             log.remove(0);
         }
         *seq = frame_sequence;
@@ -335,16 +345,16 @@ impl JournalState {
 #[cfg(test)]
 mod tests {
     use super::{Event, EventJournal, EventSubscription, Frame, RETAINED_EVENTS, ServerMessage};
-    use hebbian_contracts::{ArmMode, CommandRecord, Sample};
+    use hebbian_contracts::{CommandRecord, ControlGroupMode, Sample};
 
-    fn frame(journal: &EventJournal, arm: &str, seq: Option<u64>, event: Event) {
+    fn frame(journal: &EventJournal, control_group: &str, seq: Option<u64>, event: Event) {
         journal.publish(ServerMessage::Frame {
-            arm: arm.to_owned(),
+            control_group: control_group.to_owned(),
             frame: Box::new(Frame::emitted_now(seq, event)),
         });
     }
 
-    fn snapshot(seq: u64, mode: ArmMode, fault: Option<String>, log: Vec<Frame>) -> Event {
+    fn snapshot(seq: u64, mode: ControlGroupMode, fault: Option<String>, log: Vec<Frame>) -> Event {
         Event::Snapshot {
             seq,
             mode,
@@ -384,7 +394,7 @@ mod tests {
             &journal,
             "left",
             None,
-            snapshot(0, ArmMode::Disabled, None, vec![]),
+            snapshot(0, ControlGroupMode::Disabled, None, vec![]),
         );
         frame(&journal, "left", None, Event::State(Sample::blank()));
         frame(&journal, "left", None, record("new"));
@@ -405,7 +415,7 @@ mod tests {
             None,
             snapshot(
                 1,
-                ArmMode::Disabled,
+                ControlGroupMode::Disabled,
                 None,
                 vec![Frame::emitted_now(
                     Some(1),
@@ -419,9 +429,9 @@ mod tests {
         frame(&journal, "left", None, Event::State(Sample::blank()));
 
         let (_, snapshot) = snapshot_items(&journal);
-        let arm_snapshot = &snapshot[0]["frame"]["event"];
-        assert_eq!(arm_snapshot["seq"], 2);
-        let log = arm_snapshot["log"].as_array().unwrap();
+        let control_group_snapshot = &snapshot[0]["frame"]["event"];
+        assert_eq!(control_group_snapshot["seq"], 2);
+        let log = control_group_snapshot["log"].as_array().unwrap();
         assert_eq!(log.len(), 2);
         assert_eq!(log[1]["event"]["kind"], "controller_available");
     }
@@ -433,26 +443,31 @@ mod tests {
             &journal,
             "left",
             None,
-            snapshot(1, ArmMode::Faulted, Some("stale".to_owned()), vec![]),
+            snapshot(
+                1,
+                ControlGroupMode::Faulted,
+                Some("stale".to_owned()),
+                vec![],
+            ),
         );
         frame(
             &journal,
             "left",
             Some(2),
             Event::Mode {
-                mode: ArmMode::Disabled,
+                mode: ControlGroupMode::Disabled,
                 fault: None,
             },
         );
 
         let (_, snapshot) = snapshot_items(&journal);
-        let arm_snapshot = &snapshot[0]["frame"]["event"];
-        assert_eq!(arm_snapshot["mode"], "disabled");
-        assert!(arm_snapshot["fault"].is_null());
+        let control_group_snapshot = &snapshot[0]["frame"]["event"];
+        assert_eq!(control_group_snapshot["mode"], "disabled");
+        assert!(control_group_snapshot["fault"].is_null());
     }
 
     #[test]
-    fn snapshot_preserves_records_for_other_arms_with_shared_name_prefixes() {
+    fn snapshot_preserves_records_for_other_control_groups_with_shared_name_prefixes() {
         let journal = EventJournal::default();
         frame(&journal, "left:tool", None, record("move"));
         frame(&journal, "left", None, record("tool:move"));
@@ -460,21 +475,21 @@ mod tests {
             &journal,
             "left",
             None,
-            snapshot(0, ArmMode::Disabled, None, vec![]),
+            snapshot(0, ControlGroupMode::Disabled, None, vec![]),
         );
 
         let (_, snapshot) = snapshot_items(&journal);
         assert_eq!(snapshot.len(), 2);
-        assert_eq!(snapshot[0]["arm"], "left:tool");
+        assert_eq!(snapshot[0]["control_group"], "left:tool");
         assert_eq!(snapshot[0]["frame"]["event"]["command_id"], "move");
-        assert_eq!(snapshot[1]["arm"], "left");
+        assert_eq!(snapshot[1]["control_group"], "left");
         assert_eq!(snapshot[1]["frame"]["event"]["kind"], "snapshot");
     }
 
     #[test]
     fn replay_and_live_delivery_have_no_gap_and_old_cursors_require_resync() {
         let journal = EventJournal::default();
-        journal.resync_arm("left".to_owned());
+        journal.resync_control_group("left".to_owned());
         let EventSubscription::Replay {
             events,
             mut updates,
@@ -482,7 +497,7 @@ mod tests {
         else {
             panic!("retained cursor must replay");
         };
-        journal.resync_arm("left".to_owned());
+        journal.resync_control_group("left".to_owned());
         assert_eq!(
             events
                 .iter()
@@ -492,7 +507,7 @@ mod tests {
         );
         assert_eq!(updates.try_recv().unwrap().sequence, 2);
         for _ in 0..RETAINED_EVENTS {
-            journal.resync_arm("left".to_owned());
+            journal.resync_control_group("left".to_owned());
         }
         assert!(matches!(
             journal.subscribe_after(0),

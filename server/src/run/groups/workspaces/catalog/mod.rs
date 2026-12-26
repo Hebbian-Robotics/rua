@@ -6,7 +6,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hebbian_contracts::{
-    AssignWorkspaceArmRequest, AssignWorkspaceArmResponse, ControllerDescriptor,
+    AssignWorkspaceControlGroupRequest, AssignWorkspaceControlGroupResponse, ControllerDescriptor,
     CreateWorkspaceResponse, WorkspaceRole,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -15,7 +15,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::{
-    Actor, CatalogArm, CatalogView, MembershipChange, UpdateWorkspaceMemberRequest,
+    Actor, CatalogControlGroup, CatalogView, MembershipChange, UpdateWorkspaceMemberRequest,
     WorkspaceDatabase, account_memberships, participant_error, read_assignments,
     run_database_operation, use_database, visible_workspaces,
 };
@@ -195,11 +195,11 @@ impl Catalog {
         .await
     }
 
-    pub(super) async fn assign_arm(
+    pub(super) async fn assign_control_group(
         &self,
         actor: Actor,
         workspace: Uuid,
-        input: AssignWorkspaceArmRequest,
+        input: AssignWorkspaceControlGroupRequest,
         controllers: &[ControllerDescriptor],
     ) -> Response {
         let database = match &self.0 {
@@ -207,20 +207,23 @@ impl Catalog {
             // INVARIANT: External hardware allocation is authorized by the catalog's
             // organizer grant in the same transaction as the assignment.
             Backend::External(catalog) if matches!(actor, Actor::Account { .. }) => {
-                return catalog.assign_arm_as(&actor, workspace, input).await;
+                return catalog
+                    .assign_control_group_as(&actor, workspace, input)
+                    .await;
             }
             Backend::BuiltIn(_) | Backend::External(_) => {
                 return participant_error(
                     StatusCode::FORBIDDEN,
-                    "An instance operator or signed-in inventory organizer must assign the arm",
+                    "An instance operator or signed-in inventory organizer must assign the control group",
                 );
             }
         };
-        if !controllers
-            .iter()
-            .any(|controller| controller.arm_ids.contains(&input.arm_id))
-        {
-            return participant_error(StatusCode::NOT_FOUND, "Arm unavailable");
+        if !controllers.iter().any(|controller| {
+            controller
+                .control_group_ids
+                .contains(&input.control_group_id)
+        }) {
+            return participant_error(StatusCode::NOT_FOUND, "Control group unavailable");
         }
         use_database(database, move |database| {
             let workspace_id = workspace.to_string();
@@ -241,9 +244,9 @@ impl Catalog {
             database.execute(
                 "INSERT INTO arm_assignments (arm_id, workspace_id) VALUES (?1, ?2)
              ON CONFLICT (arm_id) DO UPDATE SET workspace_id = excluded.workspace_id",
-                params![input.arm_id, workspace_id],
+                params![input.control_group_id, workspace_id],
             )?;
-            Ok(Json(AssignWorkspaceArmResponse { assigned: true }).into_response())
+            Ok(Json(AssignWorkspaceControlGroupResponse { assigned: true }).into_response())
         })
         .await
     }
@@ -255,17 +258,17 @@ fn local_view(
     controllers: &[ControllerDescriptor],
 ) -> Result<CatalogView> {
     let workspaces = visible_workspaces(database, actor)?;
-    let arms: Vec<CatalogArm> = read_assignments(database, controllers)?
+    let control_groups: Vec<CatalogControlGroup> = read_assignments(database, controllers)?
         .into_iter()
-        .filter(|arm| {
+        .filter(|control_group| {
             workspaces
                 .iter()
-                .any(|membership| membership.workspace.id == arm.workspace_id)
+                .any(|membership| membership.workspace.id == control_group.workspace_id)
         })
         .collect();
     let mut view = CatalogView {
         workspaces,
-        arms,
+        control_groups,
         robots: Vec::new(),
     };
     view.robots = robots::read_identities(database, actor, controllers, &view)?;

@@ -3,11 +3,11 @@ import os
 import subprocess
 from pathlib import Path
 
-from tests.fixture_server import resolve_simulator_arm
+from tests.fixture_server import resolve_simulator_control_group
 
 
 def test_missing_onnx_runtime_is_reported(server_binary: Path, tmp_path: Path) -> None:
-    config = resolve_simulator_arm(server_binary)
+    config = resolve_simulator_control_group(server_binary)
     # CONSTRAINT: The fixture must pass the file hash check to exercise runtime loading.
     model_path = tmp_path / "model.onnx"
     model_path.write_bytes(b"model bytes")
@@ -16,7 +16,7 @@ def test_missing_onnx_runtime_is_reported(server_binary: Path, tmp_path: Path) -
         json.dumps(
             {
                 "urdf": str(config.urdf),
-                "arm_joints": config.driven_joints[: len(config.server.joint_names)],
+                "motion_joints": config.driven_joints[: len(config.server.joint_names)],
                 "tool_link": config.tool_link,
                 "onnx": str(tmp_path / "model.onnx"),
                 "steps": [],

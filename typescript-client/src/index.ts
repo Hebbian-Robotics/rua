@@ -1,6 +1,6 @@
 export { type AgentTask, runAgentTask } from "./agent-task.js";
 export * from "./generated/api-schemas.js";
-export { armPowerCommands } from "./generated/arm-commands.js";
+export { controlGroupPowerCommands } from "./generated/control-group-commands.js";
 export { createHistoryTool } from "./history-tool.js";
 export {
   createInteractiveJob,
@@ -50,7 +50,7 @@ export {
   selectRobot,
 } from "./rua-api.js";
 export type {
-  ArmCommandOptions,
+  ControlGroupCommandOptions,
   JobRunHandle,
   JobTraceContext,
   RuaClient,
@@ -61,9 +61,9 @@ export {
   newOperationId,
 } from "./rua-client.js";
 export {
-  ArmRecoveryEndedError,
   CameraUnavailableError,
   CommandRefusedError,
+  ControlGroupRecoveryEndedError,
   RuaConnectionError,
   RuaHttpError,
   RuaTimeoutError,

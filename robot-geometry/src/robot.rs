@@ -239,7 +239,7 @@ impl Robot {
     pub fn serial_chain(
         &self,
         tool_link: &str,
-        arm_joint_count: usize,
+        motion_joint_count: usize,
     ) -> anyhow::Result<SerialChain> {
         let mut link = *self
             .link_index
@@ -266,9 +266,9 @@ impl Robot {
             }
         }
         ensure!(
-            slots.iter().copied().eq(0..arm_joint_count),
+            slots.iter().copied().eq(0..motion_joint_count),
             "The movable joints on the way to {tool_link} are driven slots {slots:?}, \
-             not the arm's joints 0 to {arm_joint_count}"
+             not the control_group's joints 0 to {motion_joint_count}"
         );
         Ok(SerialChain::new(joints, fixed))
     }

@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hebbian_rua_controller::config::{ControllerConfig, GuardConfig};
-use hebbian_rua_controller::guard::{GuardedArm, guard};
+use hebbian_rua_controller::guard::{GuardedControlGroup, guard};
 use hebbian_rua_controller::plant::Feedback;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -46,7 +46,7 @@ impl LockedBus {
     }
 }
 
-impl GuardedArm for LockedBus {
+impl GuardedControlGroup for LockedBus {
     fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)> {
         let powered = std::fs::read_to_string(self.directory.join("torque"))? == "on";
         Ok((
@@ -295,7 +295,7 @@ fn exercise_guard_takeover(close_heartbeat: bool) {
     let reports = report_closed
         .recv_timeout(Duration::from_secs(8))
         .expect("guard did not release the bus");
-    assert!(reports.contains("Arm released"), "{reports}");
+    assert!(reports.contains("Control group released"), "{reports}");
     assert_eq!(
         std::fs::read_to_string(directory.join("torque")).unwrap(),
         "off"

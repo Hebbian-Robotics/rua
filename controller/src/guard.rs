@@ -1,4 +1,4 @@
-// ROBOT-SAFETY: Start the separate guard before torque goes on. If heartbeats stop it takes over the bus and supervises the hold; faults, effort, drift or the hold deadline release the arm.
+// ROBOT-SAFETY: Start the separate guard before torque goes on. If heartbeats stop it takes over the bus and supervises the hold; faults, effort, drift or the hold deadline release the control_group.
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
@@ -73,7 +73,7 @@ impl<'a> HoldSupervisor<'a> {
         if max_joint_deviation(&feedback.positions, &self.reference_positions)
             > self.config.tracking_static_margin_radians
         {
-            return Some("Arm moved during hold".to_owned());
+            return Some("Control group moved during hold".to_owned());
         }
         if now.duration_since(self.started_at) > self.hold_limit {
             return Some(format!(
@@ -85,7 +85,7 @@ impl<'a> HoldSupervisor<'a> {
     }
 }
 
-pub trait GuardedArm {
+pub trait GuardedControlGroup {
     #[must_use]
     fn bus_may_be_busy(error: &anyhow::Error) -> bool {
         error.downcast_ref::<io::Error>().is_some_and(|error| {
@@ -106,28 +106,32 @@ struct GuardReading {
 }
 
 impl GuardReading {
-    fn read(arm: &mut impl GuardedArm, config: &ControllerConfig) -> anyhow::Result<Self> {
-        let (feedback, torque) = arm.read()?;
+    fn read(
+        control_group: &mut impl GuardedControlGroup,
+        config: &ControllerConfig,
+    ) -> anyhow::Result<Self> {
+        let (feedback, torque) = control_group.read()?;
         feedback
             .measured_positions(config)
-            .context("Guard received malformed feedback; releasing the arm")?;
+            .context("Guard received malformed feedback; releasing the control group")?;
         anyhow::ensure!(
             !torque.is_empty(),
-            "Motor torque state is unavailable; the arm may still be powered"
+            "Motor torque state is unavailable; the control group may still be powered"
         );
         Ok(Self { feedback, torque })
     }
 }
 
-fn release_and_confirm<A: GuardedArm>(arm: &mut A) -> anyhow::Result<()> {
-    arm.release()
-        .context("The guard could not release the arm; it may still be powered")?;
-    let (_, torque) = arm
-        .read()
-        .context("Could not confirm motor torque after release; the arm may still be powered")?;
+fn release_and_confirm<A: GuardedControlGroup>(control_group: &mut A) -> anyhow::Result<()> {
+    control_group
+        .release()
+        .context("The guard could not release the control group; it may still be powered")?;
+    let (_, torque) = control_group.read().context(
+        "Could not confirm motor torque after release; the control group may still be powered",
+    )?;
     anyhow::ensure!(
         !torque.is_empty() && torque.iter().all(|enabled| !enabled),
-        "Could not confirm that all motors released; the arm may still be powered: {torque:?}"
+        "Could not confirm that all motors released; the control group may still be powered: {torque:?}"
     );
     Ok(())
 }
@@ -199,11 +203,11 @@ fn kill_controller(controller_pid: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn take_over_after_controller_loss<A: GuardedArm>(
+fn take_over_after_controller_loss<A: GuardedControlGroup>(
     controller_pid: u32,
     pipe_closed: bool,
     reports: &GuardReports,
-    open_arm: &mut impl FnMut() -> anyhow::Result<A>,
+    open_control_group: &mut impl FnMut() -> anyhow::Result<A>,
 ) -> anyhow::Result<A> {
     if pipe_closed {
         // ROBOT-SAFETY: Process exit can close the pipe before the guard is
@@ -218,25 +222,25 @@ fn take_over_after_controller_loss<A: GuardedArm>(
             "Controller (pid {controller_pid}) stalled; stopping it to take over the bus"
         ));
         kill_controller(controller_pid)
-            .context("Could not stop the stalled controller; the arm is unsupervised")?;
+            .context("Could not stop the stalled controller; the control group is unsupervised")?;
     } else {
         reports.report(&format!(
             "Controller (pid {controller_pid}) is gone; taking over the bus"
         ));
     }
-    take_over_bus(open_arm).context(
-        "Could not open the bus to take over; the arm may still be powered and is unsupervised",
+    take_over_bus(open_control_group).context(
+        "Could not open the bus to take over; the control group may still be powered and is unsupervised",
     )
 }
 
-fn take_over_bus<A: GuardedArm>(
-    open_arm: &mut impl FnMut() -> anyhow::Result<A>,
+fn take_over_bus<A: GuardedControlGroup>(
+    open_control_group: &mut impl FnMut() -> anyhow::Result<A>,
 ) -> anyhow::Result<A> {
     // CONSTRAINT: Reparenting confirms process exit, but the OS can still be closing the
     // exclusive descriptor. Keep taking the exclusive path and retry only briefly.
     let deadline = Instant::now() + BUS_TAKEOVER_GRACE;
     loop {
-        match open_arm() {
+        match open_control_group() {
             Err(error) if A::bus_may_be_busy(&error) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
@@ -259,13 +263,17 @@ pub enum GuardOutcome {
 impl std::fmt::Display for GuardOutcome {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ControllerDetached => formatter
-                .write_str("Controller released the arm and detached; the guard never took over"),
+            Self::ControllerDetached => formatter.write_str(
+                "Controller released the control group and detached; the guard never took over",
+            ),
             Self::TookOverMotorsAlreadyOff => formatter.write_str(
                 "Guard took over the bus, found the motors already off and released them",
             ),
             Self::HeldThenReleased { reason } => {
-                write!(formatter, "Guard held the arm, then released it: {reason}")
+                write!(
+                    formatter,
+                    "Guard held the control group, then released it: {reason}"
+                )
             }
         }
     }
@@ -309,12 +317,12 @@ enum GuardMessage {
     Closed,
 }
 
-// ROBOT-SAFETY: Open the exclusive bus only after controller heartbeats stop. Failure to take over or release may leave the arm powered and must be reported.
-pub fn guard<A: GuardedArm>(
+// ROBOT-SAFETY: Open the exclusive bus only after controller heartbeats stop. Failure to take over or release may leave the control group powered and must be reported.
+pub fn guard<A: GuardedControlGroup>(
     config: &ControllerConfig,
     controller_pid: u32,
     heartbeats: impl Read + Send + 'static,
-    mut open_arm: impl FnMut() -> anyhow::Result<A>,
+    mut open_control_group: impl FnMut() -> anyhow::Result<A>,
 ) -> anyhow::Result<GuardOutcome> {
     let timing = config
         .guard_timing
@@ -324,7 +332,7 @@ pub fn guard<A: GuardedArm>(
     let listener = listen_for_heartbeats(heartbeats);
     let reports = GuardReports::start();
 
-    let mut arm: Option<A> = None;
+    let mut control_group: Option<A> = None;
     let mut controller_attached = true;
     let mut hold: Option<HoldSupervisor> = None;
     let result = (|| -> anyhow::Result<GuardOutcome> {
@@ -348,19 +356,19 @@ pub fn guard<A: GuardedArm>(
                     hold = None;
                     continue;
                 }
-                Ok(GuardMessage::ReleaseConfirmed) if arm.is_none() => {
+                Ok(GuardMessage::ReleaseConfirmed) if control_group.is_none() => {
                     return Ok(GuardOutcome::ControllerDetached);
                 }
                 Ok(GuardMessage::Closed | GuardMessage::ReleaseConfirmed)
                 | Err(RecvTimeoutError::Disconnected) => controller_attached = false,
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            if arm.is_none() {
-                arm = Some(take_over_after_controller_loss(
+            if control_group.is_none() {
+                control_group = Some(take_over_after_controller_loss(
                     controller_pid,
                     !controller_attached,
                     &reports,
-                    &mut open_arm,
+                    &mut open_control_group,
                 )?);
                 reports.send(serde_json::json!({
                     "event": "motor_guard_takeover",
@@ -368,8 +376,8 @@ pub fn guard<A: GuardedArm>(
                 }));
             }
             let GuardReading { feedback, torque } = GuardReading::read(
-                arm.as_mut().context(
-                    "Guard lost its arm handle; the arm may still be powered and is unsupervised",
+                control_group.as_mut().context(
+                    "Guard lost its control group handle; the control group may still be powered and is unsupervised",
                 )?,
                 config,
             )?;
@@ -403,14 +411,14 @@ pub fn guard<A: GuardedArm>(
             }
         }
     })();
-    let release = arm.take().map_or(Ok(()), |mut arm| {
-        release_and_confirm(&mut arm)
+    let release = control_group.take().map_or(Ok(()), |mut control_group| {
+        release_and_confirm(&mut control_group)
             .inspect_err(|error| {
                 reports.report(&format!(
-                    "Release failed; the arm may still be powered: {error:#}"
+                    "Release failed; the control group may still be powered: {error:#}"
                 ));
             })
-            .inspect(|()| reports.report("Arm released"))
+            .inspect(|()| reports.report("Control group released"))
     });
     reports.finish();
     release?;
@@ -842,7 +850,7 @@ mod tests {
         drifted[0] = config.tracking_static_margin_radians * 2.0;
         assert_eq!(
             supervisor.disable_reason(&feedback(&drifted), &enabled, start),
-            Some("Arm moved during hold".into())
+            Some("Control group moved during hold".into())
         );
 
         let mut lost = enabled.clone();
@@ -863,12 +871,12 @@ mod tests {
         );
     }
 
-    struct ScriptedArm {
+    struct ScriptedControlGroup {
         readings: Vec<(Feedback, Vec<bool>)>,
         released: Arc<Mutex<bool>>,
     }
 
-    impl GuardedArm for ScriptedArm {
+    impl GuardedControlGroup for ScriptedControlGroup {
         fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)> {
             let mut next = self.readings.remove(0);
             if self.readings.is_empty() {
@@ -1006,7 +1014,7 @@ mod tests {
 
     #[test]
     fn an_explicit_release_confirmation_lets_the_guard_stand_down() {
-        let outcome = guard::<ScriptedArm>(&config(), u32::MAX, &b".!"[..], || {
+        let outcome = guard::<ScriptedControlGroup>(&config(), u32::MAX, &b".!"[..], || {
             Err(anyhow::anyhow!(
                 "the guard should not take over after a confirmed release"
             ))
@@ -1022,7 +1030,7 @@ mod tests {
         let mut drifted = vec![0.0; n];
         drifted[0] = config.tracking_static_margin_radians * 2.0;
         let released = Arc::new(Mutex::new(false));
-        let arm = Arc::new(Mutex::new(Some(ScriptedArm {
+        let control_group = Arc::new(Mutex::new(Some(ScriptedControlGroup {
             readings: vec![
                 (feedback(&vec![0.0; n]), vec![true; n]),
                 (feedback(&vec![0.0; n]), vec![true; n]),
@@ -1034,14 +1042,17 @@ mod tests {
         // of this test process is not it) counts as gone.
         let silent: &[u8] = &[];
         let outcome = guard(&config, u32::MAX, silent, || {
-            Ok(arm.lock().unwrap().take().expect("opened once"))
+            Ok(control_group.lock().unwrap().take().expect("opened once"))
         })
         .unwrap();
-        assert!(*released.lock().unwrap(), "the guard released the arm");
+        assert!(
+            *released.lock().unwrap(),
+            "the guard released the control group"
+        );
         assert_eq!(
             outcome,
             GuardOutcome::HeldThenReleased {
-                reason: "Arm moved during hold".into()
+                reason: "Control group moved during hold".into()
             }
         );
     }
@@ -1051,22 +1062,22 @@ mod tests {
         let config = config();
         let n = config.joint_count;
         let released = Arc::new(Mutex::new(false));
-        let arm = Arc::new(Mutex::new(Some(ScriptedArm {
+        let control_group = Arc::new(Mutex::new(Some(ScriptedControlGroup {
             readings: vec![(feedback(&vec![0.0; n]), vec![false; n])],
             released: Arc::clone(&released),
         })));
         let silent: &[u8] = &[];
         let outcome = guard(&config, u32::MAX, silent, || {
-            Ok(arm.lock().unwrap().take().expect("opened once"))
+            Ok(control_group.lock().unwrap().take().expect("opened once"))
         })
         .unwrap();
         assert!(*released.lock().unwrap());
         assert_eq!(outcome, GuardOutcome::TookOverMotorsAlreadyOff);
     }
 
-    struct UnreleasableArm;
+    struct UnreleasableControlGroup;
 
-    impl GuardedArm for UnreleasableArm {
+    impl GuardedControlGroup for UnreleasableControlGroup {
         fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)> {
             Ok((feedback(&[0.0, 0.0]), vec![false, false]))
         }
@@ -1079,7 +1090,7 @@ mod tests {
     fn a_release_that_fails_is_an_error_that_says_the_arm_may_still_be_powered() {
         let config = config();
         let silent: &[u8] = &[];
-        let error = guard(&config, u32::MAX, silent, || Ok(UnreleasableArm)).unwrap_err();
+        let error = guard(&config, u32::MAX, silent, || Ok(UnreleasableControlGroup)).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("may still be powered"), "{message}");
         assert!(message.contains("bus down"), "{message}");
@@ -1089,12 +1100,12 @@ mod tests {
     fn missing_torque_feedback_cannot_confirm_the_arm_was_released() {
         let config = config();
         let released = Arc::new(Mutex::new(false));
-        let arm = Arc::new(Mutex::new(Some(ScriptedArm {
+        let control_group = Arc::new(Mutex::new(Some(ScriptedControlGroup {
             readings: vec![(feedback(&[0.0]), Vec::new())],
             released: Arc::clone(&released),
         })));
         let error = guard(&config, u32::MAX, &[][..], || {
-            Ok(arm.lock().unwrap().take().expect("opened once"))
+            Ok(control_group.lock().unwrap().take().expect("opened once"))
         })
         .unwrap_err();
         assert!(*released.lock().unwrap());
@@ -1105,7 +1116,7 @@ mod tests {
     fn a_release_command_that_leaves_torque_on_is_not_reported_as_success() {
         struct TorqueRemainsEnabled;
 
-        impl GuardedArm for TorqueRemainsEnabled {
+        impl GuardedControlGroup for TorqueRemainsEnabled {
             fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)> {
                 Ok((feedback(&[0.0]), vec![true]))
             }
@@ -1120,11 +1131,13 @@ mod tests {
     }
 
     #[test]
-    fn a_bus_that_cannot_be_opened_during_takeover_is_an_error_naming_the_unsupervised_arm() {
+    fn a_bus_that_cannot_be_opened_during_takeover_is_an_error_naming_the_unsupervised_control_group()
+     {
         let config = config();
         let silent: &[u8] = &[];
         let error =
-            guard::<UnreleasableArm>(&config, u32::MAX, silent, || bail!("port busy")).unwrap_err();
+            guard::<UnreleasableControlGroup>(&config, u32::MAX, silent, || bail!("port busy"))
+                .unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("unsupervised"), "{message}");
         assert!(message.contains("port busy"), "{message}");
@@ -1135,13 +1148,14 @@ mod tests {
         for positions in [vec![f64::NAN, 0.0], vec![0.0]] {
             let config = config();
             let released = Arc::new(Mutex::new(false));
-            let mut arm = Some(ScriptedArm {
+            let mut control_group = Some(ScriptedControlGroup {
                 readings: vec![(feedback(&positions), vec![true; config.joint_count])],
                 released: Arc::clone(&released),
             });
             let error = guard(&config, u32::MAX, &[] as &[u8], || {
-                arm.take()
-                    .ok_or_else(|| anyhow::anyhow!("Arm already opened"))
+                control_group
+                    .take()
+                    .ok_or_else(|| anyhow::anyhow!("Control group already opened"))
             })
             .unwrap_err();
             assert!(format!("{error:#}").contains("malformed feedback"));

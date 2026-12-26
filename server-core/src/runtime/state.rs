@@ -1,11 +1,13 @@
-// INVARIANT: Expired feedback must be presented as unavailable or faulted, never as a live arm.
+// INVARIANT: Expired feedback must be presented as unavailable or faulted, never as a live control_group.
 
 use std::collections::BTreeMap;
 
-use hebbian_contracts::{ArmMode, ArmState, ControllerKind, MAX_LIVE_FEEDBACK_AGE, RobotState};
+use hebbian_contracts::{
+    ControlGroupMode, ControlGroupState, ControllerKind, MAX_LIVE_FEEDBACK_AGE, RobotState,
+};
 use hebbian_rua_controller::control_link::LinkHandle;
 
-pub async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
+pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> ControlGroupState {
     let config = link.config();
     let view = link.view().await;
     let sample = view.as_ref().and_then(|view| view.sample.clone());
@@ -16,15 +18,15 @@ pub async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
         ControllerKind::Ik
     };
     let stale = match age {
-        None => Some("No feedback from the arm yet".to_owned()),
+        None => Some("No feedback from the control group yet".to_owned()),
         Some(age) if age > MAX_LIVE_FEEDBACK_AGE => Some(format!(
-            "No feedback for {:.1} s; the arm's state is not live",
+            "No feedback for {:.1} s; the control group's state is not live",
             age.as_secs_f64()
         )),
         Some(_) => None,
     };
     let mode = match (&stale, &sample) {
-        (Some(_), _) | (None, None) => ArmMode::Faulted,
+        (Some(_), _) | (None, None) => ControlGroupMode::Faulted,
         (None, Some(sample)) => sample.mode,
     };
     let tool = sample.as_ref().and_then(|sample| {
@@ -33,8 +35,8 @@ pub async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
     });
     let sampled_unix_nano = view.as_ref().and_then(|view| view.sample_received_at);
     let (interlocks, revision) = link.interlocks();
-    ArmState {
-        arm: arm.to_owned(),
+    ControlGroupState {
+        control_group: control_group.to_owned(),
         base_pose: config.base_pose,
         fixed_joint_origins: link.fixed_joint_origins().to_vec(),
         interlocks,
@@ -78,9 +80,9 @@ pub async fn arm_state(arm: &str, link: &LinkHandle) -> ArmState {
 
 pub async fn server_state(links: &BTreeMap<String, LinkHandle>) -> Option<RobotState> {
     let first = links.values().next()?;
-    let mut arms = Vec::new();
-    for (arm, link) in links {
-        arms.push(arm_state(arm, link).await);
+    let mut control_groups = Vec::new();
+    for (control_group, link) in links {
+        control_groups.push(control_group_state(control_group, link).await);
     }
     let config = first.config();
     let server = config.server.clone();
@@ -91,7 +93,7 @@ pub async fn server_state(links: &BTreeMap<String, LinkHandle>) -> Option<RobotS
         surface_guard: config.surface_guard.clone(),
         jaw_closing_axis: config.jaw_closing_axis,
         max_joint_speed: config.max_joint_speed,
-        arms,
+        control_groups,
     })
 }
 
@@ -142,7 +144,9 @@ mod tests {
             .await
             .unwrap();
         let state = serde_json::to_value(state).unwrap();
-        let origins = state["arms"][0]["fixed_joint_origins"].as_array().unwrap();
+        let origins = state["control_groups"][0]["fixed_joint_origins"]
+            .as_array()
+            .unwrap();
         assert_eq!(origins.len(), 1);
         assert_eq!(origins[0]["joint"], "shoulder_pan");
         let coordinates = origins[0]["origin_meters"].as_array().unwrap();
@@ -160,12 +164,15 @@ mod tests {
         let first = server_state(&links).await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         let unchanged = server_state(&links).await.unwrap();
-        let sampled_at = first.arms[0].sampled_unix_nano.unwrap();
-        assert_eq!(unchanged.arms[0].sampled_unix_nano, Some(sampled_at));
+        let sampled_at = first.control_groups[0].sampled_unix_nano.unwrap();
+        assert_eq!(
+            unchanged.control_groups[0].sampled_unix_nano,
+            Some(sampled_at)
+        );
 
         link.publish_sample(Sample::blank());
         let next = server_state(&links).await.unwrap();
-        assert!(next.arms[0].sampled_unix_nano.unwrap() > sampled_at);
+        assert!(next.control_groups[0].sampled_unix_nano.unwrap() > sampled_at);
         link.close();
     }
 }

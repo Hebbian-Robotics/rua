@@ -34,13 +34,14 @@ export type MotionLimits = z.output<typeof motionLimitsSchema>;
 export const runRequestSchema = z.object({
   record: z.boolean().default(true),
   motionLimits: motionLimitsSchema.optional(),
-  arm: z.string().min(1),
-  arms: z
+  control_group: z.string().min(1),
+  control_groups: z
     .array(z.string().min(1))
     .min(2)
     .refine(
-      (arms) => new Set(arms).size === arms.length,
-      "Arm names must be unique",
+      (control_groups) =>
+        new Set(control_groups).size === control_groups.length,
+      "Control group names must be unique",
     )
     .optional(),
   task: z.string().min(1),

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::robot::{PathCheck, Robot, interpolate_path_sample, path_sample_fractions};
 use hebbian_contracts::SurfaceGuardConfig;
 
-// WHY: Ignore numerical noise when deciding whether the arm is descending.
+// WHY: Ignore numerical noise when deciding whether the control group is descending.
 const DESCENT_NOISE_METERS: f64 = 1e-6;
 pub(crate) struct SurfaceGuard {
     floor: f64,
@@ -19,17 +19,21 @@ impl SurfaceGuard {
         }
     }
 
-    pub fn lowest_point(&self, arm: &[f64], gripper_angle: Option<f64>) -> anyhow::Result<f64> {
+    pub fn lowest_point(
+        &self,
+        control_group: &[f64],
+        gripper_angle: Option<f64>,
+    ) -> anyhow::Result<f64> {
         self.robot
-            .lowest_point(&self.robot.driven_values(arm, gripper_angle))
+            .lowest_point(&self.robot.driven_values(control_group, gripper_angle))
     }
 
     #[must_use]
     pub(crate) fn descent_reason(&self, before: f64, after: f64) -> Option<String> {
-        // ROBOT-SAFETY: Allow upward recovery even when the arm is already below the limit.
+        // ROBOT-SAFETY: Allow upward recovery even when the control group is already below the limit.
         (after < self.floor && after < before - DESCENT_NOISE_METERS).then(|| {
             format!(
-                "The arm would go {:.1} mm past the table surface guard's limit; raise the target",
+                "The control group would go {:.1} mm past the table surface guard's limit; raise the target",
                 (self.floor - after) * 1000.0
             )
         })
@@ -37,12 +41,12 @@ impl SurfaceGuard {
 
     pub(crate) fn jaw_descent_reason(
         &self,
-        arm: &[f64],
+        control_group: &[f64],
         previous_angle: f64,
         next_angle: f64,
     ) -> anyhow::Result<Option<String>> {
-        let before = self.lowest_point(arm, Some(previous_angle))?;
-        let after = self.lowest_point(arm, Some(next_angle))?;
+        let before = self.lowest_point(control_group, Some(previous_angle))?;
+        let after = self.lowest_point(control_group, Some(next_angle))?;
         Ok(self.descent_reason(before, after))
     }
 

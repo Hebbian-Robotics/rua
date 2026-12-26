@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use super::{JobError, JobHistory, required_cameras::RequiredCameras, submissions::OperationId};
 use hebbian_contracts::{
-    ArmMode, Command, CommandId, ConnectionId, ExecutionFailure, JobInput, JobProgram, JobRun,
-    JobRunPhase, JointSpeed, LivePose, LiveTarget, ProjectionOutcome, SubmitJobRunRequest,
+    Command, CommandId, ConnectionId, ControlGroupMode, ExecutionFailure, JobInput, JobProgram,
+    JobRun, JobRunPhase, JointSpeed, LivePose, LiveTarget, ProjectionOutcome, SubmitJobRunRequest,
     TraceContext,
 };
 use hebbian_rua_controller::{
@@ -103,33 +103,35 @@ impl JobRuntime {
 
     fn reserve_interactive(
         &self,
-        arm: &String,
+        control_group: &String,
         revision: u64,
         speed: Option<JointSpeed>,
         generation: &GenerationTicket,
     ) -> Result<(LinkHandle, Arc<[GenerationTicket]>), JobError> {
         let assignment = self.assigned_control_groups()?;
-        let arms = std::slice::from_ref(arm);
+        let control_groups = std::slice::from_ref(control_group);
         let mut revisions = BTreeMap::new();
-        executor::validate_execution_groups(&assignment.links, arms, &mut revisions)
+        executor::validate_execution_groups(&assignment.links, control_groups, &mut revisions)
             .map_err(JobError::ExecutionRefused)?;
-        let link = assignment.links[arm].clone();
-        if revisions[arm] != revision {
+        let link = assignment.links[control_group].clone();
+        if revisions[control_group] != revision {
             return Err(refused(
-                "Arm revision changed. Read the current state before starting an interactive job",
+                "Control group revision changed. Read the current state before starting an interactive job",
             ));
         }
-        let control_mode = self.compilation_targets()?[arm].control_mode;
+        let control_mode = self.compilation_targets()?[control_group].control_mode;
         if !control_mode.supports_pose_moves() {
-            return Err(refused("This arm does not support pose movements"));
+            return Err(refused(
+                "This control group does not support pose movements",
+            ));
         }
-        if control_mode == hebbian_contracts::ArmControlMode::LearnedPolicy && speed.is_some() {
+        if control_mode == hebbian_contracts::MotionStrategy::LearnedPolicy && speed.is_some() {
             return Err(refused(
                 "Learned controllers choose their own speed. Omit max_joint_speed",
             ));
         }
-        if link.current_mode() != Some(ArmMode::Holding) {
-            return Err(refused("Enable the arm and wait for it to hold"));
+        if link.current_mode() != Some(ControlGroupMode::Holding) {
+            return Err(refused("Enable the control group and wait for it to hold"));
         }
         let reservation =
             executor::reserve_execution(&assignment.authority, std::slice::from_ref(generation))
@@ -140,7 +142,7 @@ impl JobRuntime {
         &self,
         state: &mut super::admission::AdmissionState,
         operation: OperationId,
-        arm: String,
+        control_group: String,
         connection: Option<ConnectionId>,
         capture: Vec<hebbian_contracts::SnapshotName>,
     ) -> (
@@ -150,10 +152,10 @@ impl JobRuntime {
         CancellationToken,
     ) {
         let id = operation.canonical_string();
-        let arms = vec![arm];
+        let control_groups = vec![control_group];
         let run = JobRun {
             id,
-            arms,
+            control_groups,
             compilation_id: None,
             continuation: None,
             requested_steps: vec![],
@@ -192,7 +194,7 @@ impl JobRuntime {
         context: SubmissionContext,
     ) -> Result<String, JobError> {
         let JobProgram::Interactive {
-            arm,
+            control_group,
             max_joint_speed,
         } = &request.program
         else {
@@ -203,14 +205,14 @@ impl JobRuntime {
         };
         let revision = *request
             .expected_revisions
-            .get(arm)
-            .ok_or_else(|| refused("Observe the current arm revision first"))?;
+            .get(control_group)
+            .ok_or_else(|| refused("Observe the current control group revision first"))?;
         let generation = generations
-            .get(arm)
+            .get(control_group)
             .cloned()
-            .ok_or_else(|| refused("Unknown arm"))?;
+            .ok_or_else(|| refused("Unknown control group"))?;
         let speed = *max_joint_speed;
-        let arm = arm.clone();
+        let control_group = control_group.clone();
         let cameras = RequiredCameras::monitor(
             request.required_cameras.clone(),
             self.camera_inventory.get().cloned(),
@@ -231,9 +233,9 @@ impl JobRuntime {
                 return Err(JobError::Cancelled);
             }
             let (link, reservation) =
-                runtime.reserve_interactive(&arm, revision, speed, &generation)?;
+                runtime.reserve_interactive(&control_group, revision, speed, &generation)?;
             let (run, progress, receiver, finish) =
-                runtime.register_interactive(state, operation, arm, connection, capture);
+                runtime.register_interactive(state, operation, control_group, connection, capture);
             let execution = Execution {
                 link,
                 reservation,
@@ -318,7 +320,7 @@ impl Execution {
             }
             self.link
                 .changes()
-                .wait_for(|mode| *mode == Some(ArmMode::Holding))
+                .wait_for(|mode| *mode == Some(ControlGroupMode::Holding))
                 .await
                 .ok()?;
             Some(())
@@ -332,7 +334,7 @@ impl Execution {
             && !self.brake_and_hold(id).await
         {
             return Err(CommandError::Refused(
-                "Unable to confirm the arm is holding".into(),
+                "Unable to confirm the control group is holding".into(),
             ));
         }
         Ok(())
@@ -437,7 +439,7 @@ impl Execution {
             || *self.cancellation.borrow()
             || !matches!(
                 self.link.current_mode(),
-                Some(ArmMode::Holding | ArmMode::Moving)
+                Some(ControlGroupMode::Holding | ControlGroupMode::Moving)
             )
             || !runtime.assignment.get().is_some_and(|assignment| {
                 assignment
@@ -465,7 +467,7 @@ impl Execution {
             projection.abort();
             self.hold().await?;
             // WHY: A running blocking task cannot be aborted. Drain it before
-            // starting another projection against the same arm.
+            // starting another projection against the same control group.
             let _ = projection.await;
             return Ok(());
         };

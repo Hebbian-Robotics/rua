@@ -11,7 +11,7 @@ from hebbian_rua.simulator.connection import DEFAULT_STEP_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
-class PlantArm:
+class PlantControlGroup:
     joint_names: list[str]
     actuator_names: list[str]
     gripper_joint: str | None = None
@@ -91,22 +91,26 @@ def _open(
     model: mujoco.MjModel,
     data: mujoco.MjData,
     name: str,
-    arm: PlantArm,
+    control_group: PlantControlGroup,
     transport: PlantConnection,
 ) -> _Connection:
-    if (arm.gripper_joint is None) != (arm.gripper_actuator is None):
+    if (control_group.gripper_joint is None) != (
+        control_group.gripper_actuator is None
+    ):
         raise ValueError(f"{name}: a gripper needs both its joint and its actuator")
     gripper_address = (
         None
-        if arm.gripper_joint is None
-        else int(model.joint(arm.gripper_joint).qposadr[0])
+        if control_group.gripper_joint is None
+        else int(model.joint(control_group.gripper_joint).qposadr[0])
     )
     gripper_actuator_id = (
         None
-        if arm.gripper_actuator is None
-        else int(model.actuator(arm.gripper_actuator).id)
+        if control_group.gripper_actuator is None
+        else int(model.actuator(control_group.gripper_actuator).id)
     )
-    actuator_ids = [int(model.actuator(actuator).id) for actuator in arm.actuator_names]
+    actuator_ids = [
+        int(model.actuator(actuator).id) for actuator in control_group.actuator_names
+    ]
     all_actuator_ids = [
         *actuator_ids,
         *([] if gripper_actuator_id is None else [gripper_actuator_id]),
@@ -115,10 +119,10 @@ def _open(
         transport=transport,
         model=model,
         joint_addresses=[
-            int(model.joint(joint).qposadr[0]) for joint in arm.joint_names
+            int(model.joint(joint).qposadr[0]) for joint in control_group.joint_names
         ],
         velocity_addresses=[
-            int(model.joint(joint).dofadr[0]) for joint in arm.joint_names
+            int(model.joint(joint).dofadr[0]) for joint in control_group.joint_names
         ],
         actuator_ids=actuator_ids,
         actuator_parameters=[
@@ -131,15 +135,19 @@ def _open(
         ],
         gripper_address=gripper_address,
         gripper_actuator_id=gripper_actuator_id,
-        effort_per_newton_metre=arm.effort_per_newton_metre,
-        reported_load_percent_per_radian_of_lead=arm.reported_load_percent_per_radian_of_lead,
+        effort_per_newton_metre=control_group.effort_per_newton_metre,
+        reported_load_percent_per_radian_of_lead=control_group.reported_load_percent_per_radian_of_lead,
         latest_targets=None,
-        command_delay_seconds=arm.command_delay_seconds,
+        command_delay_seconds=control_group.command_delay_seconds,
         pending=deque(),
-        joint_names=arm.controller_joint_names
+        joint_names=control_group.controller_joint_names
         or [
-            *arm.joint_names,
-            *([] if arm.gripper_joint is None else [arm.gripper_joint]),
+            *control_group.joint_names,
+            *(
+                []
+                if control_group.gripper_joint is None
+                else [control_group.gripper_joint]
+            ),
         ],
     )
     transport.send_hello(connection.joint_names, _state(data, connection))
@@ -149,7 +157,7 @@ def _open(
 def serve_plants(
     model: mujoco.MjModel,
     data: mujoco.MjData,
-    arms: Mapping[str, PlantArm],
+    control_groups: Mapping[str, PlantControlGroup],
     socket_directory: Path,
     *,
     after_step: Callable[[], None] | None = None,
@@ -162,17 +170,17 @@ def serve_plants(
                 model,
                 data,
                 name,
-                arm,
+                control_group,
                 stack.enter_context(
                     PlantConnection.connect(
                         socket_directory,
                         name,
                         timeout_seconds=connect_timeout_seconds,
-                        step_timeout_seconds=arm.step_timeout_seconds,
+                        step_timeout_seconds=control_group.step_timeout_seconds,
                     )
                 ),
             )
-            for name, arm in arms.items()
+            for name, control_group in control_groups.items()
         ]
         simulated_seconds = 0.0
         try:

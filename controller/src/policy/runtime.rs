@@ -69,7 +69,7 @@ fn limit_joint_targets(
 ) -> anyhow::Result<()> {
     ensure!(
         joint_targets.len() == lower_limits.len(),
-        "The policy produced targets for {} joints, but the arm has {}",
+        "The policy produced targets for {} joints, but the control group has {}",
         joint_targets.len(),
         lower_limits.len()
     );

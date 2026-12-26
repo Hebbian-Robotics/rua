@@ -1,19 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "GroupConfiguration",
-  "description": "Active arms, mount positions and camera roles within one provisioned controller.",
+  "description": "Active control groups, mount positions and camera roles within one provisioned controller.",
   "type": "object",
   "properties": {
-    "arms": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/ArmBinding"
-      },
-      "minProperties": 1,
-      "propertyNames": {
-        "pattern": "^[A-Za-z0-9_-]{1,64}$"
-      }
-    },
     "cameras": {
       "type": "object",
       "additionalProperties": false,
@@ -22,6 +12,16 @@
         "^[a-z0-9_]{1,40}$": {
           "$ref": "#/$defs/CameraBinding"
         }
+      }
+    },
+    "control_groups": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ControlGroupBinding"
+      },
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,64}$"
       }
     },
     "host": {
@@ -35,36 +35,11 @@
   },
   "additionalProperties": false,
   "required": [
-    "arms"
+    "control_groups"
   ],
   "$defs": {
-    "ArmBinding": {
-      "type": "object",
-      "properties": {
-        "base_pose": {
-          "description": "If omitted the arm keeps its provisioned transform.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/BasePose"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "serial": {
-          "description": "The USB adapter serial of a registered arm. The server loads its profile\nand calibration from the arm registry. Omit it for an arm the server\nprovisions itself under this name, such as a simulated arm.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[A-Za-z0-9_-]{1,64}$"
-        }
-      },
-      "additionalProperties": false
-    },
     "BasePose": {
-      "description": "A fixed placement of an arm's base: a position, and a turn about the world's\nvertical axis.",
+      "description": "A fixed placement of a control group's base: a position, and a turn about the world's\nvertical axis.",
       "type": "object",
       "properties": {
         "position_meters": {
@@ -148,6 +123,31 @@
           ]
         }
       ]
+    },
+    "ControlGroupBinding": {
+      "type": "object",
+      "properties": {
+        "base_pose": {
+          "description": "If omitted the control group keeps its provisioned transform.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BasePose"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "serial": {
+          "description": "The USB adapter serial of a registered control_group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control_group.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

@@ -51,9 +51,10 @@ fn seven_joint_planner_fixture(name: &str, settings: &Value, roll_axis_z: i32) -
     for (key, value) in settings.as_object().unwrap() {
         planner_settings[key] = value.clone();
     }
-    let planner = Planner::for_arm(&config(&path, &joint_names, "link7", &planner_settings))
-        .unwrap()
-        .unwrap();
+    let planner =
+        Planner::for_control_group(&config(&path, &joint_names, "link7", &planner_settings))
+            .unwrap()
+            .unwrap();
     let _ = std::fs::remove_file(path);
     planner
 }
@@ -139,7 +140,7 @@ fn a_base_pose_moves_and_turns_the_whole_arm_in_the_world() {
              <origin xyz="1 0 0"/></joint></robot>"#,
     )
     .unwrap();
-    let planner = Planner::for_arm(&config(
+    let planner = Planner::for_control_group(&config(
         &path,
         &["turn"],
         "tool",
@@ -166,7 +167,9 @@ fn a_base_pose_moves_and_turns_the_whole_arm_in_the_world() {
 const OVER_THE_TABLE: [f64; 5] = [0.0, -0.5, 0.8, 0.6, 0.0];
 
 fn so101_planner(settings: &Value) -> Planner {
-    Planner::for_arm(&so101_config(settings)).unwrap().unwrap()
+    Planner::for_control_group(&so101_config(settings))
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
@@ -594,7 +597,7 @@ fn a_waypoint_move_can_keep_two_almost_touching_links_still() {
             "self_collision": {"penetration_tolerance_meters": 0.0},
         }),
     );
-    let planner = Planner::for_arm(&config).unwrap().unwrap();
+    let planner = Planner::for_control_group(&config).unwrap().unwrap();
     let mut motion = planner
         .plan(
             &[0.0; 3],

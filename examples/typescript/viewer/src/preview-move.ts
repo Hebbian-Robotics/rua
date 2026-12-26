@@ -1,17 +1,17 @@
 import {
-  type ArmState,
   angularDegrees,
+  type ControlGroupState,
   type PreviewPose,
   type RobotCommand,
 } from "hebbian-rua";
 import { MathUtils } from "three";
 import type { Approach, JawYawRange, ProposedPose } from "./pose-projection.js";
 
-// ROBOT-SAFETY: A one-shot move must use the previewed gripper only after its arm command is accepted.
+// ROBOT-SAFETY: A one-shot move must use the previewed gripper only after its control group command is accepted.
 // CONSTRAINT: IK moves use the ghost's solved joints; a policy preview is only a rehearsal,
 // so policy moves must use the requested pose instead. No quaternion means no move.
 export function moveCommandForPreview(
-  controller: ArmState["controller"],
+  controller: ControlGroupState["controller"],
   pose: ProposedPose,
   maxJointSpeed: number | null | undefined,
   preview?: PreviewPose,
@@ -38,19 +38,19 @@ export function moveCommandForPreview(
 }
 
 export function syncCurrentPosePreview(
-  arm: Pick<ArmState, "tool" | "gripper_opening">,
+  control_group: Pick<ControlGroupState, "tool" | "gripper_opening">,
   setOpening: (opening: number) => void,
   setPosition: (position: number[]) => void,
 ): boolean {
-  const position = arm.tool?.position;
+  const position = control_group.tool?.position;
   if (
     position === undefined ||
     position.length !== 3 ||
     !position.every(Number.isFinite)
   )
     return false;
-  if (arm.gripper_opening !== null)
-    setOpening(MathUtils.clamp(arm.gripper_opening, 0, 1));
+  if (control_group.gripper_opening !== null)
+    setOpening(MathUtils.clamp(control_group.gripper_opening, 0, 1));
   setPosition(position);
   return true;
 }

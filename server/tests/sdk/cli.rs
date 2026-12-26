@@ -8,7 +8,7 @@ use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-use super::simulated_server::{ARM, REST, SIMULATED_ROBOT_ID, SimulatedServer};
+use super::simulated_server::{CONTROL_GROUP, REST, SIMULATED_ROBOT_ID, SimulatedServer};
 
 struct TestServer(SimulatedServer);
 impl std::ops::Deref for TestServer {
@@ -33,7 +33,7 @@ impl TestServer {
         let _ = cli_binary();
         SimulatedServer::start(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"),
-            &[ARM],
+            &[CONTROL_GROUP],
             || NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(0.0),
             axum::Router::new(),
             media_address,
@@ -151,43 +151,53 @@ async fn output_is_compact_by_default_and_raw_keeps_si_records() -> TestResult {
     let state = cli(&server.url, &["state"]).await;
     assert_eq!(state.code(), Some(0));
     let compact = state.stdout_json();
-    let arm = &compact["arms"][0];
-    assert_eq!(arm["arm"], ARM);
+    let control_group = &compact["control_groups"][0];
+    assert_eq!(control_group["control_group"], CONTROL_GROUP);
     assert_eq!(compact["joint_names"].as_array().map(Vec::len), Some(5));
-    assert!(arm["measured_joints_degrees"].is_array());
-    assert!(arm["tool"]["position_mm"].is_array());
-    assert!(arm.get("measured_joints").is_none());
-    assert!(arm.get("last_command").is_none(), "history is left out");
+    assert!(control_group["measured_joints_degrees"].is_array());
+    assert!(control_group["tool"]["position_mm"].is_array());
+    assert!(control_group.get("measured_joints").is_none());
+    assert!(
+        control_group.get("last_command").is_none(),
+        "history is left out"
+    );
     assert!(compact["description"].is_string(), "frames stay in `state`");
     assert!(
-        arm["tool"].get("model_points_mm").is_none(),
+        control_group["tool"].get("model_points_mm").is_none(),
         "render geometry is left out"
     );
     assert!(
-        arm.get("commanded_joints_degrees").is_none(),
+        control_group.get("commanded_joints_degrees").is_none(),
         "nulls are omitted"
     );
 
     let raw = cli(&server.url, &["state", "--raw"]).await.stdout_json();
-    let arm = &raw["arms"][0];
-    assert!(arm["measured_joints"].is_array());
-    assert!(arm["tool"]["position"].is_array());
-    assert!(arm["tool"]["model_points"].is_array());
-    assert!(arm["commanded_joints"].is_null());
+    let control_group = &raw["control_groups"][0];
+    assert!(control_group["measured_joints"].is_array());
+    assert!(control_group["tool"]["position"].is_array());
+    assert!(control_group["tool"]["model_points"].is_array());
+    assert!(control_group["commanded_joints"].is_null());
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn observation_and_compilation_workflows_use_server_state() -> TestResult {
     let server = TestServer::start().await?;
-    let observation = cli(&server.url, &["observation", "--arm", ARM]).await;
+    let observation = cli(
+        &server.url,
+        &["observation", "--control-group", CONTROL_GROUP],
+    )
+    .await;
     assert_eq!(
         observation.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&observation.output.stderr)
     );
-    assert_eq!(observation.stdout_json()["state"]["arms"][0]["arm"], ARM);
+    assert_eq!(
+        observation.stdout_json()["state"]["control_groups"][0]["control_group"],
+        CONTROL_GROUP
+    );
 
     let source_path =
         std::env::temp_dir().join(format!("rua-cli-sequence-{}.json", std::process::id()));
@@ -196,7 +206,7 @@ async fn observation_and_compilation_workflows_use_server_state() -> TestResult 
     std::fs::write(
         &source_path,
         format!(
-            r#"{{"steps":[{{"arms":{{"{ARM}":{{"goal":{{"joints_degrees":[0,-30,30,0,0]}}}}}}}}]}}"#
+            r#"{{"steps":[{{"control_groups":{{"{CONTROL_GROUP}":{{"goal":{{"joints_degrees":[0,-30,30,0,0]}}}}}}}}]}}"#
         ),
     )?;
     let compiled = cli(
@@ -237,7 +247,10 @@ async fn observation_and_compilation_workflows_use_server_state() -> TestResult 
         "{}",
         String::from_utf8_lossy(&imported.output.stderr)
     );
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    assert_eq!(
+        cli(&server.url, &["enable", CONTROL_GROUP]).await.code(),
+        Some(0)
+    );
     let executed = cli(
         &server.url,
         &[
@@ -272,7 +285,9 @@ async fn verify_continuation_and_revision(
 ) -> TestResult {
     std::fs::write(
         source_path,
-        format!(r#"{{"steps":[{{"arms":{{"{ARM}":{{"gripper_opening":0.5}}}}}}]}}"#),
+        format!(
+            r#"{{"steps":[{{"control_groups":{{"{CONTROL_GROUP}":{{"gripper_opening":0.5}}}}}}]}}"#
+        ),
     )?;
     let revised = cli(
         &server.url,
@@ -320,7 +335,7 @@ async fn verify_continuation_and_revision(
     assert_eq!(result["continuation"]["parent_attempted_steps"], 1);
     assert_eq!(result["requested_steps"].as_array().unwrap().len(), 1);
     let state = cli(&server.url, &["state", "--raw"]).await.stdout_json();
-    let different_revision = state["arms"][0]["revision"].as_u64().unwrap() + 1;
+    let different_revision = state["control_groups"][0]["revision"].as_u64().unwrap() + 1;
     let rejected_run = cli(
         &server.url,
         &[
@@ -368,9 +383,14 @@ async fn job_camera_history_is_saved_after_a_run() -> TestResult {
     let source = directory.join("steps.json");
     std::fs::write(
         &source,
-        format!(r#"{{"steps":[{{"arms":{{"{ARM}":{{"gripper_opening":0.5}}}}}}]}}"#),
+        format!(
+            r#"{{"steps":[{{"control_groups":{{"{CONTROL_GROUP}":{{"gripper_opening":0.5}}}}}}]}}"#
+        ),
     )?;
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    assert_eq!(
+        cli(&server.url, &["enable", CONTROL_GROUP]).await.code(),
+        Some(0)
+    );
     let run = cli(
         &server.url,
         &[
@@ -435,7 +455,7 @@ async fn a_refused_job_preserves_its_reason_for_inspection() -> TestResult {
     std::fs::write(
         file.path(),
         serde_json::json!({
-            "steps": [{"arms": {ARM: {"goal": {"joints_degrees": [10, -30, 30, 0, 0]}}}}]
+            "steps": [{"control_groups": {CONTROL_GROUP: {"goal": {"joints_degrees": [10, -30, 30, 0, 0]}}}}]
         })
         .to_string(),
     )?;
@@ -469,13 +489,16 @@ async fn detached_motion_returns_while_the_job_is_active() -> TestResult {
     use hebbian_rua::contracts::{JobRun, JobRunPhase};
 
     let server = TestServer::start().await?;
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    assert_eq!(
+        cli(&server.url, &["enable", CONTROL_GROUP]).await.code(),
+        Some(0)
+    );
     let file =
         std::env::temp_dir().join(format!("hebbian-cli-detached-{}.json", std::process::id()));
     std::fs::write(
         &file,
         serde_json::json!({
-            "steps": [{"arms": {ARM: {
+            "steps": [{"control_groups": {CONTROL_GROUP: {
                 "goal": {"joints_degrees": [57, -29, 29, 0, 0]},
                 "max_joint_speed_degrees_per_second": 3
             }}}]
@@ -528,12 +551,15 @@ async fn connecting_to_nothing_exits_3() {
 #[tokio::test(flavor = "multi_thread")]
 async fn preview_pose_prints_the_projected_pose() -> TestResult {
     let server = TestServer::start().await?;
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    assert_eq!(
+        cli(&server.url, &["enable", CONTROL_GROUP]).await.code(),
+        Some(0)
+    );
     let file = std::env::temp_dir().join(format!(
         "hebbian-cli-preview-pose-{}.json",
         std::process::id()
     ));
-    std::fs::write(&file, serde_json::json!({"arm": ARM, "poses": [{
+    std::fs::write(&file, serde_json::json!({"control_group": CONTROL_GROUP, "poses": [{
         "pose": {"position_mm": [200, 0, 100], "orientation": {"approach": "down", "jaw_yaw_degrees": 90}}
     }]}).to_string())?;
     let path = file.to_string_lossy();
@@ -585,14 +611,17 @@ async fn preview_pose_prints_the_projected_pose() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn preview_poses_answers_every_pose_in_order() -> TestResult {
     let server = TestServer::start().await?;
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    assert_eq!(
+        cli(&server.url, &["enable", CONTROL_GROUP]).await.code(),
+        Some(0)
+    );
     let file = std::env::temp_dir().join(format!(
         "hebbian-cli-preview-poses-{}.json",
         std::process::id()
     ));
     std::fs::write(
         &file,
-        serde_json::json!({"arm": ARM, "poses": [
+        serde_json::json!({"control_group": CONTROL_GROUP, "poses": [
             {"label": "near", "pose": {"position_mm": [200, 0, 100], "orientation": {"approach": [0, 0, -1], "jaw_yaw_degrees": 90}}},
             {"label": "far", "pose": {"position_mm": [3000, 3000, 3000]}}
         ]})
@@ -616,7 +645,7 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
         labels,
         [serde_json::json!("near"), serde_json::json!("far")]
     );
-    std::fs::write(&file, serde_json::json!({"arm": ARM, "poses": [{"label": "native", "pose": {"position": [0.2, 0.0, 0.1]}}]}).to_string())?;
+    std::fs::write(&file, serde_json::json!({"control_group": CONTROL_GROUP, "poses": [{"label": "native", "pose": {"position": [0.2, 0.0, 0.1]}}]}).to_string())?;
     let path = file.to_string_lossy();
     let rejected = cli(&server.url, &["preview-pose", &path]).await;
     assert_eq!(rejected.code(), Some(2));
@@ -640,7 +669,7 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
     ] {
         std::fs::write(
             &file,
-            serde_json::json!({"arm": ARM, "poses": [{"pose": {
+            serde_json::json!({"control_group": CONTROL_GROUP, "poses": [{"pose": {
                 "position": [0.2, 0.0, 0.1],
                 "orientation": server_orientation
             }}]})
@@ -661,12 +690,15 @@ async fn preview_poses_answers_every_pose_in_order() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
     let server = TestServer::start().await?;
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    assert_eq!(
+        cli(&server.url, &["enable", CONTROL_GROUP]).await.code(),
+        Some(0)
+    );
     let file = std::env::temp_dir().join(format!("hebbian-cli-job-{}.json", std::process::id()));
     std::fs::write(
         &file,
         serde_json::json!({"steps": [
-            {"arms": {ARM: {
+            {"control_groups": {CONTROL_GROUP: {
                 "waypoints": [{
                     "at": {"joints_degrees": [5.0, -30.0, 30.0, 0.0, 0.0]},
                     "at_seconds": 1.0
@@ -674,7 +706,7 @@ async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
                 "goal": {"joints_degrees": [10.0, -30.0, 30.0, 0.0, 0.0]},
                 "at_seconds": 3.0
             }}},
-            {"arms": {ARM: {"goal": {"joints_degrees": [-10.0, -30.0, 30.0, 0.0, 0.0]}}}}
+            {"control_groups": {CONTROL_GROUP: {"goal": {"joints_degrees": [-10.0, -30.0, 30.0, 0.0, 0.0]}}}}
         ]})
         .to_string(),
     )?;
@@ -698,11 +730,11 @@ async fn a_timed_job_runs_from_a_model_unit_file() -> TestResult {
     );
     let record: hebbian_rua::contracts::JobRun = serde_json::from_value(run.stdout_json())?;
     assert_eq!(record.phase, hebbian_rua::contracts::JobRunPhase::Completed);
-    let hebbian_rua::contracts::ArmCommand::Move {
+    let hebbian_rua::contracts::ControlGroupCommand::Move {
         at_seconds,
         waypoints,
         ..
-    } = &record.requested_steps[0].arms[ARM]
+    } = &record.requested_steps[0].control_groups[CONTROL_GROUP]
     else {
         panic!("expected a timed move");
     };
@@ -728,14 +760,14 @@ fn installed_cli() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
 fn account_api(
     workspace: &'static str,
     robot: &'static str,
-    arms: serde_json::Value,
+    control_groups: serde_json::Value,
     redirected: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> axum::Router {
     use axum::http::{HeaderMap, StatusCode, header};
     use axum::response::{IntoResponse, Redirect};
     use std::sync::atomic::Ordering;
 
-    let reply = arms;
+    let reply = control_groups;
     let authorized = |headers: &HeaderMap| {
         headers
             .get(header::AUTHORIZATION)
@@ -749,7 +781,7 @@ fn account_api(
                 match authorized(&headers).as_deref() {
                     Some("Bearer account-test-token") => axum::Json(serde_json::json!({
                         "workspaces": [{"workspace": {"id": workspace, "name": "Lab"}, "role": "member"}],
-                        "arms": reply
+                        "control_groups": reply
                     }))
                     .into_response(),
                     Some("Bearer account-redirect-test") => {
@@ -765,7 +797,7 @@ fn account_api(
                 if authorized(&headers).as_deref() == Some("Bearer account-test-token") {
                     axum::Json(serde_json::json!([{
                         "id": robot, "workspace_id": workspace, "alias": "bench",
-                        "location_name": null, "arms": [], "cameras": null,
+                        "location_name": null, "control_groups": [], "cameras": null,
                         "readiness": "offline", "reservation": "unknown", "can_control": true
                     }]))
                     .into_response()
@@ -778,13 +810,14 @@ fn account_api(
             "/destination",
             axum::routing::get(move || async move {
                 redirected.store(true, Ordering::Release);
-                axum::Json(serde_json::json!({ "arms": [] }))
+                axum::Json(serde_json::json!({ "control_groups": [] }))
             }),
         )
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin() -> TestResult {
+async fn installed_cli_discovers_assigned_control_groups_and_keeps_credentials_on_origin()
+-> TestResult {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -808,7 +841,7 @@ async fn installed_cli_discovers_assigned_arms_and_keeps_credentials_on_origin()
     let run = |subcommand: &str, api: &str, bearer: &str| {
         let mut command = tokio::process::Command::new(&rua);
         command
-            .args(["arms", subcommand, "--api-url", api])
+            .args(["control_groups", subcommand, "--api-url", api])
             .env("RUA_API_TOKEN", bearer)
             .env("XDG_CONFIG_HOME", install.path().join("rua-config"))
             .env_remove("RUA_ROBOT")
@@ -929,7 +962,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
                     axum::Json(serde_json::json!({"workspaces": [{
                         "workspace": {"id": "5cff7626-815b-41f8-9720-bc8045913d13", "name": "Lab"},
                         "role": "member"
-                    }], "arms": [{"id":"arm","name":"Test arm","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13","robot_id":null}]}))
+                    }], "control_groups": [{"id":"arm","name":"Test control group","workspace_id":"5cff7626-815b-41f8-9720-bc8045913d13","robot_id":null}]}))
                     .into_response()
                 } else if headers.contains_key(header::AUTHORIZATION) {
                     StatusCode::FORBIDDEN.into_response()
@@ -961,11 +994,14 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     // INVARIANT: A different loopback origin may accept anonymous requests. It must never
     // receive or refresh credentials for the saved origin.
     let wrong_origin = format!("http://localhost:{}/", address.port());
-    let anonymous = run(&["arms", "list", "--api-url", &wrong_origin]).await;
+    let anonymous = run(&["control_groups", "list", "--api-url", &wrong_origin]).await;
     assert_eq!(anonymous.code(), Some(1), "{:?}", anonymous.output);
     assert_eq!(anonymous.stderr_json()["error"]["status"], 401);
     assert!(!used_refresh.load(Ordering::Acquire));
-    let (first, second) = tokio::join!(run(&["arms", "list"]), run(&["arms", "list"]));
+    let (first, second) = tokio::join!(
+        run(&["control_groups", "list"]),
+        run(&["control_groups", "list"])
+    );
     for result in [first, second] {
         assert_eq!(result.code(), Some(0), "{:?}", result.output);
         assert_eq!(result.stdout_json()[0]["id"], "arm");
@@ -973,7 +1009,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     assert!(used_refresh.load(Ordering::Acquire));
     assert_eq!(run(&["auth", "logout"]).await.code(), Some(0));
     assert!(!session_path.exists());
-    assert_eq!(run(&["arms", "list"]).await.code(), Some(3));
+    assert_eq!(run(&["control_groups", "list"]).await.code(), Some(3));
     server.abort();
     Ok(())
 }
@@ -1102,7 +1138,7 @@ async fn installed_cli_uses_the_sign_in_origin_only_for_account_commands() -> Te
     let robot_command = run_hosted(
         &rua,
         install.path(),
-        &["arms", "list", "--api-url", &dashboard_origin],
+        &["control_groups", "list", "--api-url", &dashboard_origin],
     )
     .await;
     assert_eq!(robot_command.code(), Some(1), "{:?}", robot_command.output);
@@ -1166,14 +1202,14 @@ async fn traces_pull_same_named_files_by_id_and_without_a_selection() -> TestRes
     ];
     let server = SimulatedServer::start(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"),
-        &traces.map(|(arm, _)| arm),
+        &traces.map(|(control_group, _)| control_group),
         || NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(0.0),
         axum::Router::new(),
         None,
     )
     .await?;
-    for (arm, payload) in traces {
-        let directory = server.trace_directory.join(arm);
+    for (control_group, payload) in traces {
+        let directory = server.trace_directory.join(control_group);
         std::fs::create_dir_all(&directory)?;
         std::fs::write(directory.join(trace_name), payload)?;
     }
@@ -1225,21 +1261,31 @@ async fn traces_pull_same_named_files_by_id_and_without_a_selection() -> TestRes
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn interactive_job_finishes_at_end_of_input_and_releases_the_arm() -> TestResult {
+async fn interactive_job_finishes_at_end_of_input_and_releases_the_control_group() -> TestResult {
     let server = TestServer::start().await?;
-    assert_eq!(cli(&server.url, &["enable", ARM]).await.code(), Some(0));
+    assert_eq!(
+        cli(&server.url, &["enable", CONTROL_GROUP]).await.code(),
+        Some(0)
+    );
     let run = cli(
         &server.url,
-        &["job", "run", "--interactive", "--arm", ARM, "--raw"],
+        &[
+            "job",
+            "run",
+            "--interactive",
+            "--control-group",
+            CONTROL_GROUP,
+            "--raw",
+        ],
     )
     .await;
     assert_eq!(run.code(), Some(0), "{:?}", run.output);
     let record = run.stdout_json();
     assert_eq!(record["phase"]["state"], "completed");
     let client = server.connect().await?;
-    let revision = client.state().await?.arms[0].revision;
+    let revision = client.state().await?.control_groups[0].revision;
     client
-        .start_interactive_job(ARM, revision, None)
+        .start_interactive_job(CONTROL_GROUP, revision, None)
         .await?
         .finish()
         .await?;

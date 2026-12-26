@@ -21,7 +21,7 @@ import {
 } from "./server-harness.js";
 
 const config: LoopConfig = {
-  arm: "follower",
+  control_group: "follower",
   task: "Touch the block",
   cameras: ["cam"],
   provider: "anthropic",
@@ -436,7 +436,7 @@ test.each([
   { stage: "execution", recordOutcome: "interrupted", uncertain: true },
   { stage: "admission", recordOutcome: "completed", uncertain: false },
 ] as const)(
-  "handles $stage after prior arm activity and preserves all arm records",
+  "handles $stage after prior control group activity and preserves all control group records",
   async ({ stage, recordOutcome, uncertain }) => {
     const detail = "The third step stopped";
     const failure: ExecutionFailureSchemaType =
@@ -444,13 +444,23 @@ test.each([
         ? { stage, step: 2, detail, reason: "interlocked" }
         : { stage, step: 2, detail };
     const records: JobRun["steps"] = [
-      [{ arm: "follower", record: commandRecord("follower-first", 2) }],
-      [{ arm: "follower", record: commandRecord("follower-second", 3) }],
+      [
+        {
+          control_group: "follower",
+          record: commandRecord("follower-first", 2),
+        },
+      ],
+      [
+        {
+          control_group: "follower",
+          record: commandRecord("follower-second", 3),
+        },
+      ],
     ];
     if (recordOutcome === "interrupted") {
       records.push([
         {
-          arm: "follower",
+          control_group: "follower",
           record: commandRecord("follower-third", 4, recordOutcome),
         },
       ]);
@@ -558,7 +568,7 @@ test("TypeScript job dispatches inherit active trace context unless supplied exp
           const job = {
             steps: [
               {
-                arms: {
+                control_groups: {
                   follower: {
                     kind: "gripper" as const,
                     gripper_opening: 0.5,
@@ -685,36 +695,36 @@ test("an observation that went stale gets error results and a fresh observation,
   expect(result).toBe("recovered");
   expect(server.commands).toHaveLength(0);
   const stale = resultsOf(conversation.received[0]);
-  expect(stale.texts[0]).toContain("The arm was interrupted");
+  expect(stale.texts[0]).toContain("The control group was interrupted");
   expect(stale.observation?.text).toContain(
     "Observation after an interruption.",
   );
 });
 
 test.each(["disconnected", "reconnected"])(
-  "a %s secondary arm ends the run before another model turn",
+  "a %s secondary control group ends the run before another model turn",
   async (mode) => {
-    server.armNames = ["follower", "second"];
+    server.controlGroupNames = ["follower", "second"];
     const { result, incomplete } = await runLoop(
       [
         () => {
-          server.armModes.set("second", mode);
+          server.controlGroupModes.set("second", mode);
           server.emitState();
           return turn(["finish", { outcome: "succeeded", reason: "done" }]);
         },
       ],
-      { arms: server.armNames },
+      { control_groups: server.controlGroupNames },
     );
     expect(incomplete).toBe(true);
-    expect(result).toContain("Arm second lost its connection");
+    expect(result).toContain("Control group second lost its connection");
     expect(server.commands).toHaveLength(0);
   },
 );
 
-test("an arm that faulted ends the run during recovery", async () => {
-  server.armMode = "faulted";
+test("a control group that faulted ends the run during recovery", async () => {
+  server.controlGroupMode = "faulted";
   const { result } = await runLoop([]);
-  expect(result).toBe("Arm follower is faulted");
+  expect(result).toBe("Control group follower is faulted");
 });
 
 test("a run records its own session and disconnects when it ends", async () => {

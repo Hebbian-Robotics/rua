@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from examples.mujoco_sim.so101_model import So101MujocoModelPin
-from tests.fixture_server import resolve_simulator_arm
+from tests.fixture_server import resolve_simulator_control_group
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 ACTION_TOLERANCE = 2e-4
@@ -45,13 +45,13 @@ def test_replay_matches_the_reference_controller(
         f"extends = {json.dumps(str(policy_profile))}\n"
         f"[policy]\nonnx = {json.dumps(str(onnx_path))}\n"
     )
-    config = resolve_simulator_arm(server_binary, replay_profile)
+    config = resolve_simulator_control_group(server_binary, replay_profile)
     trace_path = tmp_path / "replay.json"
     trace_path.write_text(
         json.dumps(
             {
                 "urdf": str(config.urdf),
-                "arm_joints": config.driven_joints[: len(config.server.joint_names)],
+                "motion_joints": config.driven_joints[: len(config.server.joint_names)],
                 "tool_link": config.tool_link,
                 "onnx": str(onnx_path),
                 "steps": [

@@ -4,7 +4,7 @@ import { robotToolSpecifications } from "./generated/robot-tools.js";
 export type JobAction = "pose" | "joints" | "gripper";
 export type JobScope =
   | { readonly kind: "single" }
-  | { readonly kind: "named"; readonly arms: readonly string[] };
+  | { readonly kind: "named"; readonly control_groups: readonly string[] };
 export type RobotToolName =
   "run_job" | "preview_pose" | "rehome" | "stop" | "observe_robot";
 export interface RobotToolCatalogConfiguration {
@@ -42,7 +42,7 @@ function jobDescription(
     "A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. ";
   if (scope.kind === "named")
     description +=
-      "Waypoints, timing, and per-move acceleration or jerk require a single-arm step. ";
+      "Waypoints, timing, and per-move acceleration or jerk require a single-group step. ";
   if (hasGripper)
     description += "A waypoint gripper_opening starts at that crossing. ";
   return `${description}A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.`;
@@ -68,7 +68,7 @@ export function createRobotToolCatalog(
     defaults.jobScope ?? { kind: "single" };
   const jobScope: JobScope =
     requestedScope.kind === "named"
-      ? { kind: "named", arms: [...requestedScope.arms] }
+      ? { kind: "named", control_groups: [...requestedScope.control_groups] }
       : { kind: "single" };
   const requestedToolNames = configuration.tools ?? defaults.tools;
   const toolNames = new Set(requestedToolNames);
@@ -78,11 +78,15 @@ export function createRobotToolCatalog(
     throw new Error("A job needs at least one available action");
   if (
     jobScope.kind === "named" &&
-    (jobScope.arms.length === 0 ||
-      jobScope.arms.some((arm) => arm.length === 0) ||
-      new Set(jobScope.arms).size !== jobScope.arms.length)
+    (jobScope.control_groups.length === 0 ||
+      jobScope.control_groups.some(
+        (control_group) => control_group.length === 0,
+      ) ||
+      new Set(jobScope.control_groups).size !== jobScope.control_groups.length)
   )
-    throw new Error("Named-arm jobs need a nonempty set of unique arm names");
+    throw new Error(
+      "Named-control group jobs need a nonempty set of unique control group names",
+    );
   const specificationsByName = new Map(
     robotToolSpecifications.map((tool) => [tool.name, tool]),
   );
@@ -150,14 +154,17 @@ export function createRobotToolCatalog(
         steps["items"] = {
           type: "object",
           additionalProperties: false,
-          required: ["arms"],
+          required: ["control_groups"],
           properties: {
-            arms: {
+            control_groups: {
               type: "object",
               additionalProperties: false,
               minProperties: 1,
               properties: Object.fromEntries(
-                jobScope.arms.map((arm) => [arm, action]),
+                jobScope.control_groups.map((control_group) => [
+                  control_group,
+                  action,
+                ]),
               ),
             },
           },
@@ -167,10 +174,16 @@ export function createRobotToolCatalog(
     if (jobScope.kind === "named") {
       const properties = schemaObject(parameters["properties"]);
       if (tool.name === "preview_pose" || tool.name === "stop") {
-        properties["arm"] = { type: "string", enum: [...jobScope.arms] };
+        properties["control_group"] = {
+          type: "string",
+          enum: [...jobScope.control_groups],
+        };
         const required = parameters["required"];
         parameters["required"] = [
-          ...new Set([...(Array.isArray(required) ? required : []), "arm"]),
+          ...new Set([
+            ...(Array.isArray(required) ? required : []),
+            "control_group",
+          ]),
         ];
       }
     }

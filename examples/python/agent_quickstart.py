@@ -38,8 +38,8 @@ from hebbian_rua import (
     filter_job_actions,
 )
 from hebbian_rua.client.contract.server_api import (
-    ArmMode,
     CommandRefused,
+    ControlGroupMode,
     JobTraceContext,
     RejectionReason,
 )
@@ -51,7 +51,7 @@ from hebbian_rua.client.server_types import jobs_traced_with
 CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 
 Set a model-provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY).
-Connect to a server with a real arm whenever available. Reserve simulation
+Connect to a server with a real control_group whenever available. Reserve simulation
 for testing without hardware.
 Select available views with --camera wrist --camera overhead.
 Use the invite label as the camera name.
@@ -280,12 +280,14 @@ class AgentRobotTools(RobotTools):
         ]
 
     async def observation_is_stale(self, revisions: Mapping[str, int]) -> bool:
-        arm = await self.server.arm(self.arm).state()
-        return arm.revision != revisions.get(self.arm) or arm.mode in {
-            ArmMode.disconnected,
-            ArmMode.reconnected,
-            ArmMode.faulted,
-            ArmMode.disabled,
+        control_group = await self.server.control_group(self.control_group).state()
+        return control_group.revision != revisions.get(
+            self.control_group
+        ) or control_group.mode in {
+            ControlGroupMode.disconnected,
+            ControlGroupMode.reconnected,
+            ControlGroupMode.faulted,
+            ControlGroupMode.disabled,
         }
 
     async def apply_progress_update(self, call: RobotToolCall) -> RobotToolResult:
@@ -663,7 +665,7 @@ async def run_task(
     provider: Provider,
     model: str,
     task: str,
-    arm_name: str,
+    control_group_name: str,
     cameras: list[str],
     *,
     tracer_provider: trace.TracerProvider,
@@ -673,9 +675,9 @@ async def run_task(
         server, task, report_error=lambda message: print(message, file=sys.stderr)
     ) as lifecycle:
         robot = lifecycle.robot_tools(
-            AgentRobotTools(server, arm_name, optional_cameras=cameras).map_tools(
-                filter_job_actions(lambda action: action != "joints")
-            )
+            AgentRobotTools(
+                server, control_group_name, optional_cameras=cameras
+            ).map_tools(filter_job_actions(lambda action: action != "joints"))
         )
         robot.tracer_provider = tracer_provider
         robot.task = lifecycle
@@ -700,9 +702,9 @@ async def run_task(
             "Call finish alone to report the task outcome. "
             "Robot context: " + json.dumps(await robot.context())
         )
-        arm = server.arm(arm_name)
-        if (await arm.state()).mode != ArmMode.holding:
-            enabled = await arm.enable()
+        control_group = server.control_group(control_group_name)
+        if (await control_group.state()).mode != ControlGroupMode.holding:
+            enabled = await control_group.enable()
             if not enabled.completed:
                 raise RuntimeError(f"Could not enable the arm: {enabled}")
         match provider:
@@ -749,7 +751,7 @@ async def main(
     persistent_reasoning: Annotated[
         bool, Parameter(help="Use GPT-6.3 Astra persistent reasoning.", negative=False)
     ] = False,
-    arm: Annotated[
+    control_group: Annotated[
         str | None, Parameter(help="Arm name. Defaults to the server's sole arm.")
     ] = None,
     camera: Annotated[
@@ -811,7 +813,9 @@ async def main(
             bearer_token=os.environ.get("RUA_API_TOKEN"),
         ) as client:
             try:
-                arm_name = await client.resolve_arm_name(arm)
+                control_group_name = await client.resolve_control_group_name(
+                    control_group
+                )
             except ValueError as error:
                 command_line.error_console.print(str(error), markup=False)
                 return 2
@@ -821,7 +825,7 @@ async def main(
                     provider,
                     model,
                     task,
-                    arm_name,
+                    control_group_name,
                     list(camera),
                     tracer_provider=tracer_provider,
                     persistent_reasoning=persistent_reasoning,

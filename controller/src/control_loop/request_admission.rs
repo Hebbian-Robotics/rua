@@ -2,25 +2,30 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
-use crate::action_step::{PreparedArmAction, PreparedMovement};
-use crate::arm::{
-    ArmCore, GripperTarget, MotionScope, MoveDecision, Now, ReachGoal, Rejection, ShortOfTarget,
-    SynchronizedMoveMembership,
+use crate::action_step::{PreparedControlGroupAction, PreparedMovement};
+use crate::control_group::{
+    ControlGroupCore, GripperTarget, MotionScope, MoveDecision, Now, ReachGoal, Rejection,
+    ShortOfTarget, SynchronizedMoveMembership,
 };
-use crate::arm_requests::{CommandReply, GroupRequest, SingleArmRequest, loop_not_running};
-use hebbian_contracts::{ArmRecord, Command, RejectionReason, TraceContext};
+use crate::control_group_requests::{
+    CommandReply, GroupRequest, SingleControlGroupRequest, loop_not_running,
+};
+use hebbian_contracts::{Command, ControlGroupRecord, RejectionReason, TraceContext};
 
-// INVARIANT: The control loop owns ArmCore mutation and applies requests from the inbox.
-pub(super) fn apply_arm_request(request: SingleArmRequest, arm: &mut ArmCore) {
+// INVARIANT: The control loop owns ControlGroupCore mutation and applies requests from the inbox.
+pub(super) fn apply_control_group_request(
+    request: SingleControlGroupRequest,
+    control_group: &mut ControlGroupCore,
+) {
     match request {
-        SingleArmRequest::ControlHandoffReadiness { reply } => {
-            let _ = reply.send(arm.ready_for_control_handoff());
+        SingleControlGroupRequest::ControlHandoffReadiness { reply } => {
+            let _ = reply.send(control_group.ready_for_control_handoff());
         }
-        SingleArmRequest::CancelCommand { command_id, reply } => {
-            arm.cancel_command(&command_id, Now::current());
+        SingleControlGroupRequest::CancelCommand { command_id, reply } => {
+            control_group.cancel_command(&command_id, Now::current());
             let _ = reply.send(Ok(()));
         }
-        SingleArmRequest::Submit {
+        SingleControlGroupRequest::Submit {
             command,
             fencing_token,
             trace_context,
@@ -29,7 +34,8 @@ pub(super) fn apply_arm_request(request: SingleArmRequest, arm: &mut ArmCore) {
         } => {
             let fenced_motion = match command.as_ref() {
                 Command::Stop | Command::Disable | Command::Shutdown => {
-                    arm.highest_fencing_token = arm.highest_fencing_token.max(fencing_token);
+                    control_group.highest_fencing_token =
+                        control_group.highest_fencing_token.max(fencing_token);
                     false
                 }
                 Command::Enable | Command::ApproveRecovery | Command::ClearFault => false,
@@ -40,25 +46,26 @@ pub(super) fn apply_arm_request(request: SingleArmRequest, arm: &mut ArmCore) {
                 | Command::ReachPose { .. }
                 | Command::SetGripper { .. } => true,
             };
-            if fenced_motion && let Err(refusal) = check_fencing_token(arm, fencing_token) {
+            if fenced_motion && let Err(refusal) = check_fencing_token(control_group, fencing_token)
+            {
                 reply.send(Err(refusal));
                 return;
             }
-            arm.set_trace_context(trace_context);
-            let answer = arm.submit(*command, now);
-            arm.set_trace_context(None);
+            control_group.set_trace_context(trace_context);
+            let answer = control_group.submit(*command, now);
+            control_group.set_trace_context(None);
             if fenced_motion && answer.is_ok() {
-                arm.highest_fencing_token = fencing_token;
+                control_group.highest_fencing_token = fencing_token;
             }
             reply.send(answer);
         }
     }
 }
 
-type GroupReply = CommandReply<Result<Vec<ArmRecord>, Rejection>>;
+type GroupReply = CommandReply<Result<Vec<ControlGroupRecord>, Rejection>>;
 
 struct ClearanceWork {
-    actions: Vec<PreparedArmAction>,
+    actions: Vec<PreparedControlGroupAction>,
     fencing_tokens: BTreeMap<String, u64>,
     members: Vec<ClearanceMember>,
     trace_context: Option<TraceContext>,
@@ -68,7 +75,7 @@ struct ClearanceWork {
 pub(super) struct GroupClearanceWorker {
     work: std::sync::mpsc::SyncSender<ClearanceWork>,
     checked: Receiver<(ClearanceWork, Result<(), Rejection>)>,
-    pending_arms: Option<Vec<String>>,
+    pending_control_groups: Option<Vec<String>>,
 }
 
 impl GroupClearanceWorker {
@@ -87,11 +94,15 @@ impl GroupClearanceWorker {
         Self {
             work,
             checked,
-            pending_arms: None,
+            pending_control_groups: None,
         }
     }
 
-    pub(super) fn apply(&mut self, request: GroupRequest, mut cores: BTreeMap<&str, &mut ArmCore>) {
+    pub(super) fn apply(
+        &mut self,
+        request: GroupRequest,
+        mut cores: BTreeMap<&str, &mut ControlGroupCore>,
+    ) {
         let GroupRequest::ActionStep {
             actions,
             fencing_tokens,
@@ -101,7 +112,7 @@ impl GroupClearanceWorker {
         } = request;
         if actions.len() <= 1 {
             if let Some(action) = actions.first() {
-                self.invalidate(Some(action.arm()));
+                self.invalidate(Some(action.control_group()));
             }
             reply.send(admit_action_step(
                 cores,
@@ -113,9 +124,9 @@ impl GroupClearanceWorker {
             ));
             return;
         }
-        if self.pending_arms.is_some() {
-            reply.send(Err(crate::arm::rejection(
-                RejectionReason::ArmBusy,
+        if self.pending_control_groups.is_some() {
+            reply.send(Err(crate::control_group::rejection(
+                RejectionReason::ControlGroupBusy,
                 "Another grouped clearance check is pending",
             )));
             return;
@@ -133,9 +144,9 @@ impl GroupClearanceWorker {
                 return;
             }
         };
-        let pending_arms = actions
+        let pending_control_groups = actions
             .iter()
-            .map(|action| action.arm().to_owned())
+            .map(|action| action.control_group().to_owned())
             .collect();
         match self.work.try_send(ClearanceWork {
             actions,
@@ -144,7 +155,7 @@ impl GroupClearanceWorker {
             trace_context,
             reply,
         }) {
-            Ok(()) => self.pending_arms = Some(pending_arms),
+            Ok(()) => self.pending_control_groups = Some(pending_control_groups),
             Err(
                 std::sync::mpsc::TrySendError::Full(work)
                 | std::sync::mpsc::TrySendError::Disconnected(work),
@@ -152,24 +163,28 @@ impl GroupClearanceWorker {
         }
     }
 
-    pub(super) fn pending_for(&self, arm: &str) -> bool {
-        self.pending_arms
+    pub(super) fn pending_for(&self, control_group: &str) -> bool {
+        self.pending_control_groups
             .as_ref()
-            .is_some_and(|arms| arms.iter().any(|member| member == arm))
+            .is_some_and(|control_groups| {
+                control_groups.iter().any(|member| member == control_group)
+            })
     }
 
     // INVARIANT: A later command can overtake a check on the worker.
-    pub(super) fn invalidate(&mut self, arm: Option<&str>) {
-        if let Some(arms) = &mut self.pending_arms
-            && arm.is_none_or(|arm| arms.iter().any(|member| member == arm))
+    pub(super) fn invalidate(&mut self, control_group: Option<&str>) {
+        if let Some(control_groups) = &mut self.pending_control_groups
+            && control_group.is_none_or(|control_group| {
+                control_groups.iter().any(|member| member == control_group)
+            })
         {
-            arms.clear();
+            control_groups.clear();
         }
     }
 
     pub(super) fn finish<'a>(
         &mut self,
-        cores: impl FnOnce() -> BTreeMap<&'a str, &'a mut ArmCore>,
+        cores: impl FnOnce() -> BTreeMap<&'a str, &'a mut ControlGroupCore>,
     ) {
         let Ok((work, checked)) = self.checked.try_recv() else {
             return;
@@ -181,12 +196,12 @@ impl GroupClearanceWorker {
         &mut self,
         work: ClearanceWork,
         checked: Result<(), Rejection>,
-        cores: impl FnOnce() -> BTreeMap<&'a str, &'a mut ArmCore>,
+        cores: impl FnOnce() -> BTreeMap<&'a str, &'a mut ControlGroupCore>,
     ) {
         let valid = self
-            .pending_arms
+            .pending_control_groups
             .take()
-            .is_some_and(|arms| !arms.is_empty());
+            .is_some_and(|control_groups| !control_groups.is_empty());
         let result = if valid {
             checked.and_then(|()| {
                 admit_action_step(
@@ -199,8 +214,8 @@ impl GroupClearanceWorker {
                 )
             })
         } else {
-            Err(crate::arm::rejection(
-                RejectionReason::ArmBusy,
+            Err(crate::control_group::rejection(
+                RejectionReason::ControlGroupBusy,
                 "Grouped admission was superseded",
             ))
         };
@@ -220,33 +235,33 @@ enum AdmittedMovement {
     },
 }
 
-struct AdmittedArmAction<'arm> {
-    arm: String,
-    core: &'arm mut ArmCore,
+struct AdmittedControlGroupAction<'control_group> {
+    control_group: String,
+    core: &'control_group mut ControlGroupCore,
     fencing_token: u64,
     movement: Option<AdmittedMovement>,
     gripper: Option<GripperTarget>,
 }
 
-fn check_fencing_token(core: &ArmCore, fencing_token: u64) -> Result<(), Rejection> {
+fn check_fencing_token(core: &ControlGroupCore, fencing_token: u64) -> Result<(), Rejection> {
     if fencing_token < core.highest_fencing_token {
-        return Err(crate::arm::rejection(
-            RejectionReason::ArmBusy,
+        return Err(crate::control_group::rejection(
+            RejectionReason::ControlGroupBusy,
             "Motion was superseded by an earlier controller fence",
         ));
     }
     Ok(())
 }
 
-// INVARIANT: Decide the whole arm action without changing records, targets or events.
-fn prepare_arm_action(
-    core: &mut ArmCore,
-    action: PreparedArmAction,
+// INVARIANT: Decide the whole control group action without changing records, targets or events.
+fn prepare_control_group_action(
+    core: &mut ControlGroupCore,
+    action: PreparedControlGroupAction,
     fencing_token: u64,
     motion_scope: MotionScope,
-) -> Result<AdmittedArmAction<'_>, Rejection> {
+) -> Result<AdmittedControlGroupAction<'_>, Rejection> {
     check_fencing_token(core, fencing_token)?;
-    let (arm, movement, gripper) = action.into_parts();
+    let (control_group, movement, gripper) = action.into_parts();
     let movement = movement
         .map(|movement| -> Result<_, Rejection> {
             Ok(match movement {
@@ -278,8 +293,8 @@ fn prepare_arm_action(
     let gripper = gripper
         .map(|gripper| core.check_gripper_target(gripper.angle, gripper.joint_speed))
         .transpose()?;
-    Ok(AdmittedArmAction {
-        arm,
+    Ok(AdmittedControlGroupAction {
+        control_group,
         core,
         fencing_token,
         movement,
@@ -288,46 +303,48 @@ fn prepare_arm_action(
 }
 
 struct ClearanceMember {
-    arm: String,
-    geometry: crate::self_collision::GroupCollisionArm,
+    control_group: String,
+    geometry: crate::self_collision::CollisionParticipant,
     start: Vec<f64>,
     end: Vec<f64>,
 }
 
-fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<ClearanceMember>> {
+fn clearance_members(
+    actions: &[AdmittedControlGroupAction<'_>],
+) -> anyhow::Result<Vec<ClearanceMember>> {
     let mut members = Vec::with_capacity(actions.len());
-    let mut moving_arms = 0;
+    let mut moving_control_groups = 0;
     let mut moving_jaws = 0;
     for action in actions {
         let core = &*action.core;
         let geometry = core.group_collision.as_ref().ok_or_else(|| {
             anyhow::anyhow!(
-                "Arm {} needs a base pose and collision geometry for grouped motion",
-                action.arm
+                "Control group {} needs a base pose and collision geometry for grouped motion",
+                action.control_group
             )
         })?;
         anyhow::ensure!(
             !core.gripper_command_pending(),
             "Wait for the gripper on {} before starting grouped motion",
-            action.arm
+            action.control_group
         );
         let (initial, target) = match &action.movement {
             Some(AdmittedMovement::Trajectory { decision, .. }) => {
-                moving_arms += 1;
+                moving_control_groups += 1;
                 let corners = &decision.plan.segments[0].corners;
                 (corners[0].as_slice(), corners[1].as_slice())
             }
             Some(AdmittedMovement::PolicyPose { .. }) => {
                 anyhow::bail!(
                     "Grouped clearance cannot check policy motion on {}",
-                    action.arm
+                    action.control_group
                 );
             }
             None => {
                 let joints = core.serverary_joints().ok_or_else(|| {
                     anyhow::anyhow!(
-                        "Arm {} must be holding with joint feedback for grouped gripper motion",
-                        action.arm
+                        "Control group {} must be holding with joint feedback for grouped gripper motion",
+                        action.control_group
                     )
                 })?;
                 (joints, joints)
@@ -336,7 +353,7 @@ fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<Cl
         anyhow::ensure!(
             !geometry.has_gripper(initial.len()) || geometry.gripper_angle.is_some(),
             "Arm {} needs jaw feedback for grouped motion",
-            action.arm
+            action.control_group
         );
         let target_jaw = action
             .gripper
@@ -348,7 +365,7 @@ fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<Cl
         let initial = geometry.joints_with_gripper(initial, geometry.gripper_angle);
         let target = geometry.joints_with_gripper(target, target_jaw);
         members.push(ClearanceMember {
-            arm: action.arm.clone(),
+            control_group: action.control_group.clone(),
             geometry: geometry.clone(),
             start: initial,
             end: target,
@@ -357,7 +374,7 @@ fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<Cl
     // ROBOT-SAFETY: A jaw advances independently from the grouped joint trajectory and
     // other jaws. Only sweep one independent motion at a time.
     anyhow::ensure!(
-        moving_jaws == 0 || (moving_jaws == 1 && moving_arms == 0),
+        moving_jaws == 0 || (moving_jaws == 1 && moving_control_groups == 0),
         "Use separate steps for grouped arm motion and each jaw movement"
     );
     Ok(members)
@@ -365,10 +382,10 @@ fn clearance_members(actions: &[AdmittedArmAction<'_>]) -> anyhow::Result<Vec<Cl
 
 fn append_stationary_siblings(
     members: &mut Vec<ClearanceMember>,
-    nonparticipants: &BTreeMap<&str, &mut ArmCore>,
+    nonparticipants: &BTreeMap<&str, &mut ControlGroupCore>,
     now: Now,
 ) {
-    for (&arm, core) in nonparticipants {
+    for (&control_group, core) in nonparticipants {
         let Some(geometry) = &core.group_collision else {
             continue;
         };
@@ -381,7 +398,7 @@ fn append_stationary_siblings(
         }
         let joints = geometry.joints_with_gripper(joints, geometry.gripper_angle);
         members.push(ClearanceMember {
-            arm: arm.to_owned(),
+            control_group: control_group.to_owned(),
             geometry: geometry.clone(),
             start: joints.clone(),
             end: joints,
@@ -395,7 +412,7 @@ fn check_group_clearance(
 ) -> anyhow::Result<()> {
     use hebbian_robot_geometry::self_collision::{CollisionWorkspace, InterBodyCheck};
 
-    use crate::self_collision::INTER_ARM_PENETRATION_METERS;
+    use crate::self_collision::INTER_GROUP_PENETRATION_METERS;
     let start = members
         .iter()
         .flat_map(|member| member.start.iter().copied())
@@ -410,8 +427,13 @@ fn check_group_clearance(
         .collect::<Vec<_>>();
     let mut workspace = CollisionWorkspace::default();
     for fraction in std::iter::once(0.0).chain(crate::robot::path_sample_fractions(&start, &end)) {
-        for (member, arm_joints) in members.iter().zip(&mut joints) {
-            crate::robot::interpolate_path_sample(&member.start, &member.end, fraction, arm_joints);
+        for (member, motion_joints) in members.iter().zip(&mut joints) {
+            crate::robot::interpolate_path_sample(
+                &member.start,
+                &member.end,
+                fraction,
+                motion_joints,
+            );
         }
         let bodies = members
             .iter()
@@ -419,13 +441,15 @@ fn check_group_clearance(
             .map(|(member, joints)| member.geometry.body(joints))
             .collect::<Vec<_>>();
         let (participants, stationary) = bodies.split_at(participant_count);
-        if let Some(hit) = workspace.scene_collision(participants, INTER_ARM_PENETRATION_METERS)? {
+        if let Some(hit) =
+            workspace.scene_collision(participants, INTER_GROUP_PENETRATION_METERS)?
+        {
             let [first, second] = hit.bodies;
             let [first_link, second_link] = hit.links;
             anyhow::bail!(
                 "Grouped motion would exceed allowed penetration between {}:{first_link} and {}:{second_link}",
-                members[first].arm,
-                members[second].arm
+                members[first].control_group,
+                members[second].control_group
             );
         }
         for (index, moving) in participants.iter().enumerate() {
@@ -437,12 +461,12 @@ fn check_group_clearance(
                         .body(still.joints),
                 ];
                 if let InterBodyCheck::Overlap([moving_link, still_link]) =
-                    workspace.inter_body_overlap(&pair, INTER_ARM_PENETRATION_METERS, || false)?
+                    workspace.inter_body_overlap(&pair, INTER_GROUP_PENETRATION_METERS, || false)?
                 {
                     anyhow::bail!(
                         "Grouped motion would exceed allowed penetration between {}:{moving_link} and stationary {}:{still_link}",
-                        members[index].arm,
-                        members[participant_count + outside].arm
+                        members[index].control_group,
+                        members[participant_count + outside].control_group
                     );
                 }
             }
@@ -460,24 +484,28 @@ fn invalid_step(detail: String) -> Rejection {
 
 // INVARIANT: Validate every resource before admitting the entire step in one control-loop cycle.
 fn prepare_action_step<'a>(
-    cores: &mut BTreeMap<&str, &'a mut ArmCore>,
-    actions: Vec<PreparedArmAction>,
+    cores: &mut BTreeMap<&str, &'a mut ControlGroupCore>,
+    actions: Vec<PreparedControlGroupAction>,
     fencing_tokens: &BTreeMap<String, u64>,
-) -> Result<Vec<AdmittedArmAction<'a>>, Rejection> {
+) -> Result<Vec<AdmittedControlGroupAction<'a>>, Rejection> {
     if actions.is_empty() {
-        return Err(invalid_step("An action step needs at least one arm".into()));
+        return Err(invalid_step(
+            "An action step needs at least one control group".into(),
+        ));
     }
     let mut names = actions
         .iter()
-        .map(PreparedArmAction::arm)
+        .map(PreparedControlGroupAction::control_group)
         .collect::<Vec<_>>();
     names.sort_unstable();
     if let Some([duplicate, _]) = names.windows(2).find(|pair| pair[0] == pair[1]) {
-        return Err(invalid_step(format!("Arm {duplicate} appears twice")));
+        return Err(invalid_step(format!(
+            "Control group {duplicate} appears twice"
+        )));
     }
     if fencing_tokens.len() != actions.len() {
         return Err(invalid_step(
-            "An action step needs one fencing token per arm".into(),
+            "An action step needs one fencing token per control group".into(),
         ));
     }
     let scope = if actions.len() == 1 {
@@ -488,16 +516,20 @@ fn prepare_action_step<'a>(
     let actions = actions
         .into_iter()
         .map(|action| {
-            let core = cores
-                .remove(action.arm())
-                .ok_or_else(|| invalid_step(format!("No arm {}", action.arm())))?;
-            let arm = action.arm().to_owned();
-            let fencing_token = *fencing_tokens
-                .get(&arm)
-                .ok_or_else(|| invalid_step(format!("No fencing token for arm {arm}")))?;
-            prepare_arm_action(core, action, fencing_token, scope).map_err(|refused| Rejection {
-                reason: refused.reason,
-                detail: format!("{arm}: {}", refused.detail),
+            let core = cores.remove(action.control_group()).ok_or_else(|| {
+                invalid_step(format!("No control group {}", action.control_group()))
+            })?;
+            let control_group = action.control_group().to_owned();
+            let fencing_token = *fencing_tokens.get(&control_group).ok_or_else(|| {
+                invalid_step(format!(
+                    "No fencing token for control group {control_group}"
+                ))
+            })?;
+            prepare_control_group_action(core, action, fencing_token, scope).map_err(|refused| {
+                Rejection {
+                    reason: refused.reason,
+                    detail: format!("{control_group}: {}", refused.detail),
+                }
             })
         })
         .collect::<Result<Vec<_>, Rejection>>()?;
@@ -505,13 +537,13 @@ fn prepare_action_step<'a>(
 }
 
 fn admit_action_step(
-    mut cores: BTreeMap<&str, &mut ArmCore>,
-    actions: Vec<PreparedArmAction>,
+    mut cores: BTreeMap<&str, &mut ControlGroupCore>,
+    actions: Vec<PreparedControlGroupAction>,
     fencing_tokens: &BTreeMap<String, u64>,
     now: Now,
     trace_context: Option<&TraceContext>,
     checked: Option<&[ClearanceMember]>,
-) -> Result<Vec<ArmRecord>, Rejection> {
+) -> Result<Vec<ControlGroupRecord>, Rejection> {
     let actions = prepare_action_step(&mut cores, actions, fencing_tokens)?;
     let grouped = actions.len() > 1;
     if grouped {
@@ -524,11 +556,11 @@ fn admit_action_step(
         }
     }
     let group = grouped.then(|| SynchronizedMoveMembership {
-        id: crate::arm::new_identifier().into(),
-        arms: actions
+        id: crate::control_group::new_identifier().into(),
+        control_groups: actions
             .iter()
             .filter(|action| matches!(action.movement, Some(AdmittedMovement::Trajectory { .. })))
-            .map(|action| action.arm.clone())
+            .map(|action| action.control_group.clone())
             .collect(),
     });
     let mut records = Vec::new();
@@ -540,37 +572,41 @@ fn admit_action_step(
 
 fn check_stationary_siblings(
     checked: &[ClearanceMember],
-    cores: &BTreeMap<&str, &mut ArmCore>,
+    cores: &BTreeMap<&str, &mut ControlGroupCore>,
     now: Now,
 ) -> Result<(), Rejection> {
     // WHY: Allow one nominal 12-bit encoder tick without accepting a stale or moving sibling.
     const MAX_SIBLING_JOINT_DRIFT: f64 = std::f64::consts::TAU / 4096.0;
     for sibling in checked {
-        let still_matches = cores.get(sibling.arm.as_str()).is_some_and(|core| {
-            let Some(joints) = core.stationary_clearance_joints(now) else {
-                return false;
-            };
-            let Some(geometry) = &core.group_collision else {
-                return false;
-            };
-            if geometry.has_gripper(joints.len())
-                && !geometry.gripper_angle.is_some_and(f64::is_finite)
-            {
-                return false;
-            }
-            let measured = geometry.joints_with_gripper(joints, geometry.gripper_angle);
-            geometry.base == sibling.geometry.base
-                && Arc::ptr_eq(&geometry.guard, &sibling.geometry.guard)
-                && measured.len() == sibling.start.len()
-                && measured
-                    .iter()
-                    .zip(&sibling.start)
-                    .all(|(current, checked)| (current - checked).abs() <= MAX_SIBLING_JOINT_DRIFT)
-        });
+        let still_matches = cores
+            .get(sibling.control_group.as_str())
+            .is_some_and(|core| {
+                let Some(joints) = core.stationary_clearance_joints(now) else {
+                    return false;
+                };
+                let Some(geometry) = &core.group_collision else {
+                    return false;
+                };
+                if geometry.has_gripper(joints.len())
+                    && !geometry.gripper_angle.is_some_and(f64::is_finite)
+                {
+                    return false;
+                }
+                let measured = geometry.joints_with_gripper(joints, geometry.gripper_angle);
+                geometry.base == sibling.geometry.base
+                    && Arc::ptr_eq(&geometry.guard, &sibling.geometry.guard)
+                    && measured.len() == sibling.start.len()
+                    && measured
+                        .iter()
+                        .zip(&sibling.start)
+                        .all(|(current, checked)| {
+                            (current - checked).abs() <= MAX_SIBLING_JOINT_DRIFT
+                        })
+            });
         if !still_matches {
             return Err(invalid_step(format!(
-                "Stationary arm {} moved or lost feedback during clearance preparation",
-                sibling.arm
+                "Stationary control group {} moved or lost feedback during clearance preparation",
+                sibling.control_group
             )));
         }
     }
@@ -584,7 +620,7 @@ fn check_prepared_clearance(
     if checked.is_some_and(|checked| {
         checked.len() == members.len()
             && checked.iter().zip(members).all(|(before, current)| {
-                before.arm == current.arm
+                before.control_group == current.control_group
                     && before.geometry.base == current.geometry.base
                     && Arc::ptr_eq(&before.geometry.guard, &current.geometry.guard)
                     && before
@@ -607,16 +643,16 @@ fn check_prepared_clearance(
     }
 }
 
-impl AdmittedArmAction<'_> {
+impl AdmittedControlGroupAction<'_> {
     fn commit(
         self,
         group: Option<&SynchronizedMoveMembership>,
         now: Now,
         trace_context: Option<&TraceContext>,
-        records: &mut Vec<ArmRecord>,
+        records: &mut Vec<ControlGroupRecord>,
     ) {
         let Self {
-            arm,
+            control_group,
             core,
             fencing_token,
             movement,
@@ -645,14 +681,14 @@ impl AdmittedArmAction<'_> {
                 }
                 AdmittedMovement::PolicyPose { label, goal } => core.apply_reach(&label, goal, now),
             };
-            records.push(ArmRecord {
-                arm: arm.clone(),
+            records.push(ControlGroupRecord {
+                control_group: control_group.clone(),
                 record,
             });
         }
         if let Some(target) = gripper {
-            records.push(ArmRecord {
-                arm,
+            records.push(ControlGroupRecord {
+                control_group,
                 record: core.apply_gripper(target, jaw_motion_owner, now),
             });
         }
@@ -661,11 +697,14 @@ impl AdmittedArmAction<'_> {
 }
 
 #[cfg(test)]
-pub(crate) fn apply_single_request(request: crate::arm_requests::ArmRequest, arm: &mut ArmCore) {
-    let crate::arm_requests::ArmRequest::Single(request) = request else {
-        panic!("Expected a single-arm request");
+pub(crate) fn apply_single_request(
+    request: crate::control_group_requests::ControlGroupRequest,
+    control_group: &mut ControlGroupCore,
+) {
+    let crate::control_group_requests::ControlGroupRequest::Single(request) = request else {
+        panic!("Expected a single-group request");
     };
-    apply_arm_request(request, arm);
+    apply_control_group_request(request, control_group);
 }
 
 #[cfg(test)]
@@ -673,28 +712,28 @@ pub(crate) fn apply_single_request(request: crate::arm_requests::ArmRequest, arm
 mod tests {
     use super::*;
 
-    use crate::arm::Limits;
-    use crate::arm_requests::arm_channel;
-    use hebbian_contracts::{ArmMove, CommandRecord, CornerPlan, Segment};
+    use crate::control_group::Limits;
+    use crate::control_group_requests::control_group_channel;
+    use hebbian_contracts::{CommandRecord, ControlGroupMove, CornerPlan, Segment};
 
     fn admit_test_action_step(
-        cores: BTreeMap<&str, &mut ArmCore>,
-        actions: Vec<PreparedArmAction>,
+        cores: BTreeMap<&str, &mut ControlGroupCore>,
+        actions: Vec<PreparedControlGroupAction>,
         now: Now,
-    ) -> Result<Vec<ArmRecord>, Rejection> {
+    ) -> Result<Vec<ControlGroupRecord>, Rejection> {
         let fencing_tokens = actions
             .iter()
-            .map(|action| (action.arm().to_owned(), 0))
+            .map(|action| (action.control_group().to_owned(), 0))
             .collect();
         admit_fenced_test_step(cores, actions, fencing_tokens, now)
     }
 
     fn admit_fenced_test_step(
-        mut cores: BTreeMap<&str, &mut ArmCore>,
-        actions: Vec<PreparedArmAction>,
+        mut cores: BTreeMap<&str, &mut ControlGroupCore>,
+        actions: Vec<PreparedControlGroupAction>,
         fencing_tokens: BTreeMap<String, u64>,
         now: Now,
-    ) -> Result<Vec<ArmRecord>, Rejection> {
+    ) -> Result<Vec<ControlGroupRecord>, Rejection> {
         let mut worker = GroupClearanceWorker::new();
         let (reply, answer) = channel();
         worker.apply(
@@ -710,7 +749,7 @@ mod tests {
                 .map(|(name, core)| (*name, &mut **core))
                 .collect(),
         );
-        if worker.pending_arms.is_some() {
+        if worker.pending_control_groups.is_some() {
             let (work, result) = worker
                 .checked
                 .recv_timeout(std::time::Duration::from_secs(5))
@@ -721,24 +760,24 @@ mod tests {
     }
 
     fn admit_group(
-        cores: BTreeMap<&str, &mut ArmCore>,
+        cores: BTreeMap<&str, &mut ControlGroupCore>,
         label: &str,
-        moves: Vec<ArmMove>,
+        moves: Vec<ControlGroupMove>,
         now: Now,
     ) -> Result<Vec<CommandRecord>, Rejection> {
         admit_test_action_step(
             cores,
             moves
                 .into_iter()
-                .map(|part| PreparedArmAction::from_group_move(label, part))
+                .map(|part| PreparedControlGroupAction::from_group_move(label, part))
                 .collect(),
             now,
         )
         .map(|records| records.into_iter().map(|record| record.record).collect())
     }
 
-    fn core() -> ArmCore {
-        ArmCore::new(
+    fn core() -> ControlGroupCore {
+        ControlGroupCore::new(
             Limits {
                 live_timeout: std::time::Duration::from_millis(500),
                 joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits::new(
@@ -761,15 +800,15 @@ mod tests {
         )
     }
 
-    fn holding_core() -> ArmCore {
+    fn holding_core() -> ControlGroupCore {
         let mut core = core();
         core.enabled(&[0.0, 0.0], None, Now::current());
         core
     }
 
-    fn part(arm: &str, target: [f64; 2]) -> ArmMove {
-        ArmMove {
-            arm: arm.to_owned(),
+    fn part(control_group: &str, target: [f64; 2]) -> ControlGroupMove {
+        ControlGroupMove {
+            control_group: control_group.to_owned(),
             plan: CornerPlan {
                 segments: vec![Segment {
                     initial_gripper_angle: None,
@@ -792,7 +831,7 @@ mod tests {
 
     #[test]
     fn an_empty_inbox_returns_at_once_and_a_request_waits_for_the_loop_to_answer() {
-        let (handle, inbox) = arm_channel();
+        let (handle, inbox) = control_group_channel();
         assert!(inbox.next().is_none(), "an empty inbox does not wait");
 
         let answer = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
@@ -816,7 +855,7 @@ mod tests {
 
     #[test]
     fn a_refusal_reaches_the_reader_as_it_came_from_the_core() {
-        let (handle, inbox) = arm_channel();
+        let (handle, inbox) = control_group_channel();
         let answer = handle.submit_unawaited(Command::Disable, 0, None).unwrap();
         let mut owned = core();
         apply_single_request(inbox.next().unwrap(), &mut owned);
@@ -826,7 +865,7 @@ mod tests {
 
     #[test]
     fn a_reader_is_refused_not_stranded_when_the_loop_is_gone() {
-        let (handle, inbox) = arm_channel();
+        let (handle, inbox) = control_group_channel();
         let waiting = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         drop(inbox);
         assert!(waiting.recv().is_err(), "the unanswered request is dropped");
@@ -841,7 +880,7 @@ mod tests {
 
     #[test]
     fn requests_are_applied_in_the_order_they_were_sent() {
-        let (handle, inbox) = arm_channel();
+        let (handle, inbox) = control_group_channel();
         let first = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let second = handle.submit_unawaited(Command::Enable, 0, None).unwrap();
         let mut owned = core();
@@ -851,7 +890,7 @@ mod tests {
         assert!(first.recv().unwrap().is_ok());
         assert_eq!(
             second.recv().unwrap().unwrap_err().reason,
-            RejectionReason::ArmBusy,
+            RejectionReason::ControlGroupBusy,
             "the second enable found the first queued"
         );
     }
@@ -871,16 +910,16 @@ mod tests {
         assert!(refused.detail.starts_with("right: "), "{}", refused.detail);
         assert!(
             left.next_job().is_none(),
-            "the arm that could take its part was left alone"
+            "the control group that could take its part was left alone"
         );
     }
 
     #[test]
     fn a_group_is_refused_when_either_arm_lacks_collision_geometry() {
-        use crate::self_collision::GroupCollisionArm;
+        use crate::self_collision::CollisionParticipant;
         use nalgebra::Isometry3;
 
-        for (left_geometry, right_geometry, missing_arm) in [
+        for (left_geometry, right_geometry, missing_control_group) in [
             (true, true, None),
             (false, true, Some("left")),
             (true, false, Some("right")),
@@ -888,14 +927,14 @@ mod tests {
             let mut left = holding_core();
             let mut right = holding_core();
             if left_geometry {
-                left.group_collision = Some(GroupCollisionArm {
+                left.group_collision = Some(CollisionParticipant {
                     guard: synthetic_sibling_guard(),
                     base: Isometry3::identity(),
                     gripper_angle: None,
                 });
             }
             if right_geometry {
-                right.group_collision = Some(GroupCollisionArm {
+                right.group_collision = Some(CollisionParticipant {
                     guard: synthetic_sibling_guard(),
                     base: Isometry3::translation(4.0, 0.0, 0.0),
                     gripper_angle: None,
@@ -908,11 +947,11 @@ mod tests {
                 vec![part("left", [0.5, 0.0]), part("right", [0.0, 0.5])],
                 Now::current(),
             );
-            if let Some(missing_arm) = missing_arm {
+            if let Some(missing_control_group) = missing_control_group {
                 let refusal = outcome.unwrap_err();
                 assert!(
                     refusal.detail.contains(&format!(
-                        "Arm {missing_arm} needs a base pose and collision geometry"
+                        "Control group {missing_control_group} needs a base pose and collision geometry"
                     )),
                     "{}",
                     refusal.detail
@@ -943,12 +982,12 @@ mod tests {
 
     #[test]
     fn group_admission_considers_a_measured_stationary_nonparticipant() {
-        use crate::self_collision::GroupCollisionArm;
+        use crate::self_collision::CollisionParticipant;
         use hebbian_robot_geometry::self_collision::CollisionWorkspace;
         use nalgebra::Isometry3;
 
         let guard = synthetic_sibling_guard();
-        let model = |base| GroupCollisionArm {
+        let model = |base| CollisionParticipant {
             guard: guard.clone(),
             base,
             gripper_angle: None,
@@ -976,7 +1015,7 @@ mod tests {
                                 left_geometry.body(&joints),
                                 sibling_geometry.body(&[0.0, 0.0])
                             ],
-                            crate::self_collision::INTER_ARM_PENETRATION_METERS,
+                            crate::self_collision::INTER_GROUP_PENETRATION_METERS,
                         )
                         .unwrap()
                         .is_some(),
@@ -1010,7 +1049,7 @@ mod tests {
 
     #[test]
     fn group_admission_tolerates_encoder_jitter_but_rejects_a_changed_sibling() {
-        use crate::self_collision::GroupCollisionArm;
+        use crate::self_collision::CollisionParticipant;
         use nalgebra::Isometry3;
 
         let guard = synthetic_sibling_guard();
@@ -1019,8 +1058,8 @@ mod tests {
             let mut right = holding_core();
             let mut sibling = core();
             // WHY: Keep the checked geometry clear to isolate snapshot revalidation.
-            for (arm, x) in [(&mut left, 0.0), (&mut right, 2.0), (&mut sibling, 4.0)] {
-                arm.group_collision = Some(GroupCollisionArm {
+            for (control_group, x) in [(&mut left, 0.0), (&mut right, 2.0), (&mut sibling, 4.0)] {
+                control_group.group_collision = Some(CollisionParticipant {
                     guard: guard.clone(),
                     base: Isometry3::translation(x, 0.0, 0.0),
                     gripper_angle: None,
@@ -1035,7 +1074,9 @@ mod tests {
                     fencing_tokens: BTreeMap::from([("left".into(), 0), ("right".into(), 0)]),
                     actions: [part("left", [0.8, 0.0]), part("right", [0.8, 0.0])]
                         .into_iter()
-                        .map(|part| PreparedArmAction::from_group_move("changing sibling", part))
+                        .map(|part| {
+                            PreparedControlGroupAction::from_group_move("changing sibling", part)
+                        })
                         .collect(),
                     trace_context: None,
                     now,
@@ -1080,7 +1121,7 @@ mod tests {
                     outcome
                         .unwrap_err()
                         .detail
-                        .contains("Stationary arm sibling")
+                        .contains("Stationary control group sibling")
                 );
                 assert!(left.next_job().is_none() && right.next_job().is_none());
             }
@@ -1112,13 +1153,13 @@ mod tests {
         vec![pan, -1.0, 1.0, 0.5, 0.0]
     }
 
-    fn so101_group_arm(
+    fn so101_group_control_group(
         guard: std::sync::Arc<crate::self_collision::SelfCollisionGuard>,
         direction: f64,
         start: f64,
         jaw: f64,
-    ) -> ArmCore {
-        let mut arm = ArmCore::new(
+    ) -> ControlGroupCore {
+        let mut control_group = ControlGroupCore::new(
             Limits {
                 live_timeout: std::time::Duration::from_millis(500),
                 joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits::new(
@@ -1126,7 +1167,7 @@ mod tests {
                 )
                 .unwrap(),
                 gripper: Some((0.0, 1.5)),
-                pose_goals: Some(crate::arm::PoseGoalSettings {
+                pose_goals: Some(crate::control_group::PoseGoalSettings {
                     position_tolerance_meters: 0.01,
                     orientation_tolerance_radians: 0.1,
                 }),
@@ -1140,19 +1181,19 @@ mod tests {
             },
             |_| {},
         );
-        arm.group_collision = Some(crate::self_collision::GroupCollisionArm {
+        control_group.group_collision = Some(crate::self_collision::CollisionParticipant {
             guard,
             base: nalgebra::Isometry3::translation(0.0, direction * 0.190_574_745, 0.0),
             gripper_angle: Some(jaw),
         });
         let now = Now::current();
         let joints = so101_joints(direction * start);
-        arm.observe(now, &joints, None, None);
-        arm.enabled(&joints, None, now);
-        arm
+        control_group.observe(now, &joints, None, None);
+        control_group.enabled(&joints, None, now);
+        control_group
     }
 
-    fn so101_group_move(name: &str, direction: f64, start: f64, target: f64) -> ArmMove {
+    fn so101_group_move(name: &str, direction: f64, start: f64, target: f64) -> ControlGroupMove {
         let mut movement = part(name, [0.0, 0.0]);
         movement.plan.segments[0].corners = vec![
             so101_joints(direction * start),
@@ -1170,24 +1211,27 @@ mod tests {
             (0.8, 1.05, 0.0, false),
             (0.8, 1.05, 1.5, false),
         ] {
-            let mut left = so101_group_arm(guard.clone(), 1.0, start, jaw);
-            let mut right = so101_group_arm(guard.clone(), -1.0, start, jaw);
+            let mut left = so101_group_control_group(guard.clone(), 1.0, start, jaw);
+            let mut right = so101_group_control_group(guard.clone(), -1.0, start, jaw);
             let cores = BTreeMap::from([("left", &mut left), ("right", &mut right)]);
             let actions: Vec<_> = [
                 so101_group_move("right", -1.0, start, target),
                 so101_group_move("left", 1.0, start, target),
             ]
             .into_iter()
-            .map(|movement| PreparedArmAction::from_group_move("crossing", movement))
+            .map(|movement| PreparedControlGroupAction::from_group_move("crossing", movement))
             .collect();
             let outcome = admit_test_action_step(cores, actions, Now::current());
             if accepted {
                 let records = outcome.unwrap();
                 assert_eq!(records.len(), 2);
-                assert_eq!(records[0].arm, "right");
-                assert_eq!(records[1].arm, "left");
-                assert_eq!(records[0].record.group_id(), records[1].record.group_id());
-                assert!(records[0].record.group_id().is_some());
+                assert_eq!(records[0].control_group, "right");
+                assert_eq!(records[1].control_group, "left");
+                assert_eq!(
+                    records[0].record.synchronized_move_id(),
+                    records[1].record.synchronized_move_id()
+                );
+                assert!(records[0].record.synchronized_move_id().is_some());
             } else {
                 assert!(outcome.unwrap_err().detail.contains("allowed penetration"));
             }
@@ -1199,14 +1243,14 @@ mod tests {
     #[test]
     fn grouped_admission_refuses_a_path_when_the_checked_jaw_pose_changes() {
         let guard = so101_collision_guard();
-        let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
-        let mut right = so101_group_arm(guard, -1.0, 0.5, 0.0);
+        let mut left = so101_group_control_group(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_group_control_group(guard, -1.0, 0.5, 0.0);
         let actions: Vec<_> = [
             so101_group_move("left", 1.0, 0.5, 0.8),
             so101_group_move("right", -1.0, 0.5, 0.8),
         ]
         .into_iter()
-        .map(|movement| PreparedArmAction::from_group_move("together", movement))
+        .map(|movement| PreparedControlGroupAction::from_group_move("together", movement))
         .collect();
         let (reply, answer) = channel();
         let mut worker = GroupClearanceWorker::new();
@@ -1214,7 +1258,7 @@ mod tests {
             GroupRequest::ActionStep {
                 fencing_tokens: actions
                     .iter()
-                    .map(|action| (action.arm().to_owned(), 0))
+                    .map(|action| (action.control_group().to_owned(), 0))
                     .collect(),
                 actions,
                 trace_context: None,
@@ -1248,7 +1292,7 @@ mod tests {
         let guard = so101_collision_guard();
         for (right_action, reason) in [
             (
-                PreparedArmAction::movement(
+                PreparedControlGroupAction::movement(
                     "right".into(),
                     PreparedMovement::PolicyPose {
                         label: "move_to_pose".into(),
@@ -1261,7 +1305,7 @@ mod tests {
                 "cannot check policy motion",
             ),
             (
-                PreparedArmAction::gripper(
+                PreparedControlGroupAction::gripper(
                     "right".into(),
                     crate::action_step::PreparedGripper {
                         angle: hebbian_contracts::JawAngle::try_from(0.2).unwrap(),
@@ -1271,11 +1315,12 @@ mod tests {
                 "separate steps",
             ),
         ] {
-            let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
-            let mut right = so101_group_arm(guard.clone(), -1.0, 0.5, 0.0);
+            let mut left = so101_group_control_group(guard.clone(), 1.0, 0.5, 0.0);
+            let mut right = so101_group_control_group(guard.clone(), -1.0, 0.5, 0.0);
             let cores = BTreeMap::from([("left", &mut left), ("right", &mut right)]);
             let movement = so101_group_move("left", 1.0, 0.5, 0.8);
-            let left_action = PreparedArmAction::from_group_move("move_to_joints", movement);
+            let left_action =
+                PreparedControlGroupAction::from_group_move("move_to_joints", movement);
             let error =
                 admit_test_action_step(cores, vec![left_action, right_action], Now::current())
                     .unwrap_err();
@@ -1299,16 +1344,19 @@ mod tests {
             .unwrap_err()
             .detail
         };
-        assert!(detail(vec![]).contains("at least one arm"));
+        assert!(detail(vec![]).contains("at least one control group"));
         assert_eq!(
             detail(vec![part("only", [0.1, 0.0]), part("only", [0.1, 0.0])]),
-            "Arm only appears twice"
+            "Control group only appears twice"
         );
-        assert_eq!(detail(vec![part("gone", [0.1, 0.0])]), "No arm gone");
+        assert_eq!(
+            detail(vec![part("gone", [0.1, 0.0])]),
+            "No control group gone"
+        );
     }
 
-    fn accept_stop_fence(core: &mut ArmCore, token: u64) -> CommandRecord {
-        let (handle, inbox) = arm_channel();
+    fn accept_stop_fence(core: &mut ControlGroupCore, token: u64) -> CommandRecord {
+        let (handle, inbox) = control_group_channel();
         let stop = handle.submit_unawaited(Command::Stop, token, None).unwrap();
         apply_single_request(inbox.next().unwrap(), core);
         stop.recv().unwrap().unwrap()
@@ -1318,7 +1366,7 @@ mod tests {
     fn stop_fences_a_delayed_direct_motion_submission() {
         let mut core = holding_core();
         let stop = accept_stop_fence(&mut core, 2);
-        let (handle, inbox) = arm_channel();
+        let (handle, inbox) = control_group_channel();
         let delayed = handle
             .submit_unawaited(
                 Command::StartLiveMotion {
@@ -1335,7 +1383,7 @@ mod tests {
         apply_single_request(inbox.next().unwrap(), &mut core);
         assert_eq!(
             delayed.recv().unwrap().unwrap_err().reason,
-            RejectionReason::ArmBusy
+            RejectionReason::ControlGroupBusy
         );
         assert_eq!(core.last_finished(), Some(&stop));
         assert!(core.next_job().is_none());
@@ -1346,7 +1394,7 @@ mod tests {
         let mut core = holding_core();
         let now = Now::current();
         let stop = accept_stop_fence(&mut core, 2);
-        let action = PreparedArmAction::from_group_move("move", part("arm", [0.1, 0.0]));
+        let action = PreparedControlGroupAction::from_group_move("move", part("arm", [0.1, 0.0]));
         let refused = admit_fenced_test_step(
             BTreeMap::from([("arm", &mut core)]),
             vec![action.clone()],
@@ -1354,7 +1402,7 @@ mod tests {
             now,
         )
         .unwrap_err();
-        assert_eq!(refused.reason, RejectionReason::ArmBusy);
+        assert_eq!(refused.reason, RejectionReason::ControlGroupBusy);
         assert_eq!(core.last_finished(), Some(&stop));
         assert!(core.next_job().is_none());
         let admitted = admit_fenced_test_step(
@@ -1371,14 +1419,14 @@ mod tests {
     #[test]
     fn disable_fences_a_delayed_step_before_release_runs() {
         let mut core = holding_core();
-        let (handle, inbox) = arm_channel();
+        let (handle, inbox) = control_group_channel();
         let disable = handle.submit_unawaited(Command::Disable, 2, None).unwrap();
         apply_single_request(inbox.next().unwrap(), &mut core);
         let release = disable.recv().unwrap().unwrap();
 
         let refused = admit_fenced_test_step(
             BTreeMap::from([("arm", &mut core)]),
-            vec![PreparedArmAction::from_group_move(
+            vec![PreparedControlGroupAction::from_group_move(
                 "move",
                 part("arm", [0.1, 0.0]),
             )],
@@ -1386,24 +1434,24 @@ mod tests {
             Now::current(),
         )
         .unwrap_err();
-        assert_eq!(refused.reason, RejectionReason::ArmBusy);
+        assert_eq!(refused.reason, RejectionReason::ControlGroupBusy);
         assert!(
-            matches!(core.next_job(), Some(crate::arm::ArmTask::Release { command_id }) if command_id == release.command_id)
+            matches!(core.next_job(), Some(crate::control_group::ControlGroupTask::Release { command_id }) if command_id == release.command_id)
         );
     }
 
     #[test]
-    fn stop_fences_all_arms_of_a_delayed_group_step() {
+    fn stop_fences_all_control_groups_of_a_delayed_group_step() {
         let guard = so101_collision_guard();
-        let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
-        let mut right = so101_group_arm(guard, -1.0, 0.5, 0.0);
+        let mut left = so101_group_control_group(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_group_control_group(guard, -1.0, 0.5, 0.0);
         let stop = accept_stop_fence(&mut right, 2);
         let actions = [
             so101_group_move("left", 1.0, 0.5, 0.8),
             so101_group_move("right", -1.0, 0.5, 0.8),
         ]
         .into_iter()
-        .map(|movement| PreparedArmAction::from_group_move("group", movement))
+        .map(|movement| PreparedControlGroupAction::from_group_move("group", movement))
         .collect::<Vec<_>>();
         let refused = admit_fenced_test_step(
             BTreeMap::from([("left", &mut left), ("right", &mut right)]),
@@ -1412,7 +1460,7 @@ mod tests {
             Now::current(),
         )
         .unwrap_err();
-        assert_eq!(refused.reason, RejectionReason::ArmBusy);
+        assert_eq!(refused.reason, RejectionReason::ControlGroupBusy);
         assert!(refused.detail.starts_with("right:"));
         assert_eq!(left.highest_fencing_token, 0);
         assert_eq!(right.last_finished(), Some(&stop));
@@ -1430,10 +1478,10 @@ mod tests {
     }
 
     #[test]
-    fn an_out_of_bounds_group_preserves_both_arms_and_their_previous_records() {
+    fn an_out_of_bounds_group_preserves_both_control_groups_and_their_previous_records() {
         let guard = so101_collision_guard();
-        let mut left = so101_group_arm(guard.clone(), 1.0, 0.5, 0.0);
-        let mut right = so101_group_arm(guard, -1.0, 0.5, 0.0);
+        let mut left = so101_group_control_group(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_group_control_group(guard, -1.0, 0.5, 0.0);
         let now = Now::current();
         let left_previous = left.submit(Command::Stop, now).unwrap();
         let right_previous = right.submit(Command::Stop, now).unwrap();

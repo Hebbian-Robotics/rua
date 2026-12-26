@@ -11,7 +11,7 @@ import { loadRecording, recordingBounds } from "../src/recording-timeline.js";
 vi.mock("@hebbian/mcap-tools/http-range-readable");
 
 const gap =
-  "The motor controller was unavailable during the recording; arm telemetry has a gap";
+  "The motor controller was unavailable during the recording; control group telemetry has a gap";
 
 test.each([
   { caseName: "complete", outcome: { status: "complete" }, reason: null },

@@ -21,7 +21,7 @@ test("a cancelled acceptance-only command rejects with its abort reason", async 
   try {
     await expect(
       connection
-        .arm("follower", {
+        .controlGroup("follower", {
           waitForOutcome: false,
           signal: AbortSignal.abort(reason),
         })
@@ -62,7 +62,7 @@ test("a stalled command request times out and cancels its transport", async () =
   const connection = createRuaClient("http://127.0.0.1:1");
   try {
     const result = expect(
-      connection.arm("follower", { waitForOutcome: false }).enable(),
+      connection.controlGroup("follower", { waitForOutcome: false }).enable(),
     ).rejects.toBeInstanceOf(RuaTimeoutError);
     await commandStarted;
     await vi.advanceTimersByTimeAsync(30_000);
@@ -184,7 +184,7 @@ test.each(["after receiving state", "inside a state listener"] as const)(
     try {
       const observedRevisions: number[] = [];
       connection.onState((state) => {
-        const revision = state.arms[0]?.revision;
+        const revision = state.control_groups[0]?.revision;
         if (revision === undefined) return;
         observedRevisions.push(revision);
         if (timing === "inside a state listener" && revision === 1) {
@@ -194,15 +194,17 @@ test.each(["after receiving state", "inside a state listener"] as const)(
       });
       connection.start();
       if (timing === "after receiving state") {
-        await connection.waitForState((state) => state.arms[0]?.revision === 1);
+        await connection.waitForState(
+          (state) => state.control_groups[0]?.revision === 1,
+        );
         connection.close();
         connection.start();
       }
       await firstStreamClosed;
       const state = await connection.waitForState(
-        (current) => current.arms[0]?.revision === 2,
+        (current) => current.control_groups[0]?.revision === 2,
       );
-      expect(state.arms[0]?.revision).toBe(2);
+      expect(state.control_groups[0]?.revision).toBe(2);
       expect(cursors).toEqual([undefined, undefined]);
       expect(observedRevisions).toEqual([1, 2]);
     } finally {
@@ -232,9 +234,12 @@ test("an aborted state wait stops observing later server updates", async () => {
   try {
     await connection.waitUntilConnected();
     await expect(
-      connection.waitForState((state) => state.arms[0]?.revision === 1, {
-        timeoutMilliseconds: 0,
-      }),
+      connection.waitForState(
+        (state) => state.control_groups[0]?.revision === 1,
+        {
+          timeoutMilliseconds: 0,
+        },
+      ),
     ).resolves.toBeDefined();
     const waiting = connection.waitForState(
       () => {
@@ -250,7 +255,9 @@ test("an aborted state wait stops observing later server updates", async () => {
     stream?.write(
       `event: server\ndata: ${JSON.stringify(stateMessage([{ revision: 2 }]))}\n\n`,
     );
-    await connection.waitForState((state) => state.arms[0]?.revision === 2);
+    await connection.waitForState(
+      (state) => state.control_groups[0]?.revision === 2,
+    );
     expect(evaluationsAfterAbort).toBeGreaterThan(0);
     expect(evaluations).toBe(evaluationsAfterAbort);
   } finally {
@@ -295,7 +302,9 @@ test("delivers the snapshot and deduplicated run replay on one stream", async ()
   connection.onState(() => delivered.push("state"));
   try {
     connection.start();
-    await connection.waitForState((state) => state.arms[0]?.revision === 1);
+    await connection.waitForState(
+      (state) => state.control_groups[0]?.revision === 1,
+    );
     await vi.waitFor(() =>
       expect(delivered).toEqual(["state", "run:1", "run:2"]),
     );
@@ -327,7 +336,9 @@ test("a malformed snapshot never publishes its state before reconnecting", async
   const address = server.address() as AddressInfo;
   const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
   const revisions: (number | undefined)[] = [];
-  connection.onState((state) => revisions.push(state.arms[0]?.revision));
+  connection.onState((state) =>
+    revisions.push(state.control_groups[0]?.revision),
+  );
   const disconnected = new Promise<void>((resolve) => {
     connection.onConnectionChange((connected) => {
       if (!connected) resolve();
@@ -338,9 +349,9 @@ test("a malformed snapshot never publishes its state before reconnecting", async
     await disconnected;
     expect(revisions).toEqual([]);
     const state = await connection.waitForState(
-      (state) => state.arms[0]?.revision === 2,
+      (state) => state.control_groups[0]?.revision === 2,
     );
-    expect(state.arms[0]?.revision).toBe(2);
+    expect(state.control_groups[0]?.revision).toBe(2);
     expect(revisions).toEqual([2]);
   } finally {
     connection.close();
@@ -495,12 +506,12 @@ test.each(["still running", "retained", "close during wait"] as const)(
   "job waits handle %s results",
   async (delivery) => {
     const completed: JobRun = {
-      arms: ["follower"],
+      control_groups: ["follower"],
       id: "sequence",
       phase: { state: "completed" },
       requested_steps: [
         {
-          arms: {
+          control_groups: {
             follower: {
               kind: "move",
               goal: { kind: "joints", joints: [1] },
@@ -587,12 +598,16 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
       request.resume();
       json({
         status: "accepted",
-        records: [{ arm: "follower", record: commandRecord(commandId) }],
+        records: [
+          { control_group: "follower", record: commandRecord(commandId) },
+        ],
       });
     } else if (request.url?.endsWith("/completion")) {
       request.resume();
       json({
-        records: [{ arm: "follower", record: commandRecord(commandId, 2) }],
+        records: [
+          { control_group: "follower", record: commandRecord(commandId, 2) },
+        ],
         state_sequence: "3",
       });
       completionReceived?.();
@@ -605,7 +620,7 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
     await connection.waitUntilConnected();
     let finished = false;
     const command = connection
-      .arm("follower")
+      .controlGroup("follower")
       .enable()
       .then((answer) => {
         finished = true;
@@ -614,7 +629,7 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
     await received;
     publish(2, "server", stateMessage([{ sampledAt: 2 }]));
     await connection.waitForState(
-      (state) => state.arms[0]?.sampled_unix_nano === "2000000000",
+      (state) => state.control_groups[0]?.sampled_unix_nano === "2000000000",
     );
     await setImmediate();
     expect(finished).toBe(false);
@@ -626,9 +641,9 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
     const answer = await command;
     assert.equal(answer.status, "accepted");
     expect(answer.records[0]?.record.phase.kind).toBe("finished");
-    expect(connection.getState()?.arms[0]?.last_command?.command_id).toBe(
-      commandId,
-    );
+    expect(
+      connection.getState()?.control_groups[0]?.last_command?.command_id,
+    ).toBe(commandId);
   } finally {
     connection.close();
     server.closeAllConnections();
@@ -763,7 +778,7 @@ test("a connection wait survives repeated failures after a healthy stream", asyn
     response.writeHead(200, eventStreamHeaders("server"));
     response.write(snapshot(2));
     await connected;
-    expect(client.getState()?.arms[0]?.revision).toBe(2);
+    expect(client.getState()?.control_groups[0]?.revision).toBe(2);
     expect(changes).toEqual([true, false, true]);
     expect(cursors).toEqual([undefined, "server:1", "server:1", "server:1"]);
   } finally {

@@ -5,8 +5,8 @@ import {
   createRuaClient,
 } from "hebbian-rua";
 
-const [serverUrl, arm, operation] = process.argv.slice(2);
-assert.ok(serverUrl && arm);
+const [serverUrl, control_group, operation] = process.argv.slice(2);
+assert.ok(serverUrl && control_group);
 assert.ok(
   operation === "command" ||
     operation === "run_job" ||
@@ -20,12 +20,14 @@ try {
   await connection.connectToRobot({ record: false });
   if (operation !== "command") {
     const gripper = { kind: "gripper" as const, gripper_opening: 1 };
-    const source = { steps: [{ arms: { [arm]: gripper } }] };
-    const currentArm = (await connection.state()).arms.find(
-      (item) => item.arm === arm,
+    const source = {
+      steps: [{ control_groups: { [control_group]: gripper } }],
+    };
+    const currentControlGroup = (await connection.state()).control_groups.find(
+      (item) => item.control_group === control_group,
     );
-    assert.ok(currentArm);
-    const revisions = { [arm]: currentArm.revision };
+    assert.ok(currentControlGroup);
+    const revisions = { [control_group]: currentControlGroup.revision };
     let compilationId: string | undefined;
     const submissionPath = "/job-runs";
     if (operation === "compiled_sequence") {
@@ -47,7 +49,7 @@ try {
         if (new URL(String(input)).pathname.endsWith(submissionPath)) {
           selectedServer = "http://127.0.0.1:1";
           gripper.gripper_opening = 0;
-          revisions[arm] = currentArm.revision + 1;
+          revisions[control_group] = currentControlGroup.revision + 1;
         }
         throw error;
       }
@@ -73,20 +75,21 @@ try {
     assert.equal(sequence.phase.state, "completed");
     assert.equal(sequence.steps.length, 1);
     await connection.waitForState((state) =>
-      state.arms.some(
+      state.control_groups.some(
         (item) =>
-          item.arm === arm && Math.abs((item.gripper_opening ?? -1) - 1) < 0.02,
+          item.control_group === control_group &&
+          Math.abs((item.gripper_opening ?? -1) - 1) < 0.02,
       ),
     );
     process.stdout.write(sequence.id);
   } else {
-    const answer = await connection.arm(arm).stop();
+    const answer = await connection.controlGroup(control_group).stop();
     assert.equal(answer.status, "accepted");
     const record = answer.records[0]?.record;
     assert.ok(record);
     assert.equal(commandResult(record)?.outcome, "completed");
-    const state = (await connection.state()).arms.find(
-      (item) => item.arm === arm,
+    const state = (await connection.state()).control_groups.find(
+      (item) => item.control_group === control_group,
     );
     assert.equal(state?.last_command?.command_id, record.command_id);
     process.stdout.write(record.command_id);

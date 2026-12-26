@@ -49,12 +49,12 @@ impl TryFrom<&ControllerMessage> for ControllerFrame {
             }),
             ControllerMessage::Event(
                 feedback @ ControllerEvent {
-                    arm,
+                    control_group,
                     event,
                     rest_gripper_angle,
                 },
             ) => Message::Feedback(wire::Feedback {
-                arm: arm.clone(),
+                control_group: control_group.clone(),
                 payload: encode_payload(event)?,
                 state_sample: feedback.is_sample(),
                 rest_gripper_angle: *rest_gripper_angle,
@@ -93,7 +93,7 @@ impl TryFrom<ControllerFrame> for ControllerMessage {
                 answer: decode_payload(&reply.payload)?,
             }),
             Some(Message::Feedback(feedback)) => Ok(Self::Event(ControllerEvent {
-                arm: feedback.arm,
+                control_group: feedback.control_group,
                 event: decode_payload(&feedback.payload)?,
                 rest_gripper_angle: feedback.rest_gripper_angle,
             })),
@@ -114,11 +114,11 @@ impl TryFrom<&ControllerMessage> for ServerFrame {
             }),
             ControllerMessage::Request {
                 request_id,
-                arm,
+                control_group,
                 request,
             } => Message::Request(wire::Request {
                 request_id: request_id.0,
-                arm: arm.clone(),
+                control_group: control_group.clone(),
                 payload: encode_payload(request)?,
             }),
             ControllerMessage::Ready(_)
@@ -148,7 +148,7 @@ impl TryFrom<ServerFrame> for ControllerMessage {
             ))),
             Some(Message::Request(request)) => Ok(Self::Request {
                 request_id: ControllerRequestId(request.request_id),
-                arm: request.arm,
+                control_group: request.control_group,
                 request: decode_payload(&request.payload)?,
             }),
             None => Err(unexpected_frame()),
@@ -411,7 +411,7 @@ pub async fn redeem_controller_pairing_code(
 pub fn controller_channel(endpoint: tonic::transport::Endpoint) -> tonic::transport::Channel {
     endpoint
         .connect_timeout(HANDSHAKE_TIMEOUT)
-        // WHY: Arm feedback and the hardware guard enforce their own deadlines.
+        // WHY: Control group feedback and the hardware guard enforce their own deadlines.
         // HTTP/2 pings detect a dead transport without racing those checks.
         .http2_keep_alive_interval(Duration::from_secs(15))
         .keep_alive_timeout(Duration::from_secs(10))
@@ -460,14 +460,14 @@ pub async fn connect_controller(
     endpoint: tonic::transport::Endpoint,
     credential: &str,
     instance: ControllerInstanceId,
-    arms: Vec<String>,
+    control_groups: Vec<String>,
     configuration_id: uuid::Uuid,
 ) -> anyhow::Result<GrpcConnection<ServerFrame, ControllerFrame>> {
     let stream = attach_controller(
         controller_channel(endpoint),
         credential,
         instance,
-        arms,
+        control_groups,
         configuration_id,
         None,
     )
@@ -511,7 +511,7 @@ impl tokio_stream::Stream for FeedbackStream {
             };
             enqueue(&mut self.pending, frame, |frame| match &frame.message {
                 Some(controller_frame::Message::Feedback(feedback)) if feedback.state_sample => {
-                    Delivery::Sample(&feedback.arm)
+                    Delivery::Sample(&feedback.control_group)
                 }
                 Some(controller_frame::Message::Reply(_)) => Delivery::Reply,
                 _ => Delivery::Ordered,
@@ -525,7 +525,7 @@ pub async fn attach_controller(
     channel: tonic::transport::Channel,
     credential: &str,
     instance: ControllerInstanceId,
-    arms: Vec<String>,
+    control_groups: Vec<String>,
     configuration_id: uuid::Uuid,
     board_serial: Option<String>,
 ) -> anyhow::Result<ControllerStream> {
@@ -535,7 +535,7 @@ pub async fn attach_controller(
         .send(ControllerFrame {
             message: Some(controller_frame::Message::Hello(wire::Hello {
                 instance_id: instance.0.to_vec(),
-                arms,
+                control_groups,
                 configuration_id: configuration_id.as_bytes().to_vec(),
                 board_serial,
             })),
@@ -564,9 +564,9 @@ mod tests {
     async fn slow_reader_gets_replies_and_latest_samples_without_crossing_logged_events() {
         use controller_frame::Message;
         use tokio_stream::StreamExt;
-        let sample = |arm: &str, sequence| {
+        let sample = |control_group: &str, sequence| {
             Message::Feedback(wire::Feedback {
-                arm: arm.into(),
+                control_group: control_group.into(),
                 payload: vec![sequence],
                 state_sample: true,
                 rest_gripper_angle: None,
@@ -579,7 +579,7 @@ mod tests {
             })
         };
         let logged = Message::Feedback(wire::Feedback {
-            arm: "left".into(),
+            control_group: "left".into(),
             payload: vec![4],
             state_sample: false,
             rest_gripper_angle: None,
@@ -637,14 +637,14 @@ mod tests {
             "ActionStep": {
                 "fencing_tokens": {"left": 0},
                 "trace_context": null,
-                "actions": [{"arm": "left", "kind": "gripper", "gripper": gripper}],
+                "actions": [{"control_group": "left", "kind": "gripper", "gripper": gripper}],
             }
         }))
         .unwrap();
         ServerFrame {
             message: Some(server_frame::Message::Request(wire::Request {
                 request_id: 3,
-                arm: "left".into(),
+                control_group: "left".into(),
                 payload,
             })),
         }
@@ -659,7 +659,7 @@ mod tests {
                 request_id: ControllerRequestId(3),
                 request: ControllerRequest::ActionStep { ref actions, .. },
                 ..
-            } if actions.len() == 1 && actions[0].arm() == "left"
+            } if actions.len() == 1 && actions[0].control_group() == "left"
         ));
         assert_eq!(
             ControllerMessage::try_from(action_step_frame(&serde_json::Value::Null))

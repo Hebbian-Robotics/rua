@@ -97,9 +97,9 @@ fn check_feedback_deadlines(
     links: &BTreeMap<String, Arc<Link>>,
     started_at: Instant,
 ) -> io::Result<()> {
-    for (arm, last_feedback) in feedback_times {
+    for (control_group, last_feedback) in feedback_times {
         let timeout = last_feedback.map_or(INITIAL_FEEDBACK_TIMEOUT, |_| {
-            links[arm]
+            links[control_group]
                 .handle()
                 .config()
                 .guard_timing
@@ -109,7 +109,7 @@ fn check_feedback_deadlines(
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
-                    "No fresh feedback from {arm} for {:.1} seconds",
+                    "No fresh feedback from {control_group} for {:.1} seconds",
                     timeout.as_secs_f64()
                 ),
             ));
@@ -140,17 +140,21 @@ fn wait_for_controller_ready(
         }
         match messages.recv_timeout(SERVER_POLL) {
             Ok(Ok(ControllerMessage::Ready(id))) => return Ok(id),
-            Ok(Ok(ControllerMessage::Event(ControllerEvent { arm, event, .. }))) => {
+            Ok(Ok(ControllerMessage::Event(ControllerEvent {
+                control_group,
+                event,
+                ..
+            }))) => {
                 let Event::ControllerUnavailable { reason } = *event else {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Unexpected controller startup event",
                     ));
                 };
-                if !links.contains_key(&arm) {
+                if !links.contains_key(&control_group) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "Unknown controller startup arm",
+                        "Unknown controller startup control group",
                     ));
                 }
                 on_startup_issue(reason);
@@ -204,20 +208,20 @@ fn publish_controller_event(
     links: &BTreeMap<String, Arc<Link>>,
     feedback_times: &mut BTreeMap<String, Option<Instant>>,
     ControllerEvent {
-        arm,
+        control_group,
         event,
         rest_gripper_angle,
     }: ControllerEvent,
 ) -> io::Result<()> {
-    let link = links.get(&arm).ok_or_else(|| {
+    let link = links.get(&control_group).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "Controller reported an unknown arm",
+            "Controller reported an unknown control group",
         )
     })?;
     if let Event::State(mut sample) = *event {
         sample.rest_gripper_angle = rest_gripper_angle;
-        feedback_times.insert(arm, Some(Instant::now()));
+        feedback_times.insert(control_group, Some(Instant::now()));
         link.publish_sample(sample);
     } else {
         let logged = hebbian_contracts::LoggedEvent::from_event(*event).ok_or_else(|| {
@@ -343,8 +347,8 @@ pub fn serve_server_connection(
             }
             match messages.recv_timeout(SERVER_POLL) {
                 Ok(Ok(ControllerMessage::Answer { request_id, answer })) => {
-                    if !session.answer(instance, request_id, answer, |arm, record| {
-                        if let Some(link) = links.get(arm) {
+                    if !session.answer(instance, request_id, answer, |control_group, record| {
+                        if let Some(link) = links.get(control_group) {
                             link.ensure_controller_record(record.clone());
                         }
                     }) {
@@ -395,7 +399,7 @@ pub fn serve_server_connection(
 }
 
 fn forward_events(
-    arm: String,
+    control_group: String,
     link: &LinkHandle,
     messages: crate::controller_session::Outbound,
     socket: impl ControllerConnection,
@@ -407,7 +411,8 @@ fn forward_events(
             if !matches!(frame.event, Event::State(_)) && !frame.event.is_logged() {
                 continue;
             }
-            let message = ControllerMessage::Event(ControllerEvent::new(arm.clone(), frame.event));
+            let message =
+                ControllerMessage::Event(ControllerEvent::new(control_group.clone(), frame.event));
             if messages.publish(message).is_err() {
                 close_connection(&socket, &stopped);
                 return;
@@ -427,29 +432,31 @@ fn forward_events(
 pub fn serve_controller(
     socket: impl ControllerConnection,
     instance: ControllerInstanceId,
-    arms: &BTreeMap<String, LinkHandle>,
+    control_groups: &BTreeMap<String, LinkHandle>,
     shutdown_requested: &AtomicBool,
 ) -> io::Result<()> {
-    use crate::controller_session::{ControllerEvents, SessionArm, serve_controller_session};
+    use crate::controller_session::{
+        ControllerEvents, SessionControlGroup, serve_controller_session,
+    };
 
     let events = ControllerEvents::new(OUTBOUND_CAPACITY);
     let stopped = Arc::clone(&events.stopped);
     let mut subscriptions = Vec::new();
-    let mut session_arms = BTreeMap::new();
+    let mut session_control_groups = BTreeMap::new();
     let result = (|| {
-        for (arm, link) in arms {
+        for (control_group, link) in control_groups {
             let client = forward_events(
-                arm.clone(),
+                control_group.clone(),
                 link,
                 events.outbound.clone(),
                 socket.duplicate()?,
                 Arc::clone(&stopped),
             );
             subscriptions.push((link.clone(), client));
-            session_arms.insert(
-                arm.clone(),
-                SessionArm {
-                    handle: link.controller_loop_arm(),
+            session_control_groups.insert(
+                control_group.clone(),
+                SessionControlGroup {
+                    handle: link.controller_loop_control_group(),
                     recycled: None,
                     feedback_timeout: link
                         .config()
@@ -461,7 +468,7 @@ pub fn serve_controller(
         serve_controller_session(
             socket.duplicate()?,
             instance,
-            session_arms,
+            session_control_groups,
             events,
             shutdown_requested,
             MAXIMUM_IN_FLIGHT_REQUESTS,
@@ -474,19 +481,19 @@ pub fn serve_controller(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arm::ArmCore;
     use crate::config::{ControllerConfig, TEST_CONFIG};
+    use crate::control_group::ControlGroupCore;
     use crate::control_link::Link;
     use crate::control_loop::apply_single_request;
     use crate::controller_transport::{ControllerAnswer, ControllerRequest, ControllerRequestId};
     use crate::motion_authority::MotionAuthority;
-    use hebbian_contracts::{ArmMode, Command};
+    use hebbian_contracts::{Command, ControlGroupMode};
     use std::time::Instant;
 
     fn publish_feedback(
         link: Arc<Link>,
         stopped: Arc<AtomicBool>,
-        mode: ArmMode,
+        mode: ControlGroupMode,
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             while !stopped.load(Ordering::Acquire) {
@@ -532,14 +539,19 @@ mod tests {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
         let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let link = Arc::new(link);
-        let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        let control_groups = BTreeMap::from([("arm".to_owned(), link.handle())]);
         let (server_socket, controller_socket) = UnixStream::pair().unwrap();
         server_socket
             .set_read_timeout(Some(Duration::from_millis(150)))
             .unwrap();
         let instance = ControllerInstanceId([3; 16]);
         let service = thread::spawn(move || {
-            serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
+            serve_controller(
+                controller_socket,
+                instance,
+                &control_groups,
+                &AtomicBool::new(false),
+            )
         });
         let mut server = ControllerTransport::new(server_socket, instance);
         assert!(
@@ -550,7 +562,7 @@ mod tests {
         let publisher = publish_feedback(
             Arc::clone(&link),
             Arc::clone(&publishing),
-            ArmMode::Disabled,
+            ControlGroupMode::Disabled,
         );
         assert!(matches!(
             server.receive().unwrap(),
@@ -568,18 +580,26 @@ mod tests {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
         let (link, _endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let link = Arc::new(link);
-        let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        let control_groups = BTreeMap::from([("arm".to_owned(), link.handle())]);
         let (server_socket, controller_socket) = UnixStream::pair().unwrap();
         server_socket
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let instance = ControllerInstanceId([17; 16]);
         let service = thread::spawn(move || {
-            serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
+            serve_controller(
+                controller_socket,
+                instance,
+                &control_groups,
+                &AtomicBool::new(false),
+            )
         });
         let publishing = Arc::new(AtomicBool::new(false));
-        let publisher =
-            publish_feedback(Arc::clone(&link), Arc::clone(&publishing), ArmMode::Holding);
+        let publisher = publish_feedback(
+            Arc::clone(&link),
+            Arc::clone(&publishing),
+            ControlGroupMode::Holding,
+        );
         let mut server = ControllerTransport::new(server_socket, instance);
         assert!(matches!(
             server.receive(),
@@ -598,20 +618,25 @@ mod tests {
         let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let link = Arc::new(link);
         let inbox = endpoint.inbox;
-        let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        let control_groups = BTreeMap::from([("arm".to_owned(), link.handle())]);
         let (server_socket, controller_socket) = UnixStream::pair().unwrap();
         server_socket
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let instance = ControllerInstanceId([7; 16]);
         let service = thread::spawn(move || {
-            serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
+            serve_controller(
+                controller_socket,
+                instance,
+                &control_groups,
+                &AtomicBool::new(false),
+            )
         });
         let publishing = Arc::new(AtomicBool::new(false));
         let publisher = publish_feedback(
             Arc::clone(&link),
             Arc::clone(&publishing),
-            ArmMode::Disabled,
+            ControlGroupMode::Disabled,
         );
         let mut server = ControllerTransport::new(server_socket, instance);
         assert!(matches!(
@@ -622,7 +647,7 @@ mod tests {
         publisher.join().unwrap();
         let request = || ControllerMessage::Request {
             request_id: ControllerRequestId(0),
-            arm: "arm".into(),
+            control_group: "arm".into(),
             request: ControllerRequest::Submit {
                 command: Box::new(Command::Enable),
                 fencing_token: 0,
@@ -638,7 +663,7 @@ mod tests {
             assert!(Instant::now() < deadline, "the request reached the loop");
             thread::sleep(Duration::from_millis(1));
         };
-        let mut core = ArmCore::new(crate::arm::Limits::from(&config), |_| {});
+        let mut core = ControlGroupCore::new(crate::control_group::Limits::from(&config), |_| {});
         apply_single_request(admitted, &mut core);
         loop {
             if matches!(
@@ -665,20 +690,25 @@ mod tests {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
         let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let link = Arc::new(link);
-        let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
+        let control_groups = BTreeMap::from([("arm".to_owned(), link.handle())]);
         let (server_socket, controller_socket) = UnixStream::pair().unwrap();
         server_socket
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let instance = ControllerInstanceId([8; 16]);
         let service = thread::spawn(move || {
-            serve_controller(controller_socket, instance, &arms, &AtomicBool::new(false))
+            serve_controller(
+                controller_socket,
+                instance,
+                &control_groups,
+                &AtomicBool::new(false),
+            )
         });
         let publishing = Arc::new(AtomicBool::new(false));
         let publisher = publish_feedback(
             Arc::clone(&link),
             Arc::clone(&publishing),
-            ArmMode::Disabled,
+            ControlGroupMode::Disabled,
         );
         let mut server = ControllerTransport::new(server_socket, instance);
         assert!(matches!(
@@ -691,7 +721,7 @@ mod tests {
         server
             .send(&ControllerMessage::Request {
                 request_id: ControllerRequestId(0),
-                arm: "arm".into(),
+                control_group: "arm".into(),
                 request: ControllerRequest::Submit {
                     command: Box::new(Command::Enable),
                     fencing_token: 0,
@@ -726,7 +756,7 @@ mod tests {
 
     fn assert_saved_jaw_feedback_reaches_server(controller_link: &Link, server_link: &Link) {
         let mut holding_sample = hebbian_contracts::Sample::blank();
-        holding_sample.mode = hebbian_contracts::ArmMode::Holding;
+        holding_sample.mode = hebbian_contracts::ControlGroupMode::Holding;
         holding_sample.positions = vec![0.0, 0.0];
         holding_sample.hold_pose = Some(holding_sample.positions.clone());
         holding_sample.rest_pose = holding_sample.hold_pose.clone();
@@ -739,7 +769,7 @@ mod tests {
             let sample = server_handle
                 .wait_for_fresh_sample(Duration::from_millis(10))
                 .unwrap();
-            if sample.mode == hebbian_contracts::ArmMode::Holding {
+            if sample.mode == hebbian_contracts::ControlGroupMode::Holding {
                 assert_eq!(sample.rest_gripper_angle, Some(0.4));
                 break;
             }
@@ -757,13 +787,14 @@ mod tests {
         let config = ControllerConfig::parse(TEST_CONFIG).unwrap();
         let server_motion_authority = Arc::new(MotionAuthority::new());
         server_motion_authority.controller_lost();
-        let (server_link, server_arm) =
+        let (server_link, server_control_group) =
             Link::for_server(&config, Arc::clone(&server_motion_authority)).unwrap();
         let server_link = Arc::new(server_link);
         let (controller_link, controller_endpoint) =
             Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
         let controller_link = Arc::new(controller_link);
-        let mut session = ServerSession::new(BTreeMap::from([("arm".into(), server_arm)]));
+        let mut session =
+            ServerSession::new(BTreeMap::from([("arm".into(), server_control_group)]));
         let server_links = BTreeMap::from([("arm".into(), Arc::clone(&server_link))]);
         let controller_links = BTreeMap::from([("arm".into(), controller_link.handle())]);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -805,7 +836,7 @@ mod tests {
         let publisher = publish_feedback(
             Arc::clone(&controller_link),
             Arc::clone(&publishing),
-            ArmMode::Disabled,
+            ControlGroupMode::Disabled,
         );
         readiness.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(
@@ -817,7 +848,7 @@ mod tests {
         let pending = loop {
             if let Ok(pending) =
                 server_link
-                    .controller_loop_arm()
+                    .controller_loop_control_group()
                     .submit(ControllerRequest::Submit {
                         command: Box::new(Command::Enable),
                         fencing_token: 0,
@@ -838,7 +869,7 @@ mod tests {
         };
         publishing.store(true, Ordering::Release);
         publisher.join().unwrap();
-        let mut core = ArmCore::new(crate::arm::Limits::from(&config), |_| {});
+        let mut core = ControlGroupCore::new(crate::control_group::Limits::from(&config), |_| {});
         apply_single_request(admitted, &mut core);
         let ControllerAnswer::Submitted(record) = pending.wait().unwrap() else {
             panic!("command was not accepted")
@@ -866,7 +897,7 @@ mod tests {
         );
         assert!(
             server_link
-                .controller_loop_arm()
+                .controller_loop_control_group()
                 .submit(ControllerRequest::Submit {
                     command: Box::new(Command::Enable),
                     fencing_token: 0,

@@ -26,7 +26,7 @@ pub enum PlantSelection {
 
 pub struct ControllerLaunch {
     pub executable: PathBuf,
-    pub arms: Vec<(String, PathBuf)>,
+    pub control_groups: Vec<(String, PathBuf)>,
     pub plant: PlantSelection,
 }
 
@@ -104,7 +104,10 @@ fn read_reports(stderr: impl Read, reports: &Mutex<ControllerReports>) {
 
 impl ControllerProcess {
     pub fn start(configuration: &ControllerLaunch) -> anyhow::Result<Self> {
-        ensure!(!configuration.arms.is_empty(), "A controller needs an arm");
+        ensure!(
+            !configuration.control_groups.is_empty(),
+            "A controller needs a control group"
+        );
         let instance = Uuid::new_v4();
         let credential = Uuid::new_v4().to_string();
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
@@ -119,7 +122,7 @@ impl ControllerProcess {
             tokio::net::TcpListener::from_std(listener)?
         };
         let configuration_id =
-            crate::controller_bootstrap::local_configuration_id(&configuration.arms)?;
+            crate::controller_bootstrap::local_configuration_id(&configuration.control_groups)?;
         let (ingress, accepted) = ControllerIngress::new(
             credential.clone(),
             ControllerAssignment::LocalLaunch {
@@ -127,9 +130,9 @@ impl ControllerProcess {
                 configuration_id,
             },
             configuration
-                .arms
+                .control_groups
                 .iter()
-                .map(|(arm, _)| arm.clone())
+                .map(|(control_group, _)| control_group.clone())
                 .collect(),
         );
         runtime.spawn(async move {
@@ -151,10 +154,10 @@ impl ControllerProcess {
             .arg(std::process::id().to_string())
             .arg("--instance")
             .arg(instance.to_string());
-        for (arm, config) in &configuration.arms {
+        for (control_group, config) in &configuration.control_groups {
             command
-                .arg("--arm")
-                .arg(format!("{arm}={}", config.display()));
+                .arg("--control-group")
+                .arg(format!("{control_group}={}", config.display()));
         }
         match &configuration.plant {
             PlantSelection::ConfiguredHardware => command.arg("--hardware"),
@@ -242,7 +245,7 @@ impl GuardedController {
     }
 
     // WHY: Stopping the controller does not stop its independent guard; the guard remains
-    // responsible for the arm until release is verified.
+    // responsible for the control group until release is verified.
     pub fn stop_controller(&mut self) -> anyhow::Result<()> {
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             self.child

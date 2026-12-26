@@ -73,8 +73,8 @@ def render_output(
         return ModelContent(text, cameras)
     lines = [
         *output.notes,
-        f"Selected arm: {output.selected_arm}.",
-        "Arm state: " + text,
+        f"Selected control group: {output.selected_control_group}.",
+        "Control group state: " + text,
     ]
     if output.missing_optional_cameras:
         lines.append(

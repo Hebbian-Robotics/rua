@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use hebbian_contracts::{
-    ArmMode, ConfigurationStatus, ConnectionId, ControllerStatus, RobotSession, RobotState,
-    SessionConnection, SessionEndReason, SessionPhase,
+    ConfigurationStatus, ConnectionId, ControlGroupMode, ControllerStatus, RobotSession,
+    RobotState, SessionConnection, SessionEndReason, SessionPhase,
 };
 use hebbian_rua::configuration::{ConfigurationClient, Confirmations};
 use reqwest::{Client, Response, StatusCode};
@@ -32,7 +32,7 @@ struct Server {
     group: ConfigurationClient,
 }
 
-// WHY: The robot's arms identify it: `pair` has `left` and `right`, `bench` has `spare`.
+// WHY: The robot's control groups identify it: `pair` has `left` and `right`, `bench` has `spare`.
 async fn robot_paths(root: &str) -> Result<std::collections::BTreeMap<String, String>> {
     let http = Client::new();
     timeout(STARTUP, async {
@@ -45,7 +45,11 @@ async fn robot_paths(root: &str) -> Result<std::collections::BTreeMap<String, St
                 .json()
                 .await?;
             let controller = |robot: &hebbian_contracts::Robot| {
-                if robot.arms.iter().any(|arm| arm.name == "spare") {
+                if robot
+                    .control_groups
+                    .iter()
+                    .any(|control_group| control_group.name == "spare")
+                {
                     "bench"
                 } else {
                     "pair"
@@ -72,7 +76,7 @@ async fn robot_paths(root: &str) -> Result<std::collections::BTreeMap<String, St
 }
 
 fn stand_in(offset: f64) -> Value {
-    json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+    json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_control_group": "arm",
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
 }
 
@@ -141,10 +145,10 @@ impl Server {
         let other_media = TcpListener::bind("127.0.0.1:0").await?;
         let media_address = reserved_media_address.unwrap_or(media.local_addr()?);
         let mut controllers = json!({
-            "pair": {"arms":{"left":stand_in(0.2), "right":stand_in(-0.2)},
+            "pair": {"control_groups":{"left":stand_in(0.2), "right":stand_in(-0.2)},
                 "deployment":{"mode":"stand_in"},
                 "media_address":media_address, "cameras":{"offline_camera":"/dev/video99"}},
-            "bench": {"arms":{"spare":stand_in(0.0)}, "deployment":{"mode":"stand_in"},
+            "bench": {"control_groups":{"spare":stand_in(0.0)}, "deployment":{"mode":"stand_in"},
                 "media_address":other_media.local_addr()?},
         });
         let settings = directory.join("server.json");
@@ -367,14 +371,18 @@ impl Server {
             loop {
                 let status = self.group.status().await?;
                 if matches!(status.controller, ControllerStatus::Online)
-                    && status.active_arms == expected
+                    && status.active_control_groups == expected
                     && status.configuration_id.is_some()
-                    && expected.iter().all(|arm| {
-                        status.arm_modes.get(*arm) == Some(&ArmMode::Disabled)
-                            && status.feedback_age_ms.get(*arm).is_some_and(|age| {
-                                Duration::from_millis(*age)
-                                    <= hebbian_contracts::MAX_LIVE_FEEDBACK_AGE
-                            })
+                    && expected.iter().all(|control_group| {
+                        status.control_group_modes.get(*control_group)
+                            == Some(&ControlGroupMode::Disabled)
+                            && status
+                                .feedback_age_ms
+                                .get(*control_group)
+                                .is_some_and(|age| {
+                                    Duration::from_millis(*age)
+                                        <= hebbian_contracts::MAX_LIVE_FEEDBACK_AGE
+                                })
                     })
                 {
                     self.follow_robot().await?;
@@ -402,7 +410,7 @@ impl Server {
             .post_work(self.url("commands"))
             .json(&json!({
                 "operation_id":operation_id, "server_instance_id":instance["id"],
-                "arm":"left", "command":command_body(command),
+                "control_group":"left", "command":command_body(command),
             }))
             .send()
             .await?)
@@ -414,11 +422,11 @@ impl Server {
             "server_instance_id":instance["id"],
             "purpose":"Rehome the simulated left arm",
             "required_cameras":cameras,
-            "program":{"kind":"source","job":{"steps":[{"arms":{"left":{"kind":"rehome"}}}]}},
+            "program":{"kind":"source","job":{"steps":[{"control_groups":{"left":{"kind":"rehome"}}}]}},
         }))
     }
 
-    async fn wait_mode(&self, mode: ArmMode) -> Result<()> {
+    async fn wait_mode(&self, mode: ControlGroupMode) -> Result<()> {
         timeout(STARTUP, async {
             loop {
                 let state: RobotState = self
@@ -429,11 +437,9 @@ impl Server {
                     .error_for_status()?
                     .json()
                     .await?;
-                if state
-                    .arms
-                    .iter()
-                    .any(|arm| arm.arm == "left" && arm.mode == mode)
-                {
+                if state.control_groups.iter().any(|control_group| {
+                    control_group.control_group == "left" && control_group.mode == mode
+                }) {
                     return Ok(());
                 }
                 sleep(Duration::from_millis(20)).await;
@@ -443,7 +449,7 @@ impl Server {
     }
 }
 
-async fn assert_single_arm_discovery(server: &Server) -> Result<()> {
+async fn assert_single_control_group_discovery(server: &Server) -> Result<()> {
     let state = server
         .http
         .get(server.url("state"))
@@ -454,9 +460,9 @@ async fn assert_single_arm_discovery(server: &Server) -> Result<()> {
     let state: RobotState = state.json().await?;
     assert_eq!(
         state
-            .arms
+            .control_groups
             .iter()
-            .map(|arm| arm.arm.as_str())
+            .map(|control_group| control_group.control_group.as_str())
             .collect::<Vec<_>>(),
         ["left"]
     );
@@ -471,7 +477,7 @@ async fn assert_single_arm_discovery(server: &Server) -> Result<()> {
         .http
         .get(server.operator_url("configuration"))
         .bearer_auth(&server.token)
-        .header("x-rua-expected-controller-arms", r#"["left"]"#)
+        .header("x-rua-expected-control-groups", r#"["left"]"#)
         .send()
         .await?;
     assert_eq!(stale_membership.status(), StatusCode::CONFLICT);
@@ -512,7 +518,7 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
     ];
     let pair = first.desired.configuration;
     let mut single = pair.clone();
-    single.arms.remove("right");
+    single.control_groups.remove("right");
     let plan = server.group.plan(single).await?;
     let changed = server.group.apply(&plan, CONFIRMED, None).await?;
     assert_eq!(changed.revision, 2);
@@ -525,13 +531,13 @@ async fn switch_retires_only_the_selected_group_and_keeps_history() -> Result<()
     .await??;
     let active = server.ready(&["left"]).await?;
     assert_ne!(active.configuration_id, first.configuration_id);
-    assert_eq!(active.provisioned_arms, ["left", "right"]);
+    assert_eq!(active.provisioned_control_groups, ["left", "right"]);
     assert_eq!(server.group.apply(&plan, CONFIRMED, None).await?, changed);
     assert_eq!(
         server.control("enable", &instance).await?.status(),
         StatusCode::CONFLICT
     );
-    assert_single_arm_discovery(&server).await?;
+    assert_single_control_group_discovery(&server).await?;
     let verified = server.group.verify(2, None).await?;
     assert_eq!(verified.verified_revision, Some(2));
     let history: Value = server
@@ -569,22 +575,22 @@ async fn camera_edits_keep_an_enabled_controller_attached() -> Result<()> {
     let server = Server::start(temporary.path(), None).await?;
     let initial = server.ready(&["left", "right"]).await?;
     server.connect().await?;
-    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    set_pair_mode(&server, "enable", ControlGroupMode::Holding).await?;
     server.end_session().await?;
 
     let mut target = initial.desired.configuration.clone();
     assert!(target.cameras.remove("offline_camera").is_some());
     let plan = server.group.plan(target).await?;
     let applied = server.group.apply(&plan, CONFIRMED, None).await?;
-    let resumed = wait_pair(&server, ArmMode::Holding).await?;
+    let resumed = wait_pair(&server, ControlGroupMode::Holding).await?;
     assert_eq!(resumed.configuration_id, initial.configuration_id);
     assert_eq!(resumed.applied_revision, Some(applied.revision));
 
     let plan = server.group.plan(initial.desired.configuration).await?;
     server.group.apply(&plan, CONFIRMED, None).await?;
-    let restored = wait_pair(&server, ArmMode::Holding).await?;
+    let restored = wait_pair(&server, ControlGroupMode::Holding).await?;
     assert_eq!(restored.configuration_id, initial.configuration_id);
-    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
+    set_pair_mode(&server, "disable_immediately", ControlGroupMode::Disabled).await?;
     Ok(())
 }
 
@@ -601,7 +607,7 @@ async fn shared_camera_with_a_persisted_port_mounts_on_startup() -> Result<()> {
             "verified_configuration": null,
             "configuration": {
                 "host": "camera-host",
-                "arms": {"spare": {}},
+                "control_groups": {"spare": {}},
                 "cameras": {"overview": {"port": "usb-overview"}}
             }
         }))?,
@@ -644,7 +650,7 @@ async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_cont
     .await?;
     let ready = server.ready(&["left", "right"]).await?;
     server.connect().await?;
-    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    set_pair_mode(&server, "enable", ControlGroupMode::Holding).await?;
     server.end_session().await?;
 
     let cameras = format!("{}/v1/cameras", server.root);
@@ -701,10 +707,10 @@ async fn camera_links_and_publisher_moves_apply_live_without_restarting_the_cont
         if let Some(allowed) = pair_publishes {
             assert_eq!(publish().await? != reqwest::StatusCode::FORBIDDEN, allowed);
         }
-        let current = wait_pair(&server, ArmMode::Holding).await?;
+        let current = wait_pair(&server, ControlGroupMode::Holding).await?;
         assert_eq!(current.configuration_id, ready.configuration_id);
     }
-    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
+    set_pair_mode(&server, "disable_immediately", ControlGroupMode::Disabled).await?;
     Ok(())
 }
 
@@ -715,7 +721,7 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
     let first = server.ready(&["left", "right"]).await?;
     let instance = server.get("instance").await?;
     let mut target = first.desired.configuration;
-    target.arms.remove("right");
+    target.control_groups.remove("right");
     let put = || {
         server
             .http
@@ -745,10 +751,10 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
         .control("enable", &instance)
         .await?
         .error_for_status()?;
-    server.wait_mode(ArmMode::Holding).await?;
+    server.wait_mode(ControlGroupMode::Holding).await?;
     assert_eq!(
-        server.group.status().await?.arm_modes["left"],
-        ArmMode::Holding
+        server.group.status().await?.control_group_modes["left"],
+        ControlGroupMode::Holding
     );
     assert!(server.group.reserve(1).await.is_err());
     let plan = server.group.plan(target).await?;
@@ -758,7 +764,7 @@ async fn maintenance_is_authorized_conditional_and_excludes_new_work() -> Result
         .control("disable", &instance)
         .await?
         .error_for_status()?;
-    server.wait_mode(ArmMode::Disabled).await?;
+    server.wait_mode(ControlGroupMode::Disabled).await?;
     server.end_session().await?;
     let held = server.group.reserve(1).await?;
     assert!(
@@ -822,10 +828,10 @@ async fn the_last_client_to_leave_ends_the_session() -> Result<()> {
         .control("enable", &instance)
         .await?
         .error_for_status()?;
-    server.wait_mode(ArmMode::Holding).await?;
+    server.wait_mode(ControlGroupMode::Holding).await?;
 
     let mut target = ready.desired.configuration;
-    target.arms.remove("right");
+    target.control_groups.remove("right");
     let refused = server.group.plan(target.clone()).await;
     let refused = match refused {
         Ok(plan) => server.group.apply(&plan, CONFIRMED, None).await.err(),
@@ -856,15 +862,15 @@ async fn the_last_client_to_leave_ends_the_session() -> Result<()> {
         }
     ));
 
-    // INVARIANT: Ending a session keeps the arm's torque, and disabling needs no session.
-    server.wait_mode(ArmMode::Holding).await?;
+    // INVARIANT: Ending a session keeps the control group's torque, and disabling needs no session.
+    server.wait_mode(ControlGroupMode::Holding).await?;
     let rehome = server.rehome(&instance, &[]).send().await?;
     assert_eq!(rehome.status(), StatusCode::CONFLICT);
     server
         .control("disable", &instance)
         .await?
         .error_for_status()?;
-    server.wait_mode(ArmMode::Disabled).await?;
+    server.wait_mode(ControlGroupMode::Disabled).await?;
 
     let stored: Value = server
         .http
@@ -954,7 +960,7 @@ async fn only_the_workspace_that_ran_a_session_can_download_its_recording() -> R
     let response = download(&named).send().await?.error_for_status()?;
     assert_eq!(
         response.headers()["content-disposition"],
-        "attachment; filename=\"left-arm-2026-12-17-1420.mcap\""
+        "attachment; filename=\"left-control group-2026-12-17-1420.mcap\""
     );
     assert_eq!(response.text().await?, "own");
     let resumed = download(path).header("range", "bytes=1-").send().await?;
@@ -1021,12 +1027,12 @@ async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Res
     let enable = || server.control_with_id("enable", &instance, id);
     let accepted = enable().await?.error_for_status()?.json::<Value>().await?;
     assert_eq!(accepted["status"], "accepted");
-    server.wait_mode(ArmMode::Holding).await?;
+    server.wait_mode(ControlGroupMode::Holding).await?;
     server
         .control("disable", &instance)
         .await?
         .error_for_status()?;
-    server.wait_mode(ArmMode::Disabled).await?;
+    server.wait_mode(ControlGroupMode::Disabled).await?;
     server.end_session().await?;
     let reservation = server.group.reserve(1).await?;
     assert_eq!(
@@ -1049,8 +1055,8 @@ async fn retained_control_ids_replay_or_conflict_before_new_work_checks() -> Res
             .group
             .status_in_maintenance(&reservation)
             .await?
-            .arm_modes["left"],
-        ArmMode::Disabled
+            .control_group_modes["left"],
+        ControlGroupMode::Disabled
     );
     Ok(())
 }
@@ -1100,7 +1106,7 @@ async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
         .control("enable", &instance)
         .await?
         .error_for_status()?;
-    server.wait_mode(ArmMode::Holding).await?;
+    server.wait_mode(ControlGroupMode::Holding).await?;
 
     pause.send_replace(true);
     let job = tokio::spawn(server.rehome(&instance, &["wrist"]).send());
@@ -1114,7 +1120,7 @@ async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
     assert_eq!(result.status(), StatusCode::CONFLICT);
     assert!(result.text().await?.contains("superseded by a stop"));
     media.abort();
-    server.wait_mode(ArmMode::Holding).await?;
+    server.wait_mode(ControlGroupMode::Holding).await?;
     Ok(())
 }
 
@@ -1129,7 +1135,7 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         .control("enable", &instance)
         .await?
         .error_for_status()?;
-    server.wait_mode(ArmMode::Holding).await?;
+    server.wait_mode(ControlGroupMode::Holding).await?;
     std::fs::rename(
         temporary.path().join("configurations"),
         temporary.path().join("unavailable"),
@@ -1139,14 +1145,14 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         server.rehome(&instance, &[]).send().await?.status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    // WHY: Without its configuration the server cannot confirm that it may move the arm.
+    // WHY: Without its configuration the server cannot confirm that it may move the control_group.
     for command in ["stop", "disable_immediately"] {
         server
             .control(command, &instance)
             .await?
             .error_for_status()?;
     }
-    server.wait_mode(ArmMode::Disabled).await?;
+    server.wait_mode(ControlGroupMode::Disabled).await?;
     assert_eq!(
         server.control("enable", &instance).await?.status(),
         StatusCode::SERVICE_UNAVAILABLE
@@ -1160,7 +1166,7 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         .control("enable", &instance)
         .await?
         .error_for_status()?;
-    server.wait_mode(ArmMode::Holding).await?;
+    server.wait_mode(ControlGroupMode::Holding).await?;
     Ok(())
 }
 
@@ -1177,7 +1183,7 @@ async fn a_gateway_requires_the_full_provisioned_membership_and_a_separate_opera
     .await?;
     let management = || server.http.get(server.operator_url("configuration"));
     let canonical = || management().bearer_auth(&server.token);
-    let header = "x-rua-expected-controller-arms";
+    let header = "x-rua-expected-control-groups";
     let provisioned = r#"["left","right"]"#;
     for unauthorized in [
         management().header(header, provisioned),
@@ -1256,7 +1262,7 @@ async fn an_interrupted_assignment_cannot_keep_the_session_when_the_original_lay
     let writer = Server::configured(other.path(), &authority, None, false).await?;
     writer.ready(&["left", "right"]).await?;
     let mut single = pair.clone();
-    single.arms.remove("right");
+    single.control_groups.remove("right");
     let change = writer.group.plan(single).await?;
     writer.group.apply(&change, CONFIRMED, None).await?;
     // INVARIANT: A participant cannot depend on an operator reading status
@@ -1308,7 +1314,7 @@ async fn an_idle_peer_retires_streams_after_a_shared_assignment_changes() -> Res
     let writer = Server::configured(other.path(), &authority, None, false).await?;
     writer.ready(&["left", "right"]).await?;
     let mut stream = original.stream("events").await?;
-    single.arms.remove("right");
+    single.control_groups.remove("right");
     let change = writer.group.plan(single).await?;
     writer.group.apply(&change, CONFIRMED, None).await?;
     timeout(Duration::from_secs(10), async {
@@ -1408,7 +1414,11 @@ async fn early_manifest(
     }
     drop(history);
     let manifest = timeout(STARTUP, first).await??.into_inner();
-    Ok(manifest.arms.into_iter().map(|arm| arm.name).collect())
+    Ok(manifest
+        .control_groups
+        .into_iter()
+        .map(|control_group| control_group.name)
+        .collect())
 }
 
 #[tokio::test]
@@ -1417,11 +1427,11 @@ async fn an_enrolled_controller_waits_for_the_first_installation() -> Result<()>
     let directory = temporary.path();
     let address = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
     let credential = super::remote_credential("pair")?;
-    let (server, arms) = tokio::try_join!(
+    let (server, control_groups) = tokio::try_join!(
         Server::start(directory, Some(address)),
         early_manifest(address, &credential, lock_history(directory)?),
     )?;
-    assert_eq!(arms, ["left", "right"]);
+    assert_eq!(control_groups, ["left", "right"]);
     assert_eq!(server.group.status().await?.applied_revision, Some(1));
     Ok(())
 }
@@ -1471,14 +1481,18 @@ async fn a_controller_cannot_attach_to_a_superseded_peer_with_a_previous_manifes
         .await?
         .desired
         .configuration;
-    single.arms.remove("right");
+    single.control_groups.remove("right");
     let change = writer.group.plan(single).await?;
     writer.group.apply(&change, CONFIRMED, None).await?;
     let rejected = connect_controller(
         endpoint.clone(),
         &credential,
         ControllerInstanceId([3; 16]),
-        manifest.arms.into_iter().map(|arm| arm.name).collect(),
+        manifest
+            .control_groups
+            .into_iter()
+            .map(|control_group| control_group.name)
+            .collect(),
         Uuid::from_slice(&manifest.configuration_id)?,
     )
     .await
@@ -1524,12 +1538,16 @@ async fn a_controller_waiting_for_feedback_can_be_reconfigured() -> Result<()> {
         endpoint,
         &credential,
         ControllerInstanceId([4; 16]),
-        manifest.arms.into_iter().map(|arm| arm.name).collect(),
+        manifest
+            .control_groups
+            .into_iter()
+            .map(|control_group| control_group.name)
+            .collect(),
         Uuid::from_slice(&manifest.configuration_id)?,
     )
     .await?;
     let mut configuration = server.group.status().await?.desired.configuration;
-    configuration.arms.remove("right");
+    configuration.control_groups.remove("right");
     let plan = server.group.plan(configuration).await?;
     let applied = server.group.apply(&plan, CONFIRMED, None).await?;
     assert_eq!(applied.revision, 2);
@@ -1584,7 +1602,7 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
             .is_err()
     );
     let mut changed = first.desired.configuration;
-    changed.arms.remove("right");
+    changed.control_groups.remove("right");
     let plan = server.group.plan(changed).await?;
     server.group.apply(&plan, CONFIRMED, None).await?;
     assert_eq!(
@@ -1609,8 +1627,11 @@ async fn enrolled_controller_fetches_the_new_assignment_over_the_same_tls_endpoi
                 && status.feedback_age_ms.is_empty()
             {
                 assert!(status.configuration_id.is_none());
-                assert_eq!(status.arm_modes.get("left"), Some(&ArmMode::Disabled));
-                assert_eq!(status.arm_modes.len(), 1);
+                assert_eq!(
+                    status.control_group_modes.get("left"),
+                    Some(&ControlGroupMode::Disabled)
+                );
+                assert_eq!(status.control_group_modes.len(), 1);
                 return Ok::<_, anyhow::Error>(());
             }
             sleep(Duration::from_millis(30)).await;
@@ -1633,7 +1654,7 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     let saved = temporary.path().join("saved-history");
     std::fs::rename(&folder, &saved)?;
     std::fs::write(&folder, b"unavailable")?;
-    desired.arms.remove("right");
+    desired.control_groups.remove("right");
     let restore = server.group.plan(desired).await?;
     assert!(server.group.apply(&restore, CONFIRMED, None).await.is_err());
     let blocked = server.group.status().await?;
@@ -1650,12 +1671,12 @@ async fn interrupted_activation_retries_the_committed_revision_without_increment
     );
     std::fs::remove_file(&folder)?;
     std::fs::rename(saved, &folder)?;
-    let (retry, arms) = tokio::join!(
+    let (retry, control_groups) = tokio::join!(
         server.group.apply(&restore, CONFIRMED, None),
         early_manifest(address, &credential, lock_history(temporary.path())?),
     );
     assert_eq!(retry?.revision, 2);
-    assert_eq!(arms?, ["left"]);
+    assert_eq!(control_groups?, ["left"]);
     assert_eq!(server.group.status().await?.applied_revision, Some(2));
     Ok(())
 }
@@ -1682,14 +1703,14 @@ fn command_body(command: &str) -> Value {
     }
 }
 
-async fn set_pair_mode(server: &Server, command: &str, mode: ArmMode) -> Result<()> {
+async fn set_pair_mode(server: &Server, command: &str, mode: ControlGroupMode) -> Result<()> {
     let instance = server.get("instance").await?;
-    for arm in ["left", "right"] {
+    for control_group in ["left", "right"] {
         server
             .post_work(server.url("commands"))
             .json(&json!({
                 "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
-                "arm":arm, "command":command_body(command),
+                "control_group":control_group, "command":command_body(command),
             }))
             .send()
             .await?
@@ -1699,16 +1720,20 @@ async fn set_pair_mode(server: &Server, command: &str, mode: ArmMode) -> Result<
     Ok(())
 }
 
-async fn wait_pair(server: &Server, mode: ArmMode) -> Result<ConfigurationStatus> {
+async fn wait_pair(server: &Server, mode: ControlGroupMode) -> Result<ConfigurationStatus> {
     timeout(STARTUP, async {
         loop {
             let status = server.group.status().await?;
             if matches!(status.controller, ControllerStatus::Online)
-                && ["left", "right"].iter().all(|arm| {
-                    status.arm_modes.get(*arm) == Some(&mode)
-                        && status.feedback_age_ms.get(*arm).is_some_and(|age| {
-                            Duration::from_millis(*age) <= hebbian_contracts::MAX_LIVE_FEEDBACK_AGE
-                        })
+                && ["left", "right"].iter().all(|control_group| {
+                    status.control_group_modes.get(*control_group) == Some(&mode)
+                        && status
+                            .feedback_age_ms
+                            .get(*control_group)
+                            .is_some_and(|age| {
+                                Duration::from_millis(*age)
+                                    <= hebbian_contracts::MAX_LIVE_FEEDBACK_AGE
+                            })
                 })
             {
                 server.follow_robot().await?;
@@ -1718,7 +1743,7 @@ async fn wait_pair(server: &Server, mode: ArmMode) -> Result<ConfigurationStatus
         }
     })
     .await
-    .with_context(|| format!("Waiting for both arms to report {mode:?}"))?
+    .with_context(|| format!("Waiting for both control groups to report {mode:?}"))?
 }
 
 async fn wait_for_readiness(
@@ -1884,7 +1909,7 @@ async fn exercise_gateway_outage(outage: Duration) -> Result<()> {
         .spawn()?;
     let initial = server.ready(&["left", "right"]).await?;
     server.connect().await?;
-    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    set_pair_mode(&server, "enable", ControlGroupMode::Holding).await?;
     server.end_session().await?;
     proxy.abort();
     let _ = proxy.await;
@@ -1892,7 +1917,7 @@ async fn exercise_gateway_outage(outage: Duration) -> Result<()> {
     sleep(outage).await;
     let replacement = forward(TcpListener::bind(("127.0.0.1", port)).await?);
     wait_for_readiness(&server.http, worker_health, StatusCode::OK).await?;
-    let resumed = wait_pair(&server, ArmMode::Holding).await?;
+    let resumed = wait_pair(&server, ControlGroupMode::Holding).await?;
     let metrics = server
         .http
         .get(format!("http://{worker_health}/metrics"))
@@ -1910,7 +1935,7 @@ async fn exercise_gateway_outage(outage: Duration) -> Result<()> {
     assert!(initial.motor_runtime_id.is_some());
     assert_eq!(initial.motor_runtime_id, resumed.motor_runtime_id);
     server.connect().await?;
-    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
+    set_pair_mode(&server, "disable_immediately", ControlGroupMode::Disabled).await?;
     stop_service(&mut worker).await?;
     stop_service(&mut motor.0).await?;
     replacement.abort();
@@ -1937,7 +1962,7 @@ async fn healthy_motor_loops_hold_through_a_controller_outage() -> Result<()> {
     let mut connection = controller.spawn()?;
     server.ready(&["left", "right"]).await?;
     let original = server.connect().await?.session;
-    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    set_pair_mode(&server, "enable", ControlGroupMode::Holding).await?;
     let socket = temporary.path().join("motor/motor.sock");
     let configuration = fetch_controller_manifest(
         hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
@@ -2008,7 +2033,7 @@ async fn healthy_motor_loops_hold_through_a_controller_outage() -> Result<()> {
     }
     assert!(motor.0.try_wait()?.is_none());
     let mut replacement = controller.spawn()?;
-    wait_pair(&server, ArmMode::Holding).await?;
+    wait_pair(&server, ControlGroupMode::Holding).await?;
     server.assert_active_session(&original).await?;
     stop_service(&mut motor.0).await?;
     stop_service(&mut replacement).await?;
@@ -2079,7 +2104,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         wait_for_readiness(&server.http, address, StatusCode::OK).await?;
     }
     let original = server.connect().await?.session;
-    set_pair_mode(&server, "enable", ArmMode::Holding).await?;
+    set_pair_mode(&server, "enable", ControlGroupMode::Holding).await?;
     assert!(server.group.reserve(1).await.is_err());
     let receipt_path = temporary.path().join("motor/motor.lock");
     let public_id = Uuid::parse_str(initial.motor_runtime_id.as_deref().context("runtime")?)?;
@@ -2107,7 +2132,7 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
     // INVARIANT: An invalid candidate must leave the original handoff window open for rollback.
     reject_incompatible_worker(&temporary.path().join("motor/motor.sock")).await?;
     let mut second = controller.spawn()?;
-    let resumed = wait_pair(&server, ArmMode::Holding).await?;
+    let resumed = wait_pair(&server, ControlGroupMode::Holding).await?;
     for address in [motor_health, worker_health] {
         wait_for_readiness(&server.http, address, StatusCode::OK).await?;
     }
@@ -2128,9 +2153,9 @@ async fn controller_update_preserves_the_supervised_pair_and_rejects_configurati
         .status_for_motor_attachment(&reservation, replacement)
         .await?;
     assert!(motor.0.try_wait()?.is_none());
-    set_pair_mode(&server, "disable_immediately", ArmMode::Disabled).await?;
+    set_pair_mode(&server, "disable_immediately", ControlGroupMode::Disabled).await?;
     let mut target = resumed.desired.configuration;
-    target.arms.remove("right");
+    target.control_groups.remove("right");
     let plan = server.group.plan(target).await?;
     assert!(
         server
@@ -2301,7 +2326,7 @@ async fn a_changed_setup_is_a_new_robot_and_the_old_one_answers_gone() -> Result
 
     let mut moved = initial.desired.configuration.clone();
     moved
-        .arms
+        .control_groups
         .get_mut("left")
         .context("Missing left arm")?
         .base_pose = Some(hebbian_contracts::BasePose {
@@ -2367,7 +2392,11 @@ async fn a_remote_controller_names_the_board_its_robot_already_ran_on() -> Resul
         hebbian_rua_controller_cloud::controller_channel(endpoint),
         &credential,
         ControllerInstanceId([5; 16]),
-        manifest.arms.into_iter().map(|arm| arm.name).collect(),
+        manifest
+            .control_groups
+            .into_iter()
+            .map(|control_group| control_group.name)
+            .collect(),
         Uuid::from_slice(&manifest.configuration_id)?,
         Some("100000003E2A9F1C".to_owned()),
     )
@@ -2399,7 +2428,7 @@ async fn corrections_relate_robots_that_share_no_part(
     second: &str,
     third: &str,
 ) -> Result<()> {
-    // WHY: Simulated arms report no USB controller, so these robots share no
+    // WHY: Simulated control groups report no USB controller, so these robots share no
     // part; only a correction relates them, and a later one undoes it.
     let id = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
     let operator = hebbian_rua::RuaApi::open(&server.root, Some(&server.token))?;
@@ -2412,7 +2441,7 @@ async fn corrections_relate_robots_that_share_no_part(
     let correction = |correction| hebbian_contracts::RobotCorrectionRequest {
         correction,
         author: "operator".into(),
-        reason: "same arms, remounted".into(),
+        reason: "same control groups, remounted".into(),
     };
     operator
         .record_robot_correction(&correction(hebbian_contracts::RobotCorrection::SameSetup {
@@ -2446,7 +2475,7 @@ async fn corrections_relate_robots_that_share_no_part(
     Ok(())
 }
 
-async fn robot_with_arm(server: &Server, arm: &str) -> Result<Option<String>> {
+async fn robot_with_control_group(server: &Server, control_group: &str) -> Result<Option<String>> {
     let robots: Vec<hebbian_contracts::Robot> = server
         .http
         .get(format!("{}/v1/robots", server.root))
@@ -2457,7 +2486,12 @@ async fn robot_with_arm(server: &Server, arm: &str) -> Result<Option<String>> {
         .await?;
     Ok(robots
         .into_iter()
-        .find(|robot| robot.arms.iter().any(|entry| entry.name == arm))
+        .find(|robot| {
+            robot
+                .control_groups
+                .iter()
+                .any(|entry| entry.name == control_group)
+        })
         .map(|robot| format!("{}/v1/robots/{}", server.root, robot.id)))
 }
 
@@ -2466,7 +2500,7 @@ async fn start_slow_move(
     server: &Server,
     robot: &str,
     instance: &Value,
-    arm: &str,
+    control_group: &str,
 ) -> Result<String> {
     timeout(STARTUP, async {
         // WHY: A controller that has just started is not ready for a session yet.
@@ -2481,7 +2515,7 @@ async fn start_slow_move(
                 .post_work(format!("{robot}/commands"))
                 .json(&json!({
                     "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
-                    "arm":arm, "command":{"kind":"enable"},
+                    "control_group":control_group, "command":{"kind":"enable"},
                 }))
                 .send()
                 .await?;
@@ -2502,11 +2536,9 @@ async fn start_slow_move(
                 .error_for_status()?
                 .json()
                 .await?;
-            if state
-                .arms
-                .iter()
-                .any(|entry| entry.arm == arm && entry.mode == ArmMode::Holding)
-            {
+            if state.control_groups.iter().any(|entry| {
+                entry.control_group == control_group && entry.mode == ControlGroupMode::Holding
+            }) {
                 return Ok::<_, anyhow::Error>(());
             }
             sleep(Duration::from_millis(20)).await;
@@ -2519,7 +2551,7 @@ async fn start_slow_move(
             "request_id":Uuid::new_v4(),
             "server_instance_id":instance["id"],
             "purpose":"Move slowly while the fleet changes",
-            "program":{"kind":"source","job":{"steps":[{"arms":{(arm):{
+            "program":{"kind":"source","job":{"steps":[{"control_groups":{(control_group):{
                 "kind":"move", "goal":{"kind":"joints","joints":[1.0,-0.5,0.5,0.0,0.0]},
                 "max_joint_speed":0.02
             }}}]}},
@@ -2546,7 +2578,7 @@ async fn end_session_and_stop(
     server: &Server,
     robot: &str,
     instance: &Value,
-    arm: &str,
+    control_group: &str,
 ) -> Result<()> {
     let session: RobotSession = server
         .http
@@ -2561,7 +2593,7 @@ async fn end_session_and_stop(
             "commands",
             json!({
                 "operation_id":Uuid::new_v4(), "server_instance_id":instance["id"],
-                "arm":arm, "command":{"kind":"stop"},
+                "control_group":control_group, "command":{"kind":"stop"},
             }),
         ),
     ] {
@@ -2663,11 +2695,11 @@ async fn controllers_join_and_retire_while_another_keeps_its_robot_and_job() -> 
         .send()
         .await?;
     assert_eq!(operator.status(), StatusCode::NOT_FOUND);
-    assert_eq!(robot_with_arm(&server, "extra").await?, None);
+    assert_eq!(robot_with_control_group(&server, "extra").await?, None);
 
     // INVARIANT: The other controller kept its robot, its runtime and its job throughout.
     assert_eq!(
-        robot_with_arm(&server, "left").await?,
+        robot_with_control_group(&server, "left").await?,
         Some(pair_robot.clone())
     );
     assert_eq!(server.get("instance").await?, pair_instance);
@@ -2689,7 +2721,7 @@ async fn add_extra_controller(server: &Server) -> Result<(String, String)> {
         .header("If-None-Match", "*")
         .json(&json!({
             "deployment": {"mode": "stand_in"},
-            "arms": {"extra": stand_in(0.4)},
+            "control_groups": {"extra": stand_in(0.4)},
             "media_address": extra_media,
         }))
         .send()
@@ -2698,7 +2730,7 @@ async fn add_extra_controller(server: &Server) -> Result<(String, String)> {
     assert_eq!(created.headers()["etag"], "\"1\"");
     let extra_robot = timeout(STARTUP, async {
         loop {
-            if let Some(robot) = robot_with_arm(server, "extra").await? {
+            if let Some(robot) = robot_with_control_group(server, "extra").await? {
                 return Ok::<_, anyhow::Error>(robot);
             }
             sleep(Duration::from_millis(50)).await;

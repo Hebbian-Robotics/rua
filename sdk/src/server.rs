@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use backon::Retryable as _;
 use hebbian_contracts::{
-    ArmCommand, ArmRecord, CommandAnswer, CommandOutcome, CommandRecord, CommandSubmissionRequest,
-    ControlCommand, Job, JobContinuation, JobProgram, JobRun, JobStep, PoseOrientation,
-    PosePreviewBatchRequest, PosePreviewCandidate, PreviewPose, RejectionReason, RobotState,
-    RunEvent, ServerInstance, SubmitJobRunRequest, TraceContext, TraceSpan,
+    CommandAnswer, CommandOutcome, CommandRecord, CommandSubmissionRequest, ControlCommand,
+    ControlGroupCommand, ControlGroupRecord, Job, JobContinuation, JobProgram, JobRun, JobStep,
+    PoseOrientation, PosePreviewBatchRequest, PosePreviewCandidate, PreviewPose, RejectionReason,
+    RobotState, RunEvent, ServerInstance, SubmitJobRunRequest, TraceContext, TraceSpan,
 };
 use tokio::sync::{Mutex, broadcast, watch};
 
@@ -34,7 +34,7 @@ pub const DEFAULT_MEDIA_SERVER: &str = "http://127.0.0.1:8781";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
-/// Disabling an arm answers only after the arm returns home.
+/// Disabling a control group answers only after the control group returns home.
 const RETURN_HOME_TIMEOUT: Duration = Duration::from_mins(5);
 /// How long a command's outcome is awaited across a lost connection.
 const DISCONNECT_PATIENCE: Duration = Duration::from_secs(30);
@@ -73,7 +73,7 @@ impl ConnectOptions {
     }
 }
 
-/// What a command carries beyond its arm and body.
+/// What a command carries beyond its control group and body.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommandOptions {
@@ -81,15 +81,15 @@ pub struct CommandOptions {
     pub required_cameras: Vec<hebbian_contracts::SnapshotName>,
     /// The operation identity to use for retries, status, and cancellation.
     pub operation_id: Option<uuid::Uuid>,
-    /// Optional joint acceleration cap for planned arm moves, in rad/s².
+    /// Optional joint acceleration cap for planned control group moves, in rad/s².
     pub max_joint_acceleration: Option<f64>,
-    /// Optional joint jerk cap for planned arm moves, in rad/s³.
+    /// Optional joint jerk cap for planned control group moves, in rad/s³.
     pub max_joint_jerk: Option<f64>,
     /// The caller's trace context; the command's record carries it.
     pub trace_context: Option<TraceContext>,
     pub job_trace_context: Option<hebbian_contracts::JobTraceContext>,
-    /// Per arm, the revision the caller last read (`ArmState::revision`); the
-    /// server refuses a command as `StaleRevision` once that arm's revision has
+    /// Per control group, the revision the caller last read (`ControlGroupState::revision`); the
+    /// server refuses a command as `StaleRevision` once that control group's revision has
     /// moved on, so nothing acts on an interrupted view of the world.
     pub expected_revisions: BTreeMap<String, u64>,
 }
@@ -171,19 +171,19 @@ impl JobRunHandle {
         }
     }
 
-    /// Wait for a single-arm motion and return its command record.
+    /// Wait for a single-group motion and return its command record.
     ///
     /// # Errors
     /// Returns a refusal or an incomplete outcome.
     async fn wait_for_command(&self) -> Result<CommandRecord> {
         let records = self.wait_for_motion_records().await?;
-        let [entry]: [ArmRecord; 1] = records
+        let [entry]: [ControlGroupRecord; 1] = records
             .try_into()
-            .map_err(|_| Error::Connection("expected one arm record".into()))?;
+            .map_err(|_| Error::Connection("expected one control group record".into()))?;
         completed(entry.record)
     }
 
-    async fn wait_for_motion_records(&self) -> Result<Vec<ArmRecord>> {
+    async fn wait_for_motion_records(&self) -> Result<Vec<ControlGroupRecord>> {
         let run = self.wait().await?;
         if run.requested_steps.len() != 1 {
             return Err(Error::Connection("expected a one-step motion job".into()));
@@ -710,7 +710,7 @@ impl RuaClient {
         .map_err(|_| Error::Timeout("the server state"))?
     }
 
-    /// Waits for a state frame that satisfies `predicate`, for example every arm
+    /// Waits for a state frame that satisfies `predicate`, for example every control group
     /// reporting a sample after the server starts, and returns it. Checks the
     /// latest frame first.
     ///
@@ -795,19 +795,19 @@ impl RuaClient {
 
     async fn run_single_submission(
         &self,
-        arm: &str,
+        control_group: &str,
         command: ControlCommand,
         options: CommandOptions,
-    ) -> Result<Vec<ArmRecord>> {
+    ) -> Result<Vec<ControlGroupRecord>> {
         let submission = CommandSubmissionRequest {
             operation_id: options
                 .operation_id
                 .unwrap_or_else(uuid::Uuid::new_v4)
                 .to_string(),
             server_instance_id: self.submission_instance().await?,
-            arm: arm.to_owned(),
+            control_group: control_group.to_owned(),
             command,
-            expected_revision: options.expected_revisions.get(arm).copied(),
+            expected_revision: options.expected_revisions.get(control_group).copied(),
             trace_context: options.trace_context,
         };
         self.submit_and_finish_command(
@@ -834,7 +834,7 @@ impl RuaClient {
         server_instance_id: &str,
         submission_timeout: Duration,
         submit: impl Fn() -> SubmissionFuture + Send,
-    ) -> Result<Vec<ArmRecord>> {
+    ) -> Result<Vec<ControlGroupRecord>> {
         if let CommandAnswer::Refused { reason, detail } =
             retry_operation_request_within(submission_timeout, submit).await?
         {
@@ -871,12 +871,12 @@ impl RuaClient {
     /// Returns a server refusal or an incomplete outcome.
     pub async fn run_control(
         &self,
-        arm: &str,
+        control_group: &str,
         command: ControlCommand,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        let [finished]: [ArmRecord; 1] = self
-            .run_single_submission(arm, command, options)
+        let [finished]: [ControlGroupRecord; 1] = self
+            .run_single_submission(control_group, command, options)
             .await?
             .try_into()
             .map_err(|_| Error::Connection("expected one finished record".into()))?;
@@ -885,13 +885,16 @@ impl RuaClient {
 
     pub(crate) async fn run_rehome_step(
         &self,
-        arm: &str,
+        control_group: &str,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        self.start_motion_step(JobStep::single(arm, ArmCommand::Rehome), options)
-            .await?
-            .wait_for_command()
-            .await
+        self.start_motion_step(
+            JobStep::single(control_group, ControlGroupCommand::Rehome),
+            options,
+        )
+        .await?
+        .wait_for_command()
+        .await
     }
 
     async fn start_motion_step(
@@ -902,7 +905,7 @@ impl RuaClient {
         let expected_revisions = options
             .expected_revisions
             .into_iter()
-            .filter(|(arm, _)| step.arms.contains_key(arm))
+            .filter(|(control_group, _)| step.control_groups.contains_key(control_group))
             .collect();
         self.start_job_execution_with(
             Job { steps: vec![step] },
@@ -941,7 +944,7 @@ impl RuaClient {
         })
     }
 
-    async fn motion_records(&self, run: JobRun) -> Result<Vec<ArmRecord>> {
+    async fn motion_records(&self, run: JobRun) -> Result<Vec<ControlGroupRecord>> {
         let records = run.steps.into_iter().flatten().collect::<Vec<_>>();
         if records.is_empty()
             && let hebbian_contracts::JobRunPhase::Stopped { failure } = run.phase
@@ -956,13 +959,13 @@ impl RuaClient {
                     | hebbian_contracts::ExecutionFailure::Cancellation { .. }
                     | hebbian_contracts::ExecutionFailure::Authority { .. }
                     | hebbian_contracts::ExecutionFailure::Runtime { .. } => {
-                        RejectionReason::ArmBusy
+                        RejectionReason::ControlGroupBusy
                     }
                 },
                 detail: failure.detail().to_owned(),
             });
         }
-        // WHY: The completion reply can reach the client ahead of its arm-state event.
+        // WHY: The completion reply can reach the client ahead of its control group-state event.
         let _ = tokio::time::timeout(
             REPLY_TIMEOUT,
             self.reader.observations().wait_for(|inner| {
@@ -974,13 +977,13 @@ impl RuaClient {
                     .iter()
                     .filter(|entry| !entry.record.is_pending())
                     .all(|entry| {
-                        state.arms.iter().any(|arm| {
-                            arm.arm == entry.arm
-                                && arm.active_command.as_ref().is_none_or(|active| {
+                        state.control_groups.iter().any(|control_group| {
+                            control_group.control_group == entry.control_group
+                                && control_group.active_command.as_ref().is_none_or(|active| {
                                     active.command_id != entry.record.command_id
                                 })
-                                && (arm.sampled_unix_nano.is_none()
-                                    || arm.last_command.as_ref().is_some_and(|last| {
+                                && (control_group.sampled_unix_nano.is_none()
+                                    || control_group.last_command.as_ref().is_some_and(|last| {
                                         last.command_id == entry.record.command_id
                                             || last.finished_unix_nano()
                                                 >= entry.record.finished_unix_nano()
@@ -1013,8 +1016,8 @@ impl RuaClient {
                     .then(|| Err(Error::Connection(EVENT_STREAM_CLOSED.into())))
             }
         });
-        let ArmRecord {
-            arm: command_arm,
+        let ControlGroupRecord {
+            control_group: command_control_group,
             record,
         } = tokio::select! {
             record = finished => record?,
@@ -1025,10 +1028,10 @@ impl RuaClient {
                 )));
             }
         };
-        // CONSTRAINT: The server shows a command as its arm's last command only once it finished and
-        // its resting sample was handled, so a state read afterwards shows where the arm
+        // CONSTRAINT: The server shows a command as its control group's last command only once it finished and
+        // its resting sample was handled, so a state read afterwards shows where the control group
         // came to rest. Commands that finish in one cycle show only the latest, so the
-        // wait ends at that arm's last command that finished at or after this one. A lost
+        // wait ends at that control group's last command that finished at or after this one. A lost
         // connection ends it too.
         let finished_unix_nano = record.finished_unix_nano();
         stream
@@ -1036,15 +1039,19 @@ impl RuaClient {
                 let Some(state) = &inner.state else {
                     return (!inner.is_connected()).then_some(());
                 };
-                let arm = state.arms.iter().find(|arm| arm.arm == command_arm)?;
-                if arm
+                let control_group = state
+                    .control_groups
+                    .iter()
+                    .find(|control_group| control_group.control_group == command_control_group)?;
+                if control_group
                     .active_command
                     .as_ref()
                     .is_some_and(|active| active.command_id.as_str() == command_id)
                 {
                     return None;
                 }
-                arm.last_command
+                control_group
+                    .last_command
                     .as_ref()
                     .is_some_and(|last| {
                         last.command_id.as_str() == command_id
@@ -1056,19 +1063,19 @@ impl RuaClient {
         Ok(record)
     }
 
-    /// Where an arm would take the tool toward each of several independent poses, in input
+    /// Where a control group would take the tool toward each of several independent poses, in input
     /// order; nothing moves. Each answer is a projection or a refusal, never an error for the
     /// whole batch. Candidate ids are generated here.
     ///
     /// # Errors
-    /// Connection or HTTP failures; an unknown arm.
+    /// Connection or HTTP failures; an unknown control group.
     pub async fn preview_pose_candidates(
         &self,
-        arm: &str,
+        control_group: &str,
         candidates: Vec<(Option<String>, PreviewPose)>,
     ) -> Result<Vec<hebbian_contracts::PosePreviewCandidateResult>> {
         let request = PosePreviewBatchRequest {
-            arm: arm.to_owned(),
+            control_group: control_group.to_owned(),
             poses: candidates
                 .into_iter()
                 .map(|(label, pose)| PosePreviewCandidate {
@@ -1098,30 +1105,33 @@ impl RuaClient {
             .collect()
     }
 
-    pub(crate) async fn arm_state(&self, arm: &str) -> Result<hebbian_contracts::ArmState> {
+    pub(crate) async fn control_group_state(
+        &self,
+        control_group: &str,
+    ) -> Result<hebbian_contracts::ControlGroupState> {
         self.state()
             .await?
-            .arms
+            .control_groups
             .into_iter()
-            .find(|candidate| candidate.arm == arm)
+            .find(|candidate| candidate.control_group == control_group)
             .ok_or_else(|| Error::Refused {
                 reason: RejectionReason::InvalidTarget,
-                detail: format!("The server has no arm {arm}"),
+                detail: format!("The server has no control group {control_group}"),
             })
     }
 
-    /// Read the arm's current tool orientation.
+    /// Read the control group's current tool orientation.
     ///
     /// # Errors
-    /// The arm has no tool feedback or the state is unavailable.
-    pub async fn current_orientation(&self, arm: &str) -> Result<PoseOrientation> {
-        let tool = self.arm_state(arm).await?.tool;
+    /// The control group has no tool feedback or the state is unavailable.
+    pub async fn current_orientation(&self, control_group: &str) -> Result<PoseOrientation> {
+        let tool = self.control_group_state(control_group).await?.tool;
         tool.map(|tool| PoseOrientation::Quaternion {
             quaternion: tool.quaternion,
         })
         .ok_or_else(|| Error::Refused {
             reason: RejectionReason::NotEnabled,
-            detail: format!("{arm} has no pose yet; is it enabled?"),
+            detail: format!("{control_group} has no pose yet; is it enabled?"),
         })
     }
 

@@ -35,7 +35,7 @@ export const robotToolSpecifications = [
               },
             ],
             description:
-              "An arm command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and arm context.",
+              "A control group command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and control group context.",
             properties: {
               at_seconds: {
                 anyOf: [
@@ -47,7 +47,7 @@ export const robotToolSpecifications = [
                   },
                 ],
                 description:
-                  "Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
+                  "Earliest reference arrival in seconds from the start of this move.\nFor one planned control group per step. Time every waypoint and the goal in increasing order.",
                 minimum: 0.0,
               },
               goal: {
@@ -165,7 +165,7 @@ export const robotToolSpecifications = [
                   },
                 ],
                 description:
-                  "Joint acceleration cap in degrees per second squared; defaults to the arm profile.",
+                  "Joint acceleration cap in degrees per second squared; defaults to the control group profile.",
                 exclusiveMinimum: 0.0,
               },
               max_joint_jerk_degrees_per_second_cubed: {
@@ -178,7 +178,7 @@ export const robotToolSpecifications = [
                   },
                 ],
                 description:
-                  "Joint jerk cap in degrees per second cubed; defaults to the arm profile.",
+                  "Joint jerk cap in degrees per second cubed; defaults to the control group profile.",
                 exclusiveMinimum: 0.0,
               },
               max_joint_speed_degrees_per_second: {
@@ -442,7 +442,7 @@ export const robotToolSpecifications = [
         PreviewPose: {
           additionalProperties: false,
           description:
-            "Where the arm's controller would take the tool toward a pose, without moving.",
+            "Where the group's controller would take the tool toward a pose, without moving.",
           properties: {
             max_joint_acceleration_degrees_per_second_squared: {
               anyOf: [
@@ -454,7 +454,7 @@ export const robotToolSpecifications = [
                 },
               ],
               description:
-                "Joint acceleration cap in degrees per second squared; defaults to the arm profile.",
+                "Joint acceleration cap in degrees per second squared; defaults to the control group profile.",
               exclusiveMinimum: 0.0,
             },
             max_joint_jerk_degrees_per_second_cubed: {
@@ -467,7 +467,7 @@ export const robotToolSpecifications = [
                 },
               ],
               description:
-                "Joint jerk cap in degrees per second cubed; defaults to the arm profile.",
+                "Joint jerk cap in degrees per second cubed; defaults to the control group profile.",
               exclusiveMinimum: 0.0,
             },
             max_joint_speed_degrees_per_second: {
@@ -525,7 +525,7 @@ export const robotToolSpecifications = [
   },
   {
     description:
-      "Open the gripper at its current position, then return this arm to the joint pose and gripper opening recorded when it was enabled.",
+      "Open the gripper at its current position, then return this control group to the joint pose and gripper opening recorded when it was enabled.",
     name: "rehome",
     operation: "rehome",
     parameters: {
@@ -536,7 +536,7 @@ export const robotToolSpecifications = [
   },
   {
     description:
-      "Stop this arm's motion and hold position; this does not disable the motors or end the agent run.",
+      "Stop this control group's motion and hold position; this does not disable the motors or end the agent run.",
     name: "stop",
     operation: "stop",
     parameters: {
@@ -580,15 +580,15 @@ export const robotToolContext = {
   frames:
     "Positions are in the server world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
   gripper:
-    "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the arm and gripper and overrides the speed in the goal.",
+    "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the control group and gripper and overrides the speed in the goal.",
   limitations:
-    "Model guards can check self-collision and a horizontal surface. Grouped moves also check modeled clearance among participating arms. These checks do not detect workspace objects or establish physical clearance. The solver's projected pose is not necessarily the globally closest pose. Camera frames are not hardware-synchronized; retrieval timestamps are not exposure timestamps. Camera extrinsics, table plane and tool-to-fingertip offsets may be unverified.",
+    "Model guards can check self-collision and a horizontal surface. Grouped moves also check modeled clearance among participating control groups. These checks do not detect workspace objects or establish physical clearance. The solver's projected pose is not necessarily the globally closest pose. Camera frames are not hardware-synchronized; retrieval timestamps are not exposure timestamps. Camera extrinsics, table plane and tool-to-fingertip offsets may be unverified.",
   motion:
-    "A move passes through optional waypoints in order and settles at its goal. A waypoint gripper_opening starts at that waypoint. For one planned arm per step, optional at_seconds sets an earliest reference arrival from the start of that step. Time every waypoint and the goal in strictly increasing order. Motion limits can make each section take longer, and the next step starts after settling. A pose goal is solved to joints; the arm follows a joint-space path, not necessarily a straight Cartesian line. Use separate approach, descend and lift steps when clearance requires them. Tool position is the configured tool-frame origin, not the lowest point of the fingers or camera.",
+    "A move passes through optional waypoints in order and settles at its goal. A waypoint gripper_opening starts at that waypoint. For one planned control group per step, optional at_seconds sets an earliest reference arrival from the start of that step. Time every waypoint and the goal in strictly increasing order. Motion limits can make each section take longer, and the next step starts after settling. A pose goal is solved to joints; the control group follows a joint-space path, not necessarily a straight Cartesian line. Use separate approach, descend and lift steps when clearance requires them. Tool position is the configured tool-frame origin, not the lowest point of the fingers or camera.",
   orientation:
     "Approach points from palm toward fingertips: down (world -Z), forward (world +X), or a world vector. Jaw yaw describes the closing axis about minus approach; for down, 0 degrees closes along world X and 90 along world Y. Zero uses projected world +X, switching to +Y when the absolute normalized approach X exceeds 0.95. Quaternions are [x, y, z, w]. Pose moves require orientation; preview can choose it.",
   outcomes:
-    "A completed move with goal_status limited finished at an adjusted target; jobs stop on pose or path limits. A stopped_short outcome means the arm settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
+    "A completed move with goal_status limited finished at an adjusted target; jobs stop on pose or path limits. A stopped_short outcome means the control group settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
   surface_guard:
     "The configured surface height is a nominal or measured table plane. Leeway permits modeled geometry below that plane; it does not lower the table. The guard checks the lowest moving geometry, not just the tool frame, and permits recovery upward from below its limit.",
 };
@@ -730,8 +730,8 @@ export const modelOutcomes = {
   status_priority: ["reached", "limited", "partial", "stopped_short"],
 } as const;
 export const modelResponseFields = {
-  arm: [
-    "arm",
+  control_group: [
+    "control_group",
     "fixed_joint_origins",
     "mode",
     "fault",
@@ -747,7 +747,7 @@ export const modelResponseFields = {
   diagnostic: [
     "id",
     "command_id",
-    "group_id",
+    "synchronized_move_id",
     "stream_command_id",
     "job_run_id",
     "checkpoints",

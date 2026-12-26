@@ -42,8 +42,8 @@ export function commandRecord(
   };
 }
 
-interface ArmOptions {
-  arm?: string;
+interface ControlGroupOptions {
+  control_group?: string;
   mode?: string;
   sampledAt?: number | null;
   activeCommandId?: string;
@@ -51,13 +51,13 @@ interface ArmOptions {
   revision?: number;
 }
 
-function armState(options: ArmOptions) {
+function controlGroupState(options: ControlGroupOptions) {
   return {
     active_command: options.activeCommandId
       ? commandRecord(options.activeCommandId)
       : null,
     active_trip: null,
-    arm: options.arm ?? "follower",
+    control_group: options.control_group ?? "follower",
     base_pose: null,
     commanded_joints: null,
     controller: "ik",
@@ -82,11 +82,11 @@ function armState(options: ArmOptions) {
   };
 }
 
-export function stateMessage(arms: ArmOptions[]) {
+export function stateMessage(control_groups: ControlGroupOptions[]) {
   return {
     kind: "state",
     state: {
-      arms: arms.map(armState),
+      control_groups: control_groups.map(controlGroupState),
       description: null,
       jaw_closing_axis: "x",
       joint_names: [],
@@ -110,7 +110,7 @@ export function stubMotionJob(
         id,
         compilation_id: "compilation",
         continuation: null,
-        arms: Object.keys(job.steps[0]?.arms ?? {}),
+        control_groups: Object.keys(job.steps[0]?.control_groups ?? {}),
         requested_steps: jobSchema.parse(job).steps,
         phase:
           answer.status === "accepted"

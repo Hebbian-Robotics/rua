@@ -13,7 +13,7 @@
           0.1
         ],
         "joint_speed": 1.0,
-        "group_id": "group-1",
+        "synchronized_move_id": "group-1",
         "destination_position": null,
         "destination_quaternion": null,
         "path_limited": null,
@@ -50,7 +50,7 @@
         "path_limited": {
           "reason": "self-collision"
         },
-        "group_id": "group-1",
+        "synchronized_move_id": "group-1",
         "destination_position": null,
         "destination_quaternion": null,
         "pose_limited": null
@@ -83,7 +83,7 @@
           0.1
         ],
         "joint_speed": 1.0,
-        "group_id": "group-1",
+        "synchronized_move_id": "group-1",
         "destination_position": null,
         "destination_quaternion": null,
         "path_limited": null,

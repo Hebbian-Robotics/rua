@@ -34,7 +34,7 @@ export interface ConnectOptions {
 
 export interface RobotConnection {
   /**
-   * Connect to the robot, starting a session if none is active. Enabling arms and
+   * Connect to the robot, starting a session if none is active. Enabling control groups and
    * running jobs need a connection. It stays up until `disconnectFromRobot` or
    * `close`. A client that is already connected returns its session.
    * The session also ends after 30 minutes without use.
@@ -42,7 +42,7 @@ export interface RobotConnection {
   connectToRobot(options?: ConnectOptions): Promise<RobotSessionSchemaType>;
   /**
    * Disconnect this client. The session ends when the last client disconnects.
-   * A running job finishes first, and arms keep their power.
+   * A running job finishes first, and control groups keep their power.
    */
   disconnectFromRobot(): Promise<RobotSessionSchemaType | null>;
   /** Disconnect every client and end the active session. */

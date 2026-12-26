@@ -9,7 +9,7 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 
 use hebbian_rua_controller_cloud::wire::{
-    AssignedArm, ControllerConfiguration, ControllerModel, ModelAsset,
+    AssignedControlGroup, ControllerConfiguration, ControllerModel, ModelAsset,
 };
 
 use hebbian_rua_controller_cloud::CONFIGURATION_LIMIT;
@@ -25,7 +25,7 @@ pub(crate) struct PublishedConfiguration {
 
 impl PublishedConfiguration {
     pub fn load(
-        mut arms: Vec<(String, PathBuf)>,
+        mut control_groups: Vec<(String, PathBuf)>,
         usb_serials: &BTreeMap<String, String>,
     ) -> anyhow::Result<Self> {
         let mut models = BTreeMap::new();
@@ -33,9 +33,10 @@ impl PublishedConfiguration {
             models: &mut models,
             remaining: ASSET_LIMIT,
         };
-        let (arms, id) = build_configuration(&mut arms, usb_serials, &mut storage)?;
+        let (control_groups, id) =
+            build_configuration(&mut control_groups, usb_serials, &mut storage)?;
         let manifest = ControllerConfiguration {
-            arms,
+            control_groups,
             configuration_id: id.as_bytes().to_vec(),
         };
         Ok(Self {
@@ -46,7 +47,7 @@ impl PublishedConfiguration {
         })
     }
 
-    // INVARIANT: Re-selecting identical arms must never authorize a stale attachment.
+    // INVARIANT: Re-selecting identical control groups must never authorize a stale attachment.
     // Keep the content identity stable for inventory and use a distinct wire token.
     pub fn activate(mut self, revision: u64) -> Self {
         let mut digest = Sha256::new();
@@ -64,9 +65,13 @@ impl PublishedConfiguration {
 }
 
 #[doc(hidden)]
-pub fn local_configuration_id(arms: &[(String, PathBuf)]) -> anyhow::Result<uuid::Uuid> {
-    let mut arms = arms.to_vec();
-    let (_, id) = build_configuration(&mut arms, &BTreeMap::new(), &mut AssetStorage::Local)?;
+pub fn local_configuration_id(control_groups: &[(String, PathBuf)]) -> anyhow::Result<uuid::Uuid> {
+    let mut control_groups = control_groups.to_vec();
+    let (_, id) = build_configuration(
+        &mut control_groups,
+        &BTreeMap::new(),
+        &mut AssetStorage::Local,
+    )?;
     Ok(id)
 }
 
@@ -140,19 +145,21 @@ impl AssetStorage<'_> {
 }
 
 fn build_configuration(
-    arms: &mut [(String, PathBuf)],
+    control_groups: &mut [(String, PathBuf)],
     usb_serials: &BTreeMap<String, String>,
     storage: &mut AssetStorage<'_>,
-) -> anyhow::Result<(Vec<AssignedArm>, uuid::Uuid)> {
-    arms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+) -> anyhow::Result<(Vec<AssignedControlGroup>, uuid::Uuid)> {
+    control_groups.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     let mut digest = Sha256::new();
     digest.update(b"rua.controller.configuration.v2\0");
     let mut bundle = Vec::new();
-    for (name, path) in arms {
-        let arm = build_arm(name, path, usb_serials.get(name).cloned(), storage)
-            .with_context(|| format!("Cannot prepare configuration for arm {name}"))?;
-        digest.update(arm.encode_length_delimited_to_vec());
-        bundle.push(arm);
+    for (name, path) in control_groups {
+        let control_group =
+            build_control_group(name, path, usb_serials.get(name).cloned(), storage).with_context(
+                || format!("Cannot prepare configuration for control group {name}"),
+            )?;
+        digest.update(control_group.encode_length_delimited_to_vec());
+        bundle.push(control_group);
     }
     Ok((bundle, digest_uuid(digest)))
 }
@@ -164,12 +171,12 @@ fn digest_uuid(digest: Sha256) -> uuid::Uuid {
     uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
-fn build_arm(
+fn build_control_group(
     name: &str,
     config_path: &Path,
     usb_serial: Option<String>,
     storage: &mut AssetStorage<'_>,
-) -> anyhow::Result<AssignedArm> {
+) -> anyhow::Result<AssignedControlGroup> {
     let mut config: ControllerConfigInput = serde_json::from_slice(&storage.read(config_path)?)?;
     let urdf = Path::new(&config.urdf);
     let model_root = urdf
@@ -204,7 +211,7 @@ fn build_arm(
     if let AssetStorage::Transfer { models, .. } = storage {
         models.entry(digest).or_insert(ControllerModel { assets });
     }
-    Ok(AssignedArm {
+    Ok(AssignedControlGroup {
         name: name.into(),
         config_json: serde_json::to_vec(&config)?,
         usb_serial,

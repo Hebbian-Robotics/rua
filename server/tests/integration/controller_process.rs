@@ -17,7 +17,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hebbian_contracts::{ArmMode, Command as ArmCommand, Event};
+use hebbian_contracts::{Command as ControlGroupCommand, ControlGroupMode, Event};
 use hebbian_rua_controller::controller_transport::ControllerConnection;
 use hebbian_rua_controller::controller_transport::{
     ControllerAnswer, ControllerEvent, ControllerMessage, ControllerRequest, ControllerRequestId,
@@ -59,7 +59,7 @@ fn write_simulated_config(root: &Path, directory: &Path) -> PathBuf {
             "config",
             "--profile",
             "so101-sim-only-no-real-arm",
-            "--arm",
+            "--control-group",
             "arm",
             "--urdf-limits",
             "--profile-directory",
@@ -161,7 +161,7 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
     controller_records::write(
         &config,
         &json!({"main": {"deployment": {"mode": "stand_in"},
-            "arms": {"left": controller_records::simulated_arm(None)}}}),
+            "control_groups": {"left": controller_records::simulated_control_group(None)}}}),
     )?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -194,12 +194,12 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
             .clone()
             .unwrap_or_else(|| workspaces["workspaces"][0]["workspace"]["id"].clone());
         let home_id = home.as_str().unwrap_or_default();
-        let assigned = read(format!("{workspaces_url}/{home_id}/arms")).await?;
-        assert_eq!(assigned["arms"][0]["id"], "left");
-        assert_eq!(assigned["arms"][0]["workspace_id"], home);
+        let assigned = read(format!("{workspaces_url}/{home_id}/control-groups")).await?;
+        assert_eq!(assigned["control_groups"][0]["id"], "left");
+        assert_eq!(assigned["control_groups"][0]["workspace_id"], home);
         let robots = read(format!("{root}/v1/robots")).await?;
         assert_eq!(robots[0]["workspace_id"], home);
-        assert_eq!(assigned["arms"][0]["robot_id"], robots[0]["id"]);
+        assert_eq!(assigned["control_groups"][0]["robot_id"], robots[0]["id"]);
         if let Some(expected) = &workspace {
             assert!(
                 workspaces["workspaces"]
@@ -228,16 +228,16 @@ async fn local_workspace_assignments_survive_server_restart() -> anyhow::Result<
             assert_eq!(created.status(), StatusCode::CREATED);
             let created: Value = created.json().await?;
             let id = created["workspace_id"].as_str().unwrap();
-            let destination = format!("{workspaces_url}/{id}/arms");
+            let destination = format!("{workspaces_url}/{id}/control-groups");
             let invalid = client
                 .post(&destination)
-                .json(&json!({"arm_id": "missing"}))
+                .json(&json!({"control_group_id": "missing"}))
                 .send()
                 .await?;
             assert_eq!(invalid.status(), StatusCode::NOT_FOUND);
             let assigned = client
                 .post(&destination)
-                .json(&json!({"arm_id": "left"}))
+                .json(&json!({"control_group_id": "left"}))
                 .send()
                 .await?;
             assert_eq!(assigned.status(), StatusCode::OK);
@@ -259,14 +259,14 @@ async fn shared_workspaces_use_verified_membership_and_hide_the_arm_runtime() ->
     let issuer = workspace_test_identity().await?;
     let config = directory.path().join("configuration");
     let identity_config = directory.path().join("oidc.json");
-    let arm = |offset: f64| {
-        json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+    let control_group = |offset: f64| {
+        json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_control_group": "arm",
             "base_pose": {"position_meters": [0.0, offset, 0.0], "yaw_radians": 0.0}})
     };
     controller_records::write(
         &config,
         &json!({"main": {"deployment": {"mode": "stand_in"},
-            "arms": {"left": arm(0.2), "right": arm(-0.2)}}}),
+            "control_groups": {"left": control_group(0.2), "right": control_group(-0.2)}}}),
     )?;
     std::fs::write(
         &identity_config,
@@ -391,11 +391,16 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
     let default = catalog["workspaces"][0]["workspace"]["id"]
         .as_str()
         .unwrap();
-    let right_members = assign_right_arm_to_new_workspace(client, &workspaces).await?;
+    let right_members = assign_right_control_group_to_new_workspace(client, &workspaces).await?;
     let members = format!("{workspaces}/{default}/members");
-    let default_arms = format!("{workspaces}/{default}/arms");
-    let get_arms = || client.get(&default_arms).bearer_auth("teammate").send();
-    assert_eq!(get_arms().await?.status(), StatusCode::NOT_FOUND);
+    let default_control_groups = format!("{workspaces}/{default}/control-groups");
+    let get_control_groups = || {
+        client
+            .get(&default_control_groups)
+            .bearer_auth("teammate")
+            .send()
+    };
+    assert_eq!(get_control_groups().await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         client
             .post(&members)
@@ -426,18 +431,18 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
         .await?;
     assert_eq!(catalog["workspaces"][0]["role"], "member");
     assert_eq!(
-        get_arms()
+        get_control_groups()
             .await?
             .error_for_status()?
             .json::<Value>()
-            .await?["arms"][0]["id"],
+            .await?["control_groups"][0]["id"],
         "left"
     );
     assert_eq!(
         client
-            .post(format!("{workspaces}/{default}/arms"))
+            .post(format!("{workspaces}/{default}/control-groups"))
             .bearer_auth("teammate")
-            .json(&json!({"arm_id":"left"}))
+            .json(&json!({"control_group_id":"left"}))
             .send()
             .await?
             .status(),
@@ -447,16 +452,16 @@ async fn verify_shared_membership(client: &reqwest::Client, root: &str) -> anyho
     set_test_membership(client, &right_members, "member").await?;
     verify_shared_discovery(client, root, &["left", "right"], false).await?;
     client
-        .post(format!("{workspaces}/{default}/arms"))
+        .post(format!("{workspaces}/{default}/control-groups"))
         .bearer_auth("operator")
-        .json(&json!({"arm_id":"right"}))
+        .json(&json!({"control_group_id":"right"}))
         .send()
         .await?
         .error_for_status()?;
     verify_shared_discovery(client, root, &["left", "right"], true).await?;
     set_test_membership(client, &right_members, "remove").await?;
     set_test_membership(client, &members, "remove").await?;
-    assert_eq!(get_arms().await?.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get_control_groups().await?.status(), StatusCode::NOT_FOUND);
     verify_shared_discovery(client, root, &[], false).await?;
     Ok(())
 }
@@ -476,7 +481,7 @@ async fn set_test_membership(
     Ok(())
 }
 
-async fn assign_right_arm_to_new_workspace(
+async fn assign_right_control_group_to_new_workspace(
     client: &reqwest::Client,
     workspaces: &str,
 ) -> anyhow::Result<String> {
@@ -484,7 +489,7 @@ async fn assign_right_arm_to_new_workspace(
     let created: Value = client
         .post(workspaces)
         .bearer_auth("operator")
-        .json(&json!({"name": "Right arm lab"}))
+        .json(&json!({"name": "Right control group lab"}))
         .send()
         .await?
         .error_for_status()?
@@ -492,21 +497,21 @@ async fn assign_right_arm_to_new_workspace(
         .await?;
     let workspace = created["workspace_id"].as_str().unwrap();
     client
-        .post(format!("{workspaces}/{workspace}/arms"))
+        .post(format!("{workspaces}/{workspace}/control-groups"))
         .bearer_auth("operator")
-        .json(&json!({"arm_id": "right"}))
+        .json(&json!({"control_group_id": "right"}))
         .send()
         .await?
         .error_for_status()?;
     Ok(format!("{workspaces}/{workspace}/members"))
 }
 
-// INVARIANT: The teammate sees the arms of their workspaces, and the robot only
-// once all of its arms are in one workspace they belong to.
+// INVARIANT: The teammate sees the control groups of their workspaces, and the robot only
+// once all of its control groups are in one workspace they belong to.
 async fn verify_shared_discovery(
     client: &reqwest::Client,
     root: &str,
-    visible_arms: &[&str],
+    visible_control_groups: &[&str],
     coordinated: bool,
 ) -> anyhow::Result<()> {
     use reqwest::StatusCode;
@@ -523,20 +528,20 @@ async fn verify_shared_discovery(
         .error_for_status()?
         .json()
         .await?;
-    let mut arms = Vec::new();
+    let mut control_groups = Vec::new();
     for membership in memberships["workspaces"].as_array().into_iter().flatten() {
         let workspace = membership["workspace"]["id"].as_str().unwrap_or_default();
-        let listed: Value = teammate(format!("/v1/workspaces/{workspace}/arms"))
+        let listed: Value = teammate(format!("/v1/workspaces/{workspace}/control-groups"))
             .await?
             .error_for_status()?
             .json()
             .await?;
-        for arm in listed["arms"].as_array().into_iter().flatten() {
-            arms.push(arm["id"].as_str().unwrap_or_default().to_owned());
+        for control_group in listed["control_groups"].as_array().into_iter().flatten() {
+            control_groups.push(control_group["id"].as_str().unwrap_or_default().to_owned());
         }
     }
-    arms.sort();
-    assert_eq!(arms, visible_arms);
+    control_groups.sort();
+    assert_eq!(control_groups, visible_control_groups);
     let robots: Vec<hebbian_contracts::Robot> = teammate("/v1/robots".into())
         .await?
         .error_for_status()?
@@ -586,16 +591,16 @@ fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let directory = tempfile::tempdir()?;
     let source = directory.path().join("configuration");
-    let arm = |offset: f64| {
+    let control_group = |offset: f64| {
         serde_json::json!({
-            "source":"profile", "profile":"so101-sim-only-no-real-arm", "profile_arm":"arm",
+            "source":"profile", "profile":"so101-sim-only-no-real-arm", "profile_control_group":"arm",
             "base_pose":{"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}
         })
     };
     controller_records::write(
         &source,
         &serde_json::json!({"pair":{
-            "arms":{"left":arm(0.2),"right":arm(-0.2)},
+            "control_groups":{"left":control_group(0.2),"right":control_group(-0.2)},
             "deployment":{"mode":"stand_in"},
             "media_address":"127.0.0.1:8871","usb_cameras":{"wrist":"/dev/not-attached"}
         }}),
@@ -624,7 +629,7 @@ fn check_setup_projects_the_assignment_without_launch_files_or_credentials() -> 
     let report: serde_json::Value = serde_json::from_slice(&check.stdout)?;
     let group: hebbian_contracts::GroupConfiguration =
         serde_json::from_value(report["groups"]["pair"].clone())?;
-    assert_eq!(group.arms.len(), 2);
+    assert_eq!(group.control_groups.len(), 2);
     assert!(group.cameras.contains_key("wrist"));
     assert_eq!(directory.path().read_dir()?.count(), 1);
     Ok(())
@@ -639,7 +644,7 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
     let config_path = write_simulated_config(root, temporary.path());
     let child = ControllerProcess::start(&ControllerLaunch {
         executable: executable.into(),
-        arms: vec![("arm".into(), config_path)],
+        control_groups: vec![("arm".into(), config_path)],
         plant: PlantSelection::NoPhysicsStandIn { lag_seconds: 0.05 },
     })
     .unwrap();
@@ -673,7 +678,7 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
         ControllerMessage::Ready(None)
     ));
     loop {
-        if matches!(server.receive_message(instance).unwrap(), ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ArmMode::Disabled))
+        if matches!(server.receive_message(instance).unwrap(), ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ControlGroupMode::Disabled))
         {
             break;
         }
@@ -684,9 +689,9 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
             instance,
             &ControllerMessage::Request {
                 request_id: ControllerRequestId(0),
-                arm: "arm".into(),
+                control_group: "arm".into(),
                 request: ControllerRequest::Submit {
-                    command: Box::new(ArmCommand::Enable),
+                    command: Box::new(ControlGroupCommand::Enable),
                     fencing_token: 0,
                     trace_context: None,
                 },
@@ -701,7 +706,7 @@ fn simulated_controller_runs_in_a_child_and_exits_when_server_disconnects() {
                 request_id: ControllerRequestId(0),
                 answer: ControllerAnswer::Submitted(_),
             } => accepted = true,
-            ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ArmMode::Holding) =>
+            ControllerMessage::Event(ControllerEvent { event, .. }) if matches!(*event, Event::State(ref sample) if sample.mode == ControlGroupMode::Holding) =>
             {
                 enabled = true;
             }
@@ -755,7 +760,7 @@ async fn controller_exits_when_server_dies_during_the_simulator_handshake()
     let mut server = tokio::process::Command::new("sh")
         .args([
             "-c",
-            r#""$1" controller --server-pid "$$" --server-endpoint "$2" --instance "$3" --arm "$4" --socket-directory "$5" & echo $!; wait"#,
+            r#""$1" controller --server-pid "$$" --server-endpoint "$2" --instance "$3" --control-group "$4" --socket-directory "$5" & echo $!; wait"#,
             "server-supervisor",
         ])
         .arg(executable)
@@ -837,20 +842,20 @@ fn hardware_controller_refuses_unknown_backends_and_malformed_settings_before_co
                 "--server-endpoint",
                 "http://127.0.0.1:1",
                 "--hardware",
-                "--arm",
+                "--control-group",
             ])
             .arg(format!("arm={}", config_path.display()))
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success());
-        assert!(stderr.contains("Arm arm"), "{stderr}");
+        assert!(stderr.contains("Group control group"), "{stderr}");
         assert!(stderr.contains(diagnostic), "{stderr}");
     }
 }
 
 #[test]
-fn incompatible_simulator_arms_fail_before_opening_plant_sockets() {
+fn incompatible_simulator_control_groups_fail_before_opening_plant_sockets() {
     let executable = env!("CARGO_BIN_EXE_hebbian-rua-server");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let temporary = tempfile::tempdir().unwrap();
@@ -887,10 +892,10 @@ fn incompatible_simulator_arms_fail_before_opening_plant_sockets() {
                 "controller",
                 "--server-endpoint",
                 "http://127.0.0.1:1",
-                "--arm",
+                "--control-group",
             ])
             .arg(format!("left={}", left_path.display()))
-            .arg("--arm")
+            .arg("--control-group")
             .arg(format!("right={}", right_path.display()))
             .arg("--socket-directory")
             .arg(temporary.path())
@@ -934,7 +939,7 @@ async fn losing_one_robots_controller_leaves_the_other_robot_in_control()
         });
         let simulator = run_grouped_test_simulator(&work_directory).await?;
         let api = RuaApi::open(&address, None)?;
-        let robot_serving = |arm: &'static str| {
+        let robot_serving = |control_group: &'static str| {
             let api = &api;
             async move {
                 loop {
@@ -942,9 +947,9 @@ async fn losing_one_robots_controller_leaves_the_other_robot_in_control()
                     assert_eq!(robots.len(), 2, "each controller is one robot: {robots:?}");
                     if let Some(robot) = robots.into_iter().find(|robot| {
                         robot
-                            .arms
+                            .control_groups
                             .iter()
-                            .any(|entry| entry.name == arm && entry.feedback_fresh)
+                            .any(|entry| entry.name == control_group && entry.feedback_fresh)
                     }) {
                         return Ok::<_, Box<dyn std::error::Error>>(robot);
                     }
@@ -978,7 +983,7 @@ async fn losing_one_robots_controller_leaves_the_other_robot_in_control()
         simulation.disable("right").await?;
         simulator.abort();
         let _ = simulator.await;
-        verify_preview_refuses_disconnected_arm(&simulation, "right", pose).await?;
+        verify_preview_refuses_disconnected_control_group(&simulation, "right", pose).await?;
         stand_in.enable("left").await?;
         assert!(simulation.enable("right").await.is_err());
         Ok::<(), Box<dyn std::error::Error>>(())
@@ -998,14 +1003,14 @@ async fn losing_one_robots_controller_leaves_the_other_robot_in_control()
 
 async fn verify_current_pose_projects(
     robot: &hebbian_rua::RuaClient,
-    arm: &str,
+    control_group: &str,
 ) -> Result<hebbian_contracts::PreviewPose, Box<dyn std::error::Error>> {
     let state = robot.get_state().await?;
     let current = state
-        .arms
+        .control_groups
         .iter()
-        .find(|entry| entry.arm == arm)
-        .ok_or("missing arm")?;
+        .find(|entry| entry.control_group == control_group)
+        .ok_or("missing control group")?;
     let pose = hebbian_contracts::PreviewPose {
         position: current.tool.as_ref().ok_or("missing tool pose")?.position,
         orientation: None,
@@ -1014,7 +1019,7 @@ async fn verify_current_pose_projects(
         max_joint_jerk: None,
     };
     let preview = robot
-        .preview_pose_candidates(arm, vec![(None, pose.clone())])
+        .preview_pose_candidates(control_group, vec![(None, pose.clone())])
         .await?;
     assert!(matches!(
         preview[0].answer,
@@ -1028,12 +1033,12 @@ async fn verify_robot_boundaries(
     address: &str,
     stand_in: &hebbian_rua::RuaClient,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use hebbian_contracts::{ArmCommand, Job, JobStep};
+    use hebbian_contracts::{ControlGroupCommand, Job, JobStep};
 
-    let other_robots_arm = Job {
+    let other_robots_control_group = Job {
         steps: vec![JobStep::single(
             "right",
-            ArmCommand::Gripper {
+            ControlGroupCommand::Gripper {
                 gripper_opening: 0.5,
                 max_joint_speed: None,
             },
@@ -1041,10 +1046,13 @@ async fn verify_robot_boundaries(
     };
     assert!(
         stand_in
-            .start_job(other_robots_arm, "Move another robot's arm".into())
+            .start_job(
+                other_robots_control_group,
+                "Move another robot's control group".into()
+            )
             .await
             .is_err(),
-        "a robot accepted a job for an arm it does not have"
+        "a robot accepted a job for a control group it does not have"
     );
     let missing = http
         .get(format!(
@@ -1065,31 +1073,31 @@ async fn verify_robot_boundaries(
     Ok(())
 }
 
-async fn verify_preview_refuses_disconnected_arm(
+async fn verify_preview_refuses_disconnected_control_group(
     client: &hebbian_rua::RuaClient,
-    arm: &str,
+    control_group: &str,
     pose: hebbian_contracts::PreviewPose,
 ) -> Result<(), Box<dyn std::error::Error>> {
     loop {
         let state = client.get_state().await?;
         if state
-            .arms
+            .control_groups
             .iter()
-            .any(|entry| entry.arm == arm && entry.sampled_unix_nano.is_none())
+            .any(|entry| entry.control_group == control_group && entry.sampled_unix_nano.is_none())
         {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let preview = client
-        .preview_pose_candidates(arm, vec![(None, pose)])
+        .preview_pose_candidates(control_group, vec![(None, pose)])
         .await?;
     assert!(
         matches!(&preview[0].answer, hebbian_contracts::PreviewAnswer::Refused {
-            reason: hebbian_contracts::RejectionReason::ArmBusy,
+            reason: hebbian_contracts::RejectionReason::ControlGroupBusy,
             detail,
-        } if detail == "No fresh feedback from the arm"),
-        "offline arm preview returned {preview:?}"
+        } if detail == "No fresh feedback from the control group"),
+        "offline control group preview returned {preview:?}"
     );
     Ok(())
 }
@@ -1117,10 +1125,10 @@ fn launch_grouped_server(
         &configuration,
         &serde_json::json!({
             "stand_in": {"deployment": {"mode": "stand_in"},
-                "arms": {"left": controller_records::simulated_arm(None)},
+                "control_groups": {"left": controller_records::simulated_control_group(None)},
                 "media_address": format!("127.0.0.1:{}", free_loopback_port()?)},
             "simulation": {"deployment": {"mode": "simulator"},
-                "arms": {"right": {"source": "profile", "profile": "right.toml", "profile_arm": "arm"}},
+                "control_groups": {"right": {"source": "profile", "profile": "right.toml", "profile_control_group": "arm"}},
                 "media_address": format!("127.0.0.1:{}", free_loopback_port()?)}
         }),
     )?;
@@ -1189,15 +1197,19 @@ async fn run_grouped_test_simulator(
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    let arm: serde_json::Value =
+    let control_group: serde_json::Value =
         serde_json::from_slice(&std::fs::read(work_directory.join("right.json"))?)?;
-    let joint_count = usize::try_from(arm["joint_count"].as_u64().ok_or("missing joint count")?)?;
+    let joint_count = usize::try_from(
+        control_group["joint_count"]
+            .as_u64()
+            .ok_or("missing joint count")?,
+    )?;
     let mut state = serde_json::json!({
         "positions": vec![0.0; joint_count], "velocities": vec![0.0; joint_count],
         "efforts": vec![0.0; joint_count], "gripper_angle": 0.0,
     });
     let hello = serde_json::json!({
-        "protocol_version": 1, "joint_names": arm["driven_joints"], "state": state,
+        "protocol_version": 1, "joint_names": control_group["driven_joints"], "state": state,
     });
     let mut simulator = BufReader::new(simulator);
     simulator.write_all(format!("{hello}\n").as_bytes()).await?;
@@ -1228,15 +1240,15 @@ async fn run_grouped_test_simulator(
 async fn verify_observation_only_job_refusal(
     client: &hebbian_rua::RuaClient,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use hebbian_contracts::{ArmCommand, Job, JobStep, MoveGoal};
+    use hebbian_contracts::{ControlGroupCommand, Job, JobStep, MoveGoal};
     let description = client.describe_robot().await?;
-    let capabilities = &description.arms["arm"];
+    let capabilities = &description.control_groups["arm"];
     assert!(!capabilities.supports_joint_moves);
     assert!(!capabilities.supports_pose_moves);
     assert!(capabilities.has_gripper);
 
     for command in [
-        ArmCommand::Move {
+        ControlGroupCommand::Move {
             goal: MoveGoal::Joints {
                 joints: vec![0.2, -0.4, 0.5, 0.0, 0.0],
             },
@@ -1247,11 +1259,11 @@ async fn verify_observation_only_job_refusal(
             max_joint_jerk: None,
             waypoints: Vec::new(),
         },
-        ArmCommand::Gripper {
+        ControlGroupCommand::Gripper {
             gripper_opening: 0.5,
             max_joint_speed: None,
         },
-        ArmCommand::Rehome,
+        ControlGroupCommand::Rehome,
     ] {
         let refusal = client
             .run_job(
@@ -1309,16 +1321,16 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
         };
         let initial = loop {
             let state = client.get_state().await?;
-            if let Some(arm) = state
-                .arms
+            if let Some(control_group) = state
+                .control_groups
                 .into_iter()
-                .find(|arm| arm.sampled_unix_nano.is_some())
+                .find(|control_group| control_group.sampled_unix_nano.is_some())
             {
-                break arm;
+                break control_group;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
-        assert_eq!(initial.mode, ArmMode::Disabled);
+        assert_eq!(initial.mode, ControlGroupMode::Disabled);
         assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
         connect_client(&client).await?;
         let refusal = client.enable("arm").await.unwrap_err();
@@ -1328,9 +1340,9 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
         );
         verify_observation_only_job_refusal(&client).await?;
         let state = client.get_state().await?;
-        let arm = &state.arms[0];
-        assert_eq!(arm.mode, ArmMode::Disabled);
-        assert_eq!(arm.measured_joints, initial.measured_joints);
+        let control_group = &state.control_groups[0];
+        assert_eq!(control_group.mode, ControlGroupMode::Disabled);
+        assert_eq!(control_group.measured_joints, initial.measured_joints);
         Ok::<(), Box<dyn std::error::Error>>(())
     };
     let result = tokio::time::timeout(Duration::from_secs(10), exercise).await;
@@ -1349,7 +1361,7 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
 #[tokio::test]
 async fn robots_keep_independent_reservations_and_stable_ids() -> anyhow::Result<()> {
     use hebbian_contracts::{
-        ArmMode, JobRunPhase, RobotReadiness, RobotReservation, SetRobotAliasRequest,
+        ControlGroupMode, JobRunPhase, RobotReadiness, RobotReservation, SetRobotAliasRequest,
     };
     use hebbian_rua::{ConnectOptions, RuaApi, RuaClient};
     let directory = tempfile::tempdir()?;
@@ -1370,11 +1382,18 @@ async fn robots_keep_independent_reservations_and_stable_ids() -> anyhow::Result
         }
     })
     .await??;
-    let pair = robots.iter().find(|robot| robot.arms.len() == 2).unwrap();
-    let single = robots.iter().find(|robot| robot.arms.len() == 1).unwrap();
+    let pair = robots
+        .iter()
+        .find(|robot| robot.control_groups.len() == 2)
+        .unwrap();
+    let single = robots
+        .iter()
+        .find(|robot| robot.control_groups.len() == 1)
+        .unwrap();
     assert_ne!(pair.id, single.id);
-    assert!(pair.arms.iter().all(|arm| {
-        arm.capabilities
+    assert!(pair.control_groups.iter().all(|control_group| {
+        control_group
+            .capabilities
             .as_ref()
             .is_some_and(|capabilities| capabilities.has_gripper)
     }));
@@ -1405,7 +1424,10 @@ async fn robots_keep_independent_reservations_and_stable_ids() -> anyhow::Result
             .iter()
             .all(|robot| robot.readiness == RobotReadiness::Ready
                 && robot.reservation == RobotReservation::Available
-                && robot.arms.iter().all(|arm| arm.feedback_fresh)),
+                && robot
+                    .control_groups
+                    .iter()
+                    .all(|control_group| control_group.feedback_fresh)),
         "{ready:?}"
     );
     let (left_run, solo_run) = tokio::try_join!(
@@ -1414,12 +1436,12 @@ async fn robots_keep_independent_reservations_and_stable_ids() -> anyhow::Result
     )?;
     assert_eq!(left_run.phase, JobRunPhase::Completed);
     assert_eq!(solo_run.phase, JobRunPhase::Completed);
-    assert_eq!(left_run.steps[0][0].arm, "left");
-    assert_eq!(solo_run.steps[0][0].arm, "single");
+    assert_eq!(left_run.steps[0][0].control_group, "left");
+    assert_eq!(solo_run.steps[0][0].control_group, "single");
     pair_client.disable("left").await?;
     assert_eq!(
-        solo_client.get_state().await?.arms[0].mode,
-        ArmMode::Holding
+        solo_client.get_state().await?.control_groups[0].mode,
+        ControlGroupMode::Holding
     );
     server.kill().await?;
     Ok(())
@@ -1434,15 +1456,15 @@ async fn start_robot_lab(
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let configuration = directory.path().join("configuration");
     let simulated = |offset: f64| {
-        json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm",
+        json!({"source": "profile", "profile": "so101-sim-only-no-real-arm", "profile_control_group": "arm",
         "base_pose": {"position_meters":[0.0,offset,0.0], "yaw_radians":0.0}})
     };
     controller_records::write(
         &configuration,
         &json!({
-            "pair":{"arms":{"left":simulated(0.2),"right":simulated(-0.2)},"deployment":{"mode":"stand_in"},
+            "pair":{"control_groups":{"left":simulated(0.2),"right":simulated(-0.2)},"deployment":{"mode":"stand_in"},
                 "media_address":format!("127.0.0.1:{}", free_loopback_port()?)},
-            "solo":{"arms":{"single":simulated(0.0)},"deployment":{"mode":"stand_in"},
+            "solo":{"control_groups":{"single":simulated(0.0)},"deployment":{"mode":"stand_in"},
                 "media_address":format!("127.0.0.1:{}", free_loopback_port()?)}
         }),
     )?;
@@ -1459,20 +1481,20 @@ async fn start_robot_lab(
 
 async fn run_gripper_job(
     client: &hebbian_rua::RuaClient,
-    arm: &str,
+    control_group: &str,
 ) -> anyhow::Result<hebbian_contracts::JobRun> {
-    use hebbian_contracts::{ArmCommand, Job, JobStep};
+    use hebbian_contracts::{ControlGroupCommand, Job, JobStep};
     use hebbian_rua::JobSubmissionOptions;
     let state = client.get_state().await?;
     let expected_revisions = state
-        .arms
+        .control_groups
         .into_iter()
-        .map(|arm| (arm.arm, arm.revision))
+        .map(|control_group| (control_group.control_group, control_group.revision))
         .collect();
     let job = Job {
         steps: vec![JobStep::single(
-            arm,
-            ArmCommand::Gripper {
+            control_group,
+            ControlGroupCommand::Gripper {
                 gripper_opening: 0.5,
                 max_joint_speed: None,
             },

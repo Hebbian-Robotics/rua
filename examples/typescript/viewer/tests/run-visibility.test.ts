@@ -21,7 +21,7 @@ test("clearing dismisses every part of a run and its later updates while admitti
     id: "first",
     createdAt: 1,
     request: {
-      arm: "arm",
+      control_group: "arm",
       task: "Pick up the block",
       record: true,
       cameras: [],

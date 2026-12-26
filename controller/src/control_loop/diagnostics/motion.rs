@@ -17,14 +17,14 @@ struct Joint {
     target: Option<f64>,
 }
 
-pub(super) struct Arm {
+pub(super) struct ControlGroup {
     joints: Box<[Joint]>,
     initialized: bool,
     interval: Duration,
     moved: bool,
 }
 
-impl Arm {
+impl ControlGroup {
     pub(super) fn new(count: usize) -> Self {
         Self {
             joints: (0..count).map(|_| Joint::default()).collect(),
@@ -92,22 +92,22 @@ impl Arm {
 mod tests {
     use super::*;
     #[test]
-    fn measures_travel_once_per_joint_and_time_once_per_arm() {
-        let mut arm = Arm::new(2);
+    fn measures_travel_once_per_joint_and_time_once_per_control_group() {
+        let mut control_group = ControlGroup::new(2);
         let mut motion = Motion::default();
         let cycle = Duration::from_millis(50);
-        arm.observe(&[0., 0.], None, cycle, &mut motion);
-        arm.observe(&[0.004, 0.], None, cycle, &mut motion);
-        arm.observe(&[0.008, 0.], Some(&[0.5, 0.]), cycle, &mut motion);
+        control_group.observe(&[0., 0.], None, cycle, &mut motion);
+        control_group.observe(&[0.004, 0.], None, cycle, &mut motion);
+        control_group.observe(&[0.008, 0.], Some(&[0.5, 0.]), cycle, &mut motion);
         assert_eq!(motion.duration, Duration::ZERO);
         assert_eq!(motion.travel, 0.);
-        arm.observe(&[0.012, 0.25], None, cycle, &mut motion);
-        arm.observe(&[0.012, 0.25], None, cycle, &mut motion);
+        control_group.observe(&[0.012, 0.25], None, cycle, &mut motion);
+        control_group.observe(&[0.012, 0.25], None, cycle, &mut motion);
         assert_eq!(motion.duration, MOTION_INTERVAL);
         assert!((motion.travel - 0.262).abs() < 1e-9);
         assert!((motion.tracking_error - 0.488).abs() < 1e-9);
-        arm.reset();
-        arm.observe(&[1., 1.], None, cycle, &mut motion);
+        control_group.reset();
+        control_group.observe(&[1., 1.], None, cycle, &mut motion);
         assert!((motion.travel - 0.262).abs() < 1e-9);
     }
 }

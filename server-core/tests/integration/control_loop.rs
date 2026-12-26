@@ -15,14 +15,15 @@ use std::time::{Duration, Instant};
 
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_link::Link;
-use hebbian_rua_controller::control_loop::{ArmSetup, run, run_arms};
+use hebbian_rua_controller::control_loop::{ControlGroupSetup, run, run_control_groups};
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_controller::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
 use serde_json::{Value, json};
 
-use super::support::{LinkClient, RunningArms};
+use super::support::{LinkClient, RunningControlGroups};
 use hebbian_contracts::{
-    ArmMode, ArmMove, Command, CommandOutcome, CommandRecord, CornerPlan, Event, Sample, Segment,
+    Command, CommandOutcome, CommandRecord, ControlGroupMode, ControlGroupMove, CornerPlan, Event,
+    Sample, Segment,
 };
 use hebbian_rua_controller::controller_transport::{ControllerAnswer, ControllerRequest};
 
@@ -41,7 +42,7 @@ fn test_config() -> ControllerConfig {
     ControllerConfig::try_from(config).unwrap()
 }
 
-fn in_mode(mode: ArmMode) -> impl FnMut(&Event) -> bool {
+fn in_mode(mode: ControlGroupMode) -> impl FnMut(&Event) -> bool {
     move |event| matches!(event, Event::State(sample) if sample.mode == mode)
 }
 
@@ -65,7 +66,7 @@ fn the_loop_runs_until_shutdown_is_requested() {
         link.close();
         report
     });
-    client.read_until(in_mode(ArmMode::Disabled));
+    client.read_until(in_mode(ControlGroupMode::Disabled));
     assert!(!loop_thread.is_finished(), "the loop awaits shutdown");
     shutdown_requested.store(true, Ordering::Relaxed);
     let report = loop_thread.join().unwrap();
@@ -94,7 +95,7 @@ fn a_simulated_arm_recovers_from_just_outside_a_joint_limit() {
     });
     let mut client = LinkClient::connect(&handle);
     client.command(Command::Enable);
-    client.read_until(in_mode(ArmMode::Holding));
+    client.read_until(in_mode(ControlGroupMode::Holding));
     let accepted = client.command(Command::Move {
         label: "recover".into(),
         plan: straight_plan("recover", [2.02, 0.0], [1.8, 0.0]),
@@ -113,11 +114,11 @@ fn a_simulated_arm_recovers_from_just_outside_a_joint_limit() {
     assert!(loop_thread.join().unwrap().trip.is_none());
 }
 
-struct TwoArms {
+struct TwoControlGroups {
     left: LinkClient,
     right: LinkClient,
     faults: [Arc<AtomicBool>; 2],
-    _running_arms: RunningArms,
+    _running_control_groups: RunningControlGroups,
 }
 
 struct SwitchedFaultPlant {
@@ -164,13 +165,13 @@ impl Plant for SwitchedFaultPlant {
     }
 }
 
-fn two_arms() -> TwoArms {
+fn two_control_groups() -> TwoControlGroups {
     let faults = [
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     ];
     let control = control();
-    let setups: Vec<(ArmSetup<SwitchedFaultPlant>, Link)> = ["left", "right"]
+    let setups: Vec<(ControlGroupSetup<SwitchedFaultPlant>, Link)> = ["left", "right"]
         .iter()
         .zip(&faults)
         .map(|(name, fault)| {
@@ -189,7 +190,7 @@ fn two_arms() -> TwoArms {
             let (link, link_endpoint) = Link::new(&config, Arc::clone(&control)).unwrap();
             let mut link_endpoint = Some(link_endpoint);
             (
-                ArmSetup::new(
+                ControlGroupSetup::new(
                     (*name).to_owned(),
                     config,
                     SwitchedFaultPlant {
@@ -203,18 +204,18 @@ fn two_arms() -> TwoArms {
         })
         .collect();
     let handles: Vec<_> = setups.iter().map(|(_, link)| link.handle()).collect();
-    let running_arms = RunningArms::start(setups);
+    let running_control_groups = RunningControlGroups::start(setups);
     let mut left = LinkClient::connect(&handles[0]);
     let mut right = LinkClient::connect(&handles[1]);
     for client in [&mut left, &mut right] {
         client.command(Command::Enable);
-        client.read_until(in_mode(ArmMode::Holding));
+        client.read_until(in_mode(ControlGroupMode::Holding));
     }
-    TwoArms {
+    TwoControlGroups {
         left,
         right,
         faults,
-        _running_arms: running_arms,
+        _running_control_groups: running_control_groups,
     }
 }
 
@@ -235,20 +236,20 @@ fn straight_plan(label: &str, start: [f64; 2], target: [f64; 2]) -> CornerPlan {
     }
 }
 
-fn move_arms(client: &LinkClient, targets: [[f64; 2]; 2]) -> Vec<CommandRecord> {
+fn move_control_groups(client: &LinkClient, targets: [[f64; 2]; 2]) -> Vec<CommandRecord> {
     let moves = ["left", "right"]
         .into_iter()
         .zip(targets)
-        .map(|(arm, target)| ArmMove {
-            arm: arm.into(),
+        .map(|(control_group, target)| ControlGroupMove {
+            control_group: control_group.into(),
             plan: straight_plan("group_target", [0.0, 0.0], target),
             joint_speed: hebbian_contracts::JointSpeed::new(1.0).unwrap(),
             path_limited: None,
             pose_limited: None,
         })
         .map(|part| {
-            hebbian_rua_controller::action_step::PreparedArmAction::from_group_move(
-                "move_arms",
+            hebbian_rua_controller::action_step::PreparedControlGroupAction::from_group_move(
+                "move_control_groups",
                 part,
             )
         })
@@ -272,7 +273,7 @@ fn move_arms(client: &LinkClient, targets: [[f64; 2]; 2]) -> Vec<CommandRecord> 
 
 fn ended_record(client: &mut LinkClient) -> hebbian_contracts::CommandRecord {
     let Event::Record(record) = client.read_until(
-        |event| matches!(event, Event::Record(record) if record.label == "move_arms" && record.outcome().is_some()),
+        |event| matches!(event, Event::Record(record) if record.label == "move_control_groups" && record.outcome().is_some()),
     ) else {
         unreachable!()
     };
@@ -281,14 +282,17 @@ fn ended_record(client: &mut LinkClient) -> hebbian_contracts::CommandRecord {
 
 #[test]
 fn a_grouped_move_takes_every_arm_to_its_target() {
-    let mut arms = two_arms();
-    let records = move_arms(&arms.left, [[0.6, 0.0], [0.0, -0.3]]);
+    let mut control_groups = two_control_groups();
+    let records = move_control_groups(&control_groups.left, [[0.6, 0.0], [0.0, -0.3]]);
     assert_eq!(records.len(), 2);
-    assert!(records[0].group_id().is_some());
-    assert_eq!(records[0].group_id(), records[1].group_id());
+    assert!(records[0].synchronized_move_id().is_some());
+    assert_eq!(
+        records[0].synchronized_move_id(),
+        records[1].synchronized_move_id()
+    );
 
-    let left = ended_record(&mut arms.left);
-    let right = ended_record(&mut arms.right);
+    let left = ended_record(&mut control_groups.left);
+    let right = ended_record(&mut control_groups.right);
     assert_eq!(left.outcome(), Some(CommandOutcome::Completed), "{left:?}");
     assert_eq!(
         right.outcome(),
@@ -306,12 +310,14 @@ fn a_grouped_move_takes_every_arm_to_its_target() {
 
 #[test]
 fn when_one_arm_of_a_group_ends_early_the_others_stop_and_hold() {
-    let mut arms = two_arms();
-    move_arms(&arms.left, [[1.5, 0.0], [0.0, 1.5]]);
-    arms.right.read_until(in_mode(ArmMode::Moving));
-    arms.left.command(Command::Stop);
-    let left = ended_record(&mut arms.left);
-    let right = ended_record(&mut arms.right);
+    let mut control_groups = two_control_groups();
+    move_control_groups(&control_groups.left, [[1.5, 0.0], [0.0, 1.5]]);
+    control_groups
+        .right
+        .read_until(in_mode(ControlGroupMode::Moving));
+    control_groups.left.command(Command::Stop);
+    let left = ended_record(&mut control_groups.left);
+    let right = ended_record(&mut control_groups.right);
     assert_eq!(left.outcome(), Some(CommandOutcome::Stopped));
     assert_eq!(right.outcome(), Some(CommandOutcome::Stopped), "{right:?}");
     assert!(
@@ -320,17 +326,21 @@ fn when_one_arm_of_a_group_ends_early_the_others_stop_and_hold() {
             .is_some_and(|detail| detail.contains("left requested stop")),
         "{right:?}"
     );
-    arms.right.read_until(in_mode(ArmMode::Holding));
+    control_groups
+        .right
+        .read_until(in_mode(ControlGroupMode::Holding));
 }
 
 #[test]
 fn a_trip_on_one_arm_of_a_group_stops_the_other() {
-    let mut arms = two_arms();
-    move_arms(&arms.left, [[1.5, 0.0], [0.0, 1.5]]);
-    arms.right.read_until(in_mode(ArmMode::Moving));
-    arms.faults[0].store(true, Ordering::Relaxed);
-    let left = ended_record(&mut arms.left);
-    let right = ended_record(&mut arms.right);
+    let mut control_groups = two_control_groups();
+    move_control_groups(&control_groups.left, [[1.5, 0.0], [0.0, 1.5]]);
+    control_groups
+        .right
+        .read_until(in_mode(ControlGroupMode::Moving));
+    control_groups.faults[0].store(true, Ordering::Relaxed);
+    let left = ended_record(&mut control_groups.left);
+    let right = ended_record(&mut control_groups.right);
     assert_eq!(left.outcome(), Some(CommandOutcome::Tripped), "{left:?}");
     assert_eq!(right.outcome(), Some(CommandOutcome::Stopped), "{right:?}");
     assert!(
@@ -408,7 +418,7 @@ fn sim_config(reply_timeout_seconds: f64) -> ControllerConfig {
 fn sim_setups(
     directory: &Path,
     reply_timeout_seconds: f64,
-) -> Vec<(ArmSetup<hebbian_rua_simulator::SocketPlant>, Link)> {
+) -> Vec<(ControlGroupSetup<hebbian_rua_simulator::SocketPlant>, Link)> {
     use hebbian_rua_simulator::{SimTimeouts, SocketPlant};
     let control = control();
     let listeners: Vec<_> = ["left", "right"]
@@ -438,7 +448,7 @@ fn sim_setups(
             let mut link_endpoint = Some(link_endpoint);
             let endpoint = link_endpoint.take().unwrap();
             (
-                ArmSetup::new(name.to_owned(), config, plant, endpoint),
+                ControlGroupSetup::new(name.to_owned(), config, plant, endpoint),
                 link,
             )
         })
@@ -446,7 +456,7 @@ fn sim_setups(
 }
 
 #[test]
-fn arms_in_one_simulator_follow_commands_with_time_driven_by_its_replies() {
+fn control_groups_in_one_simulator_follow_commands_with_time_driven_by_its_replies() {
     let directory = tempfile::tempdir().unwrap();
     let (simulator_shutdown, simulator) = fake_simulator(directory.path(), 100_000);
     let (mut setups, links): (Vec<_>, Vec<_>) =
@@ -461,7 +471,7 @@ fn arms_in_one_simulator_follow_commands_with_time_driven_by_its_replies() {
     let shutdown = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&shutdown);
     let loop_thread = std::thread::spawn(move || {
-        let reports = run_arms(&mut setups, None, &stop);
+        let reports = run_control_groups(&mut setups, None, &stop);
         for (setup, link) in setups.into_iter().zip(links) {
             assert_eq!(setup.config.trace_directory, test_config().trace_directory);
             link.close();
@@ -470,7 +480,7 @@ fn arms_in_one_simulator_follow_commands_with_time_driven_by_its_replies() {
     });
     let mut client = LinkClient::connect(&left_handle);
     client.command(Command::Enable);
-    client.read_until(in_mode(ArmMode::Holding));
+    client.read_until(in_mode(ControlGroupMode::Holding));
     let motion = client.command(Command::StartLiveMotion {
         target: hebbian_contracts::LiveTarget::Joints {
             positions: vec![0.8, 0.0],
@@ -478,7 +488,7 @@ fn arms_in_one_simulator_follow_commands_with_time_driven_by_its_replies() {
         },
         joint_speed: None,
     });
-    client.read_until(|event| matches!(event, Event::State(sample) if sample.mode == ArmMode::Moving && sample.positions[0] > 0.02));
+    client.read_until(|event| matches!(event, Event::State(sample) if sample.mode == ControlGroupMode::Moving && sample.positions[0] > 0.02));
     let redirected = client.command(Command::UpdateLiveMotion {
         command_id: motion.command_id.clone(),
         sequence: 2,
@@ -495,7 +505,7 @@ fn arms_in_one_simulator_follow_commands_with_time_driven_by_its_replies() {
     client.command(Command::FinishLiveMotion {
         command_id: motion.command_id,
     });
-    client.read_until(in_mode(ArmMode::Holding));
+    client.read_until(in_mode(ControlGroupMode::Holding));
     shutdown.store(true, Ordering::Relaxed);
     let reports = loop_thread.join().unwrap();
     assert!(reports.iter().all(|(_, report)| report.trip.is_none()));
@@ -511,13 +521,13 @@ fn arms_in_one_simulator_follow_commands_with_time_driven_by_its_replies() {
 }
 
 #[test]
-fn a_simulator_that_stops_answering_trips_the_arms_instead_of_hanging_the_loop() {
+fn a_simulator_that_stops_answering_trips_the_control_groups_instead_of_hanging_the_loop() {
     let directory = tempfile::tempdir().unwrap();
     let (simulator_shutdown, simulator) = fake_simulator(directory.path(), 20);
     let (mut setups, links): (Vec<_>, Vec<_>) =
         sim_setups(directory.path(), 0.3).into_iter().unzip();
     let started = Instant::now();
-    let reports = run_arms(
+    let reports = run_control_groups(
         &mut setups,
         Some(Duration::from_secs(10)),
         &AtomicBool::new(false),
@@ -612,7 +622,7 @@ fn bus_outages_do_not_release_torque() {
     });
     let mut client = LinkClient::connect(&handle);
     client.command(Command::Enable);
-    client.read_until(in_mode(ArmMode::Holding));
+    client.read_until(in_mode(ControlGroupMode::Holding));
 
     bus_down.store(true, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(150));
@@ -624,7 +634,7 @@ fn bus_outages_do_not_release_torque() {
     );
 
     bus_down.store(true, Ordering::Relaxed);
-    client.read_until(in_mode(ArmMode::Disconnected));
+    client.read_until(in_mode(ControlGroupMode::Disconnected));
     shutdown_requested.store(true, Ordering::Relaxed);
     let report = loop_thread.join().unwrap();
     assert!(
@@ -665,7 +675,7 @@ fn a_signal_returns_the_arm_to_rest_and_releases_it_before_the_run_ends() {
     });
     let mut client = LinkClient::connect(&handle);
     client.command(Command::Enable);
-    client.read_until(in_mode(ArmMode::Holding));
+    client.read_until(in_mode(ControlGroupMode::Holding));
     let away = client.command(Command::Move {
         label: "away_from_rest".into(),
         plan: straight_plan("away_from_rest", [0.0, 0.0], [0.5, 0.0]),
@@ -677,14 +687,14 @@ fn a_signal_returns_the_arm_to_rest_and_releases_it_before_the_run_ends() {
         matches!(event, Event::Record(record) if record.command_id == away.command_id && record.outcome() == Some(CommandOutcome::Completed))
     });
     client.read_until(|event| {
-        matches!(event, Event::State(sample) if sample.positions[0] > 0.3 && matches!(sample.mode, ArmMode::Moving | ArmMode::Holding))
+        matches!(event, Event::State(sample) if sample.positions[0] > 0.3 && matches!(sample.mode, ControlGroupMode::Moving | ControlGroupMode::Holding))
     });
 
     let started = Instant::now();
     signalled.store(true, Ordering::Relaxed);
     loop_thread.join().unwrap();
     let returned = client.read_until(|event| {
-        matches!(event, Event::State(sample) if sample.positions[0].abs() < 0.05 && matches!(sample.mode, ArmMode::Moving | ArmMode::Holding))
+        matches!(event, Event::State(sample) if sample.positions[0].abs() < 0.05 && matches!(sample.mode, ControlGroupMode::Moving | ControlGroupMode::Holding))
     });
     assert!(
         matches!(returned, Event::State(ref sample) if sample.positions[0].abs() < 0.05),

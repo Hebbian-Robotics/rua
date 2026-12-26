@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hebbian_contracts::{ArmMode, RobotState, UnixNanos};
+use hebbian_contracts::{ControlGroupMode, RobotState, UnixNanos};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, NamedGroup, RootCertStore};
@@ -103,7 +103,7 @@ async fn managed_controller_reconnects_over_tls_without_restarting() -> anyhow::
             &http,
             &http_address,
             &mut controller,
-            ArmMode::Holding,
+            ControlGroupMode::Holding,
             reconnected_at,
         )
         .await?;
@@ -139,23 +139,26 @@ async fn start_holding(
         http,
         http_address,
         controller,
-        ArmMode::Disabled,
+        ControlGroupMode::Disabled,
         UnixNanos::default(),
     )
     .await?;
-    enable_simulated_arm(http, http_address).await?;
+    enable_simulated_control_group(http, http_address).await?;
     wait_for_feedback(
         http,
         http_address,
         controller,
-        ArmMode::Holding,
+        ControlGroupMode::Holding,
         UnixNanos::default(),
     )
     .await?;
     Ok(())
 }
 
-async fn enable_simulated_arm(http: &reqwest::Client, http_address: &str) -> anyhow::Result<()> {
+async fn enable_simulated_control_group(
+    http: &reqwest::Client,
+    http_address: &str,
+) -> anyhow::Result<()> {
     let instance: serde_json::Value = http
         .get(format!("{http_address}/instance"))
         .send()
@@ -178,7 +181,7 @@ async fn enable_simulated_arm(http: &reqwest::Client, http_address: &str) -> any
         .json(&serde_json::json!({
             "operation_id": Uuid::new_v4(),
             "server_instance_id": instance["id"],
-            "arm": "arm",
+            "control_group": "arm",
             "command": {"kind": "enable"}
         }))
         .send()
@@ -194,7 +197,7 @@ async fn wait_for_feedback(
     http: &reqwest::Client,
     http_address: &str,
     controller: &mut tokio::process::Child,
-    expected_mode: ArmMode,
+    expected_mode: ControlGroupMode,
     after: UnixNanos,
 ) -> anyhow::Result<()> {
     loop {
@@ -210,10 +213,12 @@ async fn wait_for_feedback(
             .json()
             .await?;
         if response
-            .arms
+            .control_groups
             .first()
-            .filter(|arm| arm.mode == expected_mode && arm.fault.is_none())
-            .and_then(|arm| arm.sampled_unix_nano)
+            .filter(|control_group| {
+                control_group.mode == expected_mode && control_group.fault.is_none()
+            })
+            .and_then(|control_group| control_group.sampled_unix_nano)
             .is_some_and(|sample| sample > after)
         {
             return Ok(());
@@ -337,7 +342,7 @@ fn write_remote_record(
     crate::controller_records::write(
         configuration,
         &serde_json::json!({"main": {
-            "arms": {"arm": crate::controller_records::simulated_arm(None)},
+            "control_groups": {"control_group": crate::controller_records::simulated_control_group(None)},
             "deployment": {
                 "mode": "remote",
                 "address": listening_address,

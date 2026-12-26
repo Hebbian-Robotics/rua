@@ -18,13 +18,15 @@ use std::collections::BTreeSet;
 struct ToolConfiguration {
     tools: Vec<String>,
     actions: BTreeSet<JobAction>,
-    arms: Option<Vec<String>>,
+    control_groups: Option<Vec<String>>,
 }
 
 impl ToolConfiguration {
     fn capabilities(self) -> PyResult<Vec<RobotToolCapability>> {
         let sequence = JobToolConfiguration {
-            scope: self.arms.map_or(JobScope::SingleArm, JobScope::NamedArms),
+            scope: self
+                .control_groups
+                .map_or(JobScope::SingleControlGroup, JobScope::NamedControlGroups),
             actions: self.actions,
         };
         let available: BTreeMap<_, _> = hebbian_rua::contracts::all_robot_tool_capabilities()
@@ -74,7 +76,7 @@ impl NativeTools {
     #[new]
     fn new(
         server: &NativeRuaClient,
-        arm: String,
+        control_group: String,
         required_cameras: Vec<String>,
         optional_cameras: Vec<String>,
     ) -> PyResult<Self> {
@@ -84,7 +86,7 @@ impl NativeTools {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         Ok(Self {
-            tools: RobotTools::new(server.current()?, arm)
+            tools: RobotTools::new(server.current()?, control_group)
                 .with_required_cameras(required_cameras)
                 .with_cameras(optional_cameras),
         })

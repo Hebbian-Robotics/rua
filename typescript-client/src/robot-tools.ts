@@ -27,14 +27,14 @@ import {
 } from "./rua-client.js";
 import { attempt, fromPromise, runSdkEffect } from "./sdk-effect.js";
 import {
-  ArmRecoveryEndedError,
   CommandRefusedError,
+  ControlGroupRecoveryEndedError,
   RuaTimeoutError,
 } from "./server-errors.js";
 import {
-  type ArmState,
   type CommandAnswer,
   type CommandRecord,
+  type ControlGroupState,
   commandResult,
   commandWasLimited,
   type Job,
@@ -59,8 +59,8 @@ class RequiredCameraUnavailable extends Error {
 class ObservationWaitTimedOut extends Error {}
 
 class ObservationChanged extends Error {
-  constructor(arm: string) {
-    super(`Arm ${arm} changed during observation`);
+  constructor(control_group: string) {
+    super(`Arm ${control_group} changed during observation`);
   }
 }
 
@@ -180,9 +180,9 @@ function capJob(request: Job, limits: MotionCaps | undefined): Job {
     ...request,
     steps: request.steps.map((step) => ({
       ...step,
-      arms: Object.fromEntries(
-        Object.entries(step.arms).map(([arm, action]) => [
-          arm,
+      control_groups: Object.fromEntries(
+        Object.entries(step.control_groups).map(([control_group, action]) => [
+          control_group,
           action.kind === "move"
             ? { ...action, ...capMotion(action, limits) }
             : action,
@@ -194,7 +194,7 @@ function capJob(request: Job, limits: MotionCaps | undefined): Job {
 
 export type RobotToolsOptions = {
   readonly connection: RuaClient;
-  readonly arm: string;
+  readonly control_group: string;
 
   /** Sample available images without blocking observations or motion. */
   readonly cameras?: readonly string[];
@@ -264,7 +264,7 @@ function createRobotToolsCore(
   tracking: ToolTracking,
   formatter: OutputFormatter,
 ) {
-  const { connection, arm } = options;
+  const { connection, control_group } = options;
   const signal = options.signal;
   const availableToolNames = new Map(
     catalog.tools.map(({ name }) => [name, name]),
@@ -301,25 +301,29 @@ function createRobotToolsCore(
     );
   }
 
-  function armOf(state: RobotState): ArmState {
-    const selected = state.arms.find((candidate) => candidate.arm === arm);
-    if (!selected) throw new Error(`The server has no arm ${arm}`);
+  function controlGroupOf(state: RobotState): ControlGroupState {
+    const selected = state.control_groups.find(
+      (candidate) => candidate.control_group === control_group,
+    );
+    if (!selected) throw new Error(`The server has no arm ${control_group}`);
     return selected;
   }
 
-  function requireNoInterlock(selected: ArmState) {
+  function requireNoInterlock(selected: ControlGroupState) {
     const blocking = selected.interlocks;
     if (blocking.length > 0)
       throw new Error(
-        `Arm ${arm} is interlocked: ${blocking.map((interlock) => interlock.kind).join(", ")}`,
+        `Arm ${control_group} is interlocked: ${blocking.map((interlock) => interlock.kind).join(", ")}`,
       );
   }
 
   function captureObservation(mode: ObservationMode) {
     return Effect.gen(function* () {
       const selection = {
-        arms:
-          catalog.jobScope.kind === "named" ? [...catalog.jobScope.arms] : [],
+        control_groups:
+          catalog.jobScope.kind === "named"
+            ? [...catalog.jobScope.control_groups]
+            : [],
         required_cameras: [...requiredCameras],
         optional_cameras: [...optionalCameras],
       };
@@ -328,7 +332,7 @@ function createRobotToolsCore(
           ? connection.captureObservation(
               {
                 ...selection,
-                wait: { arm, timeout_milliseconds: 5000 },
+                wait: { control_group, timeout_milliseconds: 5000 },
               },
               signal,
             )
@@ -337,19 +341,19 @@ function createRobotToolsCore(
       switch (capture.status) {
         case "observation_required_camera_unavailable":
           throw new RequiredCameraUnavailable(capture.camera);
-        case "observation_arm_disconnected":
-          throw new Error(`Arm ${capture.arm} is disconnected`);
+        case "observation_control_group_disconnected":
+          throw new Error(`Arm ${capture.control_group} is disconnected`);
         case "observation_revision_changed":
-          throw new ObservationChanged(capture.arm);
+          throw new ObservationChanged(capture.control_group);
         case "observation_wait_timed_out":
           return yield* Effect.fail(new ObservationWaitTimedOut());
         case "observation_recovery_ended":
-          throw new ArmRecoveryEndedError(
-            `Arm ${capture.arm} is ${capture.mode}`,
+          throw new ControlGroupRecoveryEndedError(
+            `Arm ${capture.control_group} is ${capture.mode}`,
           );
         case "observation_captured": {
           const state = robotStateSchema.parse(capture.state);
-          requireNoInterlock(armOf(state));
+          requireNoInterlock(controlGroupOf(state));
           return {
             data: state,
             cameras: Object.fromEntries(
@@ -379,7 +383,7 @@ function createRobotToolsCore(
         const output: RobotOutput = {
           ...capture,
           kind: "observation",
-          selectedArm: arm,
+          selectedControlGroup: control_group,
           notes: [
             ...(text.extraLines ?? []),
             ...(text.note ? [text.note] : []),
@@ -391,8 +395,8 @@ function createRobotToolsCore(
           text: content.text,
           cameras: content.cameras ?? {},
           revisions: Object.fromEntries(
-            capture.data.arms.map((candidate) => [
-              candidate.arm,
+            capture.data.control_groups.map((candidate) => [
+              candidate.control_group,
               candidate.revision,
             ]),
           ),
@@ -402,8 +406,8 @@ function createRobotToolsCore(
   }
 
   /**
-   * Wait through arm recovery and required-camera interlocks, then observe
-   * again. Throws `ArmRecoveryEndedError` when the arm is disabled or faulted.
+   * Wait through control group recovery and required-camera interlocks, then observe
+   * again. Throws `ControlGroupRecoveryEndedError` when the control group is disabled or faulted.
    */
   function observeWhenReady(text: ObservationText = {}) {
     return Effect.gen(function* () {
@@ -416,8 +420,8 @@ function createRobotToolsCore(
           ),
         );
         if (observation === null) continue;
-        const latest = armOf(yield* serverState());
-        const revision = observation.revisions[arm];
+        const latest = controlGroupOf(yield* serverState());
+        const revision = observation.revisions[control_group];
         if (revision !== undefined && latest.revision <= revision)
           return observation;
       }
@@ -431,8 +435,8 @@ function createRobotToolsCore(
       profile: state.robot,
       description: state.description,
       jointNames: state.joint_names,
-      arms: state.arms.map((item) => ({
-        name: item.arm,
+      control_groups: state.control_groups.map((item) => ({
+        name: item.control_group,
         hasGripper: item.gripper_opening !== null,
         fixedJointOrigins: item.fixed_joint_origins.map((origin) => ({
           joint: origin.joint,
@@ -542,7 +546,7 @@ function createRobotToolsCore(
       .with({ kind: "preview" }, (item) =>
         Effect.gen(function* () {
           const previewBatch = {
-            arm: item.arm,
+            control_group: item.control_group,
             poses: item.poses.map((pose) => ({
               ...pose,
               pose: {
@@ -613,18 +617,18 @@ function createRobotToolsCore(
       .with({ kind: "rehome" }, (item) =>
         fromPromise((signal) =>
           runMotionStep(
-            { arms: { [item.arm]: { kind: "rehome" } } },
+            { control_groups: { [item.control_group]: { kind: "rehome" } } },
             revisions,
-            "Return the arm to its saved home pose.",
+            "Return the control group to its saved home pose.",
             signal,
             jobTrace,
           ),
         ).pipe(Effect.map((run) => motionStepResult(item.call, run))),
       )
-      .with({ kind: "stop" }, ({ arm, call }) =>
+      .with({ kind: "stop" }, ({ control_group, call }) =>
         fromPromise((signal) =>
           connection
-            .arm(arm, { signal, traceContext })
+            .controlGroup(control_group, { signal, traceContext })
             .stop()
             .then((answer) => toolCommandResult(call, answer)),
         ),
@@ -667,8 +671,10 @@ function createRobotToolsCore(
           const outcomes = sequence.steps
             .flat()
             .map(({ record }) => modelRecordRule(record).class);
-          const modes = (yield* serverState()).arms
-            .filter((candidate) => sequence.arms.includes(candidate.arm))
+          const modes = (yield* serverState()).control_groups
+            .filter((candidate) =>
+              sequence.control_groups.includes(candidate.control_group),
+            )
             .map((candidate) => candidate.mode);
           return result(
             call,
@@ -698,7 +704,7 @@ function createRobotToolsCore(
     return Effect.gen(function* () {
       const parsed = calls.map((call) =>
         parseRobotToolCall(call, {
-          arm,
+          control_group,
           jobScope: catalog.jobScope,
           jobActions: catalog.jobActions,
           availableToolNames,
@@ -766,12 +772,12 @@ function createRobotToolsCore(
   }
 
   /**
-   * Wait until the arm holds again with no interlock of its own after a
-   * disconnect or a recovery approval. False when the arm faulted first.
+   * Wait until the control group holds again with no interlock of its own after a
+   * disconnect or a recovery approval. False when the control group faulted first.
    */
-  const waitForArmRecovery = Effect.gen(function* () {
+  const waitForControlGroupRecovery = Effect.gen(function* () {
     while (true) {
-      const selected = armOf(yield* serverState());
+      const selected = controlGroupOf(yield* serverState());
       if (selected.mode === "faulted") return false;
       if (selected.mode === "holding" && selected.interlocks.length === 0)
         return true;
@@ -805,7 +811,8 @@ function createRobotToolsCore(
       revisions?: Readonly<Record<string, number>>,
       wrap?: ToolCallWrapper,
     ) => runSdkEffect(execute(calls, revisions, wrap), signal),
-    waitForArmRecovery: () => runSdkEffect(waitForArmRecovery, signal),
+    waitForControlGroupRecovery: () =>
+      runSdkEffect(waitForControlGroupRecovery, signal),
     /** Selected images from the latest job run, retained for at most five minutes. */
     jobImages: () => tracking.jobImages.snapshot(),
     async cancelActiveJobs(): Promise<void> {

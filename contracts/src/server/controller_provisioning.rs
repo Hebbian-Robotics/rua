@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "mode", deny_unknown_fields)]
 pub enum ControllerDeploymentMode {
-    /// USB arms attached to this server.
+    /// USB control groups attached to this server.
     Hardware,
     /// A simulated plant on this server.
     Simulator,
@@ -40,11 +40,11 @@ pub enum CameraPublishIssuer {
     RequireGateway,
 }
 
-/// An arm a controller always has. Its group configuration can add registered
-/// arms by serial, but never removes these from the controller's membership.
+/// A control group a controller always has. Its group configuration can add registered
+/// control groups by serial, but never removes these from the controller's membership.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "source", deny_unknown_fields)]
-pub enum ProvisionedArm {
+pub enum ProvisionedControlGroup {
     /// A physical arm, built from the arm registry by its USB adapter serial.
     /// Only hardware and remote controllers drive one.
     Registered {
@@ -52,13 +52,13 @@ pub enum ProvisionedArm {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_pose: Option<crate::BasePose>,
     },
-    /// An arm built from a robot profile, such as a simulated arm or one
+    /// A control group built from a robot profile, such as a simulated control group or one
     /// driven by a custom backend.
     Profile {
         /// A robot profile name, such as `so101`.
         profile: String,
-        /// The arm of that profile.
-        profile_arm: String,
+        /// The control group of that profile.
+        profile_control_group: String,
         /// Copies the joint limits of this registered arm's calibration.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mirror_serial: Option<crate::AdapterSerial>,
@@ -67,7 +67,7 @@ pub enum ProvisionedArm {
     },
 }
 
-impl ProvisionedArm {
+impl ProvisionedControlGroup {
     #[must_use]
     pub fn serial(&self) -> Option<&crate::AdapterSerial> {
         match self {
@@ -84,13 +84,13 @@ impl ProvisionedArm {
     }
 }
 
-/// One controller's provisioning: how a server runs it and the arms it always
+/// One controller's provisioning: how a server runs it and the control groups it always
 /// has. Its group configuration chooses everything an operator may change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ControllerProvisioning {
     pub deployment: ControllerDeploymentMode,
-    pub arms: BTreeMap<Identifier, ProvisionedArm>,
+    pub control_groups: BTreeMap<Identifier, ProvisionedControlGroup>,
     /// Keeps the robot's stored data when the controller is renamed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_id: Option<Identifier>,
@@ -111,33 +111,35 @@ impl ControllerProvisioning {
     ///
     /// # Errors
     ///
-    /// Names the first arm the deployment cannot drive.
+    /// Names the first control group the deployment cannot drive.
     pub fn validate(&self) -> Result<(), String> {
-        if self.arms.is_empty() {
-            return Err("A controller needs at least one arm".into());
+        if self.control_groups.is_empty() {
+            return Err("A controller needs at least one control group".into());
         }
         let drives_hardware = matches!(
             self.deployment,
             ControllerDeploymentMode::Hardware | ControllerDeploymentMode::Remote { .. }
         );
         let mut adapters = std::collections::BTreeSet::new();
-        for (name, arm) in &self.arms {
-            match arm.serial() {
+        for (name, control_group) in &self.control_groups {
+            match control_group.serial() {
                 Some(_) if !drives_hardware => {
                     return Err(format!(
                         "Arm {name}: only hardware and remote controllers drive registered arms"
                     ));
                 }
                 Some(serial) if !adapters.insert(serial.as_str().to_ascii_lowercase()) => {
-                    return Err(format!("Adapter {serial} is assigned to more than one arm"));
+                    return Err(format!(
+                        "Adapter {serial} is assigned to more than one control group"
+                    ));
                 }
                 _ => {}
             }
-            if arm.base_pose().is_some_and(|pose| {
+            if control_group.base_pose().is_some_and(|pose| {
                 !pose.position_meters.into_iter().all(f64::is_finite)
                     || !pose.yaw_radians.is_finite()
             }) {
-                return Err(format!("Arm {name} needs a finite base pose"));
+                return Err(format!("Control group {name} needs a finite base pose"));
             }
         }
         Ok(())
@@ -269,7 +271,7 @@ mod tests {
                 "mode": "remote", "address": "100.113.14.44:8793",
                 "tls_certificate": "host2/cert.pem", "tls_key": "host2/key.pem"
             },
-            "arms": {"left": {"source": "registered", "serial": "5B90101575"}},
+            "control_groups": {"left": {"source": "registered", "serial": "5B90101575"}},
             "media_address": "127.0.0.1:7881",
             "usb_cameras": {"overview": "usb-1-3"}
         }))
@@ -287,7 +289,7 @@ mod tests {
         assert!(serde_json::from_value::<EnvironmentName>(serde_json::json!("lower")).is_err());
         assert!(
             serde_json::from_value::<ControllerProvisioning>(serde_json::json!({
-                "deployment": {"mode": "hardware"}, "arms": {}, "credential": "secret"
+                "deployment": {"mode": "hardware"}, "control_groups": {}, "credential": "secret"
             }))
             .is_err(),
             "Unknown fields such as inline secrets are refused"

@@ -63,7 +63,7 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
     super::controller_records::write(
         &config,
         &json!({"main": {"deployment": {"mode": "stand_in"},
-            "arms": {"left": super::controller_records::simulated_arm(None)}}}),
+            "control_groups": {"left": super::controller_records::simulated_control_group(None)}}}),
     )?;
     std::fs::write(
         &provider_config,
@@ -148,7 +148,7 @@ async fn verify_robot_retirement(
         ConfigurationClient::new(base, "main", "management-fixture-token-for-local-tests")?;
     let mut configuration = controller.read().await?.configuration;
     configuration
-        .arms
+        .control_groups
         .get_mut("left")
         .context("Missing left arm")?
         .base_pose = Some(hebbian_contracts::BasePose {
@@ -243,18 +243,18 @@ async fn verify_workspace_revocation(
     token: &str,
 ) -> anyhow::Result<()> {
     let visible = workspace_assignments(client, base).await?;
-    assert!(!visible.arms.is_empty());
+    assert!(!visible.control_groups.is_empty());
     assert!(
         visible
-            .arms
+            .control_groups
             .iter()
-            .all(|arm| arm.workspace_id == workspace_id)
+            .all(|control_group| control_group.workspace_id == workspace_id)
     );
     let mut events = open_several_controller_events(robot, token).await?;
     set_workspace_member(client, base, workspace_id, "remove").await?;
     let revoked = workspace_assignments(client, base).await?;
     assert!(revoked.workspaces.is_empty());
-    assert!(revoked.arms.is_empty());
+    assert!(revoked.control_groups.is_empty());
     tokio::time::timeout(Duration::from_secs(8), async {
         while events.chunk().await?.is_some() {}
         anyhow::Ok(())
@@ -458,12 +458,12 @@ async fn verify_mcp_robot_tools(
     assert_ne!(observed["isError"], true, "{observed}");
     let state: serde_json::Value =
         serde_json::from_str(observed["content"][0]["text"].as_str().unwrap())?;
-    assert_eq!(state["arms"][0]["arm"], "left");
+    assert_eq!(state["control_groups"][0]["control_group"], "left");
     assert_eq!(state["surface_guard"]["leeway_mm"], 10.0);
 
-    for tool in ["connect_robot", "stop_arm"] {
+    for tool in ["connect_robot", "stop_control_group"] {
         let arguments = match tool {
-            "stop_arm" => json!({"robot_id": robot_id, "arm": "left"}),
+            "stop_control_group" => json!({"robot_id": robot_id, "control_group": "left"}),
             _ => json!({"robot_id": robot_id}),
         };
         let refused = call(tool, arguments).await?;
@@ -549,12 +549,12 @@ async fn verify_mcp_robot_control(
         Ok((result["isError"] != true, text.to_owned()))
     };
     let unknown = "00000000-0000-4000-8000-000000000001";
-    let arm = |connection: &str| json!({"robot_id": robot_id, "connection_id": connection, "arm": "left"});
+    let control_group = |connection: &str| json!({"robot_id": robot_id, "connection_id": connection, "control_group": "left"});
     let gripper_job = |connection: &str, openings: &[f64], speed: f64| {
         let steps: Vec<_> = openings
             .iter()
             .map(|opening| {
-                json!({"arms": {"left": {"gripper_opening": opening,
+                json!({"control_groups": {"left": {"gripper_opening": opening,
                 "max_joint_speed_degrees_per_second": speed}}})
             })
             .collect();
@@ -576,11 +576,11 @@ async fn verify_mcp_robot_control(
     assert!(connected, "{connection}");
     let connection: hebbian_contracts::SessionConnection = serde_json::from_str(&connection)?;
     let connection = connection.connection_id.as_str();
-    // WHY: The previous scenario leaves the arm powered.
-    let target = json!({"robot_id": robot_id, "arm": "left"});
-    let (off, detail) = call("power_off_arm", target.clone()).await?;
+    // WHY: The previous scenario leaves the control group powered.
+    let target = json!({"robot_id": robot_id, "control_group": "left"});
+    let (off, detail) = call("power_off_control_group", target.clone()).await?;
     assert!(off, "{detail}");
-    let (powered, detail) = call("power_on_arm", arm(connection)).await?;
+    let (powered, detail) = call("power_on_control_group", control_group(connection)).await?;
     assert!(powered, "{detail}");
 
     let (completed, detail) = call("run_job", gripper_job(connection, &[0.4, 0.6], 60.0)).await?;
@@ -625,7 +625,7 @@ async fn verify_mcp_robot_control(
     .await?;
     assert!(disconnected, "{detail}");
     end_session(client, &robot).await?;
-    for tool in ["stop_arm", "power_off_arm"] {
+    for tool in ["stop_control_group", "power_off_control_group"] {
         let (done, detail) = call(tool, target.clone()).await?;
         assert!(done, "{tool} after disconnecting: {detail}");
     }
@@ -710,8 +710,8 @@ async fn verify_mcp_job_trace(
         [
             "run_job",
             "connect_robot",
-            "power_off_arm",
-            "power_on_arm",
+            "power_off_control_group",
+            "power_on_control_group",
             "run_job",
             "disconnect_robot",
             "run_job",
@@ -763,7 +763,7 @@ async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
     let request = || {
         client
             .get(&configuration)
-            .header("x-rua-expected-controller-arms", r#"["left"]"#)
+            .header("x-rua-expected-control-groups", r#"["left"]"#)
     };
     assert_eq!(request().send().await?.status(), StatusCode::UNAUTHORIZED);
     request()
@@ -778,7 +778,7 @@ async fn verify_management_auth(base: &str) -> anyhow::Result<()> {
             client
                 .get(&url)
                 .bearer_auth(token)
-                .header("x-rua-expected-controller-arms", r#"["left"]"#)
+                .header("x-rua-expected-control-groups", r#"["left"]"#)
         };
         assert_eq!(
             probe("operator-cli").send().await?.status(),
@@ -935,7 +935,7 @@ async fn enable_test_controller(
                 .json(&json!({
                     "operation_id": uuid::Uuid::new_v4().to_string(),
                     "server_instance_id": instance,
-                    "arm": "left",
+                    "control_group": "left",
                     "command": { "kind": "enable" },
                 }))
                 .send()
@@ -952,7 +952,7 @@ async fn enable_test_controller(
                     tokio::time::sleep(Duration::from_millis(150)).await;
                 }
                 hebbian_contracts::CommandAnswer::Refused {
-                    reason: hebbian_contracts::RejectionReason::ArmBusy,
+                    reason: hebbian_contracts::RejectionReason::ControlGroupBusy,
                     detail,
                 } if detail.contains("superseded by a stop or controller interruption") => {
                     // WHY: Startup can interrupt the first enable before the simulator settles.
@@ -975,7 +975,7 @@ async fn submit_slow_job(
     instance: &str,
 ) -> anyhow::Result<String> {
     let steps: Vec<_> = (0..20).map(|step| json!({
-        "arms": {"left": {"kind":"gripper", "gripper_opening": if step % 2 == 0 { 0.1 } else { 0.9 }, "max_joint_speed": 0.15}}
+        "control_groups": {"left": {"kind":"gripper", "gripper_opening": if step % 2 == 0 { 0.1 } else { 0.9 }, "max_joint_speed": 0.15}}
     })).collect();
     let input = json!({
         "request_id": uuid::Uuid::new_v4().to_string(),
@@ -1057,12 +1057,12 @@ async fn open_controller_events(
 }
 
 async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Result<()> {
-    let arms = format!("{base}/v1/robots");
+    let control_groups = format!("{base}/v1/robots");
     let forged = format!("rua_account_{}", "0".repeat(64));
     for _ in 0..33 {
         assert_eq!(
             client
-                .get(&arms)
+                .get(&control_groups)
                 .bearer_auth(&forged)
                 .send()
                 .await?
@@ -1073,7 +1073,7 @@ async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Re
     for attempt in 1..32 {
         assert_eq!(
             client
-                .get(&arms)
+                .get(&control_groups)
                 .bearer_auth(format!("rua_account_{attempt:064x}"))
                 .send()
                 .await?
@@ -1083,7 +1083,7 @@ async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Re
     }
     assert_eq!(
         client
-            .get(&arms)
+            .get(&control_groups)
             .bearer_auth(format!("rua_account_{}", "1".repeat(64)))
             .send()
             .await?
@@ -1092,7 +1092,7 @@ async fn exhaust_token_request_budget(client: &Client, base: &str) -> anyhow::Re
     );
     assert_eq!(
         client
-            .get(arms)
+            .get(control_groups)
             .header("x-rua-client-ip", "192.0.2.3")
             .bearer_auth(&forged)
             .send()

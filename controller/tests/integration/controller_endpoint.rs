@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use hebbian_contracts::{ArmMode, Command, Event};
+use hebbian_contracts::{Command, ControlGroupMode, Event};
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_loop::run;
-use hebbian_rua_controller::controller_bridge::LoopArm;
+use hebbian_rua_controller::controller_bridge::LoopControlGroup;
 use hebbian_rua_controller::controller_endpoint::ControllerEndpoint;
 use hebbian_rua_controller::controller_transport::{ControllerAnswer, ControllerRequest};
 use hebbian_rua_controller::plant::{Feedback, NoPhysicsStandIn, Pacing, Plant, PlantWritePermit};
@@ -76,8 +76,8 @@ fn wait_for_event(events: &Receiver<Event>, mut matches: impl FnMut(&Event) -> b
     }
 }
 
-fn submit(arm: &LoopArm, command: Command) {
-    let answer = arm
+fn submit(control_group: &LoopControlGroup, command: Command) {
+    let answer = control_group
         .submit(ControllerRequest::Submit {
             command: Box::new(command),
             fencing_token: 0,
@@ -104,7 +104,7 @@ fn the_controller_endpoint_drives_motion_and_reports_a_persistent_fault_until_sh
     let (_return_samples, returned_samples) = channel();
     let (publish_logs, events) = channel();
     let publish_samples = publish_logs.clone();
-    let (arm, endpoint) = ControllerEndpoint::channel(
+    let (control_group, endpoint) = ControllerEndpoint::channel(
         returned_samples,
         move |sample| {
             let _ = publish_samples.send(Event::State(sample));
@@ -132,13 +132,13 @@ fn the_controller_endpoint_drives_motion_and_reports_a_persistent_fault_until_sh
         )
     });
 
-    submit(&arm, Command::Enable);
+    submit(&control_group, Command::Enable);
     wait_for_event(
         &events,
-        |event| matches!(event, Event::State(sample) if sample.mode == ArmMode::Holding),
+        |event| matches!(event, Event::State(sample) if sample.mode == ControlGroupMode::Holding),
     );
     submit(
-        &arm,
+        &control_group,
         Command::StartLiveMotion {
             target: hebbian_contracts::LiveTarget::Joints {
                 gripper_angle: None,

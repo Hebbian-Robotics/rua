@@ -9,10 +9,12 @@ use super::types::{
     GripperCommand, HeldStreamGoal, Limits, Now, Observation, Poses, PowerState, ReachGoal,
     Rejection, ShutdownState, StreamGoal, SynchronizedMoveMembership, rejection,
 };
-use hebbian_contracts::{ArmMode, CommandRecord, LoggedEvent, RejectionReason, TraceContext};
+use hebbian_contracts::{
+    CommandRecord, ControlGroupMode, LoggedEvent, RejectionReason, TraceContext,
+};
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ArmTask {
+pub(crate) enum ControlGroupTask {
     Enable {
         command_id: hebbian_contracts::CommandId,
     },
@@ -36,7 +38,7 @@ pub(crate) enum ArmTask {
     },
 }
 
-impl ArmTask {
+impl ControlGroupTask {
     #[must_use]
     pub(crate) fn command_id(&self) -> &hebbian_contracts::CommandId {
         match self {
@@ -53,10 +55,10 @@ impl ArmTask {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum CommandState {
     Idle,
-    Queued(ArmTask),
+    Queued(ControlGroupTask),
     // INVARIANT: The previous motion has been superseded, but the loop still owns it.
     // The replacement can be cancelled before the loop lets go.
-    Superseding(Option<ArmTask>),
+    Superseding(Option<ControlGroupTask>),
     Starting(hebbian_contracts::CommandId),
     Executing {
         command_id: hebbian_contracts::CommandId,
@@ -65,9 +67,9 @@ pub(super) enum CommandState {
     Stopping(hebbian_contracts::CommandId),
 }
 
-pub struct ArmCore {
+pub struct ControlGroupCore {
     pub(crate) highest_fencing_token: u64,
-    pub(crate) group_collision: Option<crate::self_collision::GroupCollisionArm>,
+    pub(crate) group_collision: Option<crate::self_collision::CollisionParticipant>,
     pub(super) limits: Limits,
     pub(super) publish: Box<dyn Fn(LoggedEvent) + Send>,
     pub(super) power: PowerState,
@@ -98,7 +100,7 @@ pub fn new_identifier() -> String {
     format!("{start:08x}{:08x}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-impl ArmCore {
+impl ControlGroupCore {
     #[must_use]
     pub fn new(limits: Limits, publish: impl Fn(LoggedEvent) + Send + 'static) -> Self {
         Self {
@@ -124,7 +126,7 @@ impl ArmCore {
     }
 
     #[must_use]
-    pub fn mode(&self) -> ArmMode {
+    pub fn mode(&self) -> ControlGroupMode {
         self.power.mode()
     }
 
@@ -144,7 +146,7 @@ impl ArmCore {
     }
 
     pub(super) fn faulted_rejection(&self) -> Rejection {
-        if self.mode() == ArmMode::Disconnected {
+        if self.mode() == ControlGroupMode::Disconnected {
             return rejection(
                 RejectionReason::Faulted,
                 format!(
@@ -156,14 +158,17 @@ impl ArmCore {
         rejection(
             RejectionReason::Faulted,
             format!(
-                "{}; send clear_fault after inspecting the arm",
-                self.fault().unwrap_or("The arm is faulted")
+                "{}; send clear_fault after inspecting the control group",
+                self.fault().unwrap_or("The control group is faulted")
             ),
         )
     }
 
     pub(super) fn shutting_down() -> Rejection {
-        rejection(RejectionReason::ArmBusy, "The controller is shutting down")
+        rejection(
+            RejectionReason::ControlGroupBusy,
+            "The controller is shutting down",
+        )
     }
 
     // ROBOT-SAFETY: A stop record completes at acceptance, before motion or the jaw necessarily reaches its hold target. Handoff must also check physical readiness.
@@ -174,7 +179,7 @@ impl ArmCore {
         if self.shutdown_requested() {
             return Err(Self::shutting_down());
         }
-        let waiting_for_gripper_hold = self.mode() == ArmMode::Holding
+        let waiting_for_gripper_hold = self.mode() == ControlGroupMode::Holding
             && self.limits.gripper.is_some()
             && self.gripper_stop_requested;
         Ok(!self.busy() && !waiting_for_gripper_hold)
@@ -186,7 +191,7 @@ impl ArmCore {
     }
 
     pub(crate) fn serverary_joints(&self) -> Option<&[f64]> {
-        if self.mode() != ArmMode::Holding || self.command_state != CommandState::Idle {
+        if self.mode() != ControlGroupMode::Holding || self.command_state != CommandState::Idle {
             return None;
         }
         self.observation
@@ -195,8 +200,10 @@ impl ArmCore {
     }
 
     pub(crate) fn stationary_clearance_joints(&self, now: Now) -> Option<&[f64]> {
-        if !matches!(self.mode(), ArmMode::Holding | ArmMode::Disabled)
-            || self.busy()
+        if !matches!(
+            self.mode(),
+            ControlGroupMode::Holding | ControlGroupMode::Disabled
+        ) || self.busy()
             || self.gripper_command_pending()
             || (self.limits.gripper.is_some() && self.gripper_stop_requested)
             || self.shutdown_requested()
@@ -252,10 +259,14 @@ impl ArmCore {
     }
 
     #[must_use]
-    pub(crate) fn finished_group_record(&self, group_id: &str) -> Option<&CommandRecord> {
-        self.records
-            .values()
-            .find(|record| record.group_id() == Some(group_id) && record.outcome().is_some())
+    pub(crate) fn finished_group_record(
+        &self,
+        synchronized_move_id: &str,
+    ) -> Option<&CommandRecord> {
+        self.records.values().find(|record| {
+            record.synchronized_move_id() == Some(synchronized_move_id)
+                && record.outcome().is_some()
+        })
     }
 
     #[must_use]
@@ -281,7 +292,10 @@ impl ArmCore {
     #[must_use]
     pub(crate) fn shutdown_finished(&self) -> bool {
         self.shutdown_requested()
-            && !matches!(self.mode(), ArmMode::Holding | ArmMode::Moving)
+            && !matches!(
+                self.mode(),
+                ControlGroupMode::Holding | ControlGroupMode::Moving
+            )
             && !self.busy()
     }
 

@@ -93,7 +93,7 @@ fn stalled_snapshots_shed_load_and_leave_control_responsive() {
     let authority = Arc::new(MotionAuthority::new());
     let (link, link_endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
     let mut link_endpoint = Some(link_endpoint);
-    forwarding.job_runtime().attach_arms(
+    forwarding.job_runtime().attach_control_groups(
         BTreeMap::from([("follower".into(), link.handle())]),
         authority,
     );
@@ -266,7 +266,7 @@ async fn assert_forwarding(
             .json(&json!({
                 "operation_id": uuid::Uuid::new_v4().to_string(),
                 "server_instance_id": instance.id,
-                "arm": "follower",
+                "control_group": "follower",
                 "command": {"kind": "stop"}
             }))
             .send()

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { controlModeLockReason } from "../src/features/control/control-mode.js";
 
-test("control mode can change once every arm is confirmed off", () => {
+test("control mode can change once every control group is confirmed off", () => {
   expect(
     controlModeLockReason([{ mode: "disabled" }], false, false),
   ).toBeNull();
@@ -13,7 +13,7 @@ test("control mode can change once every arm is confirmed off", () => {
     ),
   ).toBeNull();
   expect(controlModeLockReason([{ mode: "holding" }], false, false)).toBe(
-    "Disable the arm to switch modes.",
+    "Disable the control group to switch modes.",
   );
   expect(
     controlModeLockReason(
@@ -21,15 +21,15 @@ test("control mode can change once every arm is confirmed off", () => {
       false,
       false,
     ),
-  ).toBe("Disable all arms to switch modes.");
+  ).toBe("Disable all control groups to switch modes.");
   expect(controlModeLockReason([], false, false)).toBe(
-    "Waiting for arm status.",
+    "Waiting for control group status.",
   );
 });
 
-test("mode switching stays locked while an arm is powering up or an agent run is active", () => {
+test("mode switching stays locked while a control group is powering up or an agent run is active", () => {
   expect(controlModeLockReason([{ mode: "disabled" }], false, true)).toBe(
-    "Wait for the arm power change to finish.",
+    "Wait for the control group power change to finish.",
   );
   expect(controlModeLockReason([{ mode: "disabled" }], true, false)).toBe(
     "End the agent run before switching modes.",

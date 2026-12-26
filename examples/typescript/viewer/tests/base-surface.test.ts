@@ -21,7 +21,7 @@ function robotWithMovingLink() {
   return { robot, shoulder, shoulderMesh };
 }
 
-test("the fixed base is allowed below the surface while hand and arm geometry are checked", () => {
+test("the fixed base is allowed below the surface while hand and control group geometry are checked", () => {
   const { robot, shoulder, shoulderMesh } = robotWithMovingLink();
   expect(intersectsBaseSurface(robot, 0)).toBe(false);
 

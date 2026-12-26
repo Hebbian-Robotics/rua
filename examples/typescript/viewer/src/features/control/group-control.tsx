@@ -7,7 +7,7 @@ import {
 } from "@/components/ui/native-select.js";
 import { describeCommandOutcome } from "../../command-outcome.js";
 import { errorMessage } from "../../errors.js";
-import { armControl } from "../../manual-jobs.js";
+import { groupControl } from "../../manual-jobs.js";
 import { ConfirmationDialog } from "../../shared/confirmation-dialog.js";
 import {
   formatMotionDetail,
@@ -25,7 +25,9 @@ async function waitForServerState(
   if (current && predicate(current)) return;
   await new Promise<void>((resolve, reject) => {
     const deadline = window.setTimeout(() => {
-      finish(() => reject(new Error("Timed out waiting for the arm state.")));
+      finish(() =>
+        reject(new Error("Timed out waiting for the control group state.")),
+      );
     }, 10000);
     const unsubscribe = serverConnection.onState((state) => {
       if (predicate(state)) finish(resolve);
@@ -38,17 +40,19 @@ async function waitForServerState(
   });
 }
 
-function canRequestDisable({ mode }: RobotState["arms"][number]): boolean {
+function canRequestDisable({
+  mode,
+}: RobotState["control_groups"][number]): boolean {
   return mode === "holding" || mode === "moving";
 }
 
 type PowerChange = "enable" | "disable" | "disableImmediately";
 
-export function ArmControl({
+export function GroupControl({
   robotSession,
   serverState,
-  armName,
-  onSelectArm,
+  controlGroupName,
+  onSelectControlGroup,
   runActive,
   onPowerTransition,
   stopControl,
@@ -56,8 +60,8 @@ export function ArmControl({
 }: {
   robotSession: ReturnType<typeof useRobotSession>;
   serverState: RobotState | null;
-  armName: string;
-  onSelectArm: (name: string) => void;
+  controlGroupName: string;
+  onSelectControlGroup: (name: string) => void;
   runActive: boolean;
   onPowerTransition: (changing: boolean) => void;
   stopControl: React.ReactNode;
@@ -68,30 +72,34 @@ export function ArmControl({
   const { connectedToRobot, change, session } = robotSession;
   const busy = pending !== null || change.isPending;
   const canConnect = session?.phase.state !== "ending" && !busy && !runActive;
-  const hasArmChoices = (serverState?.arms.length ?? 0) > 1;
-  const arm = serverState?.arms.find((candidate) => candidate.arm === armName);
-  const lastOutcome = arm?.last_command
-    ? describeCommandOutcome(arm.last_command)
-    : null;
-  const powerOff = arm && isPowerOff(arm);
-  const showDisable = arm && canRequestDisable(arm);
-  const otherArmsOff = serverState?.arms.every(
-    (item) => item.arm === armName || isPowerOff(item),
+  const hasControlGroupChoices = (serverState?.control_groups.length ?? 0) > 1;
+  const control_group = serverState?.control_groups.find(
+    (candidate) => candidate.control_group === controlGroupName,
   );
-  function allArmsOff(): boolean {
+  const lastOutcome = control_group?.last_command
+    ? describeCommandOutcome(control_group.last_command)
+    : null;
+  const powerOff = control_group && isPowerOff(control_group);
+  const showDisable = control_group && canRequestDisable(control_group);
+  const otherControlGroupsOff = serverState?.control_groups.every(
+    (item) => item.control_group === controlGroupName || isPowerOff(item),
+  );
+  function allControlGroupsOff(): boolean {
     const current = serverConnection.getState();
     return (
-      !!current?.arms.length &&
-      current.arms.every(isPowerOff) &&
-      !!serverState?.arms.every(({ arm }) =>
-        current.arms.some((item) => item.arm === arm),
+      !!current?.control_groups.length &&
+      current.control_groups.every(isPowerOff) &&
+      !!serverState?.control_groups.every(({ control_group }) =>
+        current.control_groups.some(
+          (item) => item.control_group === control_group,
+        ),
       )
     );
   }
   const canDisable = showDisable && !busy && !runActive;
 
   async function changePower(kind: PowerChange): Promise<void> {
-    if (!arm || busy) return;
+    if (!control_group || busy) return;
     setPending(kind);
     onPowerTransition(true);
     setMessage("");
@@ -103,31 +111,37 @@ export function ArmControl({
           return;
         }
       }
-      const answer = await armControl(arm.arm)[kind]();
+      const answer = await groupControl(control_group.control_group)[kind]();
       if (answer.status === "refused") throw new Error(answer.detail);
-      const commandId = answer.records.find((item) => item.arm === arm.arm)
-        ?.record.command_id;
+      const commandId = answer.records.find(
+        (item) => item.control_group === control_group.control_group,
+      )?.record.command_id;
       if (!commandId)
-        throw new Error("The server did not return an arm command record.");
+        throw new Error(
+          "The server did not return a control group command record.",
+        );
       await waitForServerState((state) =>
-        state.arms.some(
+        state.control_groups.some(
           (item) =>
-            item.arm === arm.arm &&
+            item.control_group === control_group.control_group &&
             item.last_command?.command_id === commandId &&
             item.last_command.phase.kind !== "pending",
         ),
       );
       const completion = commandResult(
-        serverConnection.getState()?.arms.find((item) => item.arm === arm.arm)
-          ?.last_command,
+        serverConnection
+          .getState()
+          ?.control_groups.find(
+            (item) => item.control_group === control_group.control_group,
+          )?.last_command,
       );
       if (completion?.outcome !== "completed")
         throw new Error(completion?.detail ?? "The command did not complete.");
-      if (kind !== "enable" && connectedToRobot && allArmsOff()) {
+      if (kind !== "enable" && connectedToRobot && allControlGroupsOff()) {
         change.mutate("disconnect");
       }
     } catch (error: unknown) {
-      if (kind === "enable" && !connectedToRobot && allArmsOff())
+      if (kind === "enable" && !connectedToRobot && allControlGroupsOff())
         change.mutate("disconnect");
       const detail = errorMessage(error);
       setMessage(
@@ -141,21 +155,26 @@ export function ArmControl({
     }
   }
   return (
-    <section className="arm-control" aria-label="Arm status and power">
-      <div className="arm-control-heading">
-        <h3>{arm?.arm ?? "Arm"}</h3>
-        {arm && <span>{arm.mode}</span>}
+    <section
+      className="group-control"
+      aria-label="Control group status and power"
+    >
+      <div className="group-control-heading">
+        <h3>{control_group?.control_group ?? "ControlGroup"}</h3>
+        {control_group && <span>{control_group.mode}</span>}
       </div>
-      {hasArmChoices && (
+      {hasControlGroupChoices && (
         <label htmlFor="selected-arm">
-          Selected arm
+          Selected control_group
           <NativeSelect
             id="selected-arm"
-            value={armName}
+            value={controlGroupName}
             disabled={busy || runActive}
-            onChange={(event) => onSelectArm(event.currentTarget.value)}
+            onChange={(event) =>
+              onSelectControlGroup(event.currentTarget.value)
+            }
           >
-            {serverState?.arms.map(({ arm: name }) => (
+            {serverState?.control_groups.map(({ control_group: name }) => (
               <NativeSelectOption key={name} value={name}>
                 {name}
               </NativeSelectOption>
@@ -167,9 +186,9 @@ export function ArmControl({
         <div className="arm-power-control">
           {showDisable ? (
             <>
-              {!connectedToRobot && arm?.mode === "holding" && (
+              {!connectedToRobot && control_group?.mode === "holding" && (
                 <Button
-                  id="enable-arm"
+                  id="enable-control-group"
                   disabled={!canConnect}
                   onClick={() => change.mutate("connect")}
                 >
@@ -178,14 +197,14 @@ export function ArmControl({
               )}
               <Button
                 disabled={!canDisable}
-                title="Return the arm home, then turn off its motors"
+                title="Return the control group home, then turn off its motors"
                 onClick={() => void changePower("disable")}
               >
                 {pending === "disable"
                   ? "Returning home…"
-                  : connectedToRobot && otherArmsOff
+                  : connectedToRobot && otherControlGroupsOff
                     ? "Disable & Disconnect"
-                    : "Disable arm"}
+                    : "Disable control group"}
               </Button>
               <ConfirmationDialog
                 trigger={
@@ -193,8 +212,8 @@ export function ArmControl({
                     Disable in place…
                   </Button>
                 }
-                title={`Disable ${armName} in place?`}
-                description="The arm will not return home first. It can drop, so support it before continuing."
+                title={`Disable ${controlGroupName} in place?`}
+                description="The control group will not return home first. It can drop, so support it before continuing."
                 actionLabel="Disable in place"
                 actionDisabled={!canDisable}
                 onConfirm={() => {
@@ -204,32 +223,39 @@ export function ArmControl({
             </>
           ) : (
             <Button
-              id="enable-arm"
+              id="enable-control-group"
               disabled={!powerOff || !canConnect}
               onClick={() => void changePower("enable")}
             >
-              {connectedToRobot ? "Enable arm" : "Connect & Enable"}
+              {connectedToRobot ? "Enable control group" : "Connect & Enable"}
             </Button>
           )}
         </div>
-        {connectedToRobot && !serverState?.arms.some(canRequestDisable) && (
-          <Button
-            variant="outline"
-            disabled={busy || runActive}
-            onClick={() => change.mutate("disconnect")}
-          >
-            Disconnect
-          </Button>
-        )}
+        {connectedToRobot &&
+          !serverState?.control_groups.some(canRequestDisable) && (
+            <Button
+              variant="outline"
+              disabled={busy || runActive}
+              onClick={() => change.mutate("disconnect")}
+            >
+              Disconnect
+            </Button>
+          )}
         {stopControl}
       </div>
       <div className="arm-feedback">
-        {arm && <InterlockStatus arm={arm} onMessage={setMessage} />}
+        {control_group && (
+          <InterlockStatus
+            control_group={control_group}
+            onMessage={setMessage}
+          />
+        )}
         {lastOutcome?.text &&
           (lastOutcome.isError ||
-            commandResult(arm?.last_command)?.outcome === "stopped_short") &&
-          !arm?.fault &&
-          !arm?.active_trip && <p>{lastOutcome.text}</p>}
+            commandResult(control_group?.last_command)?.outcome ===
+              "stopped_short") &&
+          !control_group?.fault &&
+          !control_group?.active_trip && <p>{lastOutcome.text}</p>}
         {stopFeedback}
         <p className="empty:hidden" role="status">
           {formatMotionDetail(message)}

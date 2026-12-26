@@ -23,7 +23,7 @@ class SimState(BaseModel):
     positions: Annotated[
         list[StrictFloat],
         Field(
-            description="The arm's joints, in the order of the hello's `joint_names`."
+            description="The control group's joints, in the order of the hello's `joint_names`."
         ),
     ]
     velocities: list[StrictFloat]
@@ -39,12 +39,13 @@ class SimStep(BaseModel):
         Field(description="The jaw's target angle, when the arm has a gripper."),
     ] = None
     positions: Annotated[
-        list[StrictFloat], Field(description="Position targets for the arm's joints.")
+        list[StrictFloat],
+        Field(description="Position targets for the control group's joints."),
     ]
     powered: Annotated[
         bool,
         Field(
-            description="Whether the arm's actuators have torque. When unpowered, the arm moves\nunder gravity, passive forces and contacts without actuator torque."
+            description="Whether the control group's actuators have torque. When unpowered, the control group moves\nunder gravity, passive forces and contacts without actuator torque."
         ),
     ]
     seconds: Annotated[
@@ -60,7 +61,7 @@ class SimHello(BaseModel):
     joint_names: Annotated[
         list[str],
         Field(
-            description="The URDF joint names the simulator serves: the arm's, then the gripper's\nwhen it has one. They must equal the controller's driven joints."
+            description="The URDF joint names the simulator serves: the control group's, then the gripper's\nwhen it has one. They must equal the controller's driven joints."
         ),
     ]
     protocol_version: Annotated[int, Field(ge=0)]

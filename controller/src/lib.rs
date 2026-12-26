@@ -1,7 +1,7 @@
 pub mod action_step;
-pub mod arm;
-mod arm_requests;
 pub mod config;
+pub mod control_group;
+mod control_group_requests;
 #[cfg(feature = "host")]
 pub mod control_link;
 pub mod control_loop;

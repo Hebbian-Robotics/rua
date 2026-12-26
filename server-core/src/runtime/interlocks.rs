@@ -1,12 +1,15 @@
 use std::time::Duration;
 
-use hebbian_contracts::{ArmMode, Interlock, MAX_LIVE_FEEDBACK_AGE, Sample};
+use hebbian_contracts::{ControlGroupMode, Interlock, MAX_LIVE_FEEDBACK_AGE, Sample};
 
 use hebbian_rua_controller::control_link::LinkHandle;
 
 const FEEDBACK_READ_TIMEOUT: Duration = Duration::from_secs(1);
 
-pub(super) async fn watch_arm(link: LinkHandle, admission: super::admission::AdmissionOwner) {
+pub(super) async fn watch_control_group(
+    link: LinkHandle,
+    admission: super::admission::AdmissionOwner,
+) {
     let mut changes = link.changes();
     loop {
         if update(&link, &admission).await.is_err() {
@@ -46,7 +49,7 @@ enum ConnectionInterlock {
 
 fn connection_interlock(sample: Sample) -> ConnectionInterlock {
     match sample.mode {
-        ArmMode::Disconnected => {
+        ControlGroupMode::Disconnected => {
             let interlock = match sample.recovery_issue {
                 Some(issue) => Interlock::RecoveryApprovalRequired {
                     motors: issue
@@ -55,14 +58,15 @@ fn connection_interlock(sample: Sample) -> ConnectionInterlock {
                         .map(ToString::to_string)
                         .collect(),
                 },
-                None => Interlock::ArmDisconnected,
+                None => Interlock::ControlGroupDisconnected,
             };
             ConnectionInterlock::Hold(interlock)
         }
-        ArmMode::Holding | ArmMode::Disabled | ArmMode::Faulted | ArmMode::Reconnected => {
-            ConnectionInterlock::Clear
-        }
-        ArmMode::Moving => ConnectionInterlock::Keep,
+        ControlGroupMode::Holding
+        | ControlGroupMode::Disabled
+        | ControlGroupMode::Faulted
+        | ControlGroupMode::Reconnected => ConnectionInterlock::Clear,
+        ControlGroupMode::Moving => ConnectionInterlock::Keep,
     }
 }
 
@@ -80,7 +84,7 @@ fn apply_sample(link: &LinkHandle, sample: Sample) {
     link.clear_interlocks(|interlock| {
         matches!(
             interlock,
-            Interlock::ArmDisconnected | Interlock::RecoveryApprovalRequired { .. }
+            Interlock::ControlGroupDisconnected | Interlock::RecoveryApprovalRequired { .. }
         ) && Some(std::mem::discriminant(interlock)) != retained_kind
     });
 }
@@ -89,7 +93,7 @@ fn apply_sample(link: &LinkHandle, sample: Sample) {
 mod tests {
     use std::sync::Arc;
 
-    use hebbian_contracts::ArmRecoveryIssue;
+    use hebbian_contracts::ControlGroupRecoveryIssue;
 
     use super::*;
     use hebbian_rua_controller::config::ControllerConfig;
@@ -106,8 +110,8 @@ mod tests {
             Arc::new(super::super::events::EventJournal::default()),
         );
         let mut sample = Sample::blank();
-        sample.mode = ArmMode::Disconnected;
-        sample.recovery_issue = Some(ArmRecoveryIssue {
+        sample.mode = ControlGroupMode::Disconnected;
+        sample.recovery_issue = Some(ControlGroupRecoveryIssue {
             motors_without_torque: vec![2],
             detail: "Motor lost torque".into(),
         });
@@ -124,15 +128,21 @@ mod tests {
         sample.cycle = 1;
         link.publish_sample(sample.clone());
         update(&handle, &admission).await.unwrap();
-        assert_eq!(handle.interlocks().0, vec![Interlock::ArmDisconnected]);
+        assert_eq!(
+            handle.interlocks().0,
+            vec![Interlock::ControlGroupDisconnected]
+        );
 
-        sample.mode = ArmMode::Moving;
+        sample.mode = ControlGroupMode::Moving;
         sample.cycle = 2;
         link.publish_sample(sample.clone());
         update(&handle, &admission).await.unwrap();
-        assert_eq!(handle.interlocks().0, vec![Interlock::ArmDisconnected]);
+        assert_eq!(
+            handle.interlocks().0,
+            vec![Interlock::ControlGroupDisconnected]
+        );
 
-        sample.mode = ArmMode::Reconnected;
+        sample.mode = ControlGroupMode::Reconnected;
         sample.cycle = 3;
         link.publish_sample(sample);
         update(&handle, &admission).await.unwrap();

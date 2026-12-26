@@ -192,11 +192,11 @@ impl JsonSchema for GripperOpening {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RejectionReason {
-    ArmBusy,
+    ControlGroupBusy,
     NotEnabled,
-    // INVARIANT: An interlock was raised on the arm since the caller's `expected_revision`.
+    // INVARIANT: An interlock was raised on the control group since the caller's `expected_revision`.
     StaleRevision,
-    // INVARIANT: An interlock on the arm refuses motion.
+    // INVARIANT: An interlock on the control group refuses motion.
     Interlocked,
     Faulted,
     InvalidTarget,
@@ -220,20 +220,20 @@ pub enum LiveTarget {
     },
 }
 
-/// Client to arm.
+/// Client to control group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Command {
     /// Run the preflight checks, then turn torque on holding the present pose.
     #[schemars(title = "EnableCommand")]
     Enable,
-    /// Approve recovery of an interrupted arm after supporting it.
+    /// Approve recovery of an interrupted control group after supporting it.
     #[schemars(title = "ApproveRecoveryCommand")]
     ApproveRecovery,
-    /// Turn torque off, which drops the arm.
+    /// Turn torque off, which drops the control group.
     #[schemars(title = "DisableCommand")]
     Disable,
-    /// End the active motion and any queued commands, and hold where the arm is.
+    /// End the active motion and any queued commands, and hold where the control group is.
     #[schemars(title = "StopCommand")]
     Stop,
     /// Acknowledge a fault once feedback shows every motor healthy and disabled.
@@ -243,7 +243,7 @@ pub enum Command {
     #[schemars(title = "ShutdownCommand")]
     Shutdown,
     /// Follow a planned path of straight joint-space segments between corners,
-    /// starting from the pose the arm holds.
+    /// starting from the pose the control group holds.
     #[schemars(title = "MoveCommand")]
     Move {
         /// What the client calls this kind of move (`move_to_pose`, ...).
@@ -268,7 +268,7 @@ pub enum Command {
     /// Brake and hold. No later updates can extend this motion.
     FinishLiveMotion { command_id: crate::CommandId },
     /// Reach this tool pose with the learned policy and finish: the command ends
-    /// once the tool has stayed within both tolerances and the arm has come to
+    /// once the tool has stayed within both tolerances and the control group has come to
     /// rest, or times out.
     #[schemars(title = "ReachPoseCommand")]
     ReachPose {
@@ -379,7 +379,7 @@ pub enum Waypoint {
     },
 }
 
-/// What the arm is asked to run, and why it stops short of the target if it does.
+/// What the control group is asked to run, and why it stops short of the target if it does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PlannedMotion {
     pub plan: CornerPlan,
@@ -444,7 +444,7 @@ pub struct JawYawRange {
     pub reason: Option<String>,
 }
 
-/// Where the arm would put the tool.
+/// Where the control group would put the tool.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectedPose {
     pub joints: Vec<f64>,
@@ -496,7 +496,7 @@ pub struct PoseProjection {
     /// None for a position-only target the solver chose the orientation for.
     pub requested: Option<RequestedOrientation>,
     /// The jaw yaws the arm can take at the projected position and approach;
-    /// empty when nothing was projected or the arm has no wrist roll.
+    /// empty when nothing was projected or the control group has no wrist roll.
     pub jaw_yaw_ranges: Vec<JawYawRange>,
     #[schemars(range(min = 0.0))]
     pub calculation_milliseconds: f64,

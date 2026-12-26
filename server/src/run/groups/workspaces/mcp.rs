@@ -57,7 +57,7 @@ fn definition(tool: McpTool) -> Tool {
             .read_only(false)
             .destructive(false)
             .idempotent(true),
-        McpToolEffect::MovesOrPowersArm => annotations.read_only(false).destructive(true),
+        McpToolEffect::MovesOrPowersControlGroup => annotations.read_only(false).destructive(true),
     };
     Tool::new(tool.name(), tool.description(), schema).with_annotations(annotations)
 }
@@ -199,7 +199,7 @@ fn observation_content(answer: ObservationAnswer) -> Result<CallToolResult, Tool
             }
             Ok(CallToolResult::success(content))
         }
-        unavailable @ (ObservationAnswer::ObservationArmDisconnected { .. }
+        unavailable @ (ObservationAnswer::ObservationControlGroupDisconnected { .. }
         | ObservationAnswer::ObservationRevisionChanged { .. }
         | ObservationAnswer::ObservationRequiredCameraUnavailable { .. }
         | ObservationAnswer::ObservationRecoveryEnded { .. }
@@ -306,7 +306,7 @@ impl RobotToolServer {
             .and_then(|robot| robot.cameras);
         let camera_list_available = cameras.is_some();
         let observation = ObservationRequest {
-            arms: Vec::new(),
+            control_groups: Vec::new(),
             required_cameras: Vec::new(),
             optional_cameras: available_cameras(cameras),
             wait: None,
@@ -353,19 +353,21 @@ impl RobotToolServer {
                 self.disconnect_robot(&caller, parse_arguments(arguments)?)
                     .await
             }
-            McpTool::PowerOnArm => self.power_on(&caller, parse_arguments(arguments)?).await,
-            McpTool::PowerOffArm => {
+            McpTool::PowerOnControlGroup => {
+                self.power_on(&caller, parse_arguments(arguments)?).await
+            }
+            McpTool::PowerOffControlGroup => {
                 let disable = ControlCommand::Disable { immediately: false };
                 self.make_safe(&caller, parse_arguments(arguments)?, disable)
                     .await
             }
-            McpTool::StopArm => {
+            McpTool::StopControlGroup => {
                 self.make_safe(&caller, parse_arguments(arguments)?, ControlCommand::Stop)
                     .await
             }
             McpTool::PreviewPose => self.preview_pose(&caller, arguments).await,
             McpTool::RunJob => self.run_job(&caller, arguments, job_trace).await,
-            McpTool::RehomeArm => {
+            McpTool::RehomeControlGroup => {
                 self.rehome(&caller, parse_arguments(arguments)?, job_trace)
                     .await
             }
@@ -382,7 +384,7 @@ impl ServerHandler for RobotToolServer {
                 Implementation::new("rua", env!("CARGO_PKG_VERSION")).with_title("Hebbian RUA"),
             )
             .with_instructions(format!(
-                "See and control the robots this account can use. Call list_robots first. To move a robot: observe_robot, connect_robot, power_on_arm, then run_job. Observe again after moving. When finished, power_off_arm every arm you powered on, then disconnect_robot. Conventions: {}",
+                "See and control the robots this account can use. Call list_robots first. To move a robot: observe_robot, connect_robot, power_on_control_group, then run_job. Observe again after moving. When finished, power_off_control_group every control group you powered on, then disconnect_robot. Conventions: {}",
                 robot_tool_context()
             ))
     }

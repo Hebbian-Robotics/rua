@@ -31,11 +31,11 @@ pub struct WorkspaceMemberships {
     pub workspaces: Vec<WorkspaceMembership>,
 }
 
-/// All visible workspace memberships, including empty workspaces, and their assigned arms.
+/// All visible workspace memberships, including empty workspaces, and their assigned control groups.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceAssignments {
     pub workspaces: Vec<WorkspaceMembership>,
-    pub arms: Vec<WorkspaceArm>,
+    pub control_groups: Vec<WorkspaceControlGroup>,
 }
 
 /// Create a workspace with a display name.
@@ -68,33 +68,33 @@ pub struct UpdateWorkspaceMemberRequest {
     pub role: MembershipChange,
 }
 
-/// An arm assigned to a workspace.
+/// A control group assigned to a workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct WorkspaceArm {
+pub struct WorkspaceControlGroup {
     pub id: String,
     pub name: String,
     pub workspace_id: String,
-    /// The robot this arm belongs to. None while the robot's arms span workspaces
+    /// The robot this control group belongs to. None while the robot's control groups span workspaces
     /// or its controller is not installed.
     pub robot_id: Option<String>,
 }
 
-/// The arms assigned to one workspace.
+/// The control groups assigned to one workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct WorkspaceArms {
-    pub arms: Vec<WorkspaceArm>,
+pub struct WorkspaceControlGroups {
+    pub control_groups: Vec<WorkspaceControlGroup>,
 }
 
-/// Move an arm to the workspace identified by the request path.
+/// Move a control group to the workspace identified by the request path.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AssignWorkspaceArmRequest {
-    pub arm_id: String,
+pub struct AssignWorkspaceControlGroupRequest {
+    pub control_group_id: String,
 }
 
-/// Confirms that the arm is assigned to the requested workspace.
+/// Confirms that the control group is assigned to the requested workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct AssignWorkspaceArmResponse {
+pub struct AssignWorkspaceControlGroupResponse {
     pub assigned: bool,
 }
 
@@ -102,12 +102,12 @@ pub struct AssignWorkspaceArmResponse {
 /// workspace member. Its operations are served under `/v1/robots/{id}`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Robot {
-    /// Stable across changes to the robot's alias, location or installed arm hardware.
+    /// Stable across changes to the robot's alias, location or installed control group hardware.
     pub id: String,
     pub workspace_id: String,
     pub alias: Option<String>,
     pub location_name: Option<String>,
-    pub arms: Vec<RobotArm>,
+    pub control_groups: Vec<RobotControlGroup>,
     /// None if the media inventory could not be observed.
     pub cameras: Option<Vec<crate::CameraListing>>,
     pub readiness: RobotReadiness,
@@ -119,12 +119,12 @@ pub struct Robot {
 
 /// An installed device and its role inside one robot's commands.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct RobotArm {
+pub struct RobotControlGroup {
     pub id: String,
     pub name: String,
     pub role: String,
-    pub capabilities: Option<crate::RobotArmCapabilities>,
-    pub mode: Option<crate::ArmMode>,
+    pub capabilities: Option<crate::RobotControlGroupCapabilities>,
+    pub mode: Option<crate::ControlGroupMode>,
     /// The server measures elapsed time without relying on the client's clock.
     pub feedback_age_ms: Option<u64>,
     pub feedback_fresh: bool,

@@ -47,7 +47,7 @@ pub fn resolve_trajectory_limits(
         let value = requested.unwrap_or(ceiling);
         anyhow::ensure!(
             hebbian_contracts::TrajectoryLimits::is_valid_limit(value) && value <= ceiling,
-            "Requested {name} must be positive and at or below the arm profile ceiling of {ceiling}"
+            "Requested {name} must be positive and at or below the control group profile ceiling of {ceiling}"
         );
         Ok(value)
     };

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SimState {
-    /// The arm's joints, in the order of the hello's `joint_names`.
+    /// The control group's joints, in the order of the hello's `joint_names`.
     pub positions: Vec<f64>,
     pub velocities: Vec<f64>,
     pub efforts: Vec<f64>,
@@ -18,12 +18,12 @@ pub struct SimState {
     pub gripper_angle: Option<f64>,
 }
 
-/// The simulator's first line: who it is, and where the arm starts.
+/// The simulator's first line: who it is, and where the control group starts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SimHello {
     pub protocol_version: u32,
-    /// The URDF joint names the simulator serves: the arm's, then the gripper's
+    /// The URDF joint names the simulator serves: the control group's, then the gripper's
     /// when it has one. They must equal the controller's driven joints.
     pub joint_names: Vec<String>,
     pub state: SimState,
@@ -33,14 +33,14 @@ pub struct SimHello {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SimStep {
-    /// Position targets for the arm's joints.
+    /// Position targets for the control group's joints.
     pub positions: Vec<f64>,
     /// The jaw's target angle, when the arm has a gripper.
     #[serde(default)]
     pub gripper_angle: Option<f64>,
     /// How much simulated time this step lasts.
     pub seconds: f64,
-    /// Whether the arm's actuators have torque. When unpowered, the arm moves
+    /// Whether the control group's actuators have torque. When unpowered, the control group moves
     /// under gravity, passive forces and contacts without actuator torque.
     pub powered: bool,
 }

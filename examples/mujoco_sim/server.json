@@ -1,8 +1,8 @@
 {
-  "arms": {
-    "arm": { "profile": "profiles/single.toml", "profile_arm": "arm" }
+  "control_groups": {
+    "arm": { "profile": "profiles/single.toml", "profile_control_group": "arm" }
   },
   "controllers": {
-    "main": { "arms": ["arm"], "deployment": { "mode": "simulator" } }
+    "main": { "control_groups": ["arm"], "deployment": { "mode": "simulator" } }
   }
 }

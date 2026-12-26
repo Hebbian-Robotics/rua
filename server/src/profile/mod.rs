@@ -91,7 +91,7 @@ pub struct GripperSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UrdfNaming {
-    ArmPrefixed,
+    GroupPrefixed,
     Plain,
 }
 
@@ -180,8 +180,8 @@ fn ik_controller() -> ControllerKind {
     ControllerKind::Ik
 }
 
-fn arm_prefixed() -> UrdfNaming {
-    UrdfNaming::ArmPrefixed
+fn group_prefixed() -> UrdfNaming {
+    UrdfNaming::GroupPrefixed
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -205,9 +205,9 @@ struct ProfileTables {
     driver: DriverKind,
     #[serde(default)]
     backends: BTreeMap<String, hebbian_contracts::BackendConfig>,
-    arms: Vec<String>,
+    control_groups: Vec<String>,
     urdf: PathBuf,
-    #[serde(default = "arm_prefixed")]
+    #[serde(default = "group_prefixed")]
     urdf_naming: UrdfNaming,
     #[serde(default)]
     cameras: BTreeMap<String, String>,
@@ -244,7 +244,7 @@ pub struct RobotProfile {
     pub allowed_collision_pairs: Vec<[String; 2]>,
     pub policy: Option<PolicySettings>,
     pub driver: Driver,
-    pub arms: Vec<String>,
+    pub control_groups: Vec<String>,
     pub urdf: PathBuf,
     pub urdf_naming: UrdfNaming,
     pub cameras: BTreeMap<String, String>,
@@ -273,24 +273,24 @@ impl RobotProfile {
     }
 
     #[must_use]
-    pub fn urdf_name(&self, arm: &str, name: &str) -> String {
+    pub fn urdf_name(&self, control_group: &str, name: &str) -> String {
         match self.urdf_naming {
-            UrdfNaming::ArmPrefixed => format!("{arm}_{name}"),
+            UrdfNaming::GroupPrefixed => format!("{control_group}_{name}"),
             UrdfNaming::Plain => name.to_owned(),
         }
     }
 
     #[must_use]
-    pub fn arm_joint_names(&self, arm: &str) -> Vec<String> {
+    pub fn motion_joint_names(&self, control_group: &str) -> Vec<String> {
         self.joint_names
             .iter()
-            .map(|joint| self.urdf_name(arm, joint))
+            .map(|joint| self.urdf_name(control_group, joint))
             .collect()
     }
 
     #[must_use]
-    pub fn arm_tool_frame(&self, arm: &str) -> String {
-        self.urdf_name(arm, &self.tool_frame)
+    pub fn tool_frame_for_group(&self, control_group: &str) -> String {
+        self.urdf_name(control_group, &self.tool_frame)
     }
 
     #[must_use]
@@ -345,8 +345,8 @@ pub fn default_profile_directory() -> anyhow::Result<PathBuf> {
 pub const PROFILE_DIRECTORY_VARIABLE: &str = "HEBBIAN_PROFILE_DIRECTORY";
 
 // CONSTRAINT: Override's values win; a table in both keeps the base's other keys. Only
-// top-level tables merge: a value inside one, such as the per-arm ports, is
-// replaced whole, so an extending profile can drop the base's arms.
+// top-level tables merge: a value inside one, such as the per-group ports, is
+// replaced whole, so an extending profile can drop the base's control groups.
 fn merge_tables(base: &mut toml::Table, overrides: toml::Table) {
     for (key, value) in overrides {
         match (base.get_mut(&key), value) {
@@ -571,9 +571,9 @@ fn check_rest_reference(tables: &ProfileTables) -> anyhow::Result<()> {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct ArmName(String);
+pub struct ControlGroupName(String);
 
-impl std::str::FromStr for ArmName {
+impl std::str::FromStr for ControlGroupName {
     type Err = anyhow::Error;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
@@ -582,14 +582,14 @@ impl std::str::FromStr for ArmName {
     }
 }
 
-impl ArmName {
+impl ControlGroupName {
     fn validate(name: &str) -> anyhow::Result<()> {
         ensure!(
             !name.is_empty()
                 && name.bytes().all(|character| {
                     character.is_ascii_alphanumeric() || matches!(character, b'_' | b'-')
                 }),
-            "Invalid arm name {name:?}: use letters, digits, underscores or hyphens"
+            "Invalid control group name {name:?}: use letters, digits, underscores or hyphens"
         );
         Ok(())
     }
@@ -600,11 +600,16 @@ impl ArmName {
     }
 }
 
-pub fn validate_arm_names<'a>(names: impl IntoIterator<Item = &'a str>) -> anyhow::Result<()> {
+pub fn validate_control_group_names<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> anyhow::Result<()> {
     let mut unique_names = HashSet::new();
     for name in names {
-        ArmName::validate(name)?;
-        ensure!(unique_names.insert(name), "Duplicate arm name {name:?}");
+        ControlGroupName::validate(name)?;
+        ensure!(
+            unique_names.insert(name),
+            "Duplicate control group name {name:?}"
+        );
     }
     Ok(())
 }
@@ -627,7 +632,7 @@ fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
         (DriverKind::Simulator, None) => Driver::Simulator,
         (DriverKind::Feetech, Some(settings)) => {
             settings.validate_profile_mapping(
-                &tables.arms,
+                &tables.control_groups,
                 tables.joint_names.len(),
                 tables.gripper.is_some(),
             )?;
@@ -639,12 +644,12 @@ fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
         }
         (DriverKind::Backend, None) => {
             ensure!(
-                tables.backends.len() == tables.arms.len()
+                tables.backends.len() == tables.control_groups.len()
                     && tables
-                        .arms
+                        .control_groups
                         .iter()
-                        .all(|arm| tables.backends.contains_key(arm)),
-                "[backends] must configure exactly the arms listed in the profile"
+                        .all(|control_group| tables.backends.contains_key(control_group)),
+                "[backends] must configure exactly the control groups listed in the profile"
             );
             Driver::Backend(std::mem::take(&mut tables.backends))
         }
@@ -658,10 +663,10 @@ fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
 fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Result<RobotProfile> {
     let joint_count = tables.joint_names.len();
     ensure!(
-        !tables.arms.is_empty() && joint_count > 0,
-        "A profile needs arms and joints"
+        !tables.control_groups.is_empty() && joint_count > 0,
+        "A profile needs control groups and joints"
     );
-    validate_arm_names(tables.arms.iter().map(String::as_str))?;
+    validate_control_group_names(tables.control_groups.iter().map(String::as_str))?;
     check_rest_reference(&tables)?;
     if let Some(joint) = &tables.jaw_yaw_roll_joint {
         ensure!(
@@ -676,14 +681,17 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
         unique_joints.len() == joint_count,
         "Joint names must be unique"
     );
-    for (arm, base) in &tables.base_poses {
-        ensure!(tables.arms.contains(arm), "Base pose for unknown arm {arm}");
+    for (control_group, base) in &tables.base_poses {
+        ensure!(
+            tables.control_groups.contains(control_group),
+            "Base pose for unknown control group {control_group}"
+        );
         ensure!(
             base.position_meters
                 .iter()
                 .all(|coordinate| coordinate.is_finite())
                 && base.yaw_radians.is_finite(),
-            "Base pose for {arm} must contain finite coordinates and yaw"
+            "Base pose for {control_group} must contain finite coordinates and yaw"
         );
     }
     check_limits(&tables)?;
@@ -696,7 +704,7 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
             // CONSTRAINT: The selected policy runs at its own rate and speed.
             control.frequency_hertz = hebbian_rua_controller::policy::profile_frequency_hertz(
                 policy.kind,
-                tables.arms.len(),
+                tables.control_groups.len(),
                 &tables.joint_names,
                 !tables.base_poses.is_empty(),
             )?;
@@ -718,7 +726,7 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
         allowed_collision_pairs: tables.allowed_collision_pairs,
         policy,
         driver,
-        arms: tables.arms,
+        control_groups: tables.control_groups,
         urdf: resolve(repository_root, &tables.urdf),
         urdf_naming: tables.urdf_naming,
         cameras: tables.cameras,

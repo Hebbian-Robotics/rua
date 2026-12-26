@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use crate::action_step::PreparedArmAction;
-use crate::arm::{Now, Rejection};
+use crate::action_step::PreparedControlGroupAction;
+use crate::control_group::{Now, Rejection};
 use crate::sync::LockUnpoisoned;
-use hebbian_contracts::{ArmRecord, Command, CommandRecord, RejectionReason, TraceContext};
+use hebbian_contracts::{
+    Command, CommandRecord, ControlGroupRecord, RejectionReason, TraceContext,
+};
 
 pub(crate) enum CommandReply<T> {
     Blocking(Sender<T>),
@@ -27,12 +29,12 @@ impl<T> CommandReply<T> {
     }
 }
 
-pub(crate) enum ArmRequest {
-    Single(SingleArmRequest),
+pub(crate) enum ControlGroupRequest {
+    Single(SingleControlGroupRequest),
     Group(GroupRequest),
 }
 
-pub(crate) enum SingleArmRequest {
+pub(crate) enum SingleControlGroupRequest {
     ControlHandoffReadiness {
         reply: Sender<Result<bool, Rejection>>,
     },
@@ -51,35 +53,35 @@ pub(crate) enum SingleArmRequest {
 
 pub(crate) enum GroupRequest {
     ActionStep {
-        actions: Vec<PreparedArmAction>,
+        actions: Vec<PreparedControlGroupAction>,
         fencing_tokens: BTreeMap<String, u64>,
         trace_context: Option<TraceContext>,
         now: Now,
-        reply: CommandReply<Result<Vec<ArmRecord>, Rejection>>,
+        reply: CommandReply<Result<Vec<ControlGroupRecord>, Rejection>>,
     },
 }
 
 #[derive(Clone)]
-pub(crate) struct ArmHandle {
-    requests: Sender<ArmRequest>,
+pub(crate) struct ControlGroupHandle {
+    requests: Sender<ControlGroupRequest>,
     available: Arc<Mutex<bool>>,
 }
 
-pub(crate) struct ArmInbox {
-    requests: Receiver<ArmRequest>,
+pub(crate) struct ControlGroupInbox {
+    requests: Receiver<ControlGroupRequest>,
     available: Arc<Mutex<bool>>,
 }
 
 #[must_use]
-pub(crate) fn arm_channel() -> (ArmHandle, ArmInbox) {
+pub(crate) fn control_group_channel() -> (ControlGroupHandle, ControlGroupInbox) {
     let (requests, received) = channel();
     let available = Arc::new(Mutex::new(true));
     (
-        ArmHandle {
+        ControlGroupHandle {
             requests,
             available: Arc::clone(&available),
         },
-        ArmInbox {
+        ControlGroupInbox {
             requests: received,
             available,
         },
@@ -93,8 +95,8 @@ pub(crate) fn loop_not_running() -> Rejection {
     }
 }
 
-impl ArmHandle {
-    fn enqueue(&self, request: ArmRequest) -> Result<(), Rejection> {
+impl ControlGroupHandle {
+    fn enqueue(&self, request: ControlGroupRequest) -> Result<(), Rejection> {
         let available = self.available.lock_unpoisoned();
         if !*available {
             return Err(loop_not_running());
@@ -106,8 +108,8 @@ impl ArmHandle {
         &self,
     ) -> Result<Receiver<Result<bool, Rejection>>, Rejection> {
         let (reply, answer) = channel();
-        self.enqueue(ArmRequest::Single(
-            SingleArmRequest::ControlHandoffReadiness { reply },
+        self.enqueue(ControlGroupRequest::Single(
+            SingleControlGroupRequest::ControlHandoffReadiness { reply },
         ))?;
         Ok(answer)
     }
@@ -117,10 +119,9 @@ impl ArmHandle {
         command_id: hebbian_contracts::CommandId,
     ) -> Result<Receiver<Result<(), Rejection>>, Rejection> {
         let (reply, answer) = channel();
-        self.enqueue(ArmRequest::Single(SingleArmRequest::CancelCommand {
-            command_id,
-            reply,
-        }))?;
+        self.enqueue(ControlGroupRequest::Single(
+            SingleControlGroupRequest::CancelCommand { command_id, reply },
+        ))?;
         Ok(answer)
     }
 
@@ -131,13 +132,15 @@ impl ArmHandle {
         trace_context: Option<TraceContext>,
     ) -> Result<Receiver<Result<CommandRecord, Rejection>>, Rejection> {
         let (reply, answer) = channel();
-        self.enqueue(ArmRequest::Single(SingleArmRequest::Submit {
-            command: Box::new(command),
-            fencing_token,
-            trace_context,
-            now: Now::current(),
-            reply: CommandReply::Blocking(reply),
-        }))?;
+        self.enqueue(ControlGroupRequest::Single(
+            SingleControlGroupRequest::Submit {
+                command: Box::new(command),
+                fencing_token,
+                trace_context,
+                now: Now::current(),
+                reply: CommandReply::Blocking(reply),
+            },
+        ))?;
         Ok(answer)
     }
 
@@ -149,25 +152,28 @@ impl ArmHandle {
         trace_context: Option<TraceContext>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<CommandRecord, Rejection>>, Rejection> {
         let (reply, answer) = tokio::sync::oneshot::channel();
-        self.enqueue(ArmRequest::Single(SingleArmRequest::Submit {
-            command: Box::new(command),
-            fencing_token,
-            trace_context,
-            now: Now::current(),
-            reply: CommandReply::Async(reply),
-        }))?;
+        self.enqueue(ControlGroupRequest::Single(
+            SingleControlGroupRequest::Submit {
+                command: Box::new(command),
+                fencing_token,
+                trace_context,
+                now: Now::current(),
+                reply: CommandReply::Async(reply),
+            },
+        ))?;
         Ok(answer)
     }
 
     #[cfg(feature = "host")]
     pub(crate) fn action_step_async(
         &self,
-        actions: Vec<PreparedArmAction>,
+        actions: Vec<PreparedControlGroupAction>,
         fencing_tokens: BTreeMap<String, u64>,
         trace_context: Option<TraceContext>,
-    ) -> Result<tokio::sync::oneshot::Receiver<Result<Vec<ArmRecord>, Rejection>>, Rejection> {
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<Vec<ControlGroupRecord>, Rejection>>, Rejection>
+    {
         let (reply, answer) = tokio::sync::oneshot::channel();
-        self.enqueue(ArmRequest::Group(GroupRequest::ActionStep {
+        self.enqueue(ControlGroupRequest::Group(GroupRequest::ActionStep {
             actions,
             fencing_tokens,
             trace_context,
@@ -179,12 +185,12 @@ impl ArmHandle {
 
     pub(crate) fn action_step_unawaited(
         &self,
-        actions: Vec<PreparedArmAction>,
+        actions: Vec<PreparedControlGroupAction>,
         fencing_tokens: BTreeMap<String, u64>,
         trace_context: Option<TraceContext>,
-    ) -> Result<Receiver<Result<Vec<ArmRecord>, Rejection>>, Rejection> {
+    ) -> Result<Receiver<Result<Vec<ControlGroupRecord>, Rejection>>, Rejection> {
         let (reply, answer) = channel();
-        self.enqueue(ArmRequest::Group(GroupRequest::ActionStep {
+        self.enqueue(ControlGroupRequest::Group(GroupRequest::ActionStep {
             actions,
             fencing_tokens,
             trace_context,
@@ -195,13 +201,13 @@ impl ArmHandle {
     }
 }
 
-impl ArmInbox {
+impl ControlGroupInbox {
     // INVARIANT: Fence new requests before draining a disconnected controller's queue.
     pub(crate) fn set_available(&self, available: bool) {
         *self.available.lock_unpoisoned() = available;
     }
 
-    pub(crate) fn next(&self) -> Option<ArmRequest> {
+    pub(crate) fn next(&self) -> Option<ControlGroupRequest> {
         self.requests.try_recv().ok()
     }
 }

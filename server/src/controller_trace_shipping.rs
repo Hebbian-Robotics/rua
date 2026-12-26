@@ -8,14 +8,14 @@ use crate::controller_connection::ControllerTarget;
 
 const UPLOAD_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-pub(crate) fn spool(target: &ControllerTarget, trace_root: &Path, arm: &str) -> PathBuf {
+pub(crate) fn spool(target: &ControllerTarget, trace_root: &Path, control_group: &str) -> PathBuf {
     // INVARIANT: A controller cannot pick up trace files from a different enrollment.
     let mut digest = Sha256::new();
     digest.update(target.endpoint.uri().to_string());
     digest.update([0]);
     digest.update(&target.credential);
     digest.update([0]);
-    digest.update(arm);
+    digest.update(control_group);
     trace_root
         .join("remote")
         .join(hex::encode(digest.finalize()))

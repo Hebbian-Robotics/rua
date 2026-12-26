@@ -64,7 +64,7 @@ impl SelectionArguments {
         let installation = install_calibration(
             &selected.directory.join("calibration.json"),
             settings,
-            &profile.arms[0],
+            &profile.control_groups[0],
             &lerobot_calibration_root(),
         )?;
         match installation {
@@ -115,7 +115,7 @@ impl SelectionArguments {
         install_calibration(
             &registered.directory.join("calibration.json"),
             settings,
-            &profile.arms[0],
+            &profile.control_groups[0],
             calibration_root.path(),
         )?;
         Ok((profile, calibration_root))
@@ -134,7 +134,7 @@ impl SelectionArguments {
             return Ok(None);
         };
         ensure!(
-            profile.arms.len() == 1,
+            profile.control_groups.len() == 1,
             "Mirroring a registered SO-101 needs a profile with one arm"
         );
         let (registered_profile, calibration_root) =
@@ -150,7 +150,7 @@ impl SelectionArguments {
         let settings = registered_profile
             .feetech()
             .context("Registered SO-101 profile has no Feetech settings")?;
-        let arm_name = &registered_profile.arms[0];
+        let arm_name = &registered_profile.control_groups[0];
         Ok(Some(calibrated_joint_limits(
             settings,
             arm_name,

@@ -2,7 +2,7 @@ import type { Span } from "@opentelemetry/api";
 import type { BearerToken } from "hebbian-rua";
 import {
   type AgentTask,
-  ArmRecoveryEndedError,
+  ControlGroupRecoveryEndedError,
   filterJobActions,
   newOperationId,
   type RobotToolsOptions,
@@ -43,8 +43,8 @@ import { KIND_ATTRIBUTE, markSpanError, withServerTrace } from "./tracing.js";
 import { estimateModelCost, RunUsage, type UsageSnapshot } from "./usage.js";
 
 export interface LoopConfig {
-  arm?: string;
-  arms?: readonly string[];
+  control_group?: string;
+  control_groups?: readonly string[];
   task: string;
   referenceImagesJpeg?: Uint8Array[];
 
@@ -124,28 +124,32 @@ async function awaitModelTurn(
 
 const CANCELLED_RESULT = "Run cancelled.";
 
-type ResolvedLoopConfig = LoopConfig & { arm: string; arms: readonly string[] };
+type ResolvedLoopConfig = LoopConfig & {
+  control_group: string;
+  control_groups: readonly string[];
+};
 
-async function resolveSoleArm(connection: RuaClient): Promise<string> {
-  const { arms } = await connection.state();
-  const [soleArm, ...otherArms] = arms;
-  if (soleArm === undefined) throw new Error("The server reports no arms");
-  if (otherArms.length > 0) {
+async function resolveSoleControlGroup(connection: RuaClient): Promise<string> {
+  const { control_groups } = await connection.state();
+  const [soleControlGroup, ...otherControlGroups] = control_groups;
+  if (soleControlGroup === undefined)
+    throw new Error("The server reports no control groups");
+  if (otherControlGroups.length > 0) {
     throw new Error(
-      `Select an arm from: ${arms.map(({ arm }) => arm).join(", ")}`,
+      `Choose a control group from ${control_groups.map(({ control_group }) => control_group).join(", ")}`,
     );
   }
-  return soleArm.arm;
+  return soleControlGroup.control_group;
 }
 
 export function unsupportedRunMotionLimits({
-  arms,
+  control_groups,
   motionLimits,
-}: Pick<LoopConfig, "arms" | "motionLimits">): string | null {
-  return (arms?.length ?? 0) > 1 &&
+}: Pick<LoopConfig, "control_groups" | "motionLimits">): string | null {
+  return (control_groups?.length ?? 0) > 1 &&
     (motionLimits?.max_joint_acceleration != null ||
       motionLimits?.max_joint_jerk != null)
-    ? "Coordinated moves do not support joint acceleration or jerk limits. Select one arm to run with the saved limits."
+    ? "Coordinated moves do not support joint acceleration or jerk limits. Select one control group to run with the saved limits."
     : null;
 }
 
@@ -192,25 +196,44 @@ async function driveTask(
 ): Promise<DriveResult> {
   const { connection } = endpoints;
   const taskId = task.id;
-  const arm =
-    requested.arm ?? requested.arms?.[0] ?? (await resolveSoleArm(connection));
-  const arms = requested.arms ?? [arm];
-  if (!arms.includes(arm) || new Set(arms).size !== arms.length)
-    throw new Error("Select distinct run arms including the primary arm");
-  if (arms.length > 1) {
-    const unavailable = unavailableRunArms(await connection.state(), arms);
+  const control_group =
+    requested.control_group ??
+    requested.control_groups?.[0] ??
+    (await resolveSoleControlGroup(connection));
+  const control_groups = requested.control_groups ?? [control_group];
+  if (
+    !control_groups.includes(control_group) ||
+    new Set(control_groups).size !== control_groups.length
+  )
+    throw new Error(
+      "Select distinct run control groups including the primary control group",
+    );
+  if (control_groups.length > 1) {
+    const unavailable = unavailableRunControlGroups(
+      await connection.state(),
+      control_groups,
+    );
     if (unavailable.length)
       throw new Error(
         `Enable these arms and wait for them to hold: ${unavailable.join(", ")}`,
       );
   }
-  const config: ResolvedLoopConfig = { ...requested, arm, arms };
+  const config: ResolvedLoopConfig = {
+    ...requested,
+    control_group,
+    control_groups,
+  };
   const usage = new RunUsage(taskId);
   const robot = task
     .robotTools({
-      arm: config.arm,
-      ...(config.arms.length > 1
-        ? { jobScope: { kind: "named", arms: config.arms } as const }
+      control_group: config.control_group,
+      ...(config.control_groups.length > 1
+        ? {
+            jobScope: {
+              kind: "named",
+              control_groups: config.control_groups,
+            } as const,
+          }
         : {}),
       cameras: config.cameras,
       ...(config.motionLimits === undefined
@@ -230,7 +253,7 @@ async function driveTask(
         "gen_ai.operation.name": "invoke_agent",
         "gen_ai.provider.name": config.provider,
         "gen_ai.request.model": config.model,
-        "hebbian.arm": config.arm,
+        "hebbian.arm": config.control_group,
         "hebbian.task": config.task,
       },
       async (runSpan, withSpan, tracerProvider) => {
@@ -241,7 +264,7 @@ async function driveTask(
           withSpan,
           tracerProvider,
           progress: new TaskProgress(config.task),
-          arm: config.arm,
+          control_group: config.control_group,
           cameras: config.cameras,
           print,
         };
@@ -253,7 +276,7 @@ async function driveTask(
             return ending.finish.reason;
           },
           async (error: unknown) => {
-            if (error instanceof ArmRecoveryEndedError) {
+            if (error instanceof ControlGroupRecoveryEndedError) {
               incomplete = true;
               return error.message;
             }
@@ -295,8 +318,10 @@ async function runLoop(
   reportEvent(connection, {
     type: "run_started",
     task: config.task,
-    arm: config.arm,
-    ...(config.arms.length > 1 ? { arms: config.arms } : {}),
+    control_group: config.control_group,
+    ...(config.control_groups.length > 1
+      ? { control_groups: config.control_groups }
+      : {}),
     provider: config.provider,
     model: config.model,
     cameras: config.cameras.length > 0 ? config.cameras.join(",") : null,
@@ -363,45 +388,51 @@ async function runLoop(
   return ending;
 }
 
-function armRevisionChangedSinceObservation(
+function controlGroupRevisionChangedSinceObservation(
   state: Awaited<ReturnType<RuaClient["state"]>>,
-  arms: readonly string[],
+  control_groups: readonly string[],
   observation: RevisedObservation,
 ): boolean {
-  return state.arms.some(
+  return state.control_groups.some(
     (snapshot) =>
-      arms.includes(snapshot.arm) &&
-      snapshot.revision !== observation.revisions[snapshot.arm],
+      control_groups.includes(snapshot.control_group) &&
+      snapshot.revision !== observation.revisions[snapshot.control_group],
   );
 }
 
-function selectedArmProblem(
+function selectedControlGroupProblem(
   state: Awaited<ReturnType<RuaClient["state"]>>,
-  arms: readonly string[],
+  control_groups: readonly string[],
 ): string | null {
-  for (const arm of arms) {
-    const snapshot = state.arms.find((candidate) => candidate.arm === arm);
-    if (snapshot === undefined) return `Arm ${arm} is no longer available.`;
+  for (const control_group of control_groups) {
+    const snapshot = state.control_groups.find(
+      (candidate) => candidate.control_group === control_group,
+    );
+    if (snapshot === undefined)
+      return `Arm ${control_group} is no longer available.`;
     if (snapshot.mode === "faulted")
-      return `Arm fault; loop stopped: ${arm}: ${snapshot.fault}`;
+      return `Arm fault; loop stopped: ${control_group}: ${snapshot.fault}`;
     if (
-      arms.length > 1 &&
+      control_groups.length > 1 &&
       (snapshot.mode === "disconnected" || snapshot.mode === "reconnected")
     )
-      return `Arm ${arm} lost its connection. Wait for all selected arms to hold before starting another run.`;
-    if (snapshot.mode === "disabled") return `Arm ${arm} was disabled.`;
+      return `Arm ${control_group} lost its connection. Wait for all selected arms to hold before starting another run.`;
+    if (snapshot.mode === "disabled")
+      return `Arm ${control_group} was disabled.`;
   }
   return null;
 }
 
-function unavailableRunArms(
+function unavailableRunControlGroups(
   state: Awaited<ReturnType<RuaClient["state"]>>,
-  arms: readonly string[],
+  control_groups: readonly string[],
 ): string[] {
-  return arms.filter(
-    (arm) =>
-      !state.arms.some(
-        (snapshot) => snapshot.arm === arm && snapshot.mode === "holding",
+  return control_groups.filter(
+    (control_group) =>
+      !state.control_groups.some(
+        (snapshot) =>
+          snapshot.control_group === control_group &&
+          snapshot.mode === "holding",
       ),
   );
 }
@@ -477,15 +508,22 @@ async function runTurns(
   toolNames: readonly string[],
 ): Promise<LoopEnding> {
   const { connection, withSpan } = environment;
-  const { arms } = config;
+  const { control_groups } = config;
   let lastObservation = firstObservation;
   while (true) {
     throwIfInterrupted(signal);
     const stateBeforeTurn = await connection.state();
-    const beforeTurnProblem = selectedArmProblem(stateBeforeTurn, arms);
+    const beforeTurnProblem = selectedControlGroupProblem(
+      stateBeforeTurn,
+      control_groups,
+    );
     if (beforeTurnProblem !== null) return incompleteEnding(beforeTurnProblem);
     if (
-      armRevisionChangedSinceObservation(stateBeforeTurn, arms, lastObservation)
+      controlGroupRevisionChangedSinceObservation(
+        stateBeforeTurn,
+        control_groups,
+        lastObservation,
+      )
     ) {
       lastObservation = await observe(
         environment,
@@ -559,21 +597,28 @@ async function runTurns(
       continue;
     }
     const stateAfterTurn = await connection.state();
-    const afterTurnProblem = selectedArmProblem(stateAfterTurn, arms);
+    const afterTurnProblem = selectedControlGroupProblem(
+      stateAfterTurn,
+      control_groups,
+    );
     if (afterTurnProblem !== null) return incompleteEnding(afterTurnProblem);
-    const armDisconnected = stateAfterTurn.arms.some(
+    const controlGroupDisconnected = stateAfterTurn.control_groups.some(
       (snapshot) =>
-        arms.includes(snapshot.arm) &&
+        control_groups.includes(snapshot.control_group) &&
         (snapshot.mode === "disconnected" || snapshot.mode === "reconnected"),
     );
     if (
-      armDisconnected ||
-      armRevisionChangedSinceObservation(stateAfterTurn, arms, lastObservation)
+      controlGroupDisconnected ||
+      controlGroupRevisionChangedSinceObservation(
+        stateAfterTurn,
+        control_groups,
+        lastObservation,
+      )
     ) {
       const staleResults = turn.toolCalls.map((call) =>
         createAgentToolResult(
           call,
-          "The arm was interrupted before this command ran. Re-evaluate from the fresh observation.",
+          "The control group was interrupted before this command ran. Re-evaluate from the fresh observation.",
           "error",
         ),
       );

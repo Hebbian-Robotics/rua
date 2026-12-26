@@ -15,9 +15,9 @@
       },
       "jaw_closing_axis": "x",
       "max_joint_speed": 2.5,
-      "arms": [
+      "control_groups": [
         {
-          "arm": "follower",
+          "control_group": "follower",
           "fixed_joint_origins": [{"joint": "shoulder_pan", "origin_meters": [0.0388353, 0.0, 0.0624]}],
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
@@ -88,7 +88,7 @@
               }
             ],
             "command": {
-              "group_id": "group-1",
+              "synchronized_move_id": "group-1",
               "joint_speed": 1.0,
               "kind": "move",
               "path_limited": null,
@@ -173,7 +173,7 @@
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
-              "kind": "arm_disconnected"
+              "kind": "control_group_disconnected"
             }
           ],
           "revision": 4
@@ -191,9 +191,9 @@
         "surface_height_meters": 0.0,
         "leeway_meters": 0.01
       },
-      "arms": [
+      "control_groups": [
         {
-          "arm": "follower",
+          "control_group": "follower",
           "fixed_joint_origins": [{"joint": "shoulder_pan", "origin_meters": [0.0388353, 0.0, 0.0624]}],
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
@@ -229,7 +229,7 @@
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
-              "kind": "arm_disconnected"
+              "kind": "control_group_disconnected"
             }
           ],
           "revision": 4
@@ -247,9 +247,9 @@
         "surface_height_mm": 0.0,
         "leeway_mm": 10.0
       },
-      "arms": [
+      "control_groups": [
         {
-          "arm": "follower",
+          "control_group": "follower",
           "fixed_joint_origins": [{"joint": "shoulder_pan", "origin_mm": [38.8, 0.0, 62.4]}],
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
@@ -283,7 +283,7 @@
           "gripper_opening": 0.0027,
           "interlocks": [
             {
-              "kind": "arm_disconnected"
+              "kind": "control_group_disconnected"
             }
           ],
           "revision": 4
@@ -307,9 +307,9 @@
       },
       "jaw_closing_axis": "x",
       "max_joint_speed": 2.5,
-      "arms": [
+      "control_groups": [
         {
-          "arm": "follower",
+          "control_group": "follower",
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
           "measured_joints": [
@@ -379,7 +379,7 @@
               }
             ],
             "command": {
-              "group_id": "group-1",
+              "synchronized_move_id": "group-1",
               "joint_speed": 1.0,
               "kind": "move",
               "path_limited": null,
@@ -463,7 +463,7 @@
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
-              "kind": "arm_disconnected"
+              "kind": "control_group_disconnected"
             }
           ],
           "revision": 4
@@ -482,9 +482,9 @@
         "leeway_meters": 0.01
       },
       "description": "SO-101 arm. World +X forward, +Z up.",
-      "arms": [
+      "control_groups": [
         {
-          "arm": "follower",
+          "control_group": "follower",
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
           "measured_joints": [
@@ -518,7 +518,7 @@
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
-              "kind": "arm_disconnected"
+              "kind": "control_group_disconnected"
             }
           ],
           "revision": 4
@@ -537,9 +537,9 @@
         "leeway_mm": 10.0
       },
       "description": "SO-101 arm. World +X forward, +Z up.",
-      "arms": [
+      "control_groups": [
         {
-          "arm": "follower",
+          "control_group": "follower",
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
           "measured_joints_degrees": [
@@ -571,7 +571,7 @@
           "gripper_opening": 0.0027,
           "interlocks": [
             {
-              "kind": "arm_disconnected"
+              "kind": "control_group_disconnected"
             }
           ],
           "revision": 4
@@ -594,21 +594,21 @@
       },
       "requested_steps": [
         {
-          "arms": {
+          "control_groups": {
             "left": {
               "gripper_opening": 1.0
             }
           }
         },
         {
-          "arms": {
+          "control_groups": {
             "left": {
               "gripper_opening": 0.0
             }
           }
         },
         {
-          "arms": {
+          "control_groups": {
             "left": {
               "gripper_opening": 0.5
             }
@@ -618,7 +618,7 @@
       "steps": [
         [
           {
-            "arm": "left",
+            "control_group": "left",
             "record": {
               "command_id": "a",
               "accepted_unix_nano": "1500000000",
@@ -646,7 +646,7 @@
         ],
         [
           {
-            "arm": "left",
+            "control_group": "left",
             "record": {
               "command_id": "b",
               "accepted_unix_nano": "3500000000",
@@ -671,7 +671,7 @@
           }
         ]
       ],
-      "arms": [
+      "control_groups": [
         "left"
       ]
     },
@@ -686,13 +686,13 @@
       },
       "requested_step_count": 3,
       "recorded_step_count": 2,
-      "arms": [
+      "control_groups": [
         "left"
       ],
       "steps": [
         [
           {
-            "arm": "left",
+            "control_group": "left",
             "record": {
               "label": "set_gripper",
               "completion": {
@@ -709,7 +709,7 @@
         ],
         [
           {
-            "arm": "left",
+            "control_group": "left",
             "record": {
               "completion": {
                 "outcome": "stopped_short",
@@ -740,13 +740,13 @@
       },
       "requested_step_count": 3,
       "recorded_step_count": 2,
-      "arms": [
+      "control_groups": [
         "left"
       ],
       "steps": [
         [
           {
-            "arm": "left",
+            "control_group": "left",
             "record": {
               "label": "set_gripper",
               "completion": {
@@ -762,7 +762,7 @@
         ],
         [
           {
-            "arm": "left",
+            "control_group": "left",
             "record": {
               "completion": {
                 "outcome": "stopped_short",
@@ -787,20 +787,20 @@
     "name": "sequence report with unavailable step lists",
     "keep_server_context": false,
     "input": {
-      "arms": ["follower"],
+      "control_groups": ["follower"],
       "phase": { "state": "interrupted" },
       "requested_steps": null,
       "steps": null
     },
     "concise": {
-      "arms": ["follower"],
+      "control_groups": ["follower"],
       "phase": { "state": "interrupted" },
       "requested_step_count": 0,
       "recorded_step_count": 0,
       "steps": []
     },
     "expected": {
-      "arms": ["follower"],
+      "control_groups": ["follower"],
       "phase": { "state": "interrupted" },
       "requested_step_count": 0,
       "recorded_step_count": 0,
@@ -811,7 +811,7 @@
     "name": "stop-required waypoint indices reach the model",
     "keep_server_context": false,
     "input": {
-      "arms": [
+      "control_groups": [
         "arm"
       ],
       "phase": {
@@ -819,7 +819,7 @@
         "failure": {
           "stage": "preparation",
           "step": 1,
-          "arm": "arm",
+          "control_group": "arm",
           "reason": "invalid_target",
           "detail": "Waypoints at zero-based indices [1, 3] require a stop or reversal. End a step at each listed waypoint and resubmit for validation.",
           "stop_required_waypoint_indices": [1, 3]
@@ -832,7 +832,7 @@
       "steps": []
     },
     "concise": {
-      "arms": [
+      "control_groups": [
         "arm"
       ],
       "phase": {
@@ -840,7 +840,7 @@
         "failure": {
           "stage": "preparation",
           "step": 1,
-          "arm": "arm",
+          "control_group": "arm",
           "reason": "invalid_target",
           "detail": "Waypoints at zero-based indices [1, 3] require a stop or reversal. End a step at each listed waypoint and resubmit for validation.",
           "stop_required_waypoint_indices": [1, 3]
@@ -851,7 +851,7 @@
       "steps": []
     },
     "expected": {
-      "arms": [
+      "control_groups": [
         "arm"
       ],
       "phase": {
@@ -859,7 +859,7 @@
         "failure": {
           "stage": "preparation",
           "step": 1,
-          "arm": "arm",
+          "control_group": "arm",
           "reason": "invalid_target",
           "detail": "Waypoints at zero-based indices [1, 3] require a stop or reversal. End a step at each listed waypoint and resubmit for validation.",
           "stop_required_waypoint_indices": [1, 3]
@@ -874,7 +874,7 @@
     "name": "unrelated preparation error",
     "keep_server_context": false,
     "input": {
-      "arms": [
+      "control_groups": [
         "arm"
       ],
       "phase": {
@@ -882,7 +882,7 @@
         "failure": {
           "stage": "preparation",
           "step": 1,
-          "arm": "arm",
+          "control_group": "arm",
           "reason": "invalid_target",
           "detail": "Waypoint 15 is unreachable"
         }
@@ -894,7 +894,7 @@
       "steps": []
     },
     "concise": {
-      "arms": [
+      "control_groups": [
         "arm"
       ],
       "phase": {
@@ -902,7 +902,7 @@
         "failure": {
           "stage": "preparation",
           "step": 1,
-          "arm": "arm",
+          "control_group": "arm",
           "reason": "invalid_target",
           "detail": "Waypoint 15 is unreachable"
         }
@@ -912,7 +912,7 @@
       "steps": []
     },
     "expected": {
-      "arms": [
+      "control_groups": [
         "arm"
       ],
       "phase": {
@@ -920,7 +920,7 @@
         "failure": {
           "stage": "preparation",
           "step": 1,
-          "arm": "arm",
+          "control_group": "arm",
           "reason": "invalid_target",
           "detail": "Waypoint 15 is unreachable"
         }

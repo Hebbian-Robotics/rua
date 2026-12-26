@@ -99,67 +99,15 @@ class ApproachDirection(RootModel[list[StrictFloat]]):
     ]
 
 
-class JobRehome(BaseModel):
+class AssignWorkspaceControlGroupRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    kind: Literal["rehome"] = "rehome"
+    control_group_id: str
 
 
-class JobGripper(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    gripper_opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0)]
-    kind: Literal["gripper"] = "gripper"
-    max_joint_speed: Annotated[
-        StrictFloat | None, Field(description="Gripper speed in rad/s.")
-    ] = None
-
-
-class ArmControlMode(StrEnum):
-    planned_ik = "planned_ik"
-    learned_policy = "learned_policy"
-    gripper_only = "gripper_only"
-    observation_only = "observation_only"
-
-
-class ArmMode(StrEnum):
-    disabled = "disabled"
-    holding = "holding"
-    moving = "moving"
-    faulted = "faulted"
-    disconnected = "disconnected"
-    reconnected = "reconnected"
-
-
-class MotorsWithoutTorqueItem(RootModel[int]):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, le=255)]
-
-
-class ArmRecoveryIssue(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    detail: str
-    motors_without_torque: list[MotorsWithoutTorqueItem]
-
-
-class AssignWorkspaceArmRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm_id: str
-
-
-class AssignWorkspaceArmResponse(BaseModel):
+class AssignWorkspaceControlGroupResponse(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -492,7 +440,7 @@ class CompilationDiagnostic(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arm: str | None = None
+    control_group: str | None = None
     detail: str
     step: Annotated[int | None, Field(ge=0)] = None
 
@@ -514,10 +462,10 @@ class JointLimit(RootModel[list[StrictFloat]]):
 
 
 class CompilationSchemaVersion(IntEnum):
-    integer_7 = 7
+    integer_8 = 8
 
 
-class CompiledSingleArmOp4(BaseModel):
+class CompiledSingleControlGroupOp4(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -529,7 +477,7 @@ class CompiledSingleArmOp4(BaseModel):
     opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0, title="GripperOpening")]
 
 
-class CompiledSingleArmOp5(BaseModel):
+class CompiledSingleControlGroupOp5(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -593,7 +541,7 @@ class DisableControl(BaseModel):
     immediately: Annotated[
         bool,
         Field(
-            description="Turn torque off where the arm is. An unsupported arm will fall."
+            description="Turn torque off where the control group is. An unsupported control group will fall."
         ),
     ] = False
     kind: Literal["disable"] = "disable"
@@ -613,6 +561,71 @@ class ClearFaultControl(BaseModel):
         frozen=True,
     )
     kind: Literal["clear_fault"] = "clear_fault"
+
+
+class ControlGroupBinding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    base_pose: Annotated[
+        BasePose | None,
+        Field(
+            description="If omitted the control group keeps its provisioned transform."
+        ),
+    ] = None
+    serial: Annotated[
+        str | None,
+        Field(
+            description="The USB adapter serial of a registered control_group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control_group.",
+            pattern="^[A-Za-z0-9_-]{1,64}$",
+        ),
+    ] = None
+
+
+class JobRehome(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["rehome"] = "rehome"
+
+
+class JobGripper(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    gripper_opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0)]
+    kind: Literal["gripper"] = "gripper"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(description="Gripper speed in rad/s.")
+    ] = None
+
+
+class ControlGroupMode(StrEnum):
+    disabled = "disabled"
+    holding = "holding"
+    moving = "moving"
+    faulted = "faulted"
+    disconnected = "disconnected"
+    reconnected = "reconnected"
+
+
+class MotorsWithoutTorqueItem(RootModel[int]):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[int, Field(ge=0, le=255)]
+
+
+class ControlGroupRecoveryIssue(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    detail: str
+    motors_without_torque: list[MotorsWithoutTorqueItem]
 
 
 class ControllerDeploymentMode1(BaseModel):
@@ -855,7 +868,7 @@ class Mode(BaseModel):
     )
     fault: Annotated[str | None, Field(description="Why, after a fault.")]
     kind: Literal["mode"] = "mode"
-    mode: ArmMode
+    mode: ControlGroupMode
 
 
 class Rejected(BaseModel):
@@ -1054,12 +1067,12 @@ class IkFailure(StrEnum):
     out_of_reach = "out_of_reach"
 
 
-class ArmDisconnectedInterlock(BaseModel):
+class ControlGroupDisconnectedInterlock(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    kind: Literal["arm_disconnected"] = "arm_disconnected"
+    kind: Literal["control_group_disconnected"] = "control_group_disconnected"
 
 
 class RecoveryApprovalRequiredInterlock(BaseModel):
@@ -1144,7 +1157,7 @@ class JobProgram1(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arm: str
+    control_group: str
     kind: Literal["interactive"] = "interactive"
     max_joint_speed: Annotated[
         StrictFloat | None, Field(gt=0.0, title="JointSpeed")
@@ -1312,6 +1325,13 @@ class MembershipChange(StrEnum):
     remove = "remove"
 
 
+class MotionStrategy(StrEnum):
+    planned_ik = "planned_ik"
+    learned_policy = "learned_policy"
+    gripper_only = "gripper_only"
+    observation_only = "observation_only"
+
+
 class JobJointsGoal(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1336,8 +1356,10 @@ class ObservationAnswer2(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arm: str
-    status: Literal["observation_arm_disconnected"] = "observation_arm_disconnected"
+    control_group: str
+    status: Literal["observation_control_group_disconnected"] = (
+        "observation_control_group_disconnected"
+    )
 
 
 class ObservationAnswer3(BaseModel):
@@ -1345,7 +1367,7 @@ class ObservationAnswer3(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arm: str
+    control_group: str
     status: Literal["observation_revision_changed"] = "observation_revision_changed"
 
 
@@ -1365,8 +1387,8 @@ class ObservationAnswer5(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arm: str
-    mode: ArmMode
+    control_group: str
+    mode: ControlGroupMode
     status: Literal["observation_recovery_ended"] = "observation_recovery_ended"
 
 
@@ -1426,7 +1448,7 @@ class ObservationWait(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arm: str
+    control_group: str
     timeout_milliseconds: Annotated[
         int,
         Field(
@@ -1542,7 +1564,7 @@ class UnavailableProjection(BaseModel):
     reason: str
 
 
-class ProvisionedArm1(BaseModel):
+class ProvisionedControlGroup1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1558,7 +1580,7 @@ class ProvisionedArm1(BaseModel):
     source: Literal["registered"] = "registered"
 
 
-class ProvisionedArm2(BaseModel):
+class ProvisionedControlGroup2(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -1572,7 +1594,9 @@ class ProvisionedArm2(BaseModel):
         ),
     ] = None
     profile: Annotated[str, Field(description="A robot profile name, such as `so101`.")]
-    profile_arm: Annotated[str, Field(description="The arm of that profile.")]
+    profile_control_group: Annotated[
+        str, Field(description="The control group of that profile.")
+    ]
     source: Literal["profile"] = "profile"
 
 
@@ -1600,11 +1624,11 @@ class RecordedMove(BaseModel):
         EffectiveMotionLimits | None,
         Field(description="The effective trajectory caps at admission."),
     ] = None
-    group_id: str | None
     joint_speed: StrictFloat
     kind: Literal["move"] = "move"
     path_limited: PathLimited | None
     pose_limited: PoseLimited | None
+    synchronized_move_id: str | None
 
 
 class RecordedPolicyReach(BaseModel):
@@ -1685,7 +1709,7 @@ class RecordedJobRequest1(BaseModel):
     capture_cameras: list[CaptureCamera] | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     required_cameras: list[RequiredCamera] | None = None
-    arm: str
+    control_group: str
     kind: Literal["interactive"] = "interactive"
     max_joint_speed: Annotated[
         StrictFloat | None, Field(gt=0.0, title="JointSpeed")
@@ -1775,7 +1799,7 @@ class Recordings(BaseModel):
 
 
 class RejectionReason(StrEnum):
-    arm_busy = "arm_busy"
+    control_group_busy = "control_group_busy"
     not_enabled = "not_enabled"
     stale_revision = "stale_revision"
     interlocked = "interlocked"
@@ -1803,18 +1827,6 @@ class RobotAlias(BaseModel):
     robot_id: str
 
 
-class RobotArmCapabilities(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    has_gripper: bool
-    joint_count: Annotated[int, Field(ge=0)]
-    joint_names: list[str]
-    supports_joint_moves: bool
-    supports_pose_moves: bool
-
-
 class EnableCommand(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -1839,7 +1851,7 @@ class DisableCommand(BaseModel):
     immediately: Annotated[
         bool,
         Field(
-            description="Turn torque off where the arm is. An unsupported arm will fall."
+            description="Turn torque off where the control group is. An unsupported control group will fall."
         ),
     ] = False
     kind: Literal["disable"] = "disable"
@@ -1879,14 +1891,15 @@ class MoveToJointsCommand(BaseModel):
     max_joint_acceleration: Annotated[
         StrictFloat | None,
         Field(
-            description="Joint acceleration cap in rad/s²; defaults to the arm profile.",
+            description="Joint acceleration cap in rad/s²; defaults to the control group profile.",
             gt=0.0,
         ),
     ] = None
     max_joint_jerk: Annotated[
         StrictFloat | None,
         Field(
-            description="Joint jerk cap in rad/s³; defaults to the arm profile.", gt=0.0
+            description="Joint jerk cap in rad/s³; defaults to the control group profile.",
+            gt=0.0,
         ),
     ] = None
     max_joint_speed: Annotated[
@@ -1908,12 +1921,24 @@ class ServerSetGripperCommand(BaseModel):
     max_joint_speed: Annotated[
         StrictFloat | None,
         Field(
-            description="Peak gripper speed in rad/s; uses the arm default and maximum.",
+            description="Peak gripper speed in rad/s; uses the control group default and maximum.",
             gt=0.0,
             title="JointSpeed",
         ),
     ] = None
     opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0, title="GripperOpening")]
+
+
+class RobotControlGroupCapabilities(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    has_gripper: bool
+    joint_count: Annotated[int, Field(ge=0)]
+    joint_names: list[str]
+    supports_joint_moves: bool
+    supports_pose_moves: bool
 
 
 class Robot1(RootModel[str]):
@@ -1967,13 +1992,13 @@ class RobotDescription(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arms: dict[str, RobotArmCapabilities]
     cameras: Annotated[
         list[CameraListing] | None,
         Field(
             description="An empty list means there are no cameras. Null means the inventory is unavailable."
         ),
     ] = None
+    control_groups: dict[str, RobotControlGroupCapabilities]
     description: str | None = None
     robot: str | None = None
 
@@ -2046,16 +2071,16 @@ class Sample(BaseModel):
     hold_pose: Annotated[
         list[StrictFloat] | None,
         Field(
-            description="Where the arm holds between commands, which a plan must start from; only\nwhile the motors are enabled."
+            description="Where the control group holds between commands, which a plan must start from; only\nwhile the motors are enabled."
         ),
     ]
-    mode: ArmMode
+    mode: ControlGroupMode
     positions: list[StrictFloat]
-    recovery_issue: ArmRecoveryIssue | None
+    recovery_issue: ControlGroupRecoveryIssue | None
     rest_pose: Annotated[
         list[StrictFloat] | None,
         Field(
-            description="Where the arm rested unpowered when it was enabled; shutdown returns there."
+            description="Where the control group rested unpowered when it was enabled; shutdown returns there."
         ),
     ]
     segment: Annotated[
@@ -2065,7 +2090,7 @@ class Sample(BaseModel):
     temperatures_celsius: Annotated[
         list[StrictFloat],
         Field(
-            description="The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding arm that heats shows."
+            description="The last reading of each driven motor, the gripper's last; empty in\nsimulation. Sent while tripped too, so a holding control group that heats shows."
         ),
     ]
     velocities: list[StrictFloat]
@@ -2135,11 +2160,11 @@ class SessionDevice1(BaseModel):
     adapter_serial: Annotated[
         str | None,
         Field(
-            description="None for arms without hardware.",
+            description="None for control groups without hardware.",
             pattern="^[A-Za-z0-9_-]{1,64}$",
         ),
     ] = None
-    kind: Literal["arm"] = "arm"
+    kind: Literal["control_group"] = "control_group"
     name: str
 
 
@@ -2364,7 +2389,7 @@ class JointsWaypoint(BaseModel):
     kind: Literal["joints"] = "joints"
 
 
-class WorkspaceArm(BaseModel):
+class WorkspaceControlGroup(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -2374,18 +2399,18 @@ class WorkspaceArm(BaseModel):
     robot_id: Annotated[
         str | None,
         Field(
-            description="The robot this arm belongs to. None while the robot's arms span workspaces\nor its controller is not installed."
+            description="The robot this control group belongs to. None while the robot's control groups span workspaces\nor its controller is not installed."
         ),
     ] = None
     workspace_id: str
 
 
-class WorkspaceArms(BaseModel):
+class WorkspaceControlGroups(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    arms: list[WorkspaceArm]
+    control_groups: list[WorkspaceControlGroup]
 
 
 class WorkspaceRole(StrEnum):
@@ -2467,24 +2492,6 @@ class AgentTaskFinished(BaseModel):
     detail: str | None = None
     kind: Literal["task_finished"] = "task_finished"
     outcome: TaskOutcome
-
-
-class ArmBinding(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    base_pose: Annotated[
-        BasePose | None,
-        Field(description="If omitted the arm keeps its provisioned transform."),
-    ] = None
-    serial: Annotated[
-        str | None,
-        Field(
-            description="The USB adapter serial of a registered arm. The server loads its profile\nand calibration from the arm registry. Omit it for an arm the server\nprovisions itself under this name, such as a simulated arm.",
-            pattern="^[A-Za-z0-9_-]{1,64}$",
-        ),
-    ] = None
 
 
 class ArmPart(BaseModel):
@@ -2589,15 +2596,15 @@ class CommandSubmissionRequest(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arm: str
     command: Annotated[
         EnableControl
         | ApproveRecoveryControl
         | DisableControl
         | StopControl
         | ClearFaultControl,
-        Field(description="An immediate control for one arm."),
+        Field(description="An immediate control for one control_group."),
     ]
+    control_group: str
     expected_revision: Annotated[int | None, Field(ge=0)] = None
     operation_id: Annotated[
         str, Field(description="A caller-generated UUID v4 identifying this operation.")
@@ -2617,7 +2624,7 @@ class CompilationTarget(BaseModel):
         frozen=True,
     )
     configuration_identity: str
-    control_mode: ArmControlMode
+    control_mode: MotionStrategy
     controller_group: str | None = None
     has_gripper: bool
     jaw_closing_axis: JawClosingAxis
@@ -2651,11 +2658,11 @@ class ControllerProvisioning(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arms: dict[str, ProvisionedArm1 | ProvisionedArm2]
     camera_publish_issuer: CameraPublishIssuer = CameraPublishIssuer.require_gateway
     cameras: Annotated[
         dict[str, str] | None, Field(description="Network camera URLs by camera name.")
     ] = None
+    control_groups: dict[str, ProvisionedControlGroup1 | ProvisionedControlGroup2]
     deployment: Annotated[
         ControllerDeploymentMode1
         | ControllerDeploymentMode2
@@ -2705,7 +2712,7 @@ class PreparationFailure(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arm: str
+    control_group: str
     detail: str
     reason: RejectionReason
     stage: Literal["preparation"] = "preparation"
@@ -2713,7 +2720,7 @@ class PreparationFailure(BaseModel):
     stop_required_waypoint_indices: Annotated[
         list[StopRequiredWaypointIndice] | None,
         Field(
-            description="All zero-based indices in the failed arm's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure."
+            description="All zero-based indices in the failed control group's waypoint list that require a stop or\nreversal, in ascending order. Present only for this continuous-path failure."
         ),
     ] = None
 
@@ -2747,13 +2754,6 @@ class GroupConfiguration(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arms: Annotated[
-        dict[
-            Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
-            ArmBinding,
-        ],
-        Field(min_length=1),
-    ]
     cameras: Annotated[
         dict[
             Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,40}$")],
@@ -2761,6 +2761,13 @@ class GroupConfiguration(BaseModel):
         ],
         Field(validate_default=True),
     ] = {}
+    control_groups: Annotated[
+        dict[
+            Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+            ControlGroupBinding,
+        ],
+        Field(min_length=1),
+    ]
     host: Annotated[
         str | None,
         Field(
@@ -2899,14 +2906,19 @@ class ObservationRequest(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arms: Annotated[
-        list[str], Field(description="With no arm selection, include every arm.")
+    control_groups: Annotated[
+        list[str],
+        Field(
+            description="With no control_group selection, include every control_group."
+        ),
     ] = []
     optional_cameras: Annotated[list[OptionalCamera], Field(validate_default=True)] = []
     required_cameras: Annotated[list[RequiredCamera], Field(validate_default=True)] = []
     wait: Annotated[
         ObservationWait | None,
-        Field(description="Wait for a selected arm and required cameras to recover."),
+        Field(
+            description="Wait for a selected control group and required cameras to recover."
+        ),
     ] = None
 
 
@@ -2949,7 +2961,7 @@ class PoseDescription(BaseModel):
     model_points: Annotated[
         list[ModelPoint],
         Field(
-            description="Each joint's origin, then the tool's: the points a viewer draws the arm through."
+            description="Each joint's origin, then the tool's: the points a viewer draws the control group through."
         ),
     ]
     orientation: OrientationSummary
@@ -2990,14 +3002,15 @@ class PreviewPose(BaseModel):
     max_joint_acceleration: Annotated[
         StrictFloat | None,
         Field(
-            description="Joint acceleration cap in rad/s²; defaults to the arm profile.",
+            description="Joint acceleration cap in rad/s²; defaults to the control group profile.",
             gt=0.0,
         ),
     ] = None
     max_joint_jerk: Annotated[
         StrictFloat | None,
         Field(
-            description="Joint jerk cap in rad/s³; defaults to the arm profile.", gt=0.0
+            description="Joint jerk cap in rad/s³; defaults to the control group profile.",
+            gt=0.0,
         ),
     ] = None
     max_joint_speed: Annotated[
@@ -3139,7 +3152,7 @@ class RecordingStatus(
         | RecordingStatus5
         | RecordingStatus6,
         Field(
-            description="Where the server's recorder is. Recording starts and stops only on request,\nindependent of arm power and job execution."
+            description="Where the server's recorder is. Recording starts and stops only on request,\nindependent of control group power and job execution."
         ),
     ]
 
@@ -3153,26 +3166,6 @@ class RequestedOrientation(BaseModel):
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
 
 
-class RobotArm(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    capabilities: RobotArmCapabilities | None = None
-    feedback_age_ms: Annotated[
-        int | None,
-        Field(
-            description="The server measures elapsed time without relying on the client's clock.",
-            ge=0,
-        ),
-    ] = None
-    feedback_fresh: bool
-    id: str
-    mode: ArmMode | None = None
-    name: str
-    role: str
-
-
 class MoveToPoseCommand(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3182,14 +3175,15 @@ class MoveToPoseCommand(BaseModel):
     max_joint_acceleration: Annotated[
         StrictFloat | None,
         Field(
-            description="Joint acceleration cap in rad/s²; defaults to the arm profile.",
+            description="Joint acceleration cap in rad/s²; defaults to the control group profile.",
             gt=0.0,
         ),
     ] = None
     max_joint_jerk: Annotated[
         StrictFloat | None,
         Field(
-            description="Joint jerk cap in rad/s³; defaults to the arm profile.", gt=0.0
+            description="Joint jerk cap in rad/s³; defaults to the control group profile.",
+            gt=0.0,
         ),
     ] = None
     max_joint_speed: Annotated[
@@ -3228,8 +3222,28 @@ class RobotCommand(
         | MoveToJointsCommand
         | MoveToPoseCommand
         | ServerSetGripperCommand,
-        Field(description="A command for one arm."),
+        Field(description="A command for one control_group."),
     ]
+
+
+class RobotControlGroup(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    capabilities: RobotControlGroupCapabilities | None = None
+    feedback_age_ms: Annotated[
+        int | None,
+        Field(
+            description="The server measures elapsed time without relying on the client's clock.",
+            ge=0,
+        ),
+    ] = None
+    feedback_fresh: bool
+    id: str
+    mode: ControlGroupMode | None = None
+    name: str
+    role: str
 
 
 class RobotRecord(BaseModel):
@@ -3525,7 +3539,7 @@ class CommandRecord(BaseModel):
     trace_context: TraceContext | None
 
 
-class CompiledSingleArmOp3(BaseModel):
+class CompiledSingleControlGroupOp3(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3560,14 +3574,8 @@ class ConfigurationStatus(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    active_arms: list[str]
+    active_control_groups: list[str]
     applied_revision: Annotated[int | None, Field(ge=0)] = None
-    arm_modes: Annotated[
-        dict[str, ArmMode],
-        Field(
-            description="Last reported mode for each arm. Check feedback age before acting on it."
-        ),
-    ]
     cameras: dict[
         Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,40}$")],
         CameraStatus1
@@ -3579,6 +3587,12 @@ class ConfigurationStatus(BaseModel):
         | CameraStatus7,
     ]
     configuration_id: str | None = None
+    control_group_modes: Annotated[
+        dict[str, ControlGroupMode],
+        Field(
+            description="Last reported mode for each control_group. Check feedback age before acting on it."
+        ),
+    ]
     controller: (
         ControllerStatus1
         | ControllerStatus2
@@ -3596,7 +3610,112 @@ class ConfigurationStatus(BaseModel):
             description="Identity of the independently supervised motor loop, stable across controller updates."
         ),
     ] = None
-    provisioned_arms: list[str]
+    provisioned_control_groups: list[str]
+
+
+class ControlGroupRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    control_group: str
+    record: CommandRecord
+
+
+class ControlGroupState(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    active_command: CommandRecord | None
+    active_trip: Annotated[
+        str | None,
+        Field(
+            description="The protective check currently preventing new motion, if any."
+        ),
+    ]
+    base_pose: Annotated[
+        BasePose | None,
+        Field(
+            description="The control group's URDF root in the server world frame. None means the world origin."
+        ),
+    ]
+    commanded_joints: Annotated[
+        list[StrictFloat] | None,
+        Field(
+            description="Joint setpoint sent in the latest sample, if the control group was commanded."
+        ),
+    ]
+    control_group: str
+    controller: Annotated[
+        ControllerKind,
+        Field(description="Which controller turns commands into motion."),
+    ]
+    fault: str | None
+    fixed_joint_origins: Annotated[
+        list[FixedJointOrigin],
+        Field(
+            description="Origins of arm joints whose upstream links are rigidly attached to the base."
+        ),
+    ]
+    gripper_opening: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).\nFeedback beyond either endpoint can fall outside that range."
+        ),
+    ]
+    interlocks: Annotated[
+        list[
+            ControlGroupDisconnectedInterlock
+            | RecoveryApprovalRequiredInterlock
+            | ControlLedgerUnavailableInterlock
+        ],
+        Field(
+            description="Conditions refusing motion on this control group until they clear."
+        ),
+    ]
+    last_command: CommandRecord | None
+    measured_joint_efforts: Annotated[
+        list[StrictFloat],
+        Field(
+            description="Measured joint efforts in the hardware profile's effort units, in\n`measured_joints` order."
+        ),
+    ]
+    measured_joint_velocities: Annotated[
+        list[StrictFloat],
+        Field(
+            description="Measured joint velocities in radians per second, in `measured_joints` order."
+        ),
+    ]
+    measured_joints: list[StrictFloat]
+    mode: ControlGroupMode
+    recovery_issue: ControlGroupRecoveryIssue | None
+    rest_pose: Annotated[
+        list[StrictFloat] | None,
+        Field(
+            description="The pose the control group was enabled at; shutdown returns there first."
+        ),
+    ]
+    revision: Annotated[
+        int,
+        Field(
+            description="Advanced when an interlock is raised or its details change. Commands may carry it as\n`expected_revision`.",
+            ge=0,
+        ),
+    ]
+    sampled_unix_nano: Annotated[
+        UnixNanos | None,
+        Field(
+            description="Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample."
+        ),
+    ]
+    segment: str | None
+    tool: Annotated[
+        PoseDescription | None,
+        Field(
+            description="The tool's pose at the measured joints, its orientation in grasp terms,\nand the joint origins a viewer sketches the control group through."
+        ),
+    ]
 
 
 class ControllerFleetStatus(BaseModel):
@@ -3751,7 +3870,7 @@ class LiveRun(BaseModel):
     usage: RunUsage | None
 
 
-class MoveArmsCommand(BaseModel):
+class MoveControlGroupsCommand(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -3773,6 +3892,57 @@ class JobPoseGoal(BaseModel):
         Field(description="A tool orientation as a client gives it."),
     ]
     position: Annotated[list[StrictFloat], Field(max_length=3, min_length=3)]
+
+
+class OperationCompletion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    records: list[ControlGroupRecord]
+    state_sequence: Annotated[str, Field(description="Decimal server event sequence.")]
+
+
+class OperationStatus2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    records: list[ControlGroupRecord]
+    state: Literal["active"] = "active"
+
+
+class OperationStatus3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    records: list[ControlGroupRecord]
+    state: Literal["finished"] = "finished"
+
+
+class OperationStatus(
+    RootModel[
+        OperationStatus1
+        | OperationStatus2
+        | OperationStatus3
+        | OperationStatus4
+        | OperationStatus5
+        | OperationStatus6
+    ]
+):
+    model_config = ConfigDict(
+        frozen=True,
+    )
+    root: Annotated[
+        OperationStatus1
+        | OperationStatus2
+        | OperationStatus3
+        | OperationStatus4
+        | OperationStatus5
+        | OperationStatus6,
+        Field(description="Server-owned progress of one operation."),
+    ]
 
 
 class PosePreviewCandidate(BaseModel):
@@ -3803,7 +3973,7 @@ class PoseProjection(BaseModel):
     jaw_yaw_ranges: Annotated[
         list[JawYawRange],
         Field(
-            description="The jaw yaws the arm can take at the projected position and approach;\nempty when nothing was projected or the arm has no wrist roll."
+            description="The jaw yaws the arm can take at the projected position and approach;\nempty when nothing was projected or the control group has no wrist roll."
         ),
     ]
     outcome: Annotated[
@@ -3866,7 +4036,6 @@ class Robot(BaseModel):
         frozen=True,
     )
     alias: str | None = None
-    arms: list[RobotArm]
     cameras: Annotated[
         list[CameraListing] | None,
         Field(description="None if the media inventory could not be observed."),
@@ -3877,10 +4046,11 @@ class Robot(BaseModel):
             description="Whether this credential has control scope in addition to read access."
         ),
     ]
+    control_groups: list[RobotControlGroup]
     id: Annotated[
         str,
         Field(
-            description="Stable across changes to the robot's alias, location or installed arm hardware."
+            description="Stable across changes to the robot's alias, location or installed control group hardware."
         ),
     ]
     location_name: str | None = None
@@ -3929,12 +4099,50 @@ class RobotSession(BaseModel):
     workspace_id: str | None = None
 
 
+class RobotState(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    control_groups: list[ControlGroupState]
+    description: Annotated[
+        str | None,
+        Field(
+            description="What a model is told about this robot: layout, frames, reach."
+        ),
+    ]
+    jaw_closing_axis: Annotated[
+        JawClosingAxis, Field(description="The tool-frame axis the jaws close along.")
+    ]
+    joint_names: list[str]
+    max_joint_speed: StrictFloat
+    robot: Annotated[
+        str | None,
+        Field(
+            description="The profile name, absent for a bare controller configuration."
+        ),
+    ]
+    surface_guard: Annotated[
+        SurfaceGuardConfig | None,
+        Field(description="None when the profile turns the table guard off."),
+    ]
+
+
 class RunSpansRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
     spans: list[TraceSpan]
+
+
+class StateMessage(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["state"] = "state"
+    state: RobotState
 
 
 class RunEventRecord(BaseModel):
@@ -4028,7 +4236,7 @@ class WorkspaceAssignments(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arms: list[WorkspaceArm]
+    control_groups: list[WorkspaceControlGroup]
     workspaces: list[WorkspaceMembership]
 
 
@@ -4044,115 +4252,12 @@ class AgentHistoryPage(BaseModel):
     ] = None
 
 
-class ArmRecord(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm: str
-    record: CommandRecord
-
-
-class ArmState(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    active_command: CommandRecord | None
-    active_trip: Annotated[
-        str | None,
-        Field(
-            description="The protective check currently preventing new motion, if any."
-        ),
-    ]
-    arm: str
-    base_pose: Annotated[
-        BasePose | None,
-        Field(
-            description="The arm's URDF root in the server world frame. None means the world origin."
-        ),
-    ]
-    commanded_joints: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="Joint setpoint sent in the latest sample, if the arm was commanded."
-        ),
-    ]
-    controller: Annotated[
-        ControllerKind,
-        Field(description="Which controller turns commands into motion."),
-    ]
-    fault: str | None
-    fixed_joint_origins: Annotated[
-        list[FixedJointOrigin],
-        Field(
-            description="Origins of arm joints whose upstream links are rigidly attached to the base."
-        ),
-    ]
-    gripper_opening: Annotated[
-        StrictFloat | None,
-        Field(
-            description="Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).\nFeedback beyond either endpoint can fall outside that range."
-        ),
-    ]
-    interlocks: Annotated[
-        list[
-            ArmDisconnectedInterlock
-            | RecoveryApprovalRequiredInterlock
-            | ControlLedgerUnavailableInterlock
-        ],
-        Field(description="Conditions refusing motion on this arm until they clear."),
-    ]
-    last_command: CommandRecord | None
-    measured_joint_efforts: Annotated[
-        list[StrictFloat],
-        Field(
-            description="Measured joint efforts in the hardware profile's effort units, in\n`measured_joints` order."
-        ),
-    ]
-    measured_joint_velocities: Annotated[
-        list[StrictFloat],
-        Field(
-            description="Measured joint velocities in radians per second, in `measured_joints` order."
-        ),
-    ]
-    measured_joints: list[StrictFloat]
-    mode: ArmMode
-    recovery_issue: ArmRecoveryIssue | None
-    rest_pose: Annotated[
-        list[StrictFloat] | None,
-        Field(
-            description="The pose the arm was enabled at; shutdown returns there first."
-        ),
-    ]
-    revision: Annotated[
-        int,
-        Field(
-            description="Advanced when an interlock is raised or its details change. Commands may carry it as\n`expected_revision`.",
-            ge=0,
-        ),
-    ]
-    sampled_unix_nano: Annotated[
-        UnixNanos | None,
-        Field(
-            description="Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample."
-        ),
-    ]
-    segment: str | None
-    tool: Annotated[
-        PoseDescription | None,
-        Field(
-            description="The tool's pose at the measured joints, its orientation in grasp terms,\nand the joint origins a viewer sketches the arm through."
-        ),
-    ]
-
-
 class CommandAccepted(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    records: list[ArmRecord]
+    records: list[ControlGroupRecord]
     status: Literal["accepted"] = "accepted"
 
 
@@ -4163,28 +4268,12 @@ class CommandAnswer(RootModel[CommandAccepted | CommandRefused]):
     root: Annotated[
         CommandAccepted | CommandRefused,
         Field(
-            description="How a command was answered: accepted with its records (one per arm for\n`move_arms`), or refused, in which case nothing moved."
+            description="How a command was answered: accepted with its records (one per control group for\n`move_control_groups`), or refused, in which case nothing moved."
         ),
     ]
 
 
-class CompiledGroupArmMove(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    goal: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
-    ]
-    max_joint_speed: Annotated[
-        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
-    ] = None
-
-
-class CompiledSingleArmOp1(BaseModel):
+class CompiledSingleControlGroupOp1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
@@ -4206,14 +4295,20 @@ class CompiledSingleArmOp1(BaseModel):
     trajectory_limits: TrajectoryLimits | None = None
 
 
-class CompiledStep2(BaseModel):
+class CompiledSynchronizedTarget(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    controller_group: str | None = None
-    kind: Literal["synchronized_group"] = "synchronized_group"
-    moves: Annotated[dict[str, CompiledGroupArmMove], Field(min_length=2)]
+    goal: Annotated[
+        JobJointsGoal | JobPoseGoal,
+        Field(
+            description="The final pose or joint configuration where this move settles."
+        ),
+    ]
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
 
 
 class CompiledWaypoint(BaseModel):
@@ -4284,216 +4379,6 @@ class JobWaypoint(BaseModel):
     ] = None
 
 
-class OperationCompletion(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    records: list[ArmRecord]
-    state_sequence: Annotated[str, Field(description="Decimal server event sequence.")]
-
-
-class OperationStatus2(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    records: list[ArmRecord]
-    state: Literal["active"] = "active"
-
-
-class OperationStatus3(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    records: list[ArmRecord]
-    state: Literal["finished"] = "finished"
-
-
-class OperationStatus(
-    RootModel[
-        OperationStatus1
-        | OperationStatus2
-        | OperationStatus3
-        | OperationStatus4
-        | OperationStatus5
-        | OperationStatus6
-    ]
-):
-    model_config = ConfigDict(
-        frozen=True,
-    )
-    root: Annotated[
-        OperationStatus1
-        | OperationStatus2
-        | OperationStatus3
-        | OperationStatus4
-        | OperationStatus5
-        | OperationStatus6,
-        Field(description="Server-owned progress of one operation."),
-    ]
-
-
-class PosePreviewBatchRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm: str
-    poses: Annotated[
-        list[PosePreviewCandidate],
-        Field(description="At least one independent candidate.", min_length=1),
-    ]
-
-
-class PosePreviewCandidateResult(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    answer: Annotated[
-        PreviewProjected | PreviewRefused,
-        Field(description="How a preview was answered."),
-    ]
-    id: str
-    label: str | None = None
-
-
-class RobotState(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arms: list[ArmState]
-    description: Annotated[
-        str | None,
-        Field(
-            description="What a model is told about this robot: layout, frames, reach."
-        ),
-    ]
-    jaw_closing_axis: Annotated[
-        JawClosingAxis, Field(description="The tool-frame axis the jaws close along.")
-    ]
-    joint_names: list[str]
-    max_joint_speed: StrictFloat
-    robot: Annotated[
-        str | None,
-        Field(
-            description="The profile name, absent for a bare controller configuration."
-        ),
-    ]
-    surface_guard: Annotated[
-        SurfaceGuardConfig | None,
-        Field(description="None when the profile turns the table guard off."),
-    ]
-
-
-class StateMessage(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Literal["state"] = "state"
-    state: RobotState
-
-
-class JobMove(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    at_seconds: Annotated[
-        StrictFloat | None,
-        Field(
-            description="Earliest reference arrival in seconds from the start of this move.\nFor one planned arm per step. Time every waypoint and the goal in increasing order.",
-            ge=0.0,
-        ),
-    ] = None
-    goal: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
-    ]
-    gripper_opening: Annotated[StrictFloat | None, Field(ge=0.0, le=1.0)] = None
-    kind: Literal["move"] = "move"
-    max_joint_acceleration: Annotated[
-        StrictFloat | None,
-        Field(
-            description="Joint acceleration cap in rad/s²; defaults to the arm profile.",
-            gt=0.0,
-        ),
-    ] = None
-    max_joint_jerk: Annotated[
-        StrictFloat | None,
-        Field(
-            description="Joint jerk cap in rad/s³; defaults to the arm profile.", gt=0.0
-        ),
-    ] = None
-    max_joint_speed: Annotated[
-        StrictFloat | None,
-        Field(
-            description="Speed in rad/s for planned arm motion and gripper motion.\nLearned arm motion follows the policy profile."
-        ),
-    ] = None
-    waypoints: Annotated[
-        list[JobWaypoint],
-        Field(
-            description="Pass through these intermediate configurations before settling at the goal.",
-            validate_default=True,
-        ),
-    ] = []
-
-
-class CompiledSingleArmOp2(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    goal: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
-    ]
-    gripper_opening: Annotated[
-        StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
-    ] = None
-    kind: Literal["continuous_move"] = "continuous_move"
-    max_joint_speed: Annotated[
-        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
-    ] = None
-    minimum_duration_seconds: Annotated[StrictFloat | None, Field(ge=0.0)] = None
-    trajectory_limits: TrajectoryLimits | None = None
-    waypoints: Annotated[list[CompiledWaypoint], Field(min_length=1)]
-
-
-class CompiledStep1(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arm: str
-    controller_group: str | None = None
-    kind: Literal["single_arm"] = "single_arm"
-    op: (
-        CompiledSingleArmOp1
-        | CompiledSingleArmOp2
-        | CompiledSingleArmOp3
-        | CompiledSingleArmOp4
-        | CompiledSingleArmOp5
-    )
-
-
-class JobStep(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-    )
-    arms: dict[str, JobRehome | JobMove | JobGripper]
-
-
 class ObservationAnswer1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -4528,6 +4413,138 @@ class ObservationAnswer(
     )
 
 
+class PosePreviewBatchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    control_group: str
+    poses: Annotated[
+        list[PosePreviewCandidate],
+        Field(description="At least one independent candidate.", min_length=1),
+    ]
+
+
+class PosePreviewCandidateResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    answer: Annotated[
+        PreviewProjected | PreviewRefused,
+        Field(description="How a preview was answered."),
+    ]
+    id: str
+    label: str | None = None
+
+
+class CompiledSingleControlGroupOp2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    goal: Annotated[
+        JobJointsGoal | JobPoseGoal,
+        Field(
+            description="The final pose or joint configuration where this move settles."
+        ),
+    ]
+    gripper_opening: Annotated[
+        StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
+    ] = None
+    kind: Literal["continuous_move"] = "continuous_move"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
+    minimum_duration_seconds: Annotated[StrictFloat | None, Field(ge=0.0)] = None
+    trajectory_limits: TrajectoryLimits | None = None
+    waypoints: Annotated[list[CompiledWaypoint], Field(min_length=1)]
+
+
+class CompiledStep1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    control_group: str
+    controller_group: str | None = None
+    kind: Literal["single_control_group"] = "single_control_group"
+    op: (
+        CompiledSingleControlGroupOp1
+        | CompiledSingleControlGroupOp2
+        | CompiledSingleControlGroupOp3
+        | CompiledSingleControlGroupOp4
+        | CompiledSingleControlGroupOp5
+    )
+
+
+class CompiledStep2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    controller_group: str | None = None
+    kind: Literal["synchronized_group"] = "synchronized_group"
+    moves: Annotated[dict[str, CompiledSynchronizedTarget], Field(min_length=2)]
+
+
+class JobMove(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    at_seconds: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Earliest reference arrival in seconds from the start of this move.\nFor one planned control group per step. Time every waypoint and the goal in increasing order.",
+            ge=0.0,
+        ),
+    ] = None
+    goal: Annotated[
+        JobJointsGoal | JobPoseGoal,
+        Field(
+            description="The final pose or joint configuration where this move settles."
+        ),
+    ]
+    gripper_opening: Annotated[StrictFloat | None, Field(ge=0.0, le=1.0)] = None
+    kind: Literal["move"] = "move"
+    max_joint_acceleration: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Joint acceleration cap in rad/s²; defaults to the control group profile.",
+            gt=0.0,
+        ),
+    ] = None
+    max_joint_jerk: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Joint jerk cap in rad/s³; defaults to the control group profile.",
+            gt=0.0,
+        ),
+    ] = None
+    max_joint_speed: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Speed in rad/s for planned control group motion and gripper motion.\nLearned control group motion follows the policy profile."
+        ),
+    ] = None
+    waypoints: Annotated[
+        list[JobWaypoint],
+        Field(
+            description="Pass through these intermediate configurations before settling at the goal.",
+            validate_default=True,
+        ),
+    ] = []
+
+
+class JobStep(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    control_groups: dict[str, JobRehome | JobMove | JobGripper]
+
+
 class PosePreviewBatchResponse(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -4544,7 +4561,7 @@ class CompiledJobPlan(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arms: list[str]
+    control_groups: list[str]
     steps: list[CompiledStep1 | CompiledStep2]
 
 
@@ -4582,7 +4599,6 @@ class JobRun(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    arms: list[str]
     compilation_id: Annotated[
         str | None,
         Field(
@@ -4590,6 +4606,7 @@ class JobRun(BaseModel):
         ),
     ]
     continuation: JobContinuation | None
+    control_groups: list[str]
     id: str
     phase: Annotated[
         JobRunPreparing
@@ -4609,7 +4626,7 @@ class JobRun(BaseModel):
         Field(description="The submitted steps, including those not yet executed."),
     ]
     steps: Annotated[
-        list[list[ArmRecord]],
+        list[list[ControlGroupRecord]],
         Field(
             description="Command records for steps that have finished or been interrupted."
         ),
@@ -4754,11 +4771,11 @@ class SnapshotTaken(BaseModel):
     fault: str | None
     kind: Literal["snapshot"] = "snapshot"
     log: Annotated[list[Frame], Field(description="The retained log, oldest first.")]
-    mode: ArmMode
+    mode: ControlGroupMode
     records: Annotated[
         list[CommandRecord],
         Field(
-            description="The commands the arm still remembers, oldest first, as they stand."
+            description="The commands the control group still remembers, oldest first, as they stand."
         ),
     ]
     sample: Sample | None
@@ -4804,19 +4821,19 @@ class Frame(BaseModel):
     ]
 
 
-class ArmFrame(BaseModel):
+class ControlGroupFrame(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
-    arm: str
+    control_group: str
     frame: Frame
     kind: Literal["frame"] = "frame"
 
 
 class ServerMessage(
     RootModel[
-        ArmFrame
+        ControlGroupFrame
         | StateMessage
         | JobRunState
         | RunEventRecord
@@ -4829,7 +4846,7 @@ class ServerMessage(
         frozen=True,
     )
     root: Annotated[
-        ArmFrame
+        ControlGroupFrame
         | StateMessage
         | JobRunState
         | RunEventRecord

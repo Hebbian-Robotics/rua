@@ -16,7 +16,7 @@ test("viewer forwards its routes to the selected robot", async () => {
             {
               id: robotId,
               workspace_id: "lab",
-              arms: [],
+              control_groups: [],
               cameras: null,
               readiness: "ready",
               reservation: "available",

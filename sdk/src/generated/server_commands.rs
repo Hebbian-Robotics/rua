@@ -8,119 +8,145 @@ impl RuaClient {
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
-    pub async fn enable(&self, arm: &str) -> Result<CommandRecord> {
-        self.enable_with(arm, CommandOptions::default()).await
+    pub async fn enable(&self, control_group: &str) -> Result<CommandRecord> {
+        self.enable_with(control_group, CommandOptions::default())
+            .await
     }
 
     /// Preflight, then power the motors holding their present pose.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
-    pub async fn enable_with(&self, arm: &str, options: CommandOptions) -> Result<CommandRecord> {
-        self.run_control(arm, ControlCommand::Enable, options).await
-    }
-
-    /// Approve recovery after inspecting and supporting the arm.
-    ///
-    /// # Errors
-    /// As [`RuaClient::run_control`].
-    pub async fn approve_recovery(&self, arm: &str) -> Result<CommandRecord> {
-        self.approve_recovery_with(arm, CommandOptions::default())
+    pub async fn enable_with(
+        &self,
+        control_group: &str,
+        options: CommandOptions,
+    ) -> Result<CommandRecord> {
+        self.run_control(control_group, ControlCommand::Enable, options)
             .await
     }
 
-    /// Approve recovery after inspecting and supporting the arm.
+    /// Approve recovery after inspecting and supporting the control_group.
+    ///
+    /// # Errors
+    /// As [`RuaClient::run_control`].
+    pub async fn approve_recovery(&self, control_group: &str) -> Result<CommandRecord> {
+        self.approve_recovery_with(control_group, CommandOptions::default())
+            .await
+    }
+
+    /// Approve recovery after inspecting and supporting the control_group.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
     pub async fn approve_recovery_with(
         &self,
-        arm: &str,
+        control_group: &str,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        self.run_control(arm, ControlCommand::ApproveRecovery, options)
+        self.run_control(control_group, ControlCommand::ApproveRecovery, options)
             .await
     }
 
-    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// Stop, return to the rest pose, then turn torque off. If the control group cannot
     /// reach its rest pose, it stays powered and the command is refused.
     ///
-    /// `immediately`: Turn torque off where the arm is. An unsupported arm will fall.
+    /// `immediately`: Turn torque off where the control group is. An unsupported control group will fall.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
-    pub async fn disable(&self, arm: &str) -> Result<CommandRecord> {
-        self.disable_with(arm, CommandOptions::default()).await
+    pub async fn disable(&self, control_group: &str) -> Result<CommandRecord> {
+        self.disable_with(control_group, CommandOptions::default())
+            .await
     }
 
-    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// Stop, return to the rest pose, then turn torque off. If the control group cannot
     /// reach its rest pose, it stays powered and the command is refused.
     ///
-    /// `immediately`: Turn torque off where the arm is. An unsupported arm will fall.
+    /// `immediately`: Turn torque off where the control group is. An unsupported control group will fall.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
-    pub async fn disable_with(&self, arm: &str, options: CommandOptions) -> Result<CommandRecord> {
-        self.run_control(arm, ControlCommand::Disable { immediately: false }, options)
-            .await
+    pub async fn disable_with(
+        &self,
+        control_group: &str,
+        options: CommandOptions,
+    ) -> Result<CommandRecord> {
+        self.run_control(
+            control_group,
+            ControlCommand::Disable { immediately: false },
+            options,
+        )
+        .await
     }
 
-    /// Turn torque off where the arm is. An unsupported arm will fall.
+    /// Turn torque off where the control group is. An unsupported control group will fall.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
-    pub async fn disable_immediately(&self, arm: &str) -> Result<CommandRecord> {
-        self.disable_immediately_with(arm, CommandOptions::default())
+    pub async fn disable_immediately(&self, control_group: &str) -> Result<CommandRecord> {
+        self.disable_immediately_with(control_group, CommandOptions::default())
             .await
     }
 
-    /// Turn torque off where the arm is. An unsupported arm will fall.
+    /// Turn torque off where the control group is. An unsupported control group will fall.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
     pub async fn disable_immediately_with(
         &self,
-        arm: &str,
+        control_group: &str,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        self.run_control(arm, ControlCommand::Disable { immediately: true }, options)
+        self.run_control(
+            control_group,
+            ControlCommand::Disable { immediately: true },
+            options,
+        )
+        .await
+    }
+
+    /// End the active motion with outcome stopped and hold where the control group is.
+    ///
+    /// # Errors
+    /// As [`RuaClient::run_control`].
+    pub async fn stop(&self, control_group: &str) -> Result<CommandRecord> {
+        self.stop_with(control_group, CommandOptions::default())
             .await
     }
 
-    /// End the active motion with outcome stopped and hold where the arm is.
+    /// End the active motion with outcome stopped and hold where the control group is.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
-    pub async fn stop(&self, arm: &str) -> Result<CommandRecord> {
-        self.stop_with(arm, CommandOptions::default()).await
+    pub async fn stop_with(
+        &self,
+        control_group: &str,
+        options: CommandOptions,
+    ) -> Result<CommandRecord> {
+        self.run_control(control_group, ControlCommand::Stop, options)
+            .await
     }
 
-    /// End the active motion with outcome stopped and hold where the arm is.
+    /// Acknowledge a fault; the control group is already disabled.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
-    pub async fn stop_with(&self, arm: &str, options: CommandOptions) -> Result<CommandRecord> {
-        self.run_control(arm, ControlCommand::Stop, options).await
+    pub async fn clear_fault(&self, control_group: &str) -> Result<CommandRecord> {
+        self.clear_fault_with(control_group, CommandOptions::default())
+            .await
     }
 
-    /// Acknowledge a fault; the arm is already disabled.
-    ///
-    /// # Errors
-    /// As [`RuaClient::run_control`].
-    pub async fn clear_fault(&self, arm: &str) -> Result<CommandRecord> {
-        self.clear_fault_with(arm, CommandOptions::default()).await
-    }
-
-    /// Acknowledge a fault; the arm is already disabled.
+    /// Acknowledge a fault; the control group is already disabled.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
     pub async fn clear_fault_with(
         &self,
-        arm: &str,
+        control_group: &str,
         options: CommandOptions,
     ) -> Result<CommandRecord> {
-        self.run_control(arm, ControlCommand::ClearFault, options)
+        self.run_control(control_group, ControlCommand::ClearFault, options)
             .await
     }
 }

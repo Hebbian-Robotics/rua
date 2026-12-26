@@ -30,7 +30,7 @@ type RobotCommand = (
 )
 
 
-class ArmPowerCommands:
+class ControlGroupPowerCommands:
     """Power, fault recovery and stop; a subclass supplies `_run_command`."""
 
     async def _run_command(
@@ -50,7 +50,7 @@ class ArmPowerCommands:
     async def approve_recovery(
         self, *, expected_revision: int | None = None
     ) -> "CommandResult":
-        """Approve recovery after inspecting and supporting the arm."""
+        """Approve recovery after inspecting and supporting the control_group."""
         return await self._run_command(
             ApproveRecoveryControl(), expected_revision=expected_revision
         )
@@ -58,17 +58,17 @@ class ArmPowerCommands:
     async def disable(
         self, *, immediately: bool = False, expected_revision: int | None = None
     ) -> "CommandResult":
-        """Stop, return to the rest pose, then turn torque off. If the arm cannot
+        """Stop, return to the rest pose, then turn torque off. If the control group cannot
         reach its rest pose, it stays powered and the command is refused.
 
-        `immediately`: Turn torque off where the arm is. An unsupported arm will fall.
+        `immediately`: Turn torque off where the control group is. An unsupported control group will fall.
         """
         return await self._run_command(
             DisableControl(immediately=immediately), expected_revision=expected_revision
         )
 
     async def stop(self, *, expected_revision: int | None = None) -> "CommandResult":
-        """End the active motion with outcome stopped and hold where the arm is."""
+        """End the active motion with outcome stopped and hold where the control group is."""
         return await self._run_command(
             StopControl(), expected_revision=expected_revision
         )
@@ -76,7 +76,7 @@ class ArmPowerCommands:
     async def clear_fault(
         self, *, expected_revision: int | None = None
     ) -> "CommandResult":
-        """Acknowledge a fault; the arm is already disabled."""
+        """Acknowledge a fault; the control group is already disabled."""
         return await self._run_command(
             ClearFaultControl(), expected_revision=expected_revision
         )

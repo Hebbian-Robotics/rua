@@ -5,7 +5,7 @@ from cyclopts import App, Parameter
 
 from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.server_api import (
-    ArmMode,
+    ControlGroupMode,
     JobGripper,
     JobMove,
     JobPoseGoal,
@@ -35,9 +35,11 @@ command_line = App(
 @command_line.default
 async def main(
     *,
-    requested_arm: Annotated[
+    requested_control_group: Annotated[
         str | None,
-        Parameter(name="--arm", help="Arm name. Defaults to the server's sole arm."),
+        Parameter(
+            name="--control-group", help="Arm name. Defaults to the server's sole arm."
+        ),
     ] = None,
     record: Annotated[
         bool, Parameter(help="Record the robot session that this run starts.")
@@ -46,17 +48,21 @@ async def main(
     load_environment()
     async with RuaClient() as server, server.session(record=record):
         try:
-            arm_name = await server.resolve_arm_name(requested_arm)
+            control_group_name = await server.resolve_control_group_name(
+                requested_control_group
+            )
         except ValueError as error:
             command_line.error_console.print(str(error), markup=False)
             return 2
-        arm = server.arm(arm_name)
-        if (await arm.state()).mode != ArmMode.holding:
-            enabled = await arm.enable()  # the arm holds its current pose
+        control_group = server.control_group(control_group_name)
+        if (await control_group.state()).mode != ControlGroupMode.holding:
+            enabled = (
+                await control_group.enable()
+            )  # the control_group holds its current pose
             if not enabled.completed:
                 raise SystemExit(f"Could not enable the arm: {enabled}")
         target = WorldPositionMeters([0.18, 0.0, 0.16])
-        batch = await arm.preview_poses(
+        batch = await control_group.preview_poses(
             [PosePreviewCandidate(id=str(uuid4()), pose=PreviewPose(position=target))]
         )
         [candidate] = batch.results
@@ -71,7 +77,7 @@ async def main(
             case UnavailableProjection(reason=reason):
                 raise SystemExit(f"Preview is unavailable: {reason}")
         speed = JointSpeedRadiansPerSecond(0.25)
-        result = await arm.run_job(
+        result = await control_group.run_job(
             [
                 JobMove(
                     goal=JobPoseGoal(position=target, orientation=orientation),
@@ -82,12 +88,12 @@ async def main(
         )
         if not isinstance(result.phase, JobRunCompleted):
             raise SystemExit(f"Move job did not complete: {result.phase}")
-        result = await arm.run_job(
+        result = await control_group.run_job(
             [JobGripper(gripper_opening=1.0)], purpose="Open the gripper"
         )
         if not isinstance(result.phase, JobRunCompleted):
             raise SystemExit(f"Gripper job did not complete: {result.phase}")
-        print((await arm.state()).tool)  # where the tool actually is
+        print((await control_group.state()).tool)  # where the tool actually is
 
     return None
 

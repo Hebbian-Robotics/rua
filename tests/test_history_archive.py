@@ -23,7 +23,7 @@ from hebbian_rua.client.contract.server_api import (
 from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.history_archive import export_history, merge_history, query_history
 from tests.fixture_server import (
-    ARM,
+    CONTROL_GROUP,
     robot_history_database,
     server_process,
     wait_until_server_live,
@@ -159,7 +159,7 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
 ) -> None:
     async def capture_run(server: str, *, manual: bool) -> str:
         async with RuaClient(server) as client, client.session(record=False):
-            assert (await client.arm(ARM).enable()).completed
+            assert (await client.control_group(CONTROL_GROUP).enable()).completed
             trace = JobTraceContext(task_id="pick", turn_id="turn", tool_call_id="tool")
 
             async def save_event(event_id: str, event: dict[str, object]) -> None:
@@ -174,7 +174,7 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
                     )
                 )
 
-            joints = (await client.arm(ARM).state()).measured_joints
+            joints = (await client.control_group(CONTROL_GROUP).state()).measured_joints
             if not manual:
                 await save_event(
                     "turn-event",
@@ -200,7 +200,13 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
             execution = await client.start_job_execution(
                 Job(
                     steps=[
-                        JobStep(arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))})
+                        JobStep(
+                            control_groups={
+                                CONTROL_GROUP: JobMove(
+                                    goal=JobJointsGoal(joints=joints)
+                                )
+                            }
+                        )
                     ]
                 ),
                 demonstration_label="hold pose demonstration" if manual else None,
@@ -307,11 +313,15 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
 
     async def exercise(url: str) -> None:
         async with RuaClient(url) as client, client.session(record=False):
-            assert (await client.arm(ARM).enable()).completed
+            assert (await client.control_group(CONTROL_GROUP).enable()).completed
             job = Job(
                 steps=[
-                    JobStep(arms={ARM: JobGripper(gripper_opening=0.85)}),
-                    JobStep(arms={ARM: JobGripper(gripper_opening=0.1)}),
+                    JobStep(
+                        control_groups={CONTROL_GROUP: JobGripper(gripper_opening=0.85)}
+                    ),
+                    JobStep(
+                        control_groups={CONTROL_GROUP: JobGripper(gripper_opening=0.1)}
+                    ),
                 ]
             )
             handle = await client.start_job_execution(
@@ -322,7 +332,9 @@ def test_a_history_write_failure_stops_the_job_before_its_next_step(
             assert isinstance(run.phase.failure, RuntimeFailure)
             assert run.phase.failure.detail == "Job history is unavailable"
             assert len(run.steps) == 1
-            opening = (await client.arm(ARM).state()).gripper_opening
+            opening = (
+                await client.control_group(CONTROL_GROUP).state()
+            ).gripper_opening
             assert opening is not None
             assert opening > 0.5
 

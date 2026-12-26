@@ -178,7 +178,7 @@ async fn run() -> Result<ExitCode, PublisherError> {
             match livekit_cameras::recorder::record(arguments).await? {
                 None => {}
                 Some(RecordingWarning::ControllerInterrupted) => {
-                    tracing::warn!("Recording finalized with a gap in arm telemetry");
+                    tracing::warn!("Recording finalized with a gap in control group telemetry");
                     return Ok(ExitCode::from(RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE));
                 }
             }

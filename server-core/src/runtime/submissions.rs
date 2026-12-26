@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 
 use hebbian_contracts::{
-    ArmRecord, CommandAnswer, CommandSubmissionRequest, JobRun, OperationStatus,
+    CommandAnswer, CommandSubmissionRequest, ControlGroupRecord, JobRun, OperationStatus,
     SubmitJobRunRequest,
 };
 use tokio::sync::watch;
@@ -324,7 +324,7 @@ impl ControlIdLedgerState {
 pub enum CommandOutcomeUnknown {
     AdmissionWorker,
     ControllerReplyLost,
-    MissingArm(String),
+    MissingControlGroup(String),
     MissingCompletion(String),
     CompletionWorker(String),
 }
@@ -338,9 +338,14 @@ impl std::fmt::Display for CommandOutcomeUnknown {
             Self::ControllerReplyLost => {
                 formatter.write_str("Control loop reply lost; command outcome is unknown")
             }
-            Self::MissingArm(arm) => write!(formatter, "Arm {arm} disappeared"),
-            Self::MissingCompletion(arm) => {
-                write!(formatter, "Completion for arm {arm} is unavailable")
+            Self::MissingControlGroup(control_group) => {
+                write!(formatter, "Control group {control_group} disappeared")
+            }
+            Self::MissingCompletion(control_group) => {
+                write!(
+                    formatter,
+                    "Completion for control group {control_group} is unavailable"
+                )
             }
             Self::CompletionWorker(detail) => formatter.write_str(detail),
         }
@@ -349,7 +354,7 @@ impl std::fmt::Display for CommandOutcomeUnknown {
 
 #[derive(Clone)]
 pub(super) enum TerminalMotion {
-    Finished(Vec<ArmRecord>),
+    Finished(Vec<ControlGroupRecord>),
     Refused {
         reason: hebbian_contracts::RejectionReason,
         detail: String,
@@ -376,7 +381,7 @@ impl TerminalMotion {
 
 enum OperationState {
     Pending,
-    Active(Vec<ArmRecord>),
+    Active(Vec<ControlGroupRecord>),
     Terminal,
 }
 
@@ -426,7 +431,7 @@ impl PendingAdmission {
         }
     }
 
-    pub(super) fn complete(mut self, answer: Admission) -> Vec<ArmRecord> {
+    pub(super) fn complete(mut self, answer: Admission) -> Vec<ControlGroupRecord> {
         self.id
             .take()
             .map_or_default(|id| self.operations.record_admission(id, answer))
@@ -477,7 +482,7 @@ impl Operations {
         self.history.lock_unpoisoned().reject_claim(id, failure);
     }
 
-    fn record_admission(&self, id: OperationId, answer: Admission) -> Vec<ArmRecord> {
+    fn record_admission(&self, id: OperationId, answer: Admission) -> Vec<ControlGroupRecord> {
         let mut entries = self.history.lock_unpoisoned();
         let Some(Submission::Operation(operation)) = entries.retained.get_mut(&id) else {
             return Vec::new();
@@ -510,7 +515,7 @@ impl Operations {
     pub(super) fn motion_finished(
         &self,
         id: OperationId,
-        result: Result<Vec<ArmRecord>, CommandOutcomeUnknown>,
+        result: Result<Vec<ControlGroupRecord>, CommandOutcomeUnknown>,
     ) {
         let mut entries = self.history.lock_unpoisoned();
         if let Some(Submission::Operation(operation)) = entries.retained.get_mut(&id)
@@ -745,7 +750,7 @@ mod tests {
         let request = CommandSubmissionRequest {
             operation_id: id.to_string(),
             server_instance_id: "22222222-2222-4222-8222-222222222222".into(),
-            arm: "left".into(),
+            control_group: "left".into(),
             command: ControlCommand::Stop,
             expected_revision: None,
             trace_context: None,
@@ -761,7 +766,7 @@ mod tests {
             panic!("retry must follow the original");
         };
         let outcome = CommandAnswer::Refused {
-            reason: RejectionReason::ArmBusy,
+            reason: RejectionReason::ControlGroupBusy,
             detail: "busy".into(),
         };
         pending.complete(Ok(outcome.clone()));
@@ -773,7 +778,7 @@ mod tests {
         };
         assert_eq!(*later.borrow(), Some(Ok(outcome)));
         let mut changed = request;
-        changed.arm = "right".into();
+        changed.control_group = "right".into();
         assert!(matches!(
             submissions.reserve(super::OperationId(id), changed),
             SubmissionReservation::Conflict
@@ -788,7 +793,7 @@ mod tests {
         let request = CommandSubmissionRequest {
             operation_id: id.to_string(),
             server_instance_id: Uuid::new_v4().to_string(),
-            arm: "left".into(),
+            control_group: "left".into(),
             command: ControlCommand::Enable,
             expected_revision: None,
             trace_context: None,
@@ -824,7 +829,7 @@ mod tests {
             let request = CommandSubmissionRequest {
                 operation_id: id.to_string(),
                 server_instance_id: Uuid::nil().to_string(),
-                arm: "left".into(),
+                control_group: "left".into(),
                 command: ControlCommand::Stop,
                 expected_revision: None,
                 trace_context: None,

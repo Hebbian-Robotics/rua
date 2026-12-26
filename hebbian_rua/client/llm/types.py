@@ -75,7 +75,7 @@ class RobotOutput:
     Payloads stay in original SI units until the final renderer.
 
     Tool results carry their call and requested images or job history;
-    observations carry the selected arm, notes, camera JPEGs and retrieval
+    observations carry the selected control_group, notes, camera JPEGs and retrieval
     intervals. Formatters must not mutate this data.
     """
 
@@ -83,7 +83,7 @@ class RobotOutput:
     data: object
     call: RobotToolCall | None = None
     cameras: dict[str, bytes] = field(default_factory=dict)
-    selected_arm: str | None = None
+    selected_control_group: str | None = None
     notes: tuple[str, ...] = ()
     missing_optional_cameras: tuple[str, ...] = ()
     camera_intervals: dict[str, tuple[float, float]] = field(default_factory=dict)
@@ -133,7 +133,7 @@ class RobotToolResult:
 
     @property
     def job_run(self) -> JobRun | None:
-        """Typed run with step and arm records, when the tool returned a job."""
+        """Typed run with step and control group records, when the tool returned a job."""
         if self.call.name != "run_job" or not isinstance(self.data, dict):
             return None
         try:
@@ -160,9 +160,9 @@ class RobotToolResult:
                 (UncertainAdmission, RuntimeFailure, ExecutionAuthorityLost),
             )
         ) or any(
-            isinstance(arm.record.phase, CommandOutcomeUnknown)
+            isinstance(control_group.record.phase, CommandOutcomeUnknown)
             for step in job.steps
-            for arm in step
+            for control_group in step
         )
 
     @property
@@ -176,7 +176,7 @@ class RobotToolResult:
 
 @dataclass(frozen=True)
 class RobotObservation:
-    """What the model sees: the arms' state as text and a JPEG per camera."""
+    """What the model sees: the control groups' state as text and a JPEG per camera."""
 
     text: str
     cameras: dict[str, bytes] = field(default_factory=dict)

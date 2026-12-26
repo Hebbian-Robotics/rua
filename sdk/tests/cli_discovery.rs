@@ -26,7 +26,7 @@ fn signed_in(headers: &HeaderMap) -> Result<(), StatusCode> {
 fn robot(id: &str, alias: Option<&str>, location: Option<&str>) -> Value {
     json!({
         "id": id, "workspace_id": WORKSPACE, "alias": alias, "location_name": location,
-        "arms": [], "cameras": null, "readiness": "offline", "reservation": "unknown",
+        "control_groups": [], "cameras": null, "readiness": "offline", "reservation": "unknown",
         "can_control": true
     })
 }

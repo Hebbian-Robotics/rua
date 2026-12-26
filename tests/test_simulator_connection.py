@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from examples.mujoco_sim.arm_config import load_server_arms
+from examples.mujoco_sim.control_group_config import load_server_control_groups
 from hebbian_rua.simulator import (
     PlantConnection,
     PlantDisconnected,
@@ -71,7 +71,7 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
     profile = tmp_path / "workbench.toml"
     profile.write_text(
         f"extends = {json.dumps(str(MUJOCO_PROFILE))}\n"
-        'arms = ["bench_a", "bench_b"]\n'
+        'control_groups = ["bench_a", "bench_b"]\n'
         "[base_poses.bench_b]\n"
         "position_meters = [0.025, 0.19, 0.04]\n"
         "yaw_radians = 0.4\n"
@@ -80,7 +80,7 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
     with tempfile.TemporaryDirectory(prefix="rua-sim-", dir="/tmp") as directory:
         work = Path(directory)
         (work / "bench_a.json").write_text("obsolete profile")
-        (work / ".simulator-arms.json").write_text('["bench_a"]')
+        (work / ".simulator-control-groups.json").write_text('["bench_a"]')
         server = ServerProcess(
             [
                 "--local-only-no-remote-cameras",
@@ -106,16 +106,16 @@ def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
         )
         try:
             address = server.http_server()
-            configs = load_server_arms(work)
+            configs = load_server_control_groups(work)
             assert list(configs) == ["bench_b"]
             base_pose = configs["bench_b"].base_pose
             assert base_pose is not None
             assert base_pose.model_dump(mode="json") == expected_base
             response = httpx2.get(f"{robot_url(address)}/state", timeout=5)
             response.raise_for_status()
-            (arm,) = response.json()["arms"]
-            assert arm["arm"] == "bench_b"
-            assert arm["base_pose"] == expected_base
+            (control_group,) = response.json()["control_groups"]
+            assert control_group["control_group"] == "bench_b"
+            assert control_group["base_pose"] == expected_base
         finally:
             server.stop()
-        assert not (work / ".simulator-arms.json").exists()
+        assert not (work / ".simulator-control-groups.json").exists()

@@ -1,7 +1,7 @@
 import {
-  type ArmState,
   angularDegrees,
   angularRadians,
+  type ControlGroupState,
   commandPlan,
   type PreviewPose,
   type RobotCommand,
@@ -47,7 +47,7 @@ import {
 import { serverConnection } from "../../viewer-connection.js";
 import type { SceneProjection } from "../robot-scene/robot-scene.js";
 import {
-  armAcceptsManualControl,
+  controlGroupAcceptsManualControl,
   manualMoveBlockedReason,
   previewMatchesSelection,
 } from "./manual-control-logic.js";
@@ -60,8 +60,8 @@ type Position = [number, number, number];
 type ManualProps = {
   serverState: RobotState | null;
   motionLimits: MotionLimits;
-  armName: string;
-  changingArmPower: boolean;
+  controlGroupName: string;
+  changingControlGroupPower: boolean;
   active: boolean;
   target: Position | null;
   setTarget: (target: Position | null) => void;
@@ -74,14 +74,14 @@ type ManualProps = {
 type ProjectionController = ReturnType<typeof createProjectionController>;
 
 async function requestManualCommand(
-  arm: string,
+  control_group: string,
   command: RobotCommand,
   expectedRevision: number,
   gripperOpening?: number,
 ): Promise<CommandResult> {
   try {
     const answer = await manualJobs.send(
-      arm,
+      control_group,
       command,
       expectedRevision,
       gripperOpening,
@@ -100,8 +100,8 @@ async function requestManualCommand(
 export function ManualControl({
   serverState,
   motionLimits,
-  armName,
-  changingArmPower,
+  controlGroupName,
+  changingControlGroupPower,
   active,
   target,
   setTarget,
@@ -114,11 +114,11 @@ export function ManualControl({
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [previewStatus, setPreviewStatus] = useState(
-    "Set a goal to preview its reachable arm pose. Previewing never moves the motors.",
+    "Set a goal to preview its reachable control group pose. Previewing never moves the motors.",
   );
   const [previewUnavailable, setPreviewUnavailable] = useState(false);
   const [confirmed, setConfirmed] = useState<{
-    arm: string;
+    control_group: string;
     requestPose: PreviewPose;
     pose: ProposedPose;
   } | null>(null);
@@ -135,28 +135,35 @@ export function ManualControl({
     "",
     "",
   ]);
-  const arm = serverState?.arms.find((candidate) => candidate.arm === armName);
-  const armCanBeManuallyControlled = armAcceptsManualControl(arm?.mode ?? null);
-  const blockedReason = changingArmPower
-    ? "Wait for the arm power change to finish."
-    : !arm
-      ? "Waiting for the selected arm."
-      : !armCanBeManuallyControlled
-        ? "Enable the arm to use manual control."
+  const control_group = serverState?.control_groups.find(
+    (candidate) => candidate.control_group === controlGroupName,
+  );
+  const controlGroupCanBeManuallyControlled = controlGroupAcceptsManualControl(
+    control_group?.mode ?? null,
+  );
+  const blockedReason = changingControlGroupPower
+    ? "Wait for the control group power change to finish."
+    : !control_group
+      ? "Waiting for the selected control group."
+      : !controlGroupCanBeManuallyControlled
+        ? "Enable the control group to use manual control."
         : null;
-  const latestArm = useRef<ArmState | undefined>(arm);
+  const latestControlGroup = useRef<ControlGroupState | undefined>(
+    control_group,
+  );
   const latestTarget = useRef<Position | null>(target);
   const latestOrientation = useRef<Orientation | null>(orientation);
   const latestProjection = useRef(projection);
   const latestOpening = useRef(opening);
-  const requestedLimits = arm?.controller === "ik" ? motionLimits : undefined;
+  const requestedLimits =
+    control_group?.controller === "ik" ? motionLimits : undefined;
   const latestMotionLimits = useRef(requestedLimits);
   const projectionActor = useRef<ProjectionController | null>(null);
   const commandInFlight = useRef(false);
   // INVARIANT: Bumped when the orientation changes; a late orientation read is stale.
   const orientationEpoch = useRef(0);
-  const initializedGripperArm = useRef<string | null>(null);
-  latestArm.current = arm;
+  const initializedGripperControlGroup = useRef<string | null>(null);
+  latestControlGroup.current = control_group;
   latestTarget.current = target;
   latestOrientation.current = orientation;
   latestProjection.current = projection;
@@ -166,11 +173,11 @@ export function ManualControl({
   useEffect(() => {
     const actor = createProjectionController({
       currentRequest: () => {
-        const currentArm = latestArm.current;
+        const currentControlGroup = latestControlGroup.current;
         const position = latestTarget.current;
-        return currentArm && position
+        return currentControlGroup && position
           ? {
-              arm: currentArm.arm,
+              control_group: currentControlGroup.control_group,
               position,
               pose: previewRequest(
                 position,
@@ -180,8 +187,8 @@ export function ManualControl({
             }
           : null;
       },
-      preview: (armToPreview, pose) =>
-        serverConnection.preview(armToPreview, pose),
+      preview: (controlGroupToPreview, pose) =>
+        serverConnection.preview(controlGroupToPreview, pose),
       onPending: () => setConfirmed(null),
       onCalculating: () => {
         setPreviewUnavailable(false);
@@ -193,7 +200,9 @@ export function ManualControl({
         setJawRanges([]);
         setProjection(null);
         setPreviewUnavailable(false);
-        setPreviewStatus("Set a goal to preview its reachable arm pose.");
+        setPreviewStatus(
+          "Set a goal to preview its reachable control group pose.",
+        );
       },
       onFailure: (detail) => {
         setPreviewUnavailable(true);
@@ -208,8 +217,12 @@ export function ManualControl({
         );
       },
       onSolution: (solved, confirm) => {
-        const currentArm = latestArm.current;
-        if (!currentArm || currentArm.arm !== solved.arm) return;
+        const currentControlGroup = latestControlGroup.current;
+        if (
+          !currentControlGroup ||
+          currentControlGroup.control_group !== solved.control_group
+        )
+          return;
         const result = interpretProjection(solved, confirm);
         setJawRanges(result.jawYawRanges);
         setChosenOrientation(result.chosenOrientation);
@@ -228,7 +241,7 @@ export function ManualControl({
         }
         setPreviewUnavailable(false);
         setProjection({
-          arm: currentArm.arm,
+          control_group: currentControlGroup.control_group,
           joints: result.joints,
           opening: latestOpening.current,
           withinTolerance: result.withinTolerance,
@@ -237,7 +250,7 @@ export function ManualControl({
         setConfirmed(
           result.confirmedPose
             ? {
-                arm: solved.arm,
+                control_group: solved.control_group,
                 requestPose: solved.requestPose,
                 pose: result.confirmedPose,
               }
@@ -258,7 +271,7 @@ export function ManualControl({
     typeof serverConnection.startInteractiveJob
   > | null>(null);
   const releasing = useRef(false);
-  const revision = arm?.revision;
+  const revision = control_group?.revision;
   const speed = requestedLimits?.max_joint_speed;
   useEffect(() => {
     if (!following || revision === undefined) return;
@@ -292,12 +305,12 @@ export function ManualControl({
         document.hidden ||
         !serverConnection.isConnected() ||
         !serverConnection.isConnectedToRobot() ||
-        !viewerFeedback.hasRecentSample(armName)
+        !viewerFeedback.hasRecentSample(controlGroupName)
       ) {
         disarm();
         return;
       }
-      // ROBOT-SAFETY: Grabbing a previously placed handle must not move the arm.
+      // ROBOT-SAFETY: Grabbing a previously placed handle must not move the control_group.
       if (
         !live.current &&
         initial?.every((coordinate, index) => coordinate === position[index])
@@ -306,7 +319,7 @@ export function ManualControl({
       const motion =
         live.current ??
         serverConnection.startInteractiveJob({
-          arm: armName,
+          control_group: controlGroupName,
           expectedRevision,
           maxJointSpeed: speed,
           onError(error) {
@@ -330,14 +343,14 @@ export function ManualControl({
       window.removeEventListener("pointercancel", disarm);
       stop();
     };
-  }, [following, armName, revision, speed]);
+  }, [following, controlGroupName, revision, speed]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Orientation and arm changes require a new projection.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Orientation and control group changes require a new projection.
   useEffect(() => {
     setConfirmed(null);
     if (target && !following) projectionActor.current?.targetChanged();
     else projectionActor.current?.clear();
-  }, [target, orientation, armName, requestedLimits, following]);
+  }, [target, orientation, controlGroupName, requestedLimits, following]);
 
   useEffect(() => {
     setPositionDraft(
@@ -353,19 +366,23 @@ export function ManualControl({
 
   useEffect(() => {
     if (
-      arm?.gripper_opening !== null &&
-      arm?.gripper_opening !== undefined &&
-      initializedGripperArm.current !== arm.arm
+      control_group?.gripper_opening !== null &&
+      control_group?.gripper_opening !== undefined &&
+      initializedGripperControlGroup.current !== control_group.control_group
     ) {
-      initializedGripperArm.current = arm.arm;
-      const measuredOpening = MathUtils.clamp(arm.gripper_opening, 0, 1);
+      initializedGripperControlGroup.current = control_group.control_group;
+      const measuredOpening = MathUtils.clamp(
+        control_group.gripper_opening,
+        0,
+        1,
+      );
       setOpening(measuredOpening);
     }
-  }, [arm]);
+  }, [control_group]);
 
   const submit = useCallback(
     async (
-      armToCommand: string,
+      controlGroupToCommand: string,
       command: RobotCommand,
       expectedRevision: number,
       gripperOpening?: number,
@@ -379,7 +396,7 @@ export function ManualControl({
       setPending(true);
       try {
         const result = await requestManualCommand(
-          armToCommand,
+          controlGroupToCommand,
           command,
           expectedRevision,
           gripperOpening,
@@ -395,13 +412,14 @@ export function ManualControl({
   );
 
   function setCurrentTarget(): void {
-    if (!arm) return;
-    syncCurrentPosePreview(arm, setOpening, (position) =>
+    if (!control_group) return;
+    syncCurrentPosePreview(control_group, setOpening, (position) =>
       setTarget([position[0] ?? 0, position[1] ?? 0, position[2] ?? 0]),
     );
   }
 
-  const canStartTarget = active && blockedReason === null && arm?.tool != null;
+  const canStartTarget =
+    active && blockedReason === null && control_group?.tool != null;
   const initializeTarget = useEffectEvent(() => {
     if (latestTarget.current === null) setCurrentTarget();
   });
@@ -413,9 +431,13 @@ export function ManualControl({
     orientationEpoch.current += 1;
     setApproach(value);
     if (value === "solver") setOrientation(null);
-    else if (value === "current" && arm?.tool) {
+    else if (value === "current" && control_group?.tool) {
       const loadEpoch = orientationEpoch.current;
-      readCurrentOrientation(arm.arm, arm.tool.position, arm.tool.quaternion)
+      readCurrentOrientation(
+        control_group.control_group,
+        control_group.tool.position,
+        control_group.tool.quaternion,
+      )
         .then((loaded) => {
           if (loadEpoch !== orientationEpoch.current) return;
           if (loaded) setOrientation(loaded);
@@ -423,7 +445,7 @@ export function ManualControl({
             setOrientation(null);
             setApproach("solver");
             setMessage(
-              "The server could not read the arm's current orientation.",
+              "The server could not read the control group's current orientation.",
             );
           }
         })
@@ -439,16 +461,16 @@ export function ManualControl({
 
   function move(): void {
     if (
-      !arm ||
+      !control_group ||
       !confirmed ||
       manualMoveBlockedReason({
         ownershipReason: blockedReason,
-        armMode: arm.mode,
+        controlGroupMode: control_group.mode,
         hasTarget: target !== null,
         hasConfirmedPreview: previewMatchesSelection({
           confirmed,
-          arm: arm.arm,
-          projectionArm: projection?.arm ?? null,
+          control_group: control_group.control_group,
+          projectionControlGroup: projection?.control_group ?? null,
           target,
           orientation,
           motionLimits: requestedLimits,
@@ -458,7 +480,7 @@ export function ManualControl({
     )
       return;
     const command = moveCommandForPreview(
-      arm.controller,
+      control_group.controller,
       confirmed.pose,
       confirmed.requestPose.max_joint_speed,
       confirmed.requestPose,
@@ -470,10 +492,10 @@ export function ManualControl({
       return;
     }
     void submit(
-      arm.arm,
+      control_group.control_group,
       command,
-      arm.revision,
-      arm.gripper_opening == null ? undefined : opening,
+      control_group.revision,
+      control_group.gripper_opening == null ? undefined : opening,
     );
   }
 
@@ -483,29 +505,31 @@ export function ManualControl({
   );
   const confirmedForSelection = previewMatchesSelection({
     confirmed,
-    arm: armName,
-    projectionArm: projection?.arm ?? null,
+    control_group: controlGroupName,
+    projectionControlGroup: projection?.control_group ?? null,
     target,
     orientation,
     motionLimits: requestedLimits,
   });
   const moveBlocked = manualMoveBlockedReason({
     ownershipReason: blockedReason,
-    armMode: arm?.mode ?? null,
+    controlGroupMode: control_group?.mode ?? null,
     hasTarget: target !== null,
     hasConfirmedPreview: confirmedForSelection,
     projectionValidity,
   });
   return (
     <section className="manual-control" aria-label="Manual control">
-      {!armCanBeManuallyControlled && !changingArmPower && (
+      {!controlGroupCanBeManuallyControlled && !changingControlGroupPower && (
         <p>
-          {arm?.mode === "disabled" || arm?.mode === "reconnected" ? (
+          {control_group?.mode === "disabled" ||
+          control_group?.mode === "reconnected" ? (
             <>
-              <a href="#enable-arm">Enable the arm</a> to use manual control.
+              <a href="#enable-control-group">Enable the control_group</a> to
+              use manual control.
             </>
           ) : (
-            "Connect the arm to use manual control."
+            "Connect the control group to use manual control."
           )}
         </p>
       )}
@@ -525,7 +549,9 @@ export function ManualControl({
       </div>
       <fieldset
         className="grid gap-3 border-0 p-0"
-        disabled={!armCanBeManuallyControlled || changingArmPower}
+        disabled={
+          !controlGroupCanBeManuallyControlled || changingControlGroupPower
+        }
       >
         <legend className="sr-only">Manual controls</legend>
         <h3>Goal</h3>
@@ -541,7 +567,7 @@ export function ManualControl({
         <div className="control-actions">
           <Button
             variant="outline"
-            disabled={!arm?.tool || blockedReason !== null}
+            disabled={!control_group?.tool || blockedReason !== null}
             onClick={setCurrentTarget}
           >
             Set goal to current position
@@ -558,7 +584,7 @@ export function ManualControl({
             </Button>
           )}
         </div>
-        {arm?.gripper_opening != null && (
+        {control_group?.gripper_opening != null && (
           <label>
             Gripper state: {Math.round(opening * 100)}% open
             <input
@@ -698,7 +724,7 @@ export function ManualControl({
                   ? "Release the goal to check the preview."
                   : target
                     ? projectionValidity === false ||
-                      arm?.mode !== "holding" ||
+                      control_group?.mode !== "holding" ||
                       (confirmedForSelection && projectionValidity === null)
                       ? (moveBlocked ?? previewStatus)
                       : previewStatus

@@ -15,7 +15,7 @@ import psutil
 import pytest
 
 from hebbian_rua.client.contract.server_api import (
-    ArmMode,
+    ControlGroupMode,
     Job,
     JobJointsGoal,
     JobMove,
@@ -23,7 +23,7 @@ from hebbian_rua.client.contract.server_api import (
 )
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
-    ARM,
+    CONTROL_GROUP,
     MUJOCO_PROFILE,
     robot_url,
     server_process,
@@ -53,7 +53,7 @@ def test_server_termination_waits_for_clean_controller_exit(
 
         async def enable() -> None:
             async with RuaClient(server) as client, client.session(record=False):
-                assert (await client.arm(ARM).enable()).completed
+                assert (await client.control_group(CONTROL_GROUP).enable()).completed
 
         asyncio.run(enable())
         running_server.process.terminate()
@@ -123,7 +123,9 @@ def test_second_server_cannot_overwrite_an_active_work_directory(
         ) as first_server:
             server = first_server.http_server()
             wait_until_server_live(server)
-            config_path = work_directory / "controllers" / "main" / f"{ARM}.json"
+            config_path = (
+                work_directory / "controllers" / "main" / f"{CONTROL_GROUP}.json"
+            )
             original_config = config_path.read_bytes()
             second = subprocess.run(
                 [
@@ -173,24 +175,26 @@ def test_server_reconnects_disabled_using_its_running_binary(
         installed_binary.unlink()
         process_id = wait_for_value(lambda: controller_pid(running_server.process.pid))
         command_line = psutil.Process(process_id).cmdline()
-        arm_argument = next(
+        control_group_argument = next(
             argument for argument in command_line if argument.startswith("arm=")
         )
-        configuration_path = Path(arm_argument.split("=", 1)[1])
+        configuration_path = Path(control_group_argument.split("=", 1)[1])
         configuration = configuration_path.read_bytes()
         robot = robot_url(server)
 
         async def exercise() -> None:
             async with RuaClient(server) as client, client.session(record=False):
-                assert (await client.arm(ARM).enable()).completed
-                target = list((await client.arm(ARM).state()).measured_joints)
+                assert (await client.control_group(CONTROL_GROUP).enable()).completed
+                target = list(
+                    (await client.control_group(CONTROL_GROUP).state()).measured_joints
+                )
                 target[0] += 0.3
                 execution = await client.start_job_execution(
                     Job(
                         steps=[
                             JobStep(
-                                arms={
-                                    ARM: JobMove(
+                                control_groups={
+                                    CONTROL_GROUP: JobMove(
                                         goal=JobJointsGoal(joints=target),
                                         max_joint_speed=0.05,
                                     )
@@ -201,7 +205,9 @@ def test_server_reconnects_disabled_using_its_running_binary(
                     purpose="Verify that controller interruption stops an active job",
                 )
                 await client.wait_for_state(
-                    lambda state: state.arms[0].mode is ArmMode.moving
+                    lambda state: (
+                        state.control_groups[0].mode is ControlGroupMode.moving
+                    )
                 )
                 os.kill(process_id, signal.SIGKILL)
                 assert running_server.process.poll() is None
@@ -258,14 +264,18 @@ def test_server_reconnects_disabled_using_its_running_binary(
                 await wait_until_async(online, timeout=15)
 
                 async def disabled() -> bool:
-                    return (await client.arm(ARM).state()).mode == ArmMode.disabled
+                    return (
+                        await client.control_group(CONTROL_GROUP).state()
+                    ).mode == ControlGroupMode.disabled
 
                 await wait_until_async(disabled, timeout=10)
                 await asyncio.sleep(0.2)
-                assert (await client.arm(ARM).state()).mode == ArmMode.disabled
+                assert (
+                    await client.control_group(CONTROL_GROUP).state()
+                ).mode == ControlGroupMode.disabled
 
             async with RuaClient(server) as operator, operator.session(record=False):
-                assert (await operator.arm(ARM).enable()).completed
+                assert (await operator.control_group(CONTROL_GROUP).enable()).completed
 
         asyncio.run(asyncio.wait_for(exercise(), timeout=45))
 
@@ -287,8 +297,8 @@ def test_short_delay_recovers_but_a_stalled_controller_is_stopped(
                 os.kill(process_id, signal.SIGCONT)
 
                 def fresh_state() -> bool:
-                    arm = client.get("/state").json()["arms"][0]
-                    sampled_at = arm["sampled_unix_nano"]
+                    control_group = client.get("/state").json()["control_groups"][0]
+                    sampled_at = control_group["sampled_unix_nano"]
                     return sampled_at is not None and int(sampled_at) > resumed_at
 
                 wait_until(fresh_state, timeout=5)

@@ -147,7 +147,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
             }
 
             def custom_formatter(output: RobotOutput) -> ModelContent:
-                if isinstance(output.data, dict) and "arms" in output.data:
+                if isinstance(output.data, dict) and "control_groups" in output.data:
                     return ModelContent('{"arms":"selected by user"}', selected_images)
                 return default_formatter(output)
 
@@ -201,7 +201,8 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                             == "data:image/jpeg;base64,Y3VycmVudA=="
                         )
                     assert (
-                        json.loads(outputs[0]["output"])["arms"] == "selected by user"
+                        json.loads(outputs[0]["output"])["control_groups"]
+                        == "selected by user"
                     )
                 case "anthropic":
                     adapter = AnthropicRobotTools(robot)
@@ -234,7 +235,8 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         assert blocks[3] == {"type": "text", "text": "Camera: table"}
                         assert blocks[4]["source"]["data"] == "Y3VycmVudA=="
                     assert (
-                        json.loads(outputs[0]["content"])["arms"] == "selected by user"
+                        json.loads(outputs[0]["content"])["control_groups"]
+                        == "selected by user"
                     )
                 case "gemini":
                     adapter = GeminiRobotTools(robot)
@@ -279,7 +281,8 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         assert observation.parts[4].inline_data is not None
                         assert observation.parts[4].inline_data.data == b"current"
                     assert (
-                        outputs[0]["response"]["result"]["arms"] == "selected by user"
+                        outputs[0]["response"]["result"]["control_groups"]
+                        == "selected by user"
                     )
             assert result_ids == [
                 "first",
@@ -287,7 +290,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                 "invalid",
             ]
             assert isinstance(turn.results[0].data, dict)
-            assert isinstance(turn.results[0].data["arms"], list)
+            assert isinstance(turn.results[0].data["control_groups"], list)
             assert [result.is_error for result in turn.results] == [
                 False,
                 False,

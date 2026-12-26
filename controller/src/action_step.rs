@@ -4,8 +4,8 @@ use hebbian_contracts::{
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PreparedArmAction {
-    arm: String,
+pub struct PreparedControlGroupAction {
+    control_group: String,
     #[serde(flatten)]
     action: PreparedAction,
 }
@@ -25,20 +25,20 @@ enum PreparedAction {
     },
 }
 
-impl PreparedArmAction {
+impl PreparedControlGroupAction {
     #[must_use]
-    pub fn movement(arm: String, movement: PreparedMovement) -> Self {
+    pub fn movement(control_group: String, movement: PreparedMovement) -> Self {
         Self {
-            arm,
+            control_group,
             action: PreparedAction::Move { movement },
         }
     }
 
     #[cfg(any(test, feature = "host"))]
     #[must_use]
-    pub fn gripper(arm: String, gripper: PreparedGripper) -> Self {
+    pub fn gripper(control_group: String, gripper: PreparedGripper) -> Self {
         Self {
-            arm,
+            control_group,
             action: PreparedAction::Gripper { gripper },
         }
     }
@@ -46,19 +46,19 @@ impl PreparedArmAction {
     #[cfg(feature = "host")]
     #[must_use]
     pub fn move_and_gripper(
-        arm: String,
+        control_group: String,
         movement: PreparedMovement,
         gripper: PreparedGripper,
     ) -> Self {
         Self {
-            arm,
+            control_group,
             action: PreparedAction::MoveAndGripper { movement, gripper },
         }
     }
 
     #[must_use]
-    pub fn arm(&self) -> &str {
-        &self.arm
+    pub fn control_group(&self) -> &str {
+        &self.control_group
     }
 
     #[must_use]
@@ -76,13 +76,13 @@ impl PreparedArmAction {
             PreparedAction::Gripper { gripper } => (None, Some(gripper)),
             PreparedAction::MoveAndGripper { movement, gripper } => (Some(movement), Some(gripper)),
         };
-        (self.arm, movement, gripper)
+        (self.control_group, movement, gripper)
     }
 
     #[must_use]
-    pub fn from_group_move(label: &str, part: hebbian_contracts::ArmMove) -> Self {
+    pub fn from_group_move(label: &str, part: hebbian_contracts::ControlGroupMove) -> Self {
         Self::movement(
-            part.arm,
+            part.control_group,
             PreparedMovement::Trajectory {
                 label: label.to_owned(),
                 plan: part.plan,

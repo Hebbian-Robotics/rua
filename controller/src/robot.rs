@@ -28,10 +28,14 @@ impl Robot {
 
     // CONSTRAINT: The extra driven joint is the gripper; a missing jaw angle is treated as closed.
     #[must_use]
-    pub(crate) fn driven_values(&self, arm: &[f64], gripper_angle: Option<f64>) -> Vec<f64> {
-        let has_gripper = self.geometry.driven_joint_count() == arm.len() + 1;
-        let mut joints = Vec::with_capacity(arm.len() + usize::from(has_gripper));
-        joints.extend_from_slice(arm);
+    pub(crate) fn driven_values(
+        &self,
+        control_group: &[f64],
+        gripper_angle: Option<f64>,
+    ) -> Vec<f64> {
+        let has_gripper = self.geometry.driven_joint_count() == control_group.len() + 1;
+        let mut joints = Vec::with_capacity(control_group.len() + usize::from(has_gripper));
+        joints.extend_from_slice(control_group);
         if has_gripper {
             joints.push(gripper_angle.unwrap_or(self.closed_gripper_angle));
         }
@@ -78,10 +82,10 @@ impl Robot {
     pub(crate) fn pose_at(
         &self,
         link: &str,
-        arm: &[f64],
+        control_group: &[f64],
         gripper_angle: Option<f64>,
     ) -> anyhow::Result<nalgebra::Isometry3<f64>> {
-        self.link_pose(link, &self.driven_values(arm, gripper_angle))
+        self.link_pose(link, &self.driven_values(control_group, gripper_angle))
     }
 }
 

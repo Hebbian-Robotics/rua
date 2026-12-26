@@ -10,7 +10,7 @@ import {
 } from "../src/recording-timeline.js";
 import { finalizedRecording, finishRecording } from "./recording-fixture.js";
 
-// CONSTRAINT: Migrated from the Rust recorder's MCAP output (zstd chunks): one arm sample,
+// CONSTRAINT: Migrated from the Rust recorder's MCAP output (zstd chunks): one control group sample,
 // an empty one, a command, an observation, two span updates and a bad sample.
 const take = new Uint8Array(
   readFileSync(new URL("fixtures/take.mcap", import.meta.url)),
@@ -49,17 +49,17 @@ test.each([true, false])(
   },
 );
 
-test("builds aligned arm tracks, events and spans from a recorder-written MCAP", async () => {
+test("builds aligned control group tracks, events and spans from a recorder-written MCAP", async () => {
   const { timeline } = await loadRecording(
     await finalizedRecording(take, 3_000_000_000n),
   );
   expect(timeline.state?.times).toEqual([1, 2]);
-  const [arm] = timeline.state?.arms ?? [];
-  expect(timeline.state?.arms).toHaveLength(1);
-  expect(arm?.measuredJoints).toEqual([[0.2, null]]);
-  expect(arm?.commandedJoints).toEqual([[0.5, null]]);
-  expect(arm?.destinationJoints).toEqual([[0.8], null]);
-  expect(arm?.gripperOpening).toEqual([0.4, null]);
+  const [control_group] = timeline.state?.control_groups ?? [];
+  expect(timeline.state?.control_groups).toHaveLength(1);
+  expect(control_group?.measuredJoints).toEqual([[0.2, null]]);
+  expect(control_group?.commandedJoints).toEqual([[0.5, null]]);
+  expect(control_group?.destinationJoints).toEqual([[0.8], null]);
+  expect(control_group?.gripperOpening).toEqual([0.4, null]);
   expect(timeline.events).toHaveLength(3);
   expect(timeline.events[1]?.data).toMatchObject({
     event: { cameras: ["front"] },

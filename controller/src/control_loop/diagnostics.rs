@@ -1,5 +1,5 @@
 mod motion;
-use motion::{Arm, Motion};
+use motion::{ControlGroup, Motion};
 #[cfg(feature = "host")]
 use std::io::Write as _;
 #[cfg(feature = "host")]
@@ -21,7 +21,7 @@ struct Window {
     deadline_misses: u64,
     longest_cycle: Duration,
     maximum_feedback_age: Duration,
-    arms_without_feedback: usize,
+    control_groups_without_feedback: usize,
     #[cfg(feature = "host")]
     sampled_at_unix_seconds: u64,
 }
@@ -36,11 +36,11 @@ impl Window {
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         writeln!(
             file,
-            "rua_pi_motor_deadline_misses {}\nrua_pi_motor_maximum_cycle_seconds {}\nrua_pi_motor_maximum_feedback_age_seconds {}\nrua_pi_motor_arms_without_feedback {}\nrua_pi_motor_sample_unixtime {}",
+            "rua_pi_motor_deadline_misses {}\nrua_pi_motor_maximum_cycle_seconds {}\nrua_pi_motor_maximum_feedback_age_seconds {}\nrua_pi_motor_control_groups_without_feedback {}\nrua_pi_motor_sample_unixtime {}",
             self.deadline_misses,
             self.longest_cycle.as_secs_f64(),
             self.maximum_feedback_age.as_secs_f64(),
-            self.arms_without_feedback,
+            self.control_groups_without_feedback,
             self.sampled_at_unix_seconds,
         )?;
         writeln!(
@@ -63,14 +63,14 @@ impl Window {
         let maximum_feedback_age_ms = self.maximum_feedback_age.as_secs_f64() * 1_000.0;
         if self.deadline_misses > 0
             || self.maximum_feedback_age >= STALE_FEEDBACK
-            || self.arms_without_feedback > 0
+            || self.control_groups_without_feedback > 0
         {
             tracing::warn!(
                 event = "motor_loop_health",
                 self.deadline_misses,
                 maximum_cycle_ms,
                 maximum_feedback_age_ms,
-                self.arms_without_feedback,
+                self.control_groups_without_feedback,
                 "Motor loop reported degraded timing or feedback"
             );
         } else {
@@ -79,7 +79,7 @@ impl Window {
                 self.deadline_misses,
                 maximum_cycle_ms,
                 maximum_feedback_age_ms,
-                self.arms_without_feedback,
+                self.control_groups_without_feedback,
                 "Motor loop health"
             );
         }
@@ -94,7 +94,7 @@ pub(super) enum FeedbackState<'a> {
 }
 
 pub(super) struct Diagnostics {
-    arms: Vec<Arm>,
+    control_groups: Vec<ControlGroup>,
     reports: SyncSender<Window>,
     last_feedback: Vec<Option<Instant>>,
     next_report: Instant,
@@ -103,7 +103,7 @@ pub(super) struct Diagnostics {
 
 impl Diagnostics {
     pub(super) fn start(joint_counts: impl Iterator<Item = usize>) -> Option<Self> {
-        let arms: Vec<_> = joint_counts.map(Arm::new).collect();
+        let control_groups: Vec<_> = joint_counts.map(ControlGroup::new).collect();
         let (reports, receiver) = sync_channel::<Window>(1);
         #[cfg(feature = "host")]
         let metrics = std::env::var_os("RUA_MOTOR_METRICS_PATH").map(std::path::PathBuf::from);
@@ -124,8 +124,8 @@ impl Diagnostics {
             .ok()?;
         Some(Self {
             reports,
-            last_feedback: vec![None; arms.len()],
-            arms,
+            last_feedback: vec![None; control_groups.len()],
+            control_groups,
             next_report: Instant::now() + REPORT_INTERVAL,
             window: Window::default(),
         })
@@ -143,43 +143,45 @@ impl Diagnostics {
             .deadline_misses
             .saturating_add(u64::from(missed_deadline));
         self.window.longest_cycle = self.window.longest_cycle.max(cycle);
-        let mut arms_without_feedback = 0;
+        let mut control_groups_without_feedback = 0;
         #[cfg(feature = "host")]
         let mut enabled = Some(false);
-        for ((last_feedback, arm), state) in self
+        for ((last_feedback, control_group), state) in self
             .last_feedback
             .iter_mut()
-            .zip(&mut self.arms)
+            .zip(&mut self.control_groups)
             .zip(feedback)
         {
-            // WHY: Without a fresh sample, only another enabled arm can settle the group state.
+            // WHY: Without a fresh sample, only another enabled control group can settle the group state.
             #[cfg(feature = "host")]
             if !matches!(state, FeedbackState::Fresh(..)) && enabled != Some(true) {
                 enabled = None;
             }
             match state {
-                FeedbackState::Finished => arm.reset(),
+                FeedbackState::Finished => control_group.reset(),
                 FeedbackState::Fresh(positions, command) => {
                     #[cfg(feature = "host")]
                     if command.is_some() {
                         enabled = Some(true);
                     }
                     *last_feedback = Some(now);
-                    arm.observe(positions, command, cycle, &mut self.window.motion);
+                    control_group.observe(positions, command, cycle, &mut self.window.motion);
                 }
                 FeedbackState::Unavailable => {
-                    arm.reset();
+                    control_group.reset();
                     if let Some(last_feedback) = *last_feedback {
                         self.window.maximum_feedback_age =
                             self.window.maximum_feedback_age.max(now - last_feedback);
                     } else {
-                        arms_without_feedback += 1;
+                        control_groups_without_feedback += 1;
                     }
                 }
             }
         }
-        self.window.arms_without_feedback =
-            self.window.arms_without_feedback.max(arms_without_feedback);
+        self.window.control_groups_without_feedback = self
+            .window
+            .control_groups_without_feedback
+            .max(control_groups_without_feedback);
         if now < self.next_report {
             return;
         }
@@ -224,7 +226,7 @@ mod tests {
         let (reports, received) = sync_channel(1);
         let mut diagnostics = Diagnostics {
             reports,
-            arms: vec![Arm::new(1), Arm::new(1)],
+            control_groups: vec![ControlGroup::new(1), ControlGroup::new(1)],
             last_feedback: vec![None; 2],
             next_report: Instant::now() + REPORT_INTERVAL,
             window: Window::default(),
@@ -263,7 +265,7 @@ mod tests {
         let (reports, received) = sync_channel(1);
         let mut diagnostics = Diagnostics {
             reports,
-            arms: vec![Arm::new(1)],
+            control_groups: vec![ControlGroup::new(1)],
             last_feedback: vec![None],
             next_report: Instant::now() + REPORT_INTERVAL,
             window: Window::default(),
@@ -301,7 +303,7 @@ mod tests {
         let now = Instant::now();
         let mut diagnostics = Diagnostics {
             reports,
-            arms: (0..4).map(|_| Arm::new(0)).collect(),
+            control_groups: (0..4).map(|_| ControlGroup::new(0)).collect(),
             last_feedback: vec![
                 now.checked_sub(Duration::from_secs(10)),
                 now.checked_sub(Duration::from_secs(1)),
@@ -341,7 +343,7 @@ mod tests {
         assert_eq!(report.longest_cycle, late_cycle);
         assert!(report.maximum_feedback_age >= Duration::from_secs(1));
         assert!(report.maximum_feedback_age < Duration::from_secs(10));
-        assert_eq!(report.arms_without_feedback, 1);
+        assert_eq!(report.control_groups_without_feedback, 1);
         assert_eq!(diagnostics.window.deadline_misses, 0);
         Ok(())
     }

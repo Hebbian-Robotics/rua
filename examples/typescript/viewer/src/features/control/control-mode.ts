@@ -1,21 +1,22 @@
-import type { ArmState } from "hebbian-rua";
+import type { ControlGroupState } from "hebbian-rua";
 
-export function isPowerOff({ mode }: Pick<ArmState, "mode">): boolean {
+export function isPowerOff({ mode }: Pick<ControlGroupState, "mode">): boolean {
   return mode === "disabled" || mode === "reconnected";
 }
 
 export function controlModeLockReason(
-  arms: readonly Pick<ArmState, "mode">[],
+  control_groups: readonly Pick<ControlGroupState, "mode">[],
   agentRunActive: boolean,
-  changingArmPower: boolean,
+  changingControlGroupPower: boolean,
 ): string | null {
-  if (arms.length === 0) return "Waiting for arm status.";
+  if (control_groups.length === 0) return "Waiting for control group status.";
   if (agentRunActive) return "End the agent run before switching modes.";
-  if (changingArmPower) return "Wait for the arm power change to finish.";
-  if (!arms.every(isPowerOff)) {
-    return arms.length === 1
-      ? "Disable the arm to switch modes."
-      : "Disable all arms to switch modes.";
+  if (changingControlGroupPower)
+    return "Wait for the control group power change to finish.";
+  if (!control_groups.every(isPowerOff)) {
+    return control_groups.length === 1
+      ? "Disable the control group to switch modes."
+      : "Disable all control groups to switch modes.";
   }
   return null;
 }

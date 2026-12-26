@@ -1,7 +1,7 @@
 use super::motion_admission::{
     AdmittedPlan, MotionScope, MoveDecision, MoveDisposition, gripper_target,
 };
-use super::state::{ArmCore, ArmTask, CommandState, new_identifier};
+use super::state::{CommandState, ControlGroupCore, ControlGroupTask, new_identifier};
 use super::types::{
     GripperCommand, GripperTarget, HeldStreamGoal, Now, PowerState, ReachGoal, Rejection,
     ShortOfTarget, ShutdownState, StreamGoal, SynchronizedMoveMembership, rejection,
@@ -9,8 +9,8 @@ use super::types::{
 use crate::corner_path::ValidatedPlan;
 use crate::motion_values::JointSpeed;
 use hebbian_contracts::{
-    Achieved, ArmMode, Command, CommandCompletion, CommandOutcome, CommandPhase, CommandPose,
-    CommandRecord, ControlAction, CornerPlan, GripperResult, KnownCommandOutcome, LoggedEvent,
+    Achieved, Command, CommandCompletion, CommandOutcome, CommandPhase, CommandPose, CommandRecord,
+    ControlAction, ControlGroupMode, CornerPlan, GripperResult, KnownCommandOutcome, LoggedEvent,
     NotStartedOutcome, PoseOrientation, RecordedCommand, RejectionReason, Segment,
 };
 use hebbian_contracts::{JawAngle, LiveTarget};
@@ -39,7 +39,7 @@ fn stopped_short_summary(achieved: &Achieved) -> Option<String> {
     ))
 }
 
-impl ArmCore {
+impl ControlGroupCore {
     pub(super) fn mode_rejection(&self) -> Option<Rejection> {
         if self.shutdown_requested() {
             return Some(Self::shutting_down());
@@ -47,16 +47,16 @@ impl ArmCore {
         if self.mode().refuses_everything() {
             return Some(self.faulted_rejection());
         }
-        if self.busy() || self.mode() == ArmMode::Moving {
+        if self.busy() || self.mode() == ControlGroupMode::Moving {
             return Some(rejection(
-                RejectionReason::ArmBusy,
+                RejectionReason::ControlGroupBusy,
                 "Another command is active; send stop first",
             ));
         }
-        if self.mode() != ArmMode::Holding {
+        if self.mode() != ControlGroupMode::Holding {
             return Some(rejection(
                 RejectionReason::NotEnabled,
-                "The arm is disabled; send enable, then repeat the command",
+                "The control group is disabled; send enable, then repeat the command",
             ));
         }
         None
@@ -293,7 +293,7 @@ impl ArmCore {
                 let record = self.new_record(goal.label(), goal.recorded(), now);
                 self.enqueue(
                     &record,
-                    ArmTask::Stream {
+                    ControlGroupTask::Stream {
                         command_id: record.command_id.clone(),
                     },
                     false,
@@ -327,7 +327,12 @@ impl ArmCore {
         }
     }
 
-    pub(super) fn enqueue(&mut self, record: &CommandRecord, job: ArmTask, replacing: bool) {
+    pub(super) fn enqueue(
+        &mut self,
+        record: &CommandRecord,
+        job: ControlGroupTask,
+        replacing: bool,
+    ) {
         self.command_state = if replacing {
             CommandState::Superseding(Some(job))
         } else {
@@ -342,11 +347,11 @@ impl ArmCore {
         }
         if !self.mode().accepts_enable() || self.busy() {
             return Err(rejection(
-                RejectionReason::ArmBusy,
+                RejectionReason::ControlGroupBusy,
                 if self.busy() {
                     "Another command is active; wait for it to finish"
                 } else {
-                    "The arm is already enabled"
+                    "The control group is already enabled"
                 },
             ));
         }
@@ -359,7 +364,7 @@ impl ArmCore {
         );
         self.enqueue(
             &record,
-            ArmTask::Enable {
+            ControlGroupTask::Enable {
                 command_id: record.command_id.clone(),
             },
             false,
@@ -368,10 +373,10 @@ impl ArmCore {
     }
 
     fn submit_recovery_approval(&mut self, now: Now) -> Result<CommandRecord, Rejection> {
-        if self.mode() != ArmMode::Disconnected || self.busy() {
+        if self.mode() != ControlGroupMode::Disconnected || self.busy() {
             return Err(rejection(
-                RejectionReason::ArmBusy,
-                "The arm is not waiting for recovery approval",
+                RejectionReason::ControlGroupBusy,
+                "The control group is not waiting for recovery approval",
             ));
         }
         let record = self.new_record(
@@ -383,7 +388,7 @@ impl ArmCore {
         );
         self.enqueue(
             &record,
-            ArmTask::ApproveRecovery {
+            ControlGroupTask::ApproveRecovery {
                 command_id: record.command_id.clone(),
             },
             false,
@@ -404,7 +409,7 @@ impl ArmCore {
         );
         self.enqueue(
             &record,
-            ArmTask::Release {
+            ControlGroupTask::Release {
                 command_id: record.command_id.clone(),
             },
             false,
@@ -503,10 +508,10 @@ impl ArmCore {
     }
 
     pub(super) fn submit_clear_fault(&mut self, now: Now) -> Result<CommandRecord, Rejection> {
-        if self.mode() == ArmMode::Disconnected {
+        if self.mode() == ControlGroupMode::Disconnected {
             return Err(self.faulted_rejection());
         }
-        if self.mode() == ArmMode::Faulted {
+        if self.mode() == ControlGroupMode::Faulted {
             let fresh = self.observation.as_ref().is_some_and(|observed| {
                 matches!(&self.power, PowerState::Faulted(fault) if observed.sampled_at.instant > fault.entered_at)
                     && now.instant.checked_duration_since(observed.sampled_at.instant)
@@ -515,7 +520,7 @@ impl ArmCore {
             if !fresh {
                 return Err(rejection(
                     RejectionReason::Faulted,
-                    "No recent motor feedback since the fault. Check the arm's power and USB connection. Restart the motor controller if feedback does not return.",
+                    "No recent motor feedback since the fault. Check the control group's power and USB connection. Restart the motor controller if feedback does not return.",
                 ));
             }
             if let Some(observed) = &self.observation
@@ -569,7 +574,7 @@ impl ArmCore {
     ) -> anyhow::Result<AdmittedPlan> {
         anyhow::ensure!(
             self.shutdown == ShutdownState::ReturningToRest,
-            "The arm is not returning to rest for shutdown"
+            "The control group is not returning to rest for shutdown"
         );
         let poses = self.poses().ok_or_else(|| anyhow::anyhow!("Not holding"))?;
         let plan = CornerPlan {
@@ -678,11 +683,11 @@ impl ArmCore {
                 }),
                 path_limited: short.path_limited,
                 pose_limited: short.pose_limited,
-                group_id: group.as_ref().map(|group| group.id.as_str().to_owned()),
+                synchronized_move_id: group.as_ref().map(|group| group.id.as_str().to_owned()),
             },
             now,
         );
-        let job = ArmTask::Move {
+        let job = ControlGroupTask::Move {
             command_id: record.command_id.clone(),
             plan,
             group,
@@ -745,7 +750,7 @@ impl ArmCore {
             },
             now,
         );
-        let job = ArmTask::Reach {
+        let job = ControlGroupTask::Reach {
             command_id: record.command_id.clone(),
             goal,
         };

@@ -1,7 +1,7 @@
 use nalgebra::Isometry3;
 
-use crate::arm::ReachGoal;
 use crate::config::ControllerConfig;
+use crate::control_group::ReachGoal;
 use crate::motion_guards::{clamp_setpoint, guard_command, load_shared_robot};
 use crate::plant::Feedback;
 use crate::policy::{ActiveReach, ReachStatus};
@@ -161,7 +161,9 @@ fn a_record_reports_the_tool_in_the_world_frame_targets_are_planned_in() {
     let tool = super::tool_pose::ToolPose::new(&config, robot.as_ref())
         .unwrap()
         .unwrap();
-    let planner = crate::planning::Planner::for_arm(&config).unwrap().unwrap();
+    let planner = crate::planning::Planner::for_control_group(&config)
+        .unwrap()
+        .unwrap();
     let joints = vec![0.3, -0.6, 0.9, 0.2, 0.4];
     let (recorded_position, _) = tool.pose(&feedback(joints.clone())).unwrap();
     let planned_position = planner.describe(&joints).unwrap().position;
@@ -190,7 +192,7 @@ fn combined_motion_and_opening_meet_the_motor_cycle_deadline() {
 }
 
 fn complete_combined_motion_and_opening() -> (std::time::Duration, std::time::Duration) {
-    use crate::arm::Now;
+    use crate::control_group::Now;
     use crate::plant::NoPhysicsStandIn;
     use hebbian_contracts::{Command, CommandOutcome, PoseOrientation, Waypoint};
     use std::time::{Duration, Instant};
@@ -199,7 +201,9 @@ fn complete_combined_motion_and_opening() -> (std::time::Duration, std::time::Du
     let initial = vec![0.0, -0.5, 0.5, 0.5, 0.0];
     let mut destination = initial.clone();
     destination[0] = 0.15;
-    let planner = crate::planning::Planner::for_arm(&config).unwrap().unwrap();
+    let planner = crate::planning::Planner::for_control_group(&config)
+        .unwrap()
+        .unwrap();
     let pose = planner.describe(&destination).unwrap();
     let motion = planner
         .plan(
@@ -302,8 +306,8 @@ fn combined_motion_config() -> ControllerConfig {
 }
 
 #[test]
-fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
-    use crate::arm_requests::arm_channel;
+fn admission_yields_at_its_budget_and_resumes_with_the_next_control_group() {
+    use crate::control_group_requests::control_group_channel;
     use crate::plant::NoPhysicsStandIn;
     use hebbian_contracts::Command;
     use std::time::Duration;
@@ -341,8 +345,8 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
         .ok()
         .unwrap(),
     ];
-    let (left_handle, left_inbox) = arm_channel();
-    let (right_handle, right_inbox) = arm_channel();
+    let (left_handle, left_inbox) = control_group_channel();
+    let (right_handle, right_inbox) = control_group_channel();
     runners[0].inbox = left_inbox;
     runners[1].inbox = right_inbox;
     let left_first = left_handle
@@ -354,12 +358,12 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
     let right_first = right_handle
         .submit_unawaited(Command::Enable, 0, None)
         .unwrap();
-    let mut next_request_arm = 0;
+    let mut next_request_control_group = 0;
     let mut clearance = super::GroupClearanceWorker::new();
     super::serve_requests(
         &mut runners,
         Duration::ZERO,
-        &mut next_request_arm,
+        &mut next_request_control_group,
         &mut clearance,
     );
     assert!(left_first.try_recv().unwrap().is_ok());
@@ -368,7 +372,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
     super::serve_requests(
         &mut runners,
         Duration::ZERO,
-        &mut next_request_arm,
+        &mut next_request_control_group,
         &mut clearance,
     );
     assert!(right_first.try_recv().unwrap().is_ok());
@@ -376,12 +380,12 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
     super::serve_requests(
         &mut runners,
         Duration::from_secs(1),
-        &mut next_request_arm,
+        &mut next_request_control_group,
         &mut clearance,
     );
     assert_eq!(
         left_second.try_recv().unwrap().unwrap_err().reason,
-        hebbian_contracts::RejectionReason::ArmBusy
+        hebbian_contracts::RejectionReason::ControlGroupBusy
     );
     for runner in runners {
         let _ = runner.trace.map(crate::trace::TraceWriter::finish);
@@ -389,7 +393,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_arm() {
 }
 
 #[test]
-fn grouped_arms_share_progress_and_complete_on_the_same_step() {
+fn grouped_control_groups_share_progress_and_complete_on_the_same_step() {
     use super::activity::MotionStatus;
     use super::group::ActiveGroup;
     use hebbian_contracts::CornerPlan;
@@ -418,7 +422,7 @@ fn grouped_arms_share_progress_and_complete_on_the_same_step() {
     let mut measured = vec![0.0; 4];
     let mut saw_intermediate_progress = false;
     // WHY: Advance simulated control time directly; host scheduling cannot change
-    // either arm's progress or which step completes the motion.
+    // either control group's progress or which step completes the motion.
     for _ in 0..1000 {
         let shares = group.step(&measured, 0.01).unwrap();
         let left = &shares[0];

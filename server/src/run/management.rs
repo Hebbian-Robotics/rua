@@ -30,7 +30,7 @@ pub(super) mod robots;
 struct OperatorApi {
     group: Arc<Group>,
     id: String,
-    // INVARIANT: Membership spans the arms this server provisions plus the
+    // INVARIANT: Membership spans the control groups this server provisions plus the
     // registered arms the current revision adds, even while fewer run.
     provisioned: Vec<String>,
     membership: crate::web::Membership,
@@ -164,7 +164,7 @@ pub(super) fn routes(
     let operations = Arc::new(OperatorApi {
         group: Arc::clone(group),
         id: id.to_owned(),
-        provisioned: store.provisioned_arms(id),
+        provisioned: store.provisioned_control_groups(id),
         membership: Arc::clone(membership),
         store: Arc::clone(store),
         editing: Mutex::new(()),
@@ -511,7 +511,7 @@ pub(super) fn installed_matches(active: &Installed, target: &ConfigurationRevisi
 }
 
 impl OperatorApi {
-    fn arms(&self) -> Vec<String> {
+    fn control_groups(&self) -> Vec<String> {
         self.membership
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -600,8 +600,8 @@ impl OperatorApi {
             }
             desired
         };
-        // WHY: Only arms this server provisions may omit a serial; any other
-        // arm, even one already installed, must name its adapter.
+        // WHY: Only control groups this server provisions may omit a serial; any other
+        // control group, even one already installed, must name its adapter.
         let provisioned = self.provisioned.clone();
         let revision = ConfigurationPlan::new(&desired, &provisioned, target.clone())
             .and_then(|plan| plan.target_revision())
@@ -614,7 +614,7 @@ impl OperatorApi {
         let candidate = self.store.build(&self.id, target, revision).map_err(|_| {
             Problem(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Configuration is incompatible with the provisioned arms, cameras or host".into(),
+                "Configuration is incompatible with the provisioned control groups, cameras or host".into(),
             )
         })?;
         let active = current.as_ref();
@@ -668,7 +668,7 @@ impl OperatorApi {
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 *membership = self.provisioned.iter().cloned().collect();
-                membership.extend(target.arms.keys().cloned());
+                membership.extend(target.control_groups.keys().cloned());
                 Ok(committed)
             }
             Ok(_) => Err(self.failed_write(active, desired, None)),
@@ -831,8 +831,8 @@ impl OperatorApi {
             desired,
             maintenance_remaining_seconds: self.group.maintenance.remaining(),
             applied_revision: None,
-            provisioned_arms: self.arms(),
-            active_arms: Vec::new(),
+            provisioned_control_groups: self.control_groups(),
+            active_control_groups: Vec::new(),
             controller: ControllerStatus::Unavailable {
                 reason: "The requested controller configuration could not start".into(),
                 guard_released: false,
@@ -840,7 +840,7 @@ impl OperatorApi {
             },
             configuration_id: None,
             motor_runtime_id: None,
-            arm_modes: BTreeMap::new(),
+            control_group_modes: BTreeMap::new(),
             feedback_age_ms: BTreeMap::new(),
             cameras: BTreeMap::new(),
         };
@@ -851,7 +851,7 @@ impl OperatorApi {
             .revision
             .as_ref()
             .map(|revision| revision.revision);
-        report.active_arms = installed.api.controllers.links.keys().cloned().collect();
+        report.active_control_groups = installed.api.controllers.links.keys().cloned().collect();
         report.cameras = installed
             .mounted
             .camera_health(&report.desired.configuration.cameras)
@@ -860,7 +860,7 @@ impl OperatorApi {
         for (name, link) in &installed.api.controllers.links {
             if let Ok(Some(view)) = tokio::time::timeout_at(deadline, link.handle().view()).await {
                 if let Some(sample) = view.sample {
-                    report.arm_modes.insert(name.clone(), sample.mode);
+                    report.control_group_modes.insert(name.clone(), sample.mode);
                 }
                 if let Some(age) = view.sample_age {
                     report.feedback_age_ms.insert(
@@ -957,13 +957,13 @@ mod tests {
     #[test]
     fn disconnected_arm_with_unresolved_recovery_is_not_idle() {
         let mut sample = hebbian_contracts::Sample::blank();
-        sample.mode = hebbian_contracts::ArmMode::Disconnected;
+        sample.mode = hebbian_contracts::ControlGroupMode::Disconnected;
         assert!(!sample.idle_disconnected());
         assert!(!super::super::controller::ready_for_update(&sample));
         sample.disconnected_while_disabled = true;
         assert!(sample.idle_disconnected());
         assert!(super::super::controller::ready_for_update(&sample));
-        sample.recovery_issue = Some(hebbian_contracts::ArmRecoveryIssue {
+        sample.recovery_issue = Some(hebbian_contracts::ControlGroupRecoveryIssue {
             motors_without_torque: vec![1],
             detail: "Motor requires recovery".into(),
         });

@@ -1,21 +1,21 @@
 import { expect, test } from "vitest";
 import {
-  armAcceptsManualControl,
+  controlGroupAcceptsManualControl,
   manualMoveBlockedReason,
   previewMatchesSelection,
 } from "../src/features/control/manual-control-logic.js";
 
 const ready = {
   ownershipReason: null,
-  armMode: "holding" as const,
+  controlGroupMode: "holding" as const,
   hasTarget: true,
   hasConfirmedPreview: true,
   projectionValidity: true,
 };
 
-test("manual control requires an enabled arm and can take over while it moves", () => {
-  expect(armAcceptsManualControl("holding")).toBe(true);
-  expect(armAcceptsManualControl("moving")).toBe(true);
+test("manual control requires an enabled control group and can take over while it moves", () => {
+  expect(controlGroupAcceptsManualControl("holding")).toBe(true);
+  expect(controlGroupAcceptsManualControl("moving")).toBe(true);
   for (const mode of [
     null,
     "disabled",
@@ -23,14 +23,14 @@ test("manual control requires an enabled arm and can take over while it moves", 
     "faulted",
     "disconnected",
   ] as const)
-    expect(armAcceptsManualControl(mode)).toBe(false);
+    expect(controlGroupAcceptsManualControl(mode)).toBe(false);
 });
 
-test("a move requires control, a holding arm, and a current validated preview", () => {
+test("a move requires control, a holding control group, and a current validated preview", () => {
   expect(manualMoveBlockedReason(ready)).toBeNull();
   for (const change of [
-    { ownershipReason: "An active job reserves this arm." },
-    { armMode: "disabled" as const },
+    { ownershipReason: "An active job reserves this control group." },
+    { controlGroupMode: "disabled" as const },
     { hasTarget: false },
     { hasConfirmedPreview: false },
   ])
@@ -46,19 +46,24 @@ test("preview safety checks distinguish pending evaluation from a blocked pose",
   );
 });
 
-test("a confirmed preview cannot be reused for a different arm, target, or orientation", () => {
+test("a confirmed preview cannot be reused for a different control group, target, or orientation", () => {
   const base = {
-    confirmed: { arm: "left", requestPose: { position: [0.2, 0, 0.1] } },
-    arm: "left",
-    projectionArm: "left",
+    confirmed: {
+      control_group: "left",
+      requestPose: { position: [0.2, 0, 0.1] },
+    },
+    control_group: "left",
+    projectionControlGroup: "left",
     target: [0.2, 0, 0.1],
     orientation: null,
   };
   expect(previewMatchesSelection(base)).toBe(true);
-  expect(previewMatchesSelection({ ...base, arm: "right" })).toBe(false);
-  expect(previewMatchesSelection({ ...base, projectionArm: "right" })).toBe(
+  expect(previewMatchesSelection({ ...base, control_group: "right" })).toBe(
     false,
   );
+  expect(
+    previewMatchesSelection({ ...base, projectionControlGroup: "right" }),
+  ).toBe(false);
   expect(previewMatchesSelection({ ...base, target: [0.3, 0, 0.1] })).toBe(
     false,
   );

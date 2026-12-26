@@ -23,7 +23,7 @@ test("formatting views retain full history and measured progress from a failed m
       kind: "move",
       destination_joints: [0.3],
       joint_speed: 1,
-      group_id: null,
+      synchronized_move_id: null,
       destination_position: null,
       destination_quaternion: null,
       path_limited: null,
@@ -59,16 +59,16 @@ test("formatting views retain full history and measured progress from a failed m
     ],
   });
   const connection = createRuaClient("http://server");
-  vi.spyOn(connection, "arm").mockReturnValue({
-    ...connection.arm("follower"),
+  vi.spyOn(connection, "controlGroup").mockReturnValue({
+    ...connection.controlGroup("follower"),
     stop: async () => ({
       status: "accepted",
-      records: [{ arm: "follower", record }],
+      records: [{ control_group: "follower", record }],
     }),
   });
   const robot = createRobotTools({
     connection,
-    arm: "follower",
+    control_group: "follower",
   });
   const calls: RobotToolCall[] = [
     {
@@ -137,7 +137,7 @@ test("output transforms compose before rendering without changing the source dat
       achieved: { joints: [0.123456789] },
       completion: { outcome: "interrupted", detail: "Controller disconnected" },
     },
-    selectedArm: "follower",
+    selectedControlGroup: "follower",
     notes: ["Recovered connection"],
     cameras: {
       table: new Uint8Array([1]),
@@ -167,10 +167,10 @@ test("output transforms compose before rendering without changing the source dat
 test("observation views select presentation while retaining complete server data", async () => {
   const connection = createRuaClient("http://server");
   const state = robotStateSchema.parse(stateMessage([{}]).state);
-  const arm = state.arms[0];
-  if (!arm) throw new Error("Missing fixture arm");
-  arm.measured_joints = [0.123456789];
-  arm.measured_joint_velocities = [0.5];
+  const control_group = state.control_groups[0];
+  if (!control_group) throw new Error("Missing fixture control group");
+  control_group.measured_joints = [0.123456789];
+  control_group.measured_joint_velocities = [0.5];
   const stateSpy = vi.spyOn(connection, "captureObservation").mockResolvedValue(
     observationAnswerSchema.parse({
       status: "observation_captured",
@@ -181,7 +181,7 @@ test("observation views select presentation while retaining complete server data
   );
   const robot = createRobotTools({
     connection,
-    arm: "follower",
+    control_group: "follower",
   });
   try {
     const summary = await robot.observe();
@@ -215,7 +215,7 @@ test("current observation tool results can select different cameras from direct 
   );
   const robot = createRobotTools({
     connection,
-    arm: "follower",
+    control_group: "follower",
     cameras: ["table", "wrist"],
   }).withOutputFormatter((output) => {
     kinds.push(output.kind);
@@ -245,7 +245,7 @@ test("camera selection filters historical images as well as current images", () 
   const output: RobotOutput = {
     kind: "observation",
     data: {},
-    selectedArm: "follower",
+    selectedControlGroup: "follower",
     notes: [],
     cameras: { front: new Uint8Array([9]) },
     missingOptionalCameras: [],

@@ -17,14 +17,12 @@ from typing import Self
 from pydantic import TypeAdapter
 
 from hebbian_rua.bindings import _native
-from hebbian_rua.client.contract.arm_commands import (
-    ArmPowerCommands,
+from hebbian_rua.client.contract.control_group_commands import (
+    ControlGroupPowerCommands,
 )
 from hebbian_rua.client.contract.server_api import (
     AgentHistoryEvent,
     AgentHistoryPage,
-    ArmRecord,
-    ArmState,
     CameraInvite,
     CameraListing,
     CommandRecord,
@@ -32,6 +30,8 @@ from hebbian_rua.client.contract.server_api import (
     CompilationOutcome,
     CompiledJob,
     ConnectRequest,
+    ControlGroupRecord,
+    ControlGroupState,
     ExecutionTrace,
     HistoryMatches,
     HistoryQuery,
@@ -67,8 +67,8 @@ from hebbian_rua.client.contract.server_api import (
     SessionMatches,
     SessionQuery,
     TraceFile,
-    WorkspaceArms,
     WorkspaceAssignments,
+    WorkspaceControlGroups,
     WorkspaceMemberships,
 )
 from hebbian_rua.client.contract.trace_spans import TraceSpan
@@ -103,7 +103,7 @@ log = logging.getLogger(__name__)
 
 type RunUpdate = RunEventRecord | RunSpanRecord | RunResync | RunMessage
 _run_update = TypeAdapter(RunUpdate)
-_arm_records = TypeAdapter(list[ArmRecord])
+_control_group_records = TypeAdapter(list[ControlGroupRecord])
 _robot_inventory = TypeAdapter(list[Robot])
 _latest_session: TypeAdapter[RobotSession | None] = TypeAdapter(RobotSession | None)
 
@@ -164,20 +164,20 @@ class JobRunHandle:
 
 @dataclass(frozen=True)
 class InteractiveJob(JobRunHandle):
-    """Replace the tool target without waiting for the arm to arrive."""
+    """Replace the tool target without waiting for the control group to arrive."""
 
     _motion: _native.NativeInteractiveJob
 
     async def hold(self) -> None:
-        """Brake and retain this job's arm."""
+        """Brake and retain this job's control group."""
         await self._motion.hold()
 
     async def update(self, target: LivePose) -> None:
         await self._motion.update(target.model_dump(mode="json"))
 
 
-class Arm(ArmPowerCommands):
-    """Observations, jobs, power and stop controls for one server arm."""
+class ControlGroup(ControlGroupPowerCommands):
+    """Observations, jobs, power and stop controls for one server control group."""
 
     def __init__(
         self, client: "RuaClient", name: str, required_cameras: tuple[str, ...] = ()
@@ -191,10 +191,13 @@ class Arm(ArmPowerCommands):
         self, *, max_joint_speed: float | None = None
     ) -> AsyncGenerator[InteractiveJob]:
         """Hold control during live input and release it on context exit."""
-        arm = await self.state()
+        control_group = await self.state()
         startup = asyncio.ensure_future(
             self._client._native.start_interactive_job(
-                self.name, arm.revision, max_joint_speed, self._required_cameras
+                self.name,
+                control_group.revision,
+                max_joint_speed,
+                self._required_cameras,
             )
         )
         try:
@@ -217,12 +220,12 @@ class Arm(ArmPowerCommands):
         else:
             await motion.finish()
 
-    async def state(self) -> ArmState:
+    async def state(self) -> ControlGroupState:
         server = await self._client.state()
-        for arm in server.arms:
-            if arm.arm == self.name:
-                return arm
-        raise LookupError(f"The server has no arm {self.name}")
+        for control_group in server.control_groups:
+            if control_group.control_group == self.name:
+                return control_group
+        raise LookupError(f"The server has no control group {self.name}")
 
     async def _run_command(
         self,
@@ -255,7 +258,7 @@ class Arm(ArmPowerCommands):
     ) -> JobRun:
         """Execute ordered steps and return their final state.
 
-        The server reserves the arm for the run and stops it on a safety
+        The server reserves the control_group for the run and stops it on a safety
         interruption. An accepted run continues if this connection closes.
         """
         execution = await self.start_job(
@@ -270,10 +273,10 @@ class Arm(ArmPowerCommands):
         expected_revision: int | None = None,
         purpose: str,
     ) -> "JobRunHandle":
-        """Submit arm steps and return a handle for inspecting, waiting, or cancelling."""
+        """Submit control group steps and return a handle for inspecting, waiting, or cancelling."""
         return await self._client.start_job_execution(
             Job(
-                steps=[JobStep(arms={self.name: action}) for action in steps],
+                steps=[JobStep(control_groups={self.name: action}) for action in steps],
             ),
             purpose=purpose,
             expected_revisions={self.name: expected_revision}
@@ -333,7 +336,7 @@ class RuaClient:
         return WorkspaceMemberships.model_validate(await self._native.list_workspaces())
 
     async def list_workspace_assignments(self) -> WorkspaceAssignments:
-        """Read visible workspace memberships and assigned arms together."""
+        """Read visible workspace memberships and assigned control groups together."""
         return WorkspaceAssignments.model_validate(
             await self._native.list_workspace_assignments()
         )
@@ -342,10 +345,12 @@ class RuaClient:
         """Observe every robot you can use at the API."""
         return _robot_inventory.validate_python(await self._native.list_robots())
 
-    async def list_workspace_arms(self, workspace_id: str) -> WorkspaceArms:
-        """List a workspace's arms and the robots that serve them."""
-        return WorkspaceArms.model_validate(
-            await self._native.list_workspace_arms(workspace_id)
+    async def list_workspace_control_groups(
+        self, workspace_id: str
+    ) -> WorkspaceControlGroups:
+        """List a workspace's control groups and the robots that serve them."""
+        return WorkspaceControlGroups.model_validate(
+            await self._native.list_workspace_control_groups(workspace_id)
         )
 
     async def set_robot_alias(self, robot_id: str, alias: str) -> RobotAlias:
@@ -380,23 +385,30 @@ class RuaClient:
     async def wait_for_change(self, observed: tuple[int, int]) -> None:
         await self._native.wait_for_observation(observed)
 
-    def arm(self, name: str, *, required_cameras: tuple[str, ...] = ()) -> Arm:
-        """Select an arm and the cameras required by its motion jobs."""
-        return Arm(self, name, required_cameras)
+    def control_group(
+        self, name: str, *, required_cameras: tuple[str, ...] = ()
+    ) -> ControlGroup:
+        """Select a control group and the cameras required by its motion jobs."""
+        return ControlGroup(self, name, required_cameras)
 
-    async def resolve_arm_name(self, name: str | None = None) -> str:
-        """Select a named arm, or the server's sole arm when no name is given."""
-        arm_names = [arm.arm for arm in (await self.state()).arms]
-        if name is not None and name in arm_names:
+    async def resolve_control_group_name(self, name: str | None = None) -> str:
+        """Select a named control group, or the server's sole control group when no name is given."""
+        control_group_names = [
+            control_group.control_group
+            for control_group in (await self.state()).control_groups
+        ]
+        if name is not None and name in control_group_names:
             return name
-        if name is None and len(arm_names) == 1:
-            return arm_names[0]
-        if not arm_names:
-            raise ValueError("The server reports no arms")
-        available = ", ".join(arm_names)
+        if name is None and len(control_group_names) == 1:
+            return control_group_names[0]
+        if not control_group_names:
+            raise ValueError("The server reports no control groups")
+        available = ", ".join(control_group_names)
         if name is None:
-            raise ValueError(f"Select an arm from: {available}")
-        raise ValueError(f"Unknown arm {name!r}. Available arms: {available}")
+            raise ValueError(f"Select a control group from: {available}")
+        raise ValueError(
+            f"Unknown control group {name!r}. Available control groups: {available}"
+        )
 
     async def camera_names(self) -> list[str]:
         return await self._native.camera_names()
@@ -404,7 +416,7 @@ class RuaClient:
     async def capture_observation(
         self, selection: ObservationRequest
     ) -> ObservationAnswer:
-        """Capture selected arm state and camera frames through the server."""
+        """Capture selected control group state and camera frames through the server."""
         return ObservationAnswer.model_validate(
             await self._native.capture_observation_http(
                 selection.model_dump(mode="json", exclude_none=True)
@@ -418,7 +430,7 @@ class RuaClient:
         )
 
     async def wait_for_command(self, command_id: str) -> CommandRecord:
-        """Wait for an admitted command's outcome and the corresponding arm state."""
+        """Wait for an admitted command's outcome and the corresponding control group state."""
         return CommandRecord.model_validate(
             await self._native.wait_for_outcome(command_id)
         )
@@ -442,7 +454,7 @@ class RuaClient:
     ) -> RobotSession:
         """Connect to the robot, starting a session if none is active.
 
-        Enabling arms and running jobs need a connection. It stays up until
+        Enabling control_groups and running jobs need a connection. It stays up until
         `disconnect_from_robot` or `close`. Sessions are recorded by default:
         starting one fails when recording is unavailable, unless `record` is false.
         An active session keeps the choice it started with. `client` is how you
@@ -457,7 +469,7 @@ class RuaClient:
     async def disconnect_from_robot(self) -> RobotSession | None:
         """Disconnect this client. The session ends when the last client disconnects.
 
-        A running job finishes first, and arms keep their power.
+        A running job finishes first, and control_groups keep their power.
         """
         return _latest_session.validate_python(
             await self._native.disconnect_from_robot()
@@ -521,12 +533,14 @@ class RuaClient:
             log.warning("Run telemetry unavailable: %s", error)
 
     async def preview_poses(
-        self, arm: str, poses: list[PosePreviewCandidate]
+        self, control_group: str, poses: list[PosePreviewCandidate]
     ) -> PosePreviewBatchResponse:
         """Preview independent candidates and return their answers in input order."""
         return PosePreviewBatchResponse.model_validate(
             await self._native.preview_poses(
-                PosePreviewBatchRequest(arm=arm, poses=poses).model_dump(mode="json")
+                PosePreviewBatchRequest(
+                    control_group=control_group, poses=poses
+                ).model_dump(mode="json")
             )
         )
 

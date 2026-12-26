@@ -4,7 +4,7 @@ use crate::config::ControllerConfig;
 use crate::limits::max_joint_deviation;
 use crate::motion_values::MeasuredPositions;
 use crate::plant::{Feedback, RecoveryObservation};
-use hebbian_contracts::ArmRecoveryIssue;
+use hebbian_contracts::ControlGroupRecoveryIssue;
 
 pub(super) fn recovery_positions<'a>(
     config: &ControllerConfig,
@@ -17,7 +17,7 @@ pub(super) fn recovery_positions<'a>(
 pub(super) enum RecoveryHold {
     Waiting,
     Verified,
-    Refused(ArmRecoveryIssue),
+    Refused(ControlGroupRecoveryIssue),
 }
 
 pub(super) fn assess_recovery_hold(
@@ -41,7 +41,7 @@ pub(super) fn assess_recovery_hold(
             <= config.motion.settled_error_radians
         && gripper_stable;
     if !stable {
-        return RecoveryHold::Refused(ArmRecoveryIssue {
+        return RecoveryHold::Refused(ControlGroupRecoveryIssue {
             motors_without_torque: observation
                 .motor_torque
                 .iter()
@@ -50,7 +50,7 @@ pub(super) fn assess_recovery_hold(
             detail: observation
                 .health_issue
                 .clone()
-                .unwrap_or_else(|| "The arm did not remain at the recovery hold".into()),
+                .unwrap_or_else(|| "The control group did not remain at the recovery hold".into()),
         });
     }
     if elapsed.as_secs_f64() >= config.motion.settle_dwell_seconds {

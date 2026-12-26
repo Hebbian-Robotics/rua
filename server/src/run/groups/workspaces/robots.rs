@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    ArmMode, ControllerStatus, MAX_LIVE_FEEDBACK_AGE, Robot, RobotArm, RobotReadiness,
-    RobotReservation, SetRobotAliasRequest,
+    ControlGroupMode, ControllerStatus, MAX_LIVE_FEEDBACK_AGE, Robot, RobotControlGroup,
+    RobotReadiness, RobotReservation, SetRobotAliasRequest,
 };
 use hebbian_rua_core::runtime::JobRuntime;
 use tokio::task::JoinSet;
@@ -128,17 +128,17 @@ async fn observe_visible(
         let Some(group) = state.directory.group(&identity.controller_id) else {
             continue;
         };
-        let arms = view
-            .arms
+        let control_groups = view
+            .control_groups
             .iter()
-            .filter(|arm| {
-                arm.controller_id == identity.controller_id
-                    && arm.workspace_id == identity.workspace_id
+            .filter(|control_group| {
+                control_group.controller_id == identity.controller_id
+                    && control_group.workspace_id == identity.workspace_id
             })
-            .map(|arm| RobotArm {
-                id: arm.id.clone(),
-                name: arm.name.clone(),
-                role: arm.server_arm.clone(),
+            .map(|control_group| RobotControlGroup {
+                id: control_group.id.clone(),
+                name: control_group.name.clone(),
+                role: control_group.server_control_group.clone(),
                 mode: None,
                 feedback_age_ms: None,
                 feedback_fresh: false,
@@ -150,7 +150,7 @@ async fn observe_visible(
             alias: identity.alias.clone(),
             location_name: identity.location_name.clone(),
             workspace_id: identity.workspace_id.clone(),
-            arms,
+            control_groups,
             can_control,
             cameras: None,
             readiness: RobotReadiness::Offline,
@@ -210,7 +210,7 @@ async fn observe(group: Arc<Group>, mut robot: Robot) -> Robot {
         )
     };
     let (feedback, cameras) = tokio::join!(
-        observe_arms(&runtime, &mut robot.arms),
+        observe_control_groups(&runtime, &mut robot.control_groups),
         tokio::time::timeout(OBSERVATION_BUDGET, runtime.camera_inventory())
     );
     robot.cameras = cameras.unwrap_or_default();
@@ -219,17 +219,22 @@ async fn observe(group: Arc<Group>, mut robot: Robot) -> Robot {
         || !authority.current()
     {
         RobotReadiness::Maintenance
-    } else if !online || robot.arms.iter().any(|arm| !arm.feedback_fresh) {
+    } else if !online
+        || robot
+            .control_groups
+            .iter()
+            .any(|control_group| !control_group.feedback_fresh)
+    {
         RobotReadiness::Offline
     } else if feedback.blocked {
         RobotReadiness::Blocked
     } else if feedback.busy || robot.reservation == RobotReservation::Reserved {
         RobotReadiness::Busy
-    } else if robot
-        .arms
-        .iter()
-        .any(|arm| arm.mode.is_some_and(ArmMode::accepts_enable))
-    {
+    } else if robot.control_groups.iter().any(|control_group| {
+        control_group
+            .mode
+            .is_some_and(ControlGroupMode::accepts_enable)
+    }) {
         RobotReadiness::Disabled
     } else {
         RobotReadiness::Ready
@@ -243,38 +248,41 @@ struct Feedback {
     busy: bool,
 }
 
-async fn observe_arms(runtime: &JobRuntime, arms: &mut [RobotArm]) -> Feedback {
+async fn observe_control_groups(
+    runtime: &JobRuntime,
+    control_groups: &mut [RobotControlGroup],
+) -> Feedback {
     let mut feedback = Feedback::default();
-    let Some(links) = runtime.arms() else {
+    let Some(links) = runtime.control_groups() else {
         return feedback;
     };
-    let mut capabilities = runtime.arm_capabilities().unwrap_or_default();
-    // INVARIANT: Start every observation before waiting on a stalled arm.
-    let observations = arms.iter_mut().map(|arm| {
-        arm.capabilities = capabilities.remove(&arm.role);
-        let link = links.get(&arm.role);
+    let mut capabilities = runtime.control_group_capabilities().unwrap_or_default();
+    // INVARIANT: Start every observation before waiting on a stalled control_group.
+    let observations = control_groups.iter_mut().map(|control_group| {
+        control_group.capabilities = capabilities.remove(&control_group.role);
+        let link = links.get(&control_group.role);
         async move {
             let link = link?;
             let observation = tokio::time::timeout(OBSERVATION_BUDGET, link.view())
                 .await
                 .ok()??;
             let sample = observation.sample?;
-            arm.mode = Some(sample.mode);
-            arm.feedback_age_ms = observation
+            control_group.mode = Some(sample.mode);
+            control_group.feedback_age_ms = observation
                 .sample_age
                 .map(|age| u64::try_from(age.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
-            arm.feedback_fresh = sample.mode != ArmMode::Disconnected
+            control_group.feedback_fresh = sample.mode != ControlGroupMode::Disconnected
                 && observation
                     .sample_age
                     .is_some_and(|age| age <= MAX_LIVE_FEEDBACK_AGE);
             Some(Feedback {
-                blocked: sample.mode == ArmMode::Faulted
+                blocked: sample.mode == ControlGroupMode::Faulted
                     || sample.active_trip.is_some()
                     || sample.fault.is_some()
                     || sample.recovery_issue.is_some()
                     || !link.interlocks().0.is_empty()
-                    || arm.capabilities.is_none(),
-                busy: sample.mode == ArmMode::Moving
+                    || control_group.capabilities.is_none(),
+                busy: sample.mode == ControlGroupMode::Moving
                     || sample.active_command.is_some()
                     || observation.active_record.is_some(),
             })

@@ -100,7 +100,7 @@ fn check_status(
             "workspace_id": "ws-1",
             "alias": null,
             "location_name": null,
-            "arms": [],
+            "control_groups": [],
             "cameras": null,
             "readiness": "ready",
             "reservation": "available",
@@ -124,7 +124,7 @@ fn check_status(
     ))?;
     let authority = Arc::new(MotionAuthority::new());
     let (link, endpoint) = Link::new(&config, Arc::clone(&authority))?;
-    job_runtime.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
+    job_runtime.attach_control_groups(BTreeMap::from([("arm".into(), link.handle())]), authority);
     let shutdown = Arc::new(AtomicBool::new(false));
     let controller_shutdown = shutdown.clone();
     let controller = std::thread::spawn(move || {
@@ -139,7 +139,7 @@ fn check_status(
 
     link.handle()
         .wait_for_fresh_sample(Duration::from_secs(5))
-        .ok_or("Simulator did not publish initial arm feedback")?;
+        .ok_or("Simulator did not publish initial control group feedback")?;
 
     let server_address = format!("http://{}", listener.local_address());
     for require_video in [false, true] {
@@ -160,7 +160,7 @@ fn check_status(
             !require_video || video_published,
             "{stdout}"
         );
-        assert!(stdout.contains("Arm feedback: fresh"), "{stdout}");
+        assert!(stdout.contains("Control group feedback: fresh"), "{stdout}");
         assert!(stdout.contains(message), "{stdout}");
     }
     shutdown.store(true, Ordering::Release);

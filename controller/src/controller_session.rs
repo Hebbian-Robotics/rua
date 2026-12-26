@@ -6,9 +6,9 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hebbian_contracts::{ArmMode, Event, RejectionReason, Sample};
+use hebbian_contracts::{ControlGroupMode, Event, RejectionReason, Sample};
 
-use crate::controller_bridge::LoopArm;
+use crate::controller_bridge::LoopControlGroup;
 use crate::controller_endpoint::ControllerEndpoint;
 use crate::controller_transport::{
     ControllerAnswer, ControllerConnection, ControllerEvent, ControllerInstanceId,
@@ -19,8 +19,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_FEEDBACK_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
-pub struct SessionArm {
-    pub handle: LoopArm,
+pub struct SessionControlGroup {
+    pub handle: LoopControlGroup,
     pub feedback_timeout: Duration,
     pub(crate) recycled: Option<SyncSender<Sample>>,
 }
@@ -108,23 +108,23 @@ impl ControllerEvents {
 
     fn endpoint(
         &self,
-        arm: String,
+        control_group: String,
         socket: &impl ControllerConnection,
-    ) -> io::Result<(SessionArm, ControllerEndpoint)> {
+    ) -> io::Result<(SessionControlGroup, ControllerEndpoint)> {
         let (recycle_sample, returned_samples) = sync_channel(4);
         let samples = self.publisher(
-            arm.clone(),
+            control_group.clone(),
             socket.duplicate()?,
             Some(recycle_sample.clone()),
         );
-        let logs = self.publisher(arm, socket.duplicate()?, None);
+        let logs = self.publisher(control_group, socket.duplicate()?, None);
         let (handle, endpoint) = ControllerEndpoint::channel(
             returned_samples,
             move |sample| samples(Event::State(sample)),
             move |event| logs(Event::from(event)),
         );
         Ok((
-            SessionArm {
+            SessionControlGroup {
                 handle,
                 feedback_timeout: DEFAULT_FEEDBACK_TIMEOUT,
                 recycled: Some(recycle_sample),
@@ -135,7 +135,7 @@ impl ControllerEvents {
 
     fn publisher(
         &self,
-        arm: String,
+        control_group: String,
         socket: impl ControllerConnection,
         recycle_sample: Option<SyncSender<Sample>>,
     ) -> impl Fn(Event) + Send + Sync + 'static {
@@ -143,7 +143,8 @@ impl ControllerEvents {
         let stopped = Arc::clone(&self.stopped);
         let socket = std::sync::Mutex::new(socket);
         move |event| {
-            let message = ControllerMessage::Event(ControllerEvent::new(arm.clone(), event));
+            let message =
+                ControllerMessage::Event(ControllerEvent::new(control_group.clone(), event));
             match outbound.publish(message) {
                 Ok(Some(ControllerMessage::Event(ControllerEvent { event, .. }))) => {
                     if let (Some(recycle), Event::State(sample)) = (&recycle_sample, *event) {
@@ -168,10 +169,19 @@ fn close_connection(stream: &impl ControllerConnection, stopped: &AtomicBool) {
     let _ = stream.close();
 }
 
-fn recycle_feedback(message: ControllerMessage, arms: &BTreeMap<String, SessionArm>) {
-    if let ControllerMessage::Event(ControllerEvent { arm, event, .. }) = message
+fn recycle_feedback(
+    message: ControllerMessage,
+    control_groups: &BTreeMap<String, SessionControlGroup>,
+) {
+    if let ControllerMessage::Event(ControllerEvent {
+        control_group,
+        event,
+        ..
+    }) = message
         && let Event::State(sample) = *event
-        && let Some(recycled) = arms.get(&arm).and_then(|arm| arm.recycled.as_ref())
+        && let Some(recycled) = control_groups
+            .get(&control_group)
+            .and_then(|control_group| control_group.recycled.as_ref())
     {
         let _ = recycled.try_send(sample);
     }
@@ -179,13 +189,15 @@ fn recycle_feedback(message: ControllerMessage, arms: &BTreeMap<String, SessionA
 
 fn startup_ready(sample: &Sample, independent_motor: bool) -> Result<bool, &'static str> {
     // ROBOT-SAFETY: The motor runtime can report an idle disconnected bus before
-    // positions exist. The arm core still refuses motion while disconnected.
-    if sample.mode == ArmMode::Disconnected && sample.recovery_issue.is_none() {
+    // positions exist. The control group core still refuses motion while disconnected.
+    if sample.mode == ControlGroupMode::Disconnected && sample.recovery_issue.is_none() {
         return Ok(independent_motor && sample.idle_disconnected());
     }
-    let recovery = sample.mode == ArmMode::Disconnected && sample.recovery_issue.is_some();
-    let healthy =
-        matches!(sample.mode, ArmMode::Disabled | ArmMode::Holding) && sample.fault.is_none();
+    let recovery = sample.mode == ControlGroupMode::Disconnected && sample.recovery_issue.is_some();
+    let healthy = matches!(
+        sample.mode,
+        ControlGroupMode::Disabled | ControlGroupMode::Holding
+    ) && sample.fault.is_none();
     if !(recovery || healthy)
         || sample.positions.is_empty()
         || sample
@@ -202,7 +214,9 @@ fn delivery(message: &ControllerMessage) -> crate::feedback::Delivery<'_> {
     use crate::feedback::Delivery;
     match message {
         ControllerMessage::Answer { .. } => Delivery::Reply,
-        ControllerMessage::Event(event) if event.is_sample() => Delivery::Sample(&event.arm),
+        ControllerMessage::Event(event) if event.is_sample() => {
+            Delivery::Sample(&event.control_group)
+        }
         ControllerMessage::Ready(_)
         | ControllerMessage::Activated(_)
         | ControllerMessage::Shutdown
@@ -215,40 +229,44 @@ fn write_controller_messages(
     mut transport: impl ControllerConnection,
     instance: ControllerInstanceId,
     messages: Messages,
-    arms: &BTreeMap<String, SessionArm>,
+    control_groups: &BTreeMap<String, SessionControlGroup>,
     ready_to_accept: &AtomicBool,
     startup_event_limit: usize,
 ) -> io::Result<()> {
-    let mut awaiting: BTreeSet<String> = arms.keys().cloned().collect();
+    let mut awaiting: BTreeSet<String> = control_groups.keys().cloned().collect();
     let mut first_samples = BTreeMap::new();
     let mut startup_events = Vec::new();
     let mut ready = false;
     for message in messages {
         if ready {
             transport.send_message(instance, &message)?;
-            recycle_feedback(message, arms);
+            recycle_feedback(message, control_groups);
             continue;
         }
         match message {
             ControllerMessage::Event(ControllerEvent {
-                ref arm, ref event, ..
+                ref control_group,
+                ref event,
+                ..
             }) => match **event {
                 Event::State(ref sample) => {
-                    if !startup_ready(sample, transport.motor_runtime_id().is_some())
-                        .map_err(|reason| io::Error::other(format!("Arm {arm} {reason}")))?
-                    {
-                        awaiting.insert(arm.clone());
-                        if let Some((_, previous)) = first_samples.remove(arm) {
-                            recycle_feedback(previous, arms);
+                    if !startup_ready(sample, transport.motor_runtime_id().is_some()).map_err(
+                        |reason| {
+                            io::Error::other(format!("Control group {control_group} {reason}"))
+                        },
+                    )? {
+                        awaiting.insert(control_group.clone());
+                        if let Some((_, previous)) = first_samples.remove(control_group) {
+                            recycle_feedback(previous, control_groups);
                         }
-                        recycle_feedback(message, arms);
+                        recycle_feedback(message, control_groups);
                         continue;
                     }
-                    awaiting.remove(arm);
+                    awaiting.remove(control_group);
                     if let Some((_, previous)) =
-                        first_samples.insert(arm.clone(), (Instant::now(), message))
+                        first_samples.insert(control_group.clone(), (Instant::now(), message))
                     {
-                        recycle_feedback(previous, arms);
+                        recycle_feedback(previous, control_groups);
                     }
                 }
                 Event::Snapshot { .. }
@@ -277,10 +295,10 @@ fn write_controller_messages(
             }
         }
         if awaiting.is_empty() {
-            for (arm, (sampled_at, _)) in &first_samples {
-                let timeout = arms[arm].feedback_timeout;
+            for (control_group, (sampled_at, _)) in &first_samples {
+                let timeout = control_groups[control_group].feedback_timeout;
                 if sampled_at.elapsed() > timeout {
-                    awaiting.insert(arm.clone());
+                    awaiting.insert(control_group.clone());
                 }
             }
         }
@@ -293,7 +311,7 @@ fn write_controller_messages(
             }
             for (_, (_, sample)) in std::mem::take(&mut first_samples) {
                 transport.send_message(instance, &sample)?;
-                recycle_feedback(sample, arms);
+                recycle_feedback(sample, control_groups);
             }
             ready = true;
         }
@@ -310,7 +328,7 @@ fn write_controller_messages(
 pub fn serve_controller_session(
     socket: impl ControllerConnection,
     instance: ControllerInstanceId,
-    arms: BTreeMap<String, SessionArm>,
+    control_groups: BTreeMap<String, SessionControlGroup>,
     events: ControllerEvents,
     shutdown_requested: &AtomicBool,
     maximum_in_flight: usize,
@@ -327,7 +345,7 @@ pub fn serve_controller_session(
     let writer_socket = socket.duplicate()?;
     let writer_failure_socket = socket.duplicate()?;
     let writer_stop = Arc::clone(&stopped);
-    let writer_arms = arms.clone();
+    let writer_control_groups = control_groups.clone();
     let ready_to_accept = Arc::new(AtomicBool::new(false));
     let writer_ready = Arc::clone(&ready_to_accept);
     // CONSTRAINT: The supervisor ends the process if a stalled loop prevents transport shutdown.
@@ -339,7 +357,7 @@ pub fn serve_controller_session(
             writer_socket,
             instance,
             messages,
-            &writer_arms,
+            &writer_control_groups,
             &writer_ready,
             capacity,
         ) {
@@ -352,16 +370,16 @@ pub fn serve_controller_session(
         if stopped.load(Ordering::Acquire) {
             break Err(io::Error::other("Controller event transport stopped"));
         }
-        let (request_id, arm, request) = match reader.receive_message(instance) {
+        let (request_id, control_group, request) = match reader.receive_message(instance) {
             Ok(ControllerMessage::Shutdown) => {
                 shutdown_requested.store(true, Ordering::Release);
                 continue;
             }
             Ok(ControllerMessage::Request {
                 request_id,
-                arm,
+                control_group,
                 request,
-            }) => (request_id, arm, request),
+            }) => (request_id, control_group, request),
             Ok(_) => {
                 break Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -387,14 +405,14 @@ pub fn serve_controller_session(
             inflight.fetch_sub(1, Ordering::AcqRel);
             break Err(io::Error::other("Too many controller requests in flight"));
         }
-        let answer = arms.get(&arm).map_or_else(
+        let answer = control_groups.get(&control_group).map_or_else(
             || {
                 Err(ControllerAnswer::Refused {
                     reason: RejectionReason::InvalidTarget,
-                    detail: format!("No arm {arm}"),
+                    detail: format!("No control group {control_group}"),
                 })
             },
-            |arm| arm.handle.submit(request),
+            |control_group| control_group.handle.submit(request),
         );
         let outbound = outbound.clone();
         let inflight = Arc::clone(&inflight);
@@ -422,20 +440,20 @@ pub fn serve_controller_session(
     result
 }
 
-pub fn run_arm_session(
+pub fn run_control_group_session(
     socket: impl ControllerConnection,
     instance: ControllerInstanceId,
     name: String,
     configuration: crate::config::ControllerConfig,
     plant: impl crate::plant::Plant,
 ) -> anyhow::Result<()> {
-    use crate::control_loop::{ArmSetup, run_connected_arm};
+    use crate::control_loop::{ControlGroupSetup, run_connected_control_group};
     use anyhow::Context;
 
     let close_socket = socket.duplicate()?;
     let events = ControllerEvents::new(32);
-    let (arm, control_endpoint) = events.endpoint(name.clone(), &socket)?;
-    let mut setup = ArmSetup::new(name.clone(), configuration, plant, control_endpoint);
+    let (control_group, control_endpoint) = events.endpoint(name.clone(), &socket)?;
+    let mut setup = ControlGroupSetup::new(name.clone(), configuration, plant, control_endpoint);
     let shutdown = AtomicBool::new(false);
     let disconnected = AtomicBool::new(false);
 
@@ -447,7 +465,7 @@ pub fn run_arm_session(
             let result = serve_controller_session(
                 socket,
                 instance,
-                BTreeMap::from([(name, arm)]),
+                BTreeMap::from([(name, control_group)]),
                 events,
                 &shutdown,
                 8,
@@ -455,7 +473,7 @@ pub fn run_arm_session(
             disconnected.store(true, Ordering::Release);
             result
         })?;
-        let report = run_connected_arm(&mut setup, &shutdown, &disconnected);
+        let report = run_connected_control_group(&mut setup, &shutdown, &disconnected);
         close_socket.close()?;
         let session = service
             .join()
@@ -480,11 +498,11 @@ mod tests {
             outbound, messages, ..
         } = ControllerEvents::new(3);
         for position in 0..100 {
-            for arm in ["left", "right"] {
+            for control_group in ["left", "right"] {
                 let mut sample = Sample::blank();
                 sample.positions = vec![f64::from(position)];
                 outbound.publish(ControllerMessage::Event(ControllerEvent::new(
-                    arm.into(),
+                    control_group.into(),
                     Event::State(sample),
                 )))?;
             }
@@ -499,11 +517,11 @@ mod tests {
             delivered.next(),
             Some(ControllerMessage::Answer { .. })
         ));
-        for expected_arm in ["left", "right"] {
+        for expected_control_group in ["left", "right"] {
             let Some(ControllerMessage::Event(event)) = delivered.next() else {
                 panic!("Missing sample")
             };
-            assert_eq!(event.arm, expected_arm);
+            assert_eq!(event.control_group, expected_control_group);
             assert!(matches!(*event.event, Event::State(ref sample) if sample.positions == [99.0]));
         }
         assert!(delivered.next().is_none());
@@ -513,7 +531,7 @@ mod tests {
     #[test]
     fn only_an_idle_independent_motor_can_attach_without_positions() {
         let mut sample = Sample::blank();
-        sample.mode = ArmMode::Disconnected;
+        sample.mode = ControlGroupMode::Disconnected;
         assert_eq!(startup_ready(&sample, true), Ok(false));
         sample.disconnected_while_disabled = true;
         assert_eq!(startup_ready(&sample, true), Ok(true));

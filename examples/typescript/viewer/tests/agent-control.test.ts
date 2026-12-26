@@ -10,11 +10,11 @@ import { useViewerPreferences } from "../src/features/settings/use-viewer-prefer
 import type { RunRequest } from "../src/run-logic.js";
 
 const serverState: RobotState = {
-  arms: [
+  control_groups: [
     {
       active_command: null,
       active_trip: null,
-      arm: "follower",
+      control_group: "follower",
       base_pose: null,
       commanded_joints: [0],
       controller: "ik",
@@ -74,20 +74,20 @@ const agent: ComponentProps<typeof AgentControl>["agent"] = {
 function AgentControlWithPreferences({
   onStartRun,
   onRequestEnable,
-  armDisabled = false,
+  controlGroupDisabled = false,
 }: Pick<
   ComponentProps<typeof AgentControl>,
   "onStartRun" | "onRequestEnable"
 > & {
-  armDisabled?: boolean;
+  controlGroupDisabled?: boolean;
 }) {
   const { preferences, updatePreferences } = useViewerPreferences();
   return createElement(AgentControl, {
-    serverState: armDisabled
+    serverState: controlGroupDisabled
       ? {
           ...serverState,
-          arms: serverState.arms.map((arm) => ({
-            ...arm,
+          control_groups: serverState.control_groups.map((control_group) => ({
+            ...control_group,
             mode: "disabled" as const,
           })),
         }
@@ -97,7 +97,7 @@ function AgentControlWithPreferences({
     startingRun: false,
     onStartRun,
     runError: "",
-    armName: "follower",
+    controlGroupName: "follower",
     onRequestEnable,
     modelSelection: preferences.agentModelSelection,
     onModelSelectionChange: (agentModelSelection) =>
@@ -138,8 +138,8 @@ afterEach(async () => {
 
 async function mountAgentControl(
   requests: RunRequest[],
-  armDisabled = false,
-  onRequestEnable: (arm: string) => void = () => {},
+  controlGroupDisabled = false,
+  onRequestEnable: (control_group: string) => void = () => {},
   runAccepted: () => boolean = () => true,
 ) {
   await act(async () => {
@@ -147,7 +147,7 @@ async function mountAgentControl(
     root = createRoot(view);
     root.render(
       createElement(AgentControlWithPreferences, {
-        armDisabled,
+        controlGroupDisabled,
         onRequestEnable,
         onStartRun: async (request) => {
           requests.push(request);
@@ -203,25 +203,27 @@ async function enterText(
   });
 }
 
-test("clicking the single disabled arm reveals Enable and leaves it unchecked", async () => {
-  const requestedArms: string[] = [];
-  await mountAgentControl([], true, (arm) => requestedArms.push(arm));
+test("clicking the single disabled control group reveals Enable and leaves it unchecked", async () => {
+  const requestedControlGroups: string[] = [];
+  await mountAgentControl([], true, (control_group) =>
+    requestedControlGroups.push(control_group),
+  );
 
   const enable = requireControl<HTMLButtonElement>(
-    "fieldset button[data-reveal-enable-arm]",
+    "fieldset button[data-reveal-enable-control-group]",
   );
   expect(
     enable.closest("fieldset")?.querySelector('input[type="checkbox"]:checked'),
   ).toBeNull();
   await act(async () => enable.click());
 
-  expect(requestedArms).toEqual(["follower"]);
+  expect(requestedControlGroups).toEqual(["follower"]);
   expect(
     enable.closest("fieldset")?.querySelector('input[type="checkbox"]:checked'),
   ).toBeNull();
 });
 
-test("a disabled arm offers a direct link to Enable without submitting", async () => {
+test("a disabled control group offers a direct link to Enable without submitting", async () => {
   const requests: RunRequest[] = [];
   await mountAgentControl(requests, true);
   const input = requireControl<HTMLTextAreaElement>("textarea");
@@ -229,8 +231,10 @@ test("a disabled arm offers a direct link to Enable without submitting", async (
   await selectOption(providerSelect(), "OpenAI");
   await selectOption(modelSelect(), "GPT-6 Sol");
 
-  const enableLink = requireControl<HTMLAnchorElement>('a[href="#enable-arm"]');
-  expect(enableLink.textContent).toContain("Open arm controls");
+  const enableLink = requireControl<HTMLAnchorElement>(
+    'a[href="#enable-control-group"]',
+  );
+  expect(enableLink.textContent).toContain("Open group controls");
   expect(view.querySelector('button[type="submit"]')).toBeNull();
   const blockedSend = requireControl<HTMLButtonElement>(
     'button[aria-label="Send unavailable. Show why"]',
@@ -238,7 +242,9 @@ test("a disabled arm offers a direct link to Enable without submitting", async (
   const blocker = document.getElementById(
     enableLink.getAttribute("aria-describedby") ?? "",
   );
-  expect(blocker?.textContent).toContain("Enable the arm to start a task.");
+  expect(blocker?.textContent).toContain(
+    "Enable the control group to start a task.",
+  );
   await act(async () => {
     blockedSend.click();
     input.dispatchEvent(
@@ -304,7 +310,7 @@ test("a custom model is saved, restored on reload, and submitted by ID", async (
   await act(async () => startButton().click());
   expect(requests).toEqual([
     {
-      arm: "follower",
+      control_group: "follower",
       task: "Inspect the work area",
       cameras: ["front", "wrist"],
       settings: {

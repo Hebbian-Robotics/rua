@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx2
 
-from examples.mujoco_sim.arm_config import ArmConfig
+from examples.mujoco_sim.control_group_config import ControlGroupConfig
 from hebbian_rua.client.contract.server_api import (
     RobotState,
 )
@@ -23,14 +23,17 @@ from hebbian_rua.history_archive import DATABASE_NAME, robot_recordings
 from tests.fixture_wait import wait_until
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-ARM = "arm"
+CONTROL_GROUP = "arm"
 MUJOCO_PROFILE = REPOSITORY_ROOT / "examples/mujoco_sim/profiles/single.toml"
 HTTP_ANNOUNCEMENT = "HTTP on "
 STOP_SECONDS = 10.0
 
 
 def write_server_config(
-    path: Path, profile: Path, mode: str, arms: tuple[str, ...] = (ARM,)
+    path: Path,
+    profile: Path,
+    mode: str,
+    control_groups: tuple[str, ...] = (CONTROL_GROUP,),
 ) -> Path:
     path.write_text(json.dumps({"files_directory": str(profile.resolve().parent)}))
     directory = path.parent / "configuration"
@@ -41,13 +44,13 @@ def write_server_config(
         "revision": 1,
         "provisioning": {
             "deployment": {"mode": mode},
-            "arms": {
-                arm: {
+            "control_groups": {
+                control_group: {
                     "source": "profile",
                     "profile": profile.name,
-                    "profile_arm": arm,
+                    "profile_control_group": control_group,
                 }
-                for arm in arms
+                for control_group in control_groups
             },
         },
     }
@@ -55,23 +58,23 @@ def write_server_config(
     return directory
 
 
-def resolve_simulator_arm(
+def resolve_simulator_control_group(
     executable: Path, profile: Path = MUJOCO_PROFILE
-) -> ArmConfig:
+) -> ControlGroupConfig:
     config = subprocess.run(
         [
             str(executable),
             "config",
             "--profile",
             str(profile),
-            "--arm",
-            ARM,
+            "--control-group",
+            CONTROL_GROUP,
             "--urdf-limits",
         ],
         check=True,
         capture_output=True,
     )
-    return ArmConfig.model_validate_json(config.stdout)
+    return ControlGroupConfig.model_validate_json(config.stdout)
 
 
 class ServerProcess:
@@ -161,18 +164,21 @@ def wait_until_server_live(
 ) -> None:
     robot = robot_url(server, headers=headers)
 
-    def every_arm_reported() -> bool:
+    def every_control_group_reported() -> bool:
         response = httpx2.get(f"{robot}/state", headers=headers, timeout=10)
         if response.status_code != 200:
             return False
-        arms = RobotState.model_validate_json(response.content).arms
-        return bool(arms) and all(arm.sampled_unix_nano is not None for arm in arms)
+        control_groups = RobotState.model_validate_json(response.content).control_groups
+        return bool(control_groups) and all(
+            control_group.sampled_unix_nano is not None
+            for control_group in control_groups
+        )
 
     wait_until(
-        every_arm_reported,
+        every_control_group_reported,
         timeout=seconds,
         interval=0.05,
-        message="the server never reported the arm's joints",
+        message="the server never reported the control group's joints",
     )
 
 
@@ -181,7 +187,7 @@ def server_process(
     executable: Path,
     *extra_arguments: str,
     profile: Path = MUJOCO_PROFILE,
-    arms: tuple[str, ...] = (ARM,),
+    control_groups: tuple[str, ...] = (CONTROL_GROUP,),
     http_address: str = "127.0.0.1:0",
     work_directory: Path | None = None,
     recordings_directory: Path | None = None,
@@ -197,7 +203,10 @@ def server_process(
                 "--configuration-directory",
                 str(
                     write_server_config(
-                        Path(scratch) / "server.json", profile, "stand_in", arms
+                        Path(scratch) / "server.json",
+                        profile,
+                        "stand_in",
+                        control_groups,
                     )
                 ),
                 *(("--local-only-no-remote-cameras",) if local_cameras_only else ()),
@@ -239,7 +248,7 @@ def running_server(
 
             async def enable() -> None:
                 async with RuaClient(server) as client, client.session(record=False):
-                    enabled_result = await client.arm(ARM).enable()
+                    enabled_result = await client.control_group(CONTROL_GROUP).enable()
                     assert enabled_result.completed, enabled_result
 
             asyncio.run(enable())

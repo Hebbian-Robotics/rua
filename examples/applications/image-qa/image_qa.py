@@ -17,15 +17,15 @@ from hebbian_rua.client.contract.server_api import (
     JobRunCompleted,
 )
 from hebbian_rua.client.environment import load_environment
-from hebbian_rua.client.rua_client import Arm
+from hebbian_rua.client.rua_client import ControlGroup
 from hebbian_rua.client.server_types import CommandResult
 
-CLI_HELP = """Image Q&A: yes/no questions about whatever is on a display in front of the arm.
+CLI_HELP = """Image Q&A: yes/no questions about whatever is on a display in front of the control_group.
 
-The arm rises from rest to face the display and holds there. Show an image on the
+The control_group rises from rest to face the display and holds there. Show an image on the
 display and type a yes/no question. The model looks through the wrist camera,
-searches the web when it needs facts, and the arm nods (yes) or shakes its head
-(no). Leaving the session rehomes the arm and turns torque off, so start it resting
+searches the web when it needs facts, and the control_group nods (yes) or shakes its head
+(no). Leaving the session rehomes the control_group and turns torque off, so start it resting
 on the table.
 
     uv run --project examples/python examples/applications/image-qa/image_qa.py --camera wrist
@@ -82,7 +82,7 @@ async def decide(
     return (match.group(1).upper() if match else None), text
 
 
-async def gesture(moving: Arm, answer: str) -> None:
+async def gesture(moving: ControlGroup, answer: str) -> None:
     joint, swing = (3, NOD_RADIANS) if answer == "YES" else (0, SHAKE_RADIANS)
     poses = []
     for _ in range(3):
@@ -133,12 +133,14 @@ async def main(
         server.session(record=record),
     ):
         await server.camera_jpeg(camera)
-        arm_name = await server.resolve_arm_name()
-        arm = server.arm(arm_name, required_cameras=(camera,))
-        await expect(arm.enable())  # the rest pose becomes the rehome target
+        control_group_name = await server.resolve_control_group_name()
+        control_group = server.control_group(
+            control_group_name, required_cameras=(camera,)
+        )
+        await expect(control_group.enable())  # the rest pose becomes the rehome target
         try:
             await expect_job(
-                arm.run_job(
+                control_group.run_job(
                     [
                         JobMove(
                             goal=JobJointsGoal(joints=VIEW_JOINTS),
@@ -165,9 +167,11 @@ async def main(
                 (run / "log.txt").write_text(f"Q: {question}\n\n{text}\n")
                 print(f"\n{text.strip()}\n")
                 if answer:
-                    await gesture(arm, answer)
+                    await gesture(control_group, answer)
         finally:
-            await expect(arm.disable())  # returns to the rest pose on the table first
+            await expect(
+                control_group.disable()
+            )  # returns to the rest pose on the table first
 
 
 if __name__ == "__main__":

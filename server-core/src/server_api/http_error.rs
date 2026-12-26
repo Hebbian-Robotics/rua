@@ -15,7 +15,7 @@ impl From<CommandError> for HttpFailure {
     fn from(error: CommandError) -> Self {
         let status = match &error {
             CommandError::Request(request) => request_status(*request),
-            CommandError::ArmsUnavailable
+            CommandError::ControlGroupsUnavailable
             | CommandError::AssignmentUnavailable(_)
             | CommandError::StateUnavailable
             | CommandError::AdmissionUnavailable

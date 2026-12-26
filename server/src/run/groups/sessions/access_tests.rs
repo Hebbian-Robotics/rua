@@ -8,7 +8,8 @@ use std::sync::atomic::AtomicBool;
 
 use async_trait::async_trait;
 use hebbian_contracts::{
-    AssignWorkspaceArmRequest, ControllerDescriptor, SessionEndReason, UpdateWorkspaceMemberRequest,
+    AssignWorkspaceControlGroupRequest, ControllerDescriptor, SessionEndReason,
+    UpdateWorkspaceMemberRequest,
 };
 use hebbian_rua_server::web::TelemetrySource;
 use hebbian_rua_server::workspace_catalog::{
@@ -73,7 +74,12 @@ impl WorkspaceCatalog for OpeningHours {
         unreachable!()
     }
 
-    async fn assign_arm_as(&self, _: &Actor, _: Uuid, _: AssignWorkspaceArmRequest) -> Response {
+    async fn assign_control_group_as(
+        &self,
+        _: &Actor,
+        _: Uuid,
+        _: AssignWorkspaceControlGroupRequest,
+    ) -> Response {
         unreachable!()
     }
 

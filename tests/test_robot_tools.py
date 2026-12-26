@@ -16,7 +16,7 @@ from hebbian_rua.client.llm.tool_catalog import (
 )
 from hebbian_rua.client.llm.types import RobotToolCall, RobotToolResult, RobotToolSpec
 from hebbian_rua.client.rua_client import RuaClient
-from tests.fixture_server import ARM
+from tests.fixture_server import CONTROL_GROUP
 from tests.fixture_server_http import scripted_http_server
 
 # CONSTRAINT: The JSON Schema keywords the tools use today, all accepted by the Anthropic,
@@ -87,7 +87,7 @@ def robot() -> Iterator[RobotTools]:
     client = runner.run(connect())
     yield RobotTools(
         client,
-        ARM,
+        CONTROL_GROUP,
         configuration=RobotToolConfiguration(
             tools=(
                 "run_job",
@@ -171,7 +171,7 @@ def test_mistakes_come_back_as_errors_the_model_can_fix(robot: RobotTools) -> No
 def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) -> None:
     customized = RobotTools(
         robot.server,
-        ARM,
+        CONTROL_GROUP,
         descriptions={"rehome": "Return to the inspection pose"},
         configuration=robot.configuration,
     )
@@ -297,7 +297,7 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
     robot: RobotTools,
 ) -> None:
     from hebbian_rua.client.llm.tool_catalog import (
-        NamedArmJob,
+        NamedControlGroupJob,
         default_robot_tool_mapping,
         filter_job_actions,
     )
@@ -325,7 +325,7 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
         child = fields[field]
         assert isinstance(child, dict)
         fields = child
-    assert "arms" not in fields
+    assert "control_groups" not in fields
     assert "joints_degrees" not in json.dumps(fields)
     movement = fields["goal"]
     assert isinstance(movement, dict)
@@ -348,10 +348,10 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
         assert "not available" in result.text
     named = RobotTools(
         robot.server,
-        ARM,
+        CONTROL_GROUP,
         configuration=RobotToolConfiguration(
             job_actions=frozenset({"gripper"}),
-            job_scope=NamedArmJob(("left", "right")),
+            job_scope=NamedControlGroupJob(("left", "right")),
         ),
     )
     result = asyncio.run(
@@ -361,13 +361,13 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
                 "run_job",
                 {
                     "purpose": "Check gripper motion",
-                    "steps": [{"arms": {"other": {"gripper_opening": 0.5}}}],
+                    "steps": [{"control_groups": {"other": {"gripper_opening": 0.5}}}],
                 },
             )
         )
     )
     assert result.is_error
-    assert "Arm other is not available" in result.text
+    assert "Control group other is not available" in result.text
 
 
 @pytest.mark.parametrize(

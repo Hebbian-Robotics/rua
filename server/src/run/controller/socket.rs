@@ -55,15 +55,15 @@ impl Assignment {
     pub fn trace_directories(&self, directory: &Path) -> Vec<(String, PathBuf)> {
         let root = self.trace_root(directory);
         self.configuration
-            .arms
+            .control_groups
             .iter()
-            .map(|arm| {
-                let path = if self.configuration.arms.len() > 1 {
-                    root.join(&arm.name)
+            .map(|control_group| {
+                let path = if self.configuration.control_groups.len() > 1 {
+                    root.join(&control_group.name)
                 } else {
                     root.clone()
                 };
-                (arm.name.clone(), path)
+                (control_group.name.clone(), path)
             })
             .collect()
     }

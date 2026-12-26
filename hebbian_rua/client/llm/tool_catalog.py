@@ -20,21 +20,23 @@ RobotToolName = Literal[
 
 
 @dataclass(frozen=True)
-class SingleArmJob:
-    """The adapter supplies the configured arm; the model sees no arm selector."""
+class SingleControlGroupJob:
+    """The adapter supplies the configured control group; the model sees no control group selector."""
 
 
 @dataclass(frozen=True)
-class NamedArmJob:
-    arms: tuple[str, ...]
+class NamedControlGroupJob:
+    control_groups: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if (
-            not self.arms
-            or any(not arm for arm in self.arms)
-            or len(set(self.arms)) != len(self.arms)
+            not self.control_groups
+            or any(not control_group for control_group in self.control_groups)
+            or len(set(self.control_groups)) != len(self.control_groups)
         ):
-            raise ValueError("Named-arm jobs need nonempty, unique arm names")
+            raise ValueError(
+                "Named-control group jobs need nonempty, unique control group names"
+            )
 
 
 @dataclass(frozen=True)
@@ -42,7 +44,9 @@ class RobotToolConfiguration:
     job_actions: frozenset[JobAction] = field(
         default_factory=lambda: frozenset({"pose", "joints", "gripper"})
     )
-    job_scope: SingleArmJob | NamedArmJob = field(default_factory=SingleArmJob)
+    job_scope: SingleControlGroupJob | NamedControlGroupJob = field(
+        default_factory=SingleControlGroupJob
+    )
     tools: tuple[RobotToolName, ...] = (
         "run_job",
         "preview_pose",
@@ -69,7 +73,9 @@ StandaloneToolName = Literal[
 
 @dataclass(frozen=True)
 class JobTool:
-    scope: SingleArmJob | NamedArmJob = field(default_factory=SingleArmJob)
+    scope: SingleControlGroupJob | NamedControlGroupJob = field(
+        default_factory=SingleControlGroupJob
+    )
     actions: frozenset[JobAction] = field(
         default_factory=lambda: frozenset({"pose", "joints", "gripper"})
     )
@@ -122,7 +128,7 @@ def configuration_from_capabilities(
     sequence = next((tool for tool in capabilities if isinstance(tool, JobTool)), None)
     return RobotToolConfiguration(
         job_actions=sequence.actions if sequence is not None else frozenset(),
-        job_scope=sequence.scope if sequence is not None else SingleArmJob(),
+        job_scope=sequence.scope if sequence is not None else SingleControlGroupJob(),
         tools=tuple(tool.name for tool in capabilities),
     )
 
@@ -151,7 +157,9 @@ def native_configuration(configuration: RobotToolConfiguration) -> dict[str, obj
     return {
         "tools": configuration.tools,
         "actions": sorted(configuration.job_actions),
-        "arms": scope.arms if isinstance(scope, NamedArmJob) else None,
+        "control_groups": scope.control_groups
+        if isinstance(scope, NamedControlGroupJob)
+        else None,
     }
 
 

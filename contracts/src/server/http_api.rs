@@ -21,28 +21,28 @@ pub struct CameraListing {
     pub available: bool,
 }
 
-/// A configured controller and its coordinated set of arms.
+/// A configured controller and its coordinated set of control groups.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ControllerDescriptor {
     pub id: String,
-    pub arm_ids: Vec<String>,
+    pub control_group_ids: Vec<String>,
     /// The robot the controller currently runs, when robots are recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub robot_id: Option<String>,
 }
 
-/// Configured robot and camera capabilities, independent of live arm feedback.
+/// Configured robot and camera capabilities, independent of live control group feedback.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RobotDescription {
     pub robot: Option<String>,
     pub description: Option<String>,
-    pub arms: std::collections::BTreeMap<String, RobotArmCapabilities>,
+    pub control_groups: std::collections::BTreeMap<String, RobotControlGroupCapabilities>,
     /// An empty list means there are no cameras. Null means the inventory is unavailable.
     pub cameras: Option<Vec<CameraListing>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct RobotArmCapabilities {
+pub struct RobotControlGroupCapabilities {
     pub joint_names: Vec<String>,
     pub joint_count: usize,
     pub supports_joint_moves: bool,

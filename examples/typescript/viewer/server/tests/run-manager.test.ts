@@ -19,7 +19,7 @@ import {
 } from "../src/run-manager.js";
 
 const request = runRequestSchema.parse({
-  arm: "follower",
+  control_group: "follower",
   task: "stack",
   settings: { provider: "openai", model: "gpt-6.2-astra" },
 });
@@ -82,7 +82,7 @@ test.each(["max_joint_acceleration", "max_joint_jerk"] as const)(
     expect(() =>
       runs.start({
         ...request,
-        arms: ["follower", "second"],
+        control_groups: ["follower", "second"],
         motionLimits: { [limit]: 0.5 },
       }),
     ).toThrow(RunSettingsError);

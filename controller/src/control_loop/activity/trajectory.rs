@@ -1,6 +1,6 @@
 use super::super::TrajectoryTracking;
 use super::{Activity, Loop, MotionCompletion, MotionEffects, MotionOutput};
-use crate::arm::{AdmittedPlan, SynchronizedMoveMembership};
+use crate::control_group::{AdmittedPlan, SynchronizedMoveMembership};
 use crate::corner_path::{MIN_TRACKING_SPEED_FRACTION, MotionEnd, MotionSupervisor};
 use crate::limits::{Trip, max_joint_deviation};
 use crate::plant::Feedback;
@@ -81,10 +81,10 @@ fn gripper_reached(
 impl ActiveMotion {
     fn gripper_target(
         &self,
-        core: &crate::arm::ArmCore,
+        core: &crate::control_group::ControlGroupCore,
         angle: hebbian_contracts::JawAngle,
         max_joint_speed: f64,
-    ) -> Result<crate::arm::GripperTarget, Trip> {
+    ) -> Result<crate::control_group::GripperTarget, Trip> {
         // WHY: Rehome's bookend jaw moves occur while the arm holds still. They
         // can use the configured limit independently of the slower joint travel.
         let speed = if self.initial_gripper_angle.is_some()
@@ -102,7 +102,7 @@ impl ActiveMotion {
 
     fn waypoint_gripper_status(
         &mut self,
-        core: &crate::arm::ArmCore,
+        core: &crate::control_group::ControlGroupCore,
         gripper_limits: Option<&crate::config::GripperLimits>,
     ) -> Result<WaypointGripperStatus, Trip> {
         let Some(command_id) = &self.waypoint_gripper_command else {
@@ -143,11 +143,11 @@ impl ActiveMotion {
     }
 }
 
-// INVARIANT: This arm's part of a grouped motion. The group's one trajectory is stepped
-// by the loop that runs every arm, not by the arm.
+// INVARIANT: This control group's part of a grouped motion. The group's one trajectory is stepped
+// by the loop that runs every control group, not by the control group.
 pub(in crate::control_loop) struct ActiveGroupMember {
     pub(in crate::control_loop) group: SynchronizedMoveMembership,
-    pub(in crate::control_loop) plan: crate::arm::AdmittedPlan,
+    pub(in crate::control_loop) plan: crate::control_group::AdmittedPlan,
     pub(in crate::control_loop) stop_reason: Option<String>,
 }
 
@@ -213,7 +213,7 @@ impl Loop<'_> {
 
     pub(in crate::control_loop) fn start_group_member(
         &mut self,
-        plan: crate::arm::AdmittedPlan,
+        plan: crate::control_group::AdmittedPlan,
         group: SynchronizedMoveMembership,
     ) {
         self.hold_at = None;
@@ -246,7 +246,7 @@ impl Loop<'_> {
             return Ok(self.prepare_stop_write(checkpoints, detail.into()));
         }
         if self.core.take_supersede() {
-            // INVARIANT: A new command replaced this one while it only settled; the arm holds
+            // INVARIANT: A new command replaced this one while it only settled; the control group holds
             // where it measures, and the new motion plans from there.
             self.filter.reset(&feedback.positions);
             self.hold_at = Some(feedback.positions.clone());
@@ -465,7 +465,7 @@ impl Loop<'_> {
             .clone()
             .or_else(|| stop.then(|| "Stopped".to_owned()))
         {
-            return Ok(MotionOutput::Arm(
+            return Ok(MotionOutput::Independent(
                 self.prepare_stop_write(Vec::new(), reason),
             ));
         }
@@ -484,7 +484,7 @@ impl Loop<'_> {
                 final_pose: share.final_pose.clone(),
             },
         );
-        Ok(MotionOutput::Group(effects))
+        Ok(MotionOutput::Synchronized(effects))
     }
 }
 

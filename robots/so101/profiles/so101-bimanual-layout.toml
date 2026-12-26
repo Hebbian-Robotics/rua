@@ -1,4 +1,4 @@
-arms = ["left", "right"]
+control_groups = ["left", "right"]
 
 # Geometry-only layout; the physical mounts must be measured to match before use.
 # Both bases are on the table plane, facing +x, with a shared target/pose frame.

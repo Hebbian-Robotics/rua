@@ -132,7 +132,7 @@ pub enum Reconnection {
 }
 
 // ROBOT-SAFETY: A plant that cannot be read or commanded leaves the loop unable to keep the
-// arm under control. An enabled arm is released first as well as the plant
+// control group under control. An enabled control group is released first as well as the plant
 // allows; one that cannot be released keeps holding its last goal. A simulator
 // that is gone ends the loop; a bus can reconnect and verify its hold.
 pub trait Plant {
@@ -147,7 +147,7 @@ pub trait Plant {
     fn hold_recovery(&mut self, _permit: &PlantWritePermit) -> anyhow::Result<RecoveryObservation> {
         anyhow::bail!("Energized recovery is not supported by this plant")
     }
-    // ROBOT-SAFETY: Recovery may re-enable lost torque only after the operator supports the arm and configuration, health and stability checks pass.
+    // ROBOT-SAFETY: Recovery may re-enable lost torque only after the operator supports the control group and configuration, health and stability checks pass.
     fn enable_recovery(
         &mut self,
         _permit: &PlantWritePermit,
@@ -204,7 +204,7 @@ pub trait Plant {
         self.start_guard()
     }
 
-    // ROBOT-SAFETY: An enabled arm requires a heartbeat every cycle; losing the guard leaves it unwatched.
+    // ROBOT-SAFETY: An enabled control group requires a heartbeat every cycle; losing the guard leaves it unwatched.
     fn heartbeat(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -242,11 +242,11 @@ impl Plant for ObservationOnlyPlant {
         _positions: &[f64],
         _seconds: f64,
     ) -> anyhow::Result<()> {
-        anyhow::bail!("This arm is observation-only")
+        anyhow::bail!("This control group is observation-only")
     }
 
     fn command_gripper(&mut self, _permit: &PlantWritePermit, _angle: f64) -> anyhow::Result<()> {
-        anyhow::bail!("This arm is observation-only")
+        anyhow::bail!("This control group is observation-only")
     }
 
     fn preflight(&mut self) -> anyhow::Result<()> {
@@ -254,7 +254,7 @@ impl Plant for ObservationOnlyPlant {
     }
 
     fn enable(&mut self, _permit: &PlantWritePermit) -> anyhow::Result<()> {
-        anyhow::bail!("This arm is observation-only")
+        anyhow::bail!("This control group is observation-only")
     }
 
     // ROBOT-SAFETY: The controller has no actuator write path for an observation source.
@@ -349,7 +349,7 @@ impl<P: Plant + ?Sized> Plant for Box<P> {
     }
 }
 
-// WHY: Stands in for an arm where physics does not matter: tests, the viewer's reach preview and
+// WHY: Stands in for a control group where physics does not matter: tests, the viewer's reach preview and
 // `stand_in` server deployments. Joints ease toward their commands with a time constant; nothing
 // models contacts, the table, gravity, loads or the real servos' delay, so it cannot judge motion.
 pub struct NoPhysicsStandIn {
@@ -417,7 +417,10 @@ impl Plant for NoPhysicsStandIn {
     }
 
     fn command_gripper(&mut self, _permit: &PlantWritePermit, angle: f64) -> anyhow::Result<()> {
-        anyhow::ensure!(self.gripper_angle.is_some(), "This arm has no gripper");
+        anyhow::ensure!(
+            self.gripper_angle.is_some(),
+            "This control group has no gripper"
+        );
         self.gripper_angle = Some(angle);
         Ok(())
     }

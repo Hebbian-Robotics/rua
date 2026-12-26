@@ -13,7 +13,7 @@ function recordingProblem(
     status?.state === "finished" &&
     status.warning === "controller_interrupted"
   )
-    return "Recording saved with a gap in arm telemetry.";
+    return "Recording saved with a gap in control group telemetry.";
   return "";
 }
 

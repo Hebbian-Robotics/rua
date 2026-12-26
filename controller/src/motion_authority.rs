@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use portable_atomic::AtomicU64;
 
-use crate::arm::Rejection;
+use crate::control_group::Rejection;
 use crate::sync::LockUnpoisoned;
 use hebbian_contracts::{Command, Interlock, RejectionReason};
 
@@ -234,7 +234,7 @@ impl MotionAuthority {
         Self::check_controller_generation(authority.controller, groups)?;
         authority.runs.retain(|run| run.strong_count() != 0);
         if groups.is_empty() {
-            return Err(crate::arm::rejection(
+            return Err(crate::control_group::rejection(
                 RejectionReason::InvalidTarget,
                 "A reservation requires at least one control group",
             ));
@@ -245,7 +245,7 @@ impl MotionAuthority {
                 .iter()
                 .find(|group| Arc::ptr_eq(&group.generation, &ticket.generation))
             else {
-                return Err(crate::arm::rejection(
+                return Err(crate::control_group::rejection(
                     RejectionReason::InvalidTarget,
                     "The control group is not registered with this authority",
                 ));
@@ -254,7 +254,7 @@ impl MotionAuthority {
                 .iter()
                 .any(|prior| Arc::ptr_eq(&prior.generation, &ticket.generation))
             {
-                return Err(crate::arm::rejection(
+                return Err(crate::control_group::rejection(
                     RejectionReason::InvalidTarget,
                     "A reservation cannot repeat a control group",
                 ));
@@ -262,16 +262,16 @@ impl MotionAuthority {
             if let Some(controller_id) = &group.controller_id
                 && authority.controller_readiness.get(controller_id) != Some(&true)
             {
-                return Err(crate::arm_requests::loop_not_running());
+                return Err(crate::control_group_requests::loop_not_running());
             }
         }
         if groups
             .iter()
             .any(|ticket| authority.reserved_for_run(&ticket.generation))
         {
-            return Err(crate::arm::rejection(
-                RejectionReason::ArmBusy,
-                "An arm is reserved by a running job",
+            return Err(crate::control_group::rejection(
+                RejectionReason::ControlGroupBusy,
+                "A control group is reserved by a running job",
             ));
         }
         // INVARIANT: Fence exactly the groups checked above, only after all of them pass.
@@ -315,15 +315,15 @@ impl MotionAuthority {
     }
 
     #[must_use]
-    pub fn interlocks(&self, arm: &SharedInterlocks) -> (Vec<Interlock>, u64) {
-        let interlocks = arm.lock_unpoisoned();
+    pub fn interlocks(&self, control_group: &SharedInterlocks) -> (Vec<Interlock>, u64) {
+        let interlocks = control_group.lock_unpoisoned();
         (interlocks.active.clone(), interlocks.revision)
     }
 
-    pub fn raise(&self, arm: &SharedInterlocks, interlock: Interlock) {
+    pub fn raise(&self, control_group: &SharedInterlocks, interlock: Interlock) {
         let _authority = self.authority.lock_unpoisoned();
         let raised = {
-            let mut interlocks = arm.lock_unpoisoned();
+            let mut interlocks = control_group.lock_unpoisoned();
             let existing = interlocks.active.iter().position(|active| {
                 std::mem::discriminant(active) == std::mem::discriminant(&interlock)
             });
@@ -346,9 +346,9 @@ impl MotionAuthority {
         }
     }
 
-    pub fn clear(&self, arm: &SharedInterlocks, matches: impl Fn(&Interlock) -> bool) {
+    pub fn clear(&self, control_group: &SharedInterlocks, matches: impl Fn(&Interlock) -> bool) {
         let _authority = self.authority.lock_unpoisoned();
-        let mut interlocks = arm.lock_unpoisoned();
+        let mut interlocks = control_group.lock_unpoisoned();
         let previous_count = interlocks.active.len();
         interlocks.active.retain(|interlock| !matches(interlock));
         if interlocks.active.len() != previous_count {
@@ -356,7 +356,7 @@ impl MotionAuthority {
         }
     }
 
-    // INVARIANT: Invalidate prior submissions for this arm and queue its stop atomically.
+    // INVARIANT: Invalidate prior submissions for this control group and queue its stop atomically.
     pub(crate) fn interrupt<T>(&self, generation: &AtomicU64, enqueue: impl FnOnce(u64) -> T) -> T {
         let _authority = self.authority.lock_unpoisoned();
         self.fence_and_enqueue(generation, enqueue)
@@ -402,18 +402,18 @@ impl MotionAuthority {
         generations: &[GenerationTicket],
     ) -> Result<(), Rejection> {
         if controller == ControllerPresence::Lost {
-            return Err(crate::arm_requests::loop_not_running());
+            return Err(crate::control_group_requests::loop_not_running());
         }
         if generations.iter().any(|ticket| ticket.check().is_err()) {
             return Err(Rejection {
-                reason: RejectionReason::ArmBusy,
+                reason: RejectionReason::ControlGroupBusy,
                 detail: "The command was superseded by a stop or controller interruption".into(),
             });
         }
         Ok(())
     }
 
-    // ROBOT-SAFETY: Recovery approval checks that the controller still owns the arm generation.
+    // ROBOT-SAFETY: Recovery approval checks that the controller still owns the control group generation.
     pub(crate) fn admit_recovery_approval<T>(
         &self,
         generations: &[GenerationTicket],
@@ -443,7 +443,7 @@ impl MotionAuthority {
                 return Err(Rejection {
                     reason: RejectionReason::StaleRevision,
                     detail: format!(
-                        "An interlock changed since revision {}; the arm is at revision {}. \
+                        "An interlock changed since revision {}; the control_group is at revision {}. \
                          Read the state again and retry.",
                         gate.expected_revision.unwrap_or_default(),
                         interlocks.revision
@@ -466,9 +466,9 @@ impl MotionAuthority {
                 .iter()
                 .any(|other| other.ptr_eq(&reservation))
             {
-                return Err(crate::arm::rejection(
-                    RejectionReason::ArmBusy,
-                    "The job no longer reserves the arm",
+                return Err(crate::control_group::rejection(
+                    RejectionReason::ControlGroupBusy,
+                    "The job no longer reserves the control group",
                 ));
             }
             Self::check_controller_generation(authority.controller, run)?;
@@ -479,9 +479,9 @@ impl MotionAuthority {
                 .iter()
                 .any(|ticket| authority.reserved_for_run(&ticket.generation))
         {
-            return Err(crate::arm::rejection(
-                RejectionReason::ArmBusy,
-                "An arm is reserved by a running job",
+            return Err(crate::control_group::rejection(
+                RejectionReason::ControlGroupBusy,
+                "A control group is reserved by a running job",
             ));
         }
         Ok(act())
@@ -501,27 +501,29 @@ mod tests {
     #[test]
     fn a_raised_interlock_refuses_motion_and_makes_older_revisions_stale() {
         let motion_authority = MotionAuthority::new();
-        let arm = SharedInterlocks::default();
-        assert!(gate_admission(&motion_authority, &arm, Some(0)).is_ok());
-        motion_authority.raise(&arm, Interlock::ArmDisconnected);
-        motion_authority.raise(&arm, Interlock::ArmDisconnected);
+        let control_group = SharedInterlocks::default();
+        assert!(gate_admission(&motion_authority, &control_group, Some(0)).is_ok());
+        motion_authority.raise(&control_group, Interlock::ControlGroupDisconnected);
+        motion_authority.raise(&control_group, Interlock::ControlGroupDisconnected);
         assert_eq!(
-            gate_admission(&motion_authority, &arm, None)
+            gate_admission(&motion_authority, &control_group, None)
                 .unwrap_err()
                 .reason,
             RejectionReason::Interlocked
         );
         let waiter = motion_authority.authority_changes();
-        motion_authority.clear(&arm, |interlock| *interlock == Interlock::ArmDisconnected);
+        motion_authority.clear(&control_group, |interlock| {
+            *interlock == Interlock::ControlGroupDisconnected
+        });
         assert!(waiter.has_changed().unwrap());
-        assert_eq!(motion_authority.interlocks(&arm), (Vec::new(), 1));
+        assert_eq!(motion_authority.interlocks(&control_group), (Vec::new(), 1));
         assert_eq!(
-            gate_admission(&motion_authority, &arm, Some(0))
+            gate_admission(&motion_authority, &control_group, Some(0))
                 .unwrap_err()
                 .reason,
             RejectionReason::StaleRevision
         );
-        assert!(gate_admission(&motion_authority, &arm, Some(1)).is_ok());
+        assert!(gate_admission(&motion_authority, &control_group, Some(1)).is_ok());
     }
 
     #[test]
@@ -556,7 +558,7 @@ mod tests {
                 .reserve_run(&[pending.clone(), running[0].clone()])
                 .unwrap_err()
                 .reason,
-            RejectionReason::ArmBusy
+            RejectionReason::ControlGroupBusy
         );
         assert_eq!(
             authority
@@ -582,16 +584,16 @@ mod tests {
     fn controller_loss_and_recovery_only_fence_its_own_groups() {
         let authority = MotionAuthority::for_controller_groups(["mobile".into(), "bench".into()]);
         let base = Arc::new(AtomicU64::new(0));
-        let arm = Arc::new(AtomicU64::new(0));
+        let control_group = Arc::new(AtomicU64::new(0));
         authority.register_control_group(Arc::clone(&base), Some("mobile".into()));
-        authority.register_control_group(Arc::clone(&arm), Some("bench".into()));
+        authority.register_control_group(Arc::clone(&control_group), Some("bench".into()));
         authority.controller_group_ready("mobile");
         authority.controller_group_ready("bench");
         let driving = authority
             .reserve_run(&[GenerationTicket::capture(&base)])
             .unwrap();
         let holding = authority
-            .reserve_run(&[GenerationTicket::capture(&arm)])
+            .reserve_run(&[GenerationTicket::capture(&control_group)])
             .unwrap();
 
         authority.controller_group_lost("mobile");
@@ -681,13 +683,13 @@ mod tests {
 
     fn gate_admission(
         motion_authority: &MotionAuthority,
-        arm: &SharedInterlocks,
+        control_group: &SharedInterlocks,
         expected_revision: Option<u64>,
     ) -> Result<(), Rejection> {
         motion_authority.admit_generation(
             None,
             &[ControlGroupGate {
-                interlocks: Arc::clone(arm),
+                interlocks: Arc::clone(control_group),
                 expected_revision,
             }],
             &[],

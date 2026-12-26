@@ -17,7 +17,7 @@ use hebbian_rua_server::run_telemetry::{self, LiveRunStore};
 use hebbian_rua_server::web::{self, WebSettings};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::controller_setup::ConfiguredArm;
+use crate::controller_setup::ConfiguredControlGroup;
 
 mod controller;
 mod fleet;
@@ -53,7 +53,7 @@ impl ControllerDeployment {
     fn start(
         self,
         group: Arc<str>,
-        arms: Vec<(String, PathBuf)>,
+        control_groups: Vec<(String, PathBuf)>,
         session: hebbian_rua_controller::controller_bridge::ServerSession,
         links: BTreeMap<String, Arc<Link>>,
         motion_authority: Arc<MotionAuthority>,
@@ -67,7 +67,7 @@ impl ControllerDeployment {
                 group,
                 ControllerLaunch {
                     executable: hebbian_rua_controller::running_executable_for_child()?,
-                    arms,
+                    control_groups,
                     plant,
                 },
                 session,
@@ -78,7 +78,7 @@ impl ControllerDeployment {
             Self::Remote(configuration) => controller_supervisor::start_remote(
                 group,
                 *configuration,
-                arms,
+                control_groups,
                 session,
                 links,
                 motion_authority,
@@ -91,7 +91,7 @@ impl ControllerDeployment {
 #[derive(Clone)]
 pub(crate) struct ControllerGroup {
     pub name: String,
-    pub arms: Vec<ConfiguredArm>,
+    pub control_groups: Vec<ConfiguredControlGroup>,
     pub deployment: ControllerDeployment,
 }
 
@@ -129,39 +129,41 @@ fn start_controller_groups(
             configuration.activation = activation.cloned();
             configuration.trace_archive = archive.map(recordings::RecordingArchive::traces);
             configuration.trace_directories = group
-                .arms
+                .control_groups
                 .iter()
-                .map(|arm| {
-                    let name = arm.name.as_str();
+                .map(|control_group| {
+                    let name = control_group.name.as_str();
                     (
                         name.to_owned(),
-                        arm.config.arm_trace_directory(name, group.arms.len()),
+                        control_group
+                            .config
+                            .control_group_trace_directory(name, group.control_groups.len()),
                     )
                 })
                 .collect();
         }
-        for arm in group.arms {
-            let arm_name = arm.name.as_str().to_owned();
+        for control_group in group.control_groups {
+            let control_group_name = control_group.name.as_str().to_owned();
             let plant_access = match &group.deployment {
                 ControllerDeployment::Local(
                     PlantSelection::NoPhysicsStandIn { .. } | PlantSelection::Simulator { .. },
                 ) => hebbian_rua_controller::control_link::PlantAccess::Commandable,
                 ControllerDeployment::Local(PlantSelection::ConfiguredHardware)
                 | ControllerDeployment::Remote(_) => {
-                    crate::controller_backend::plant_access(&arm.config)
+                    crate::controller_backend::plant_access(&control_group.config)
                 }
             };
             let (link, handoff) = Link::for_server_group(
-                &arm.config,
+                &control_group.config,
                 Arc::clone(&motion_authority),
                 Arc::clone(&name),
                 plant_access,
             )?;
             let link = Arc::new(link);
-            handoffs.insert(arm_name.clone(), handoff);
-            links.insert(arm_name.clone(), Arc::clone(&link));
-            running.links.insert(arm_name.clone(), link);
-            assignments.push((arm_name, arm.config_path));
+            handoffs.insert(control_group_name.clone(), handoff);
+            links.insert(control_group_name.clone(), Arc::clone(&link));
+            running.links.insert(control_group_name.clone(), link);
+            assignments.push((control_group_name, control_group.config_path));
         }
         let session = hebbian_rua_controller::controller_bridge::ServerSession::new(handoffs);
         let (supervisor, thread) = group
@@ -265,7 +267,7 @@ pub(crate) trait Management: Send + Sync {
         operator_proof: Option<&str>,
     ) -> anyhow::Result<hebbian_contracts::ControllerProvisioningRevision>;
     fn read(&self, group: &str) -> anyhow::Result<ConfigurationRevision>;
-    fn provisioned_arms(&self, group: &str) -> Vec<String>;
+    fn provisioned_control_groups(&self, group: &str) -> Vec<String>;
     fn build(
         &self,
         group: &str,
@@ -438,9 +440,9 @@ impl RunningApi {
         let group = &deployment.group;
         let trace_directories = server_api::controller_trace_directories(
             group
-                .arms
+                .control_groups
                 .iter()
-                .map(|arm| (arm.name.as_str(), &arm.config)),
+                .map(|control_group| (control_group.name.as_str(), &control_group.config)),
         );
         Ok(Self {
             history,
@@ -504,8 +506,8 @@ impl RunningApi {
             .map(|(name, link)| (name.clone(), link.handle()))
             .collect();
         mounted.attach_job_cameras(job_runtime);
-        mounted.attach_arms(&handles);
-        job_runtime.attach_arms(handles, Arc::clone(&self.controllers.motion_authority));
+        mounted.attach_control_groups(&handles);
+        job_runtime.attach_control_groups(handles, Arc::clone(&self.controllers.motion_authority));
     }
 
     fn mount(
@@ -564,7 +566,7 @@ pub(crate) fn run_supervised(
     management: Option<Arc<dyn Management>>,
     extensions: crate::ServerExtensions,
 ) -> anyhow::Result<()> {
-    // WHY: A gateway that states each controller's provisioned arms can require it
+    // WHY: A gateway that states each controller's provisioned control groups can require it
     // on operator routes, so a stale fleet record cannot configure the wrong robot.
     let require_controller_membership = match std::env::var("RUA_REQUIRE_CONTROLLER_MEMBERSHIP") {
         Ok(value) => value

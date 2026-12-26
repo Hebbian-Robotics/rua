@@ -124,7 +124,7 @@ fn compact_earlier_step(value: Value) -> Value {
                 let Some(record) = object.get("record").and_then(Value::as_object) else {
                     return concise_output(entry, ConciseOptions::default());
                 };
-                let mut compact = keep_fields(object, &["arm"]);
+                let mut compact = keep_fields(object, &["control_group"]);
                 compact.insert(
                     "record".to_owned(),
                     Value::Object(keep_fields(
@@ -150,32 +150,32 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
                 .collect(),
         ),
         Value::Object(object)
-            if object.contains_key("arms") && object.contains_key("joint_names") =>
+            if object.contains_key("control_groups") && object.contains_key("joint_names") =>
         {
             let mut state = keep_fields(&object, MODEL_RESPONSE_FIELDS.state);
             if options.keep_server_context {
                 state.extend(keep_fields(&object, MODEL_RESPONSE_FIELDS.server_context));
             }
-            let arms = object
-                .get("arms")
+            let control_groups = object
+                .get("control_groups")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .map(|arm| {
-                    let fields = arm
-                        .as_object()
-                        .map_or_default(|arm| keep_fields(arm, MODEL_RESPONSE_FIELDS.arm));
+                .map(|control_group| {
+                    let fields = control_group.as_object().map_or_default(|control_group| {
+                        keep_fields(control_group, MODEL_RESPONSE_FIELDS.control_group)
+                    });
                     concise_output(Value::Object(fields), ConciseOptions::default())
                 })
                 .collect();
-            state.insert("arms".to_owned(), Value::Array(arms));
+            state.insert("control_groups".to_owned(), Value::Array(control_groups));
             Value::Object(state)
         }
         Value::Object(object)
             if object.contains_key("requested_steps") && object.contains_key("steps") =>
         {
             let steps = object["steps"].as_array().cloned().unwrap_or_default();
-            let mut summary = keep_fields(&object, &["arms", "phase"]);
+            let mut summary = keep_fields(&object, &["control_groups", "phase"]);
             summary.insert(
                 "requested_step_count".to_owned(),
                 object["requested_steps"]

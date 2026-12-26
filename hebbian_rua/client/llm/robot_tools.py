@@ -59,16 +59,16 @@ class RequiredCameraUnavailable(Exception):
         super().__init__(f"Required camera {camera} is unavailable")
 
 
-class ArmRecoveryEnded(Exception):
-    """The arm was disabled or faulted before it recovered."""
+class ControlGroupRecoveryEnded(Exception):
+    """The control group was disabled or faulted before it recovered."""
 
 
 class ObservationWaitTimedOut(Exception):
     """The server reached the deadline before the observation was ready."""
 
 
-class ArmCommunicationInterrupted(Exception):
-    """An arm observation is unavailable until communication recovers."""
+class ControlGroupCommunicationInterrupted(Exception):
+    """A control group observation is unavailable until communication recovers."""
 
 
 @dataclass(frozen=True)
@@ -86,7 +86,7 @@ class RobotTools:
     def __init__(
         self,
         server: RuaClient,
-        arm: str,
+        control_group: str,
         cameras: Sequence[str] = (),
         *,
         required_cameras: Sequence[str] = (),
@@ -99,7 +99,7 @@ class RobotTools:
             raise ValueError(f"Camera names repeat: {names}")
         self._output_formatter: OutputFormatter = default_formatter
         self.server = server
-        self.arm = arm
+        self.control_group = control_group
         self.cameras = list(cameras)
         self.optional_cameras = [*cameras, *optional_cameras]
         self.required_cameras = list(required_cameras)
@@ -113,7 +113,7 @@ class RobotTools:
         )
         self._catalog = create_robot_tool_catalog(self.configuration)
         self._native = _native.NativeTools(
-            server._native, arm, self.required_cameras, self.optional_cameras
+            server._native, control_group, self.required_cameras, self.optional_cameras
         ).configured(native_configuration(self.configuration))
 
     async def cancel_active_jobs(self) -> None:
@@ -202,7 +202,8 @@ class RobotTools:
                 selection.model_copy(
                     update={
                         "wait": ObservationWait(
-                            arm=self.arm, timeout_milliseconds=wait_milliseconds
+                            control_group=self.control_group,
+                            timeout_milliseconds=wait_milliseconds,
                         )
                     }
                 )
@@ -215,15 +216,18 @@ class RobotTools:
             if capture.status == "observation_wait_timed_out":
                 raise ObservationWaitTimedOut
             if capture.status == "observation_recovery_ended":
-                raise ArmRecoveryEnded
+                raise ControlGroupRecoveryEnded
             if isinstance(capture, (ObservationAnswer2, ObservationAnswer3)):
-                raise ArmCommunicationInterrupted(
-                    f"Arm {capture.arm} changed or disconnected during observation"
+                raise ControlGroupCommunicationInterrupted(
+                    f"Control group {capture.control_group} changed or disconnected during observation"
                 )
             assert_never(capture)
         state = capture.state
-        if not any(arm.arm == self.arm for arm in state.arms):
-            raise ValueError(f"The server has no arm {self.arm}")
+        if not any(
+            control_group.control_group == self.control_group
+            for control_group in state.control_groups
+        ):
+            raise ValueError(f"The server has no control group {self.control_group}")
         captures = {
             name: CameraJpeg(
                 jpeg=b64decode(frame.jpeg_base64, validate=True),
@@ -242,7 +246,7 @@ class RobotTools:
             "observation",
             raw_data,
             cameras={name: capture.jpeg for name, capture in captures.items()},
-            selected_arm=self.arm,
+            selected_control_group=self.control_group,
             notes=(*extra_lines, *([note] if note else [])),
             missing_optional_cameras=tuple(capture.missing_optional_cameras),
             camera_intervals={
@@ -250,7 +254,14 @@ class RobotTools:
                 for name, capture in captures.items()
             },
         )
-        return output, captures, {arm.arm: arm.revision for arm in state.arms}
+        return (
+            output,
+            captures,
+            {
+                control_group.control_group: control_group.revision
+                for control_group in state.control_groups
+            },
+        )
 
     async def execute(
         self,
@@ -263,9 +274,12 @@ class RobotTools:
         """Execute model calls concurrently and return results in input order."""
         revisions = dict(expected_revisions or {})
         if expected_revision is not None:
-            if self.arm in revisions and revisions[self.arm] != expected_revision:
-                raise ValueError("Conflicting revisions for the selected arm")
-            revisions[self.arm] = expected_revision
+            if (
+                self.control_group in revisions
+                and revisions[self.control_group] != expected_revision
+            ):
+                raise ValueError("Conflicting revisions for the selected control group")
+            revisions[self.control_group] = expected_revision
 
         async def execute_call(call: RobotToolCall) -> RobotToolResult:
             started = False
@@ -287,10 +301,13 @@ class RobotTools:
                 if (
                     current_call.name == "observe_robot"
                     and isinstance(data, dict)
-                    and "arms" in data
+                    and "control_groups" in data
                 ):
                     state = RobotState.model_validate(data)
-                    observed_revisions = {arm.arm: arm.revision for arm in state.arms}
+                    observed_revisions = {
+                        control_group.control_group: control_group.revision
+                        for control_group in state.control_groups
+                    }
                 return result_from_data(
                     current_call,
                     data,

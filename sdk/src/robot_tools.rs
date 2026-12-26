@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hebbian_contracts::{
-    ArmRecord, CommandOutcome, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
+    CommandOutcome, ControlGroupRecord, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
     ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments, RobotToolDefinition,
     RobotToolOperation, StopArguments, normalize_robot_tool_arguments, parse_job_tool_arguments,
     robot_tool_context,
@@ -98,11 +98,11 @@ pub struct RobotContext {
     pub server: Value,
 }
 
-/// Robot tools for a server and default arm.
+/// Robot tools for a server and default control group.
 #[derive(Clone)]
 pub struct RobotTools {
     server: RuaClient,
-    arm: String,
+    control_group: String,
     descriptions: BTreeMap<String, String>,
     job: JobToolConfiguration,
     capabilities: Vec<hebbian_contracts::RobotToolCapability>,
@@ -114,10 +114,10 @@ pub struct RobotTools {
 
 impl RobotTools {
     #[must_use]
-    pub fn new(server: RuaClient, arm: impl Into<String>) -> Self {
+    pub fn new(server: RuaClient, control_group: impl Into<String>) -> Self {
         Self {
             server: server.with_job_tracking(),
-            arm: arm.into(),
+            control_group: control_group.into(),
             descriptions: BTreeMap::new(),
             cameras: Vec::new(),
             optional_cameras: Vec::new(),
@@ -178,7 +178,7 @@ impl RobotTools {
     }
 
     /// # Errors
-    /// The job configuration enables no actions or has invalid arm names.
+    /// The job configuration enables no actions or has invalid control group names.
     pub fn with_job(mut self, job: JobToolConfiguration) -> std::result::Result<Self, String> {
         job.validate()?;
         for capability in &mut self.capabilities {
@@ -314,7 +314,7 @@ impl RobotTools {
             ToolOperation::PosePreviews { poses } => ToolOperationAnswer::PosePreviews {
                 results: server
                     .preview_pose_candidates(
-                        &self.arm,
+                        &self.control_group,
                         poses.into_iter().map(|pose| (None, pose)).collect(),
                     )
                     .await?,
@@ -323,12 +323,15 @@ impl RobotTools {
                 let outcome = self.run_job(&call.id, job, purpose, options).await?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
-            ToolOperation::Stop { arm } => {
-                let outcome = single_command_outcome(&arm, server.stop_with(&arm, options).await)?;
+            ToolOperation::Stop { control_group } => {
+                let outcome = single_command_outcome(
+                    &control_group,
+                    server.stop_with(&control_group, options).await,
+                )?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
-            ToolOperation::Rehome { arm } => {
-                let outcome = self.rehome(&arm, options).await?;
+            ToolOperation::Rehome { control_group } => {
+                let outcome = self.rehome(&control_group, options).await?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Observe {
@@ -365,7 +368,7 @@ impl RobotTools {
         let server = &self.server;
         let (state, frames) = match server
             .capture_observation_http(&ObservationRequest {
-                arms: Vec::new(),
+                control_groups: Vec::new(),
                 wait: None,
                 required_cameras: self.required_cameras.clone(),
                 optional_cameras: self.best_effort_cameras()?,
@@ -373,19 +376,24 @@ impl RobotTools {
             .await?
         {
             ObservationAnswer::ObservationCaptured { state, cameras, .. } => (state, cameras),
-            ObservationAnswer::ObservationArmDisconnected { arm } => {
+            ObservationAnswer::ObservationControlGroupDisconnected { control_group } => {
                 return Err(crate::Error::Connection(format!(
-                    "Arm {arm} is disconnected"
+                    "Control group {control_group} is disconnected"
                 )));
             }
-            ObservationAnswer::ObservationRevisionChanged { arm } => {
+            ObservationAnswer::ObservationRevisionChanged { control_group } => {
                 return Err(crate::Error::Refused {
                     reason: hebbian_contracts::RejectionReason::StaleRevision,
-                    detail: format!("Arm {arm} changed during observation"),
+                    detail: format!("Control group {control_group} changed during observation"),
                 });
             }
-            ObservationAnswer::ObservationRecoveryEnded { arm, mode } => {
-                return Err(crate::Error::Connection(format!("Arm {arm} is {mode:?}")));
+            ObservationAnswer::ObservationRecoveryEnded {
+                control_group,
+                mode,
+            } => {
+                return Err(crate::Error::Connection(format!(
+                    "Control group {control_group} is {mode:?}"
+                )));
             }
             ObservationAnswer::ObservationWaitTimedOut => {
                 return Err(crate::Error::Connection(
@@ -547,8 +555,15 @@ impl RobotTools {
         }
     }
 
-    async fn rehome(&self, arm: &str, options: CommandOptions) -> crate::Result<RobotToolOutcome> {
-        single_command_outcome(arm, self.server.run_rehome_step(arm, options).await)
+    async fn rehome(
+        &self,
+        control_group: &str,
+        options: CommandOptions,
+    ) -> crate::Result<RobotToolOutcome> {
+        single_command_outcome(
+            control_group,
+            self.server.run_rehome_step(control_group, options).await,
+        )
     }
 
     /// Execute model calls concurrently and return results in input order.
@@ -598,7 +613,8 @@ impl RobotTools {
                     .collect(),
             },
             RobotToolCapability::Job(configuration) => {
-                let arguments = parse_job_tool_arguments(arguments, configuration, &self.arm)?;
+                let arguments =
+                    parse_job_tool_arguments(arguments, configuration, &self.control_group)?;
                 ToolOperation::Job {
                     purpose: arguments.purpose,
                     job: Job {
@@ -609,13 +625,13 @@ impl RobotTools {
             RobotToolCapability::Stop => {
                 let _: StopArguments = parse(arguments)?;
                 ToolOperation::Stop {
-                    arm: self.arm.clone(),
+                    control_group: self.control_group.clone(),
                 }
             }
             RobotToolCapability::Rehome => {
                 let _: StopArguments = parse(arguments)?;
                 ToolOperation::Rehome {
-                    arm: self.arm.clone(),
+                    control_group: self.control_group.clone(),
                 }
             }
             RobotToolCapability::Observe => {
@@ -677,7 +693,7 @@ impl RobotTools {
 }
 
 fn single_command_outcome(
-    arm: &str,
+    control_group: &str,
     result: crate::Result<hebbian_contracts::CommandRecord>,
 ) -> crate::Result<RobotToolOutcome> {
     let record = match result {
@@ -688,13 +704,13 @@ fn single_command_outcome(
         }
         Err(error) => return Err(error),
     };
-    command_record_outcome(&ArmRecord {
-        arm: arm.to_owned(),
+    command_record_outcome(&ControlGroupRecord {
+        control_group: control_group.to_owned(),
         record,
     })
 }
 
-fn command_record_outcome(record: &ArmRecord) -> crate::Result<RobotToolOutcome> {
+fn command_record_outcome(record: &ControlGroupRecord) -> crate::Result<RobotToolOutcome> {
     let class = record
         .record
         .outcome()
@@ -734,7 +750,7 @@ fn classify_motion_outcome(
 #[cfg(test)]
 mod outcome_tests {
     use super::{RobotToolOutcome, command_record_outcome};
-    use hebbian_contracts::ArmRecord;
+    use hebbian_contracts::ControlGroupRecord;
 
     #[test]
     fn motion_outcomes_distinguish_faults_from_interruptions() {
@@ -752,8 +768,8 @@ mod outcome_tests {
             } else {
                 record["phase"]["completion"]["outcome"] = serde_json::json!(outcome);
             }
-            ArmRecord {
-                arm: outcome.into(),
+            ControlGroupRecord {
+                control_group: outcome.into(),
                 record: serde_json::from_value(record).unwrap(),
             }
         };
@@ -797,8 +813,8 @@ mod outcome_tests {
                 serde_json::to_value(record.goal_status()).unwrap(),
                 example["expected_status"],
             );
-            let outcome = command_record_outcome(&ArmRecord {
-                arm: "follower".into(),
+            let outcome = command_record_outcome(&ControlGroupRecord {
+                control_group: "follower".into(),
                 record,
             })
             .unwrap();

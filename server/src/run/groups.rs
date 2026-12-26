@@ -301,12 +301,12 @@ impl Installed {
 const ASSIGNMENT_UNAVAILABLE: &str = "Waiting for the current controller configuration";
 
 fn composed_devices(composition: hebbian_contracts::Composition) -> Vec<SessionDevice> {
-    let arms = composition
+    let control_groups = composition
         .arms
         .into_iter()
-        .map(|(name, arm)| SessionDevice::Arm {
+        .map(|(name, control_group)| SessionDevice::ControlGroup {
             name,
-            adapter_serial: arm.adapter_serial,
+            adapter_serial: control_group.adapter_serial,
         });
     let cameras = composition
         .cameras
@@ -315,7 +315,7 @@ fn composed_devices(composition: hebbian_contracts::Composition) -> Vec<SessionD
             name,
             camera_id: camera.camera,
         });
-    arms.chain(cameras).collect()
+    control_groups.chain(cameras).collect()
 }
 
 impl Group {
@@ -351,14 +351,14 @@ impl Group {
 
     // WHY: A server without a configuration store never records a composition.
     async fn unrecorded_devices(&self) -> Vec<SessionDevice> {
-        let arms = self
-            .provisioned
-            .arm_ids
-            .iter()
-            .map(|name| SessionDevice::Arm {
-                name: name.clone(),
-                adapter_serial: None,
-            });
+        let control_groups =
+            self.provisioned
+                .control_group_ids
+                .iter()
+                .map(|name| SessionDevice::ControlGroup {
+                    name: name.clone(),
+                    adapter_serial: None,
+                });
         let current = self.current.read().await;
         let cameras: std::collections::BTreeSet<CameraName> = current
             .iter()
@@ -372,18 +372,19 @@ impl Group {
                     .chain(media.shared_cameras.keys().cloned())
             })
             .collect();
-        arms.chain(cameras.into_iter().map(|name| SessionDevice::Camera {
-            name,
-            camera_id: None,
-        }))
-        .collect()
+        control_groups
+            .chain(cameras.into_iter().map(|name| SessionDevice::Camera {
+                name,
+                camera_id: None,
+            }))
+            .collect()
     }
 
     pub(super) fn same_media_service(&self, current: &MediaPlan, target: &MediaPlan) -> bool {
         current.same_service(target, self.capabilities.remote_cameras())
     }
 
-    // INVARIANT: Media and recorder processes were started with the arm
+    // INVARIANT: Media and recorder processes were started with the control group
     // membership they must send. A change to it restarts them, so they never
     // present a stale list.
     pub(super) fn keeps_media(
@@ -394,12 +395,12 @@ impl Group {
     ) -> bool {
         let membership = |configuration: Option<&hebbian_contracts::GroupConfiguration>| {
             self.provisioned
-                .arm_ids
+                .control_group_ids
                 .iter()
                 .chain(
                     configuration
                         .into_iter()
-                        .flat_map(|configuration| configuration.arms.keys()),
+                        .flat_map(|configuration| configuration.control_groups.keys()),
                 )
                 .cloned()
                 .collect::<std::collections::BTreeSet<_>>()
@@ -415,7 +416,7 @@ impl Group {
 
     fn provisioned_controller(&self) -> ControllerDescriptor {
         let mut controller = self.provisioned.clone();
-        controller.arm_ids = self
+        controller.control_group_ids = self
             .membership
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -958,7 +959,7 @@ impl Directory {
     }
 
     // INVARIANT: Keep assignments visible during a controller handoff. Never
-    // infer a smaller authorization set from whichever arms are online.
+    // infer a smaller authorization set from whichever control groups are online.
     fn workspace_topology(&self) -> Vec<ControllerDescriptor> {
         self.0
             .groups()
@@ -973,15 +974,15 @@ fn controller_scope(
     management: Option<&Arc<dyn Management>>,
 ) -> web::ControllerScope {
     let controller = &deployment.group;
-    let mut arms: std::collections::BTreeSet<String> = controller
-        .arms
+    let mut control_groups: std::collections::BTreeSet<String> = controller
+        .control_groups
         .iter()
-        .map(|arm| arm.name.as_str().to_owned())
+        .map(|control_group| control_group.name.as_str().to_owned())
         .collect();
     if let Some(store) = management {
-        arms.extend(store.provisioned_arms(&controller.name));
+        control_groups.extend(store.provisioned_control_groups(&controller.name));
     }
-    web::ControllerScope::new(&controller.name, arms)
+    web::ControllerScope::new(&controller.name, control_groups)
 }
 
 pub(super) struct MountOptions {
@@ -1027,11 +1028,11 @@ impl ControllerLifecycleManager {
             membership: Arc::clone(scope.membership()),
             provisioned: ControllerDescriptor {
                 id: id.clone(),
-                arm_ids: deployment
+                control_group_ids: deployment
                     .group
-                    .arms
+                    .control_groups
                     .iter()
-                    .map(|arm| arm.name.as_str().to_owned())
+                    .map(|control_group| control_group.name.as_str().to_owned())
                     .collect(),
                 robot_id: None,
             },
@@ -1083,7 +1084,7 @@ impl ControllerLifecycleManager {
     }
 
     // ROBOT-SAFETY: A retiring controller stops admitting work, then finishes
-    // stopping its arms, and only then leaves the fleet and its routes.
+    // stopping its control groups, and only then leaves the fleet and its routes.
     pub(super) fn retire(&self, controller_id: &str) -> RetirementOutcome {
         let Some(group) = self.fleet.group(controller_id) else {
             return RetirementOutcome::Retired;

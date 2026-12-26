@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use hebbian_rua_controller::control_link::LinkHandle;
 use serde::{Deserialize, Serialize};
 
-pub type ServedArms = Arc<OnceLock<BTreeMap<String, LinkHandle>>>;
+pub type ServedControlGroups = Arc<OnceLock<BTreeMap<String, LinkHandle>>>;
 
 #[derive(Deserialize, Serialize)]
 pub struct RefusalBody {

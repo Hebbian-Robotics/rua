@@ -6,7 +6,7 @@ use super::activity::{Activity, Loop};
 use super::runner::{PreparedCycle, Runner};
 use crate::limits::Trip;
 use crate::plant::{Feedback, Plant};
-use crate::self_collision::{GroupCollisionArm, INTER_ARM_PENETRATION_METERS};
+use crate::self_collision::{CollisionParticipant, INTER_GROUP_PENETRATION_METERS};
 
 const MISS_LOG_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -17,7 +17,7 @@ pub(super) struct Misses {
     pub(super) geometry_pairs: u64,
 }
 
-pub(super) struct InterArmGuard {
+pub(super) struct InterGroupGuard {
     budget: Duration,
     remaining: Duration,
     exhausted: bool,
@@ -27,7 +27,7 @@ pub(super) struct InterArmGuard {
     next_log: Instant,
 }
 
-impl InterArmGuard {
+impl InterGroupGuard {
     pub(super) fn for_runners<P: Plant>(runners: &[Runner<'_, P>]) -> Option<Self> {
         let first = runners.first()?;
         runners
@@ -68,7 +68,7 @@ impl InterArmGuard {
                 budget_cycles = misses.budget_cycles,
                 feedback_pairs = misses.feedback_pairs,
                 geometry_pairs = misses.geometry_pairs,
-                "Cumulative inter-arm clearance misses"
+                "Cumulative inter-group clearance misses"
             );
             self.last_logged = misses;
             self.next_log = Instant::now() + MISS_LOG_INTERVAL;
@@ -89,10 +89,10 @@ impl InterArmGuard {
         {
             return Ok(());
         }
-        let Some(arm) = &state.core.group_collision else {
+        let Some(control_group) = &state.core.group_collision else {
             return Ok(());
         };
-        let own_pose_available = complete_pose(arm, feedback);
+        let own_pose_available = complete_pose(control_group, feedback);
         let started = Instant::now();
         let remaining = self.remaining;
         let spent = || started.elapsed() >= remaining;
@@ -113,19 +113,19 @@ impl InterArmGuard {
                 continue;
             }
             let candidate = candidate.get_or_insert_with(|| {
-                arm.joints_with_gripper(&state.next_command, feedback.gripper_angle)
+                control_group.joints_with_gripper(&state.next_command, feedback.gripper_angle)
             });
             let measured = peer
                 .joints_with_gripper(&sibling.feedback.positions, sibling.feedback.gripper_angle);
             match self.workspace.inter_body_overlap(
-                &[arm.body(candidate), peer.body(&measured)],
-                INTER_ARM_PENETRATION_METERS,
+                &[control_group.body(candidate), peer.body(&measured)],
+                INTER_GROUP_PENETRATION_METERS,
                 spent,
             ) {
                 Ok(InterBodyCheck::Overlap([own, other])) => {
                     self.remaining = remaining.saturating_sub(started.elapsed());
-                    return Err(Trip::InterArm(format!(
-                        "Inter-arm overlap between {name}:{own} and {}:{other} at {:?}",
+                    return Err(Trip::InterGroup(format!(
+                        "Inter-group overlap between {name}:{own} and {}:{other} at {:?}",
                         sibling.name, state.next_command
                     )));
                 }
@@ -137,8 +137,8 @@ impl InterArmGuard {
                 Err(error) => {
                     self.remaining = remaining.saturating_sub(started.elapsed());
                     self.misses.geometry_pairs += 1;
-                    return Err(Trip::InterArm(format!(
-                        "Inter-arm geometry check failed between {name} and {}: {error:#}",
+                    return Err(Trip::InterGroup(format!(
+                        "Inter-group geometry check failed between {name} and {}: {error:#}",
                         sibling.name
                     )));
                 }
@@ -224,14 +224,14 @@ impl InterArmGuard {
                         left_geometry.body(&left_joints),
                         right_geometry.body(&right_joints),
                     ],
-                    INTER_ARM_PENETRATION_METERS,
+                    INTER_GROUP_PENETRATION_METERS,
                     spent,
                 );
                 self.remaining = remaining.saturating_sub(elapsed());
                 match result {
                     Ok(InterBodyCheck::Overlap([left_link, right_link])) => {
                         let detail = format!(
-                            "Inter-arm overlap between simultaneous targets for {}:{left_link} at {:?} and {}:{right_link} at {:?}",
+                            "Inter-group overlap between simultaneous targets for {}:{left_link} at {:?} and {}:{right_link} at {:?}",
                             runners[left_index].name,
                             runners[left_index].state.next_command,
                             runners[right_index].name,
@@ -249,7 +249,7 @@ impl InterArmGuard {
                     Err(error) => {
                         self.misses.geometry_pairs += 1;
                         let detail = format!(
-                            "Inter-arm geometry check failed between {} and {}: {error:#}",
+                            "Inter-group geometry check failed between {} and {}: {error:#}",
                             runners[left_index].name, runners[right_index].name,
                         );
                         details[left_index] = Some(detail.clone());
@@ -271,7 +271,7 @@ impl InterArmGuard {
             if let Some(detail) = detail
                 && let Some(cycle) = prepared[index].as_mut()
             {
-                runners[index].reject_prepared_inter_arm(cycle, detail);
+                runners[index].reject_prepared_inter_group(cycle, detail);
             }
         }
     }
@@ -291,7 +291,7 @@ fn has_candidate(state: &Loop<'_>, cycle: &PreparedCycle) -> bool {
             || state.next_command != state.previous_command)
 }
 
-fn complete_pose(geometry: &GroupCollisionArm, feedback: &Feedback) -> bool {
+fn complete_pose(geometry: &CollisionParticipant, feedback: &Feedback) -> bool {
     !geometry.has_gripper(feedback.positions.len())
         || feedback.gripper_angle.is_some_and(f64::is_finite)
 }

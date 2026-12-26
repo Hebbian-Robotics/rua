@@ -7,7 +7,7 @@ pub const CONTROLLER_INTERRUPTION_MARKER: &str = ".controller-interrupted";
 /// Sent on the recorder's stdout after the initial server snapshot has been flushed.
 pub const RECORDER_READY: &[u8] = b"ready\n";
 
-/// Recorder exit code for a finalized archive with a gap in arm telemetry.
+/// Recorder exit code for a finalized archive with a gap in control group telemetry.
 pub const RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE: u8 = 20;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -17,7 +17,7 @@ pub enum RecordingWarning {
 }
 
 /// Where the server's recorder is. Recording starts and stops only on request,
-/// independent of arm power and job execution.
+/// independent of control group power and job execution.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RecordingStatus {

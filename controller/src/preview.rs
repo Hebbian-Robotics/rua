@@ -6,8 +6,8 @@ use anyhow::{Context, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::arm::ReachGoal;
 use crate::config::ControllerConfig;
+use crate::control_group::ReachGoal;
 use crate::motion_guards::{build_guard, build_self_collision, guard_command, load_shared_robot};
 use crate::plant::{Feedback, NoPhysicsStandIn, Plant};
 use crate::policy::{ActiveReach, PolicyRuntime, ReachStatus};

@@ -13,7 +13,7 @@ pub enum Trip {
     InvalidSetpoint,
     SurfaceGuard(String),
     SelfCollision(String),
-    InterArm(String),
+    InterGroup(String),
     ReferenceFilter(String),
     Trajectory(String),
     Policy(String),
@@ -29,7 +29,7 @@ impl Trip {
             | Self::Deadline(detail)
             | Self::SurfaceGuard(detail)
             | Self::SelfCollision(detail)
-            | Self::InterArm(detail)
+            | Self::InterGroup(detail)
             | Self::ReferenceFilter(detail)
             | Self::Trajectory(detail)
             | Self::Policy(detail)
@@ -134,7 +134,7 @@ pub(crate) fn validated_tracking_error(
         let error = (measured - commanded).abs();
         let allowed = match policy_issued_speeds {
             // INVARIANT: A blocked joint falls further behind every cycle and passes this:
-            // the guard is also the stall check for an arm commanded to move.
+            // the guard is also the stall check for a control group commanded to move.
             None => tracking_allowance_radians(
                 config.tracking_following_lag_seconds,
                 config.tracking_static_margin_radians,

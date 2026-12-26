@@ -181,10 +181,14 @@ impl ControllerConfig {
     }
 
     #[must_use]
-    pub fn arm_trace_directory(&self, arm: &str, arm_count: usize) -> std::path::PathBuf {
+    pub fn control_group_trace_directory(
+        &self,
+        control_group: &str,
+        control_group_count: usize,
+    ) -> std::path::PathBuf {
         let directory = std::path::PathBuf::from(&self.trace_directory);
-        if arm_count > 1 {
-            directory.join(arm)
+        if control_group_count > 1 {
+            directory.join(control_group)
         } else {
             directory
         }
@@ -255,7 +259,7 @@ fn validate_policy_settings(input: &ControllerConfigInput) -> anyhow::Result<()>
 fn validate_joint_limits(input: &ControllerConfigInput) -> anyhow::Result<JointRecoveryLimits> {
     let n = input.joint_count;
     if n == 0 {
-        bail!("An arm needs at least one joint");
+        bail!("A control group needs at least one joint");
     }
     if input.lower_limits.len() != n
         || input.upper_limits.len() != n
@@ -310,7 +314,7 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
     }
     if let Some(gripper) = &input.gripper {
         if input.driven_joints.len() != n + 1 {
-            bail!("A gripper needs one more driven joint than the arm's");
+            bail!("A gripper needs one more driven joint than the control group's");
         }
         if !(gripper.closed_radians.is_finite()
             && gripper.open_radians.is_finite()
@@ -326,16 +330,18 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
     );
     #[cfg(feature = "host")]
     if let Some(policy) = &input.policy {
-        crate::policy::definition(policy.kind).validate_arm(&crate::policy::ArmLayout {
-            joint_count: input.joint_count,
-            frequency_hertz: input.frequency_hertz,
-            driven_joints: &input.driven_joints,
-            has_base_pose: input.base_pose.is_some(),
-        })?;
+        crate::policy::definition(policy.kind).validate_control_group(
+            &crate::policy::ControlGroupLayout {
+                joint_count: input.joint_count,
+                frequency_hertz: input.frequency_hertz,
+                driven_joints: &input.driven_joints,
+                has_base_pose: input.base_pose.is_some(),
+            },
+        )?;
     }
     validate_policy_settings(input)?;
     if input.sim_plant.is_some() && input.backend.is_some() {
-        bail!("An arm cannot configure both sim_plant and backend");
+        bail!("A control group cannot configure both sim_plant and backend");
     }
     Ok(recovery_limits)
 }

@@ -100,22 +100,22 @@ pub enum ExecutionRefusal {
     PriorRunning,
     PriorAttemptCountChanged,
     FreshRevisionsRequired,
-    ArmBusy,
+    ControlGroupBusy,
     Admission(String),
-    UnknownArm(String),
+    UnknownControlGroup(String),
     Interlocked(hebbian_contracts::Interlock),
 }
 
 impl std::fmt::Display for ExecutionRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownArm(arm) => write!(formatter, "No arm named {arm}"),
+            Self::UnknownControlGroup(control_group) => write!(formatter, "No control group named {control_group}"),
             Self::Interlocked(interlock) => interlock.fmt(formatter),
             Self::PriorUnknown => formatter.write_str("Prior execution is unknown or expired"),
             Self::PriorRunning => formatter.write_str("Finish or cancel the prior execution before continuing"),
             Self::PriorAttemptCountChanged => formatter.write_str("The prior run has a different attempted step count"),
-            Self::FreshRevisionsRequired => formatter.write_str("Observe every arm in the remaining job and supply its current revision after an uncertain outcome"),
-            Self::ArmBusy => formatter.write_str("An arm required by this job is busy"),
+            Self::FreshRevisionsRequired => formatter.write_str("Observe every control group in the remaining job and supply its current revision after an uncertain outcome"),
+            Self::ControlGroupBusy => formatter.write_str("A control group required by this job is busy"),
             Self::Admission(detail) => formatter.write_str(detail),
         }
     }

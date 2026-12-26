@@ -9,7 +9,9 @@ from typing import NewType, assert_never
 
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-from hebbian_rua.client.contract.arm_commands import RobotCommand as RobotCommand
+from hebbian_rua.client.contract.control_group_commands import (
+    RobotCommand as RobotCommand,
+)
 from hebbian_rua.client.contract.server_api import (
     CameraListing,
     CommandOutcome,
@@ -96,7 +98,7 @@ class ResultOutcome(StrEnum):
 
     COMPLETED = CommandOutcome.completed.value
     STOPPED = CommandOutcome.stopped.value
-    # INVARIANT: A safety limit stopped the arm.
+    # INVARIANT: A safety limit stopped the control_group.
     TRIPPED = CommandOutcome.tripped.value
     TIMED_OUT = CommandOutcome.timed_out.value
     STOPPED_SHORT = CommandOutcome.stopped_short.value
@@ -104,7 +106,7 @@ class ResultOutcome(StrEnum):
     FAULTED = CommandOutcome.faulted.value
     FAILED = CommandOutcome.failed.value
     INTERRUPTED = CommandOutcome.interrupted.value
-    # INVARIANT: The server refused the command: the arm never moved.
+    # INVARIANT: The server refused the command: the control group never moved.
     REJECTED = "rejected"
     # INVARIANT: The server has not reported an outcome.
     UNFINISHED = "unfinished"
@@ -189,7 +191,7 @@ class CommandResult:
     A completed motion finished its plan, which may have been limited before the
     requested target. Inspect pose_limited and path_limited on
     an accepted CommandRecord when reaching the requested target matters.
-    A refused command has a CommandRefused record and did not move the arm.
+    A refused command has a CommandRefused record and did not move the control_group.
     """
 
     record: CommandRecord | CommandRefused

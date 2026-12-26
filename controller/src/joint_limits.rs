@@ -69,7 +69,7 @@ impl std::fmt::Display for JointTargetError {
                 "Expected {expected} joint positions, got {actual}"
             ),
             Self::InconsistentLimits => {
-                formatter.write_str("Arm limits do not match its joint count")
+                formatter.write_str("Control group limits do not match its joint count")
             }
             Self::NonFinite { index } => write!(formatter, "Joint {index} target must be finite"),
             Self::OutsideLimits {

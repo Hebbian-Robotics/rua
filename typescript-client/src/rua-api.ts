@@ -120,8 +120,8 @@ export function createRuaApi(apiUrl: string, options: RuaApiOptions = {}) {
       run(api.setRobotAlias(robotId, { alias })),
     listWorkspaces: () => run(api.listWorkspaces()),
     listWorkspaceAssignments: () => run(api.listWorkspaceAssignments()),
-    listWorkspaceArms: (workspaceId: string) =>
-      run(api.listWorkspaceArms(workspaceId)),
+    listWorkspaceControlGroups: (workspaceId: string) =>
+      run(api.listWorkspaceControlGroups(workspaceId)),
     getServerVersion: () => run(api.getServerVersion()),
     // WHY: Operator routes need the server's management token, or an operator
     // sign-in that hosted RUA exchanges for it.

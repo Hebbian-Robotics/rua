@@ -40,9 +40,9 @@ pub(crate) enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
-    /// List arms assigned to a hosted workspace.
+    /// List control groups assigned to a hosted workspace.
     #[command(disable_help_flag = true)]
-    Arms {
+    ControlGroups {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<OsString>,
     },
@@ -96,7 +96,7 @@ pub(crate) enum Command {
         #[arg(long)]
         so101_config_directory: Option<PathBuf>,
     },
-    /// Check server connectivity, arm feedback, `LiveKit` and an optional camera snapshot.
+    /// Check server connectivity, control group feedback, `LiveKit` and an optional camera snapshot.
     Status {
         /// RUA API URL.
         #[arg(long, env = "RUA_API_URL", default_value = "http://127.0.0.1:8792")]
@@ -119,17 +119,17 @@ pub(crate) enum Command {
     },
     /// Check the servos against the profile and print one reading, with torque
     /// untouched.
-    CheckArm {
+    CheckControlGroup {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Turn torque off, which drops the arm.
+    /// Turn torque off, which drops the control group.
     Disable {
         #[arg(long)]
         config: PathBuf,
     },
     /// Print the lowest point of the moving geometry for sampled joints, for
-    /// comparing the table guard's model of the arm with another one.
+    /// comparing the table guard's model of the control group with another one.
     ProbeRobot {
         #[arg(long)]
         trace: PathBuf,
@@ -140,7 +140,7 @@ pub(crate) enum Command {
         #[arg(long)]
         trace: PathBuf,
     },
-    /// Internal watchdog for an enabled arm. The controller sends heartbeats on stdin.
+    /// Internal watchdog for an enabled control group. The controller sends heartbeats on stdin.
     #[command(hide = true)]
     Guard {
         #[arg(long)]
@@ -159,7 +159,7 @@ pub(crate) enum Command {
         #[arg(long)]
         openapi: bool,
     },
-    /// Build one arm's config from a robot profile and print it as JSON. Joint
+    /// Build one control group's config from a robot profile and print it as JSON. Joint
     /// limits come from the arm's `LeRobot` calibration on a Feetech profile,
     /// unless `--urdf-limits`.
     Config {
@@ -169,7 +169,7 @@ pub(crate) enum Command {
         #[command(flatten)]
         selection: SelectionArguments,
         #[arg(long)]
-        arm: String,
+        control_group: String,
         /// Defaults to `$HEBBIAN_PROFILE_DIRECTORY`, else the installed or checkout
         /// robot catalog above the server binary or the working directory.
         #[arg(long)]
@@ -255,7 +255,7 @@ impl WebArguments {
     }
 }
 
-fn parse_arm(text: &str) -> Result<(String, PathBuf), String> {
+fn parse_control_group(text: &str) -> Result<(String, PathBuf), String> {
     match text.split_once('=') {
         Some((name, path)) if !name.is_empty() && !path.is_empty() => {
             Ok((name.to_owned(), PathBuf::from(path)))
@@ -267,23 +267,23 @@ fn parse_arm(text: &str) -> Result<(String, PathBuf), String> {
 #[derive(clap::Args)]
 pub(crate) struct ControllerArguments {
     /// Use the independently supervised motor runtime in this private directory.
-    #[arg(long, conflicts_with_all = ["arms", "server_pid", "instance", "socket_directory", "hardware", "managed_child", "plant_lag_seconds"])]
+    #[arg(long, conflicts_with_all = ["control_groups", "server_pid", "instance", "socket_directory", "hardware", "managed_child", "plant_lag_seconds"])]
     pub(crate) motor_runtime: Option<PathBuf>,
     /// Serve HTTP liveness and readiness probes for the split network worker.
     #[arg(long, requires = "motor_runtime")]
     pub(crate) health_address: Option<std::net::SocketAddr>,
-    /// Use a local arm configuration. With no arm arguments, fetch the assigned configuration over HTTPS.
-    #[arg(long = "arm", value_parser = parse_arm)]
-    pub(crate) arms: Vec<(String, PathBuf)>,
+    /// Use a local control group configuration. With no control group arguments, fetch the assigned configuration over HTTPS.
+    #[arg(long = "arm", value_parser = parse_control_group)]
+    pub(crate) control_groups: Vec<(String, PathBuf)>,
     #[arg(long)]
     pub(crate) server_endpoint: Option<String>,
     /// Redeem a one-time pairing code and remember this controller group.
-    #[arg(long, requires = "server_endpoint", conflicts_with_all = ["arms", "server_pid", "instance"])]
+    #[arg(long, requires = "server_endpoint", conflicts_with_all = ["control_groups", "server_pid", "instance"])]
     pub(crate) pair: bool,
     /// Read or save the controller connection at this path.
     #[arg(long)]
     pub(crate) connection_file: Option<PathBuf>,
-    #[arg(long, hide = true, requires = "connection_file", conflicts_with_all = ["arms", "pair", "server_endpoint", "server_pid", "instance"])]
+    #[arg(long, hide = true, requires = "connection_file", conflicts_with_all = ["control_groups", "pair", "server_endpoint", "server_pid", "instance"])]
     pub(crate) managed_child: bool,
     #[arg(long)]
     pub(crate) server_pid: Option<u32>,
@@ -302,7 +302,7 @@ pub(crate) struct ControllerArguments {
 pub(crate) enum CameraCommand {
     /// List local camera devices and their identifiers.
     Devices,
-    /// Publish a local camera to a RUA arm with scoped credentials.
+    /// Publish a local camera to a RUA control group with scoped credentials.
     #[command(disable_help_flag = true)]
     Publish {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]

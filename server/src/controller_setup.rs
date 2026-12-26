@@ -6,7 +6,7 @@ use anyhow::{Context, bail, ensure};
 use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
 use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
-    wire::{AssignedArm, ControllerConfiguration, ControllerModel},
+    wire::{AssignedControlGroup, ControllerConfiguration, ControllerModel},
 };
 use hebbian_rua_so101::discovery::{ControllerMatch, ControllerSerial, discover};
 use hebbian_rua_so101::setup::default_arm_config_directory;
@@ -44,21 +44,24 @@ pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
 }
 
 #[derive(Clone)]
-pub(crate) struct ConfiguredArm {
-    pub name: hebbian_rua_server::profile::ArmName,
+pub(crate) struct ConfiguredControlGroup {
+    pub name: hebbian_rua_server::profile::ControlGroupName,
     pub config: ControllerConfig,
     pub config_path: PathBuf,
-    // INVARIANT: The arm's identity: the serial of its USB controller board,
-    // when the arm is selected by serial.
+    // INVARIANT: The control group's identity: the serial of its USB controller board,
+    // when the control group is selected by serial.
     pub adapter_serial: Option<hebbian_contracts::AdapterSerial>,
 }
 
-pub(crate) fn load_arms(arms: &[(String, PathBuf)]) -> anyhow::Result<Vec<ConfiguredArm>> {
-    arms.iter()
+pub(crate) fn load_control_groups(
+    control_groups: &[(String, PathBuf)],
+) -> anyhow::Result<Vec<ConfiguredControlGroup>> {
+    control_groups
+        .iter()
         .map(|(name, path)| {
-            Ok(ConfiguredArm {
+            Ok(ConfiguredControlGroup {
                 name: name.parse()?,
-                config: load_config(path).with_context(|| format!("Arm {name}"))?,
+                config: load_config(path).with_context(|| format!("Control group {name}"))?,
                 config_path: path.clone(),
                 adapter_serial: None,
             })
@@ -66,17 +69,17 @@ pub(crate) fn load_arms(arms: &[(String, PathBuf)]) -> anyhow::Result<Vec<Config
         .collect()
 }
 
-pub(crate) struct DownloadedArms {
-    pub arms: Vec<(String, PathBuf)>,
+pub(crate) struct DownloadedControlGroups {
+    pub control_groups: Vec<(String, PathBuf)>,
     pub id: uuid::Uuid,
     _directory: tempfile::TempDir,
 }
 
-pub(crate) fn download_arms(
+pub(crate) fn download_control_groups(
     endpoint: &tonic::transport::Endpoint,
     credential: &str,
     wait_for_usb: Option<&AtomicBool>,
-) -> anyhow::Result<DownloadedArms> {
+) -> anyhow::Result<DownloadedControlGroups> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -111,12 +114,15 @@ pub(crate) fn download_arms(
 pub(crate) fn validate_assignment(
     configuration: &ControllerConfiguration,
 ) -> anyhow::Result<uuid::Uuid> {
-    hebbian_rua_server::profile::validate_arm_names(
-        configuration.arms.iter().map(|arm| arm.name.as_str()),
+    hebbian_rua_server::profile::validate_control_group_names(
+        configuration
+            .control_groups
+            .iter()
+            .map(|control_group| control_group.name.as_str()),
     )?;
     ensure!(
-        !configuration.arms.is_empty(),
-        "The assigned configuration has no arms"
+        !configuration.control_groups.is_empty(),
+        "The assigned configuration has no control groups"
     );
     uuid::Uuid::from_slice(&configuration.configuration_id)
         .context("Invalid controller configuration ID")
@@ -126,7 +132,7 @@ pub(crate) fn install_cached_assignment(
     configuration: ControllerConfiguration,
     cache: &Path,
     shutdown: &AtomicBool,
-) -> anyhow::Result<DownloadedArms> {
+) -> anyhow::Result<DownloadedControlGroups> {
     install_configuration(
         configuration,
         tempfile::tempdir()?,
@@ -143,20 +149,25 @@ fn install_configuration(
     directory: tempfile::TempDir,
     wait_for_usb: Option<&AtomicBool>,
     mut load_model: impl FnMut([u8; 32]) -> anyhow::Result<ControllerModel>,
-) -> anyhow::Result<DownloadedArms> {
+) -> anyhow::Result<DownloadedControlGroups> {
     let id = validate_assignment(&configuration)?;
-    let arms = configuration
-        .arms
+    let control_groups = configuration
+        .control_groups
         .into_iter()
-        .map(|arm| {
-            let model = load_model(arm.expected_model_digest()?)?;
-            let path = install_arm(&arm, model, directory.path(), wait_for_usb)
-                .with_context(|| format!("Cannot set up assigned arm {}", arm.name))?;
-            Ok((arm.name, path))
+        .map(|control_group| {
+            let model = load_model(control_group.expected_model_digest()?)?;
+            let path = install_control_group(&control_group, model, directory.path(), wait_for_usb)
+                .with_context(|| {
+                    format!(
+                        "Cannot set up assigned control group {}",
+                        control_group.name
+                    )
+                })?;
+            Ok((control_group.name, path))
         })
         .collect::<anyhow::Result<_>>()?;
-    Ok(DownloadedArms {
-        arms,
+    Ok(DownloadedControlGroups {
+        control_groups,
         id,
         _directory: directory,
     })
@@ -223,17 +234,24 @@ fn read_cached_model(path: &Path, digest: &[u8; 32]) -> anyhow::Result<Option<Co
         .filter(|model| &model.digest() == digest))
 }
 
-fn install_arm(
-    arm: &AssignedArm,
+fn install_control_group(
+    control_group: &AssignedControlGroup,
     model: ControllerModel,
     directory: &Path,
     wait_for_usb: Option<&AtomicBool>,
 ) -> anyhow::Result<PathBuf> {
-    let directory = directory.join(&arm.name);
-    let mut input =
-        hebbian_rua_controller_cloud::assets::install_assets(&arm.config_json, model, &directory)?;
+    let directory = directory.join(&control_group.name);
+    let mut input = hebbian_rua_controller_cloud::assets::install_assets(
+        &control_group.config_json,
+        model,
+        &directory,
+    )?;
     input.trace_directory = hebbian_rua_controller::config::default_trace_directory();
-    resolve_usb(&mut input, arm.usb_serial.as_deref(), wait_for_usb)?;
+    resolve_usb(
+        &mut input,
+        control_group.usb_serial.as_deref(),
+        wait_for_usb,
+    )?;
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;
     Ok(config_path)
@@ -247,7 +265,7 @@ fn resolve_usb(
     if let Some(backend) = &input.backend {
         ensure!(
             backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME,
-            "Automatic setup supports Feetech hardware; supply --arm for this backend"
+            "Automatic setup supports Feetech hardware; supply --control-group for this backend"
         );
         hebbian_rua_so101::config::resolve_port(input, |_| assigned_port(expected, wait_for_usb))?;
     }
@@ -339,7 +357,7 @@ mod tests {
     };
     use hebbian_rua_so101::discovery::UsbController;
 
-    fn bundle() -> anyhow::Result<(AssignedArm, ControllerModel)> {
+    fn bundle() -> anyhow::Result<(AssignedControlGroup, ControllerModel)> {
         let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
         let mut config =
@@ -360,7 +378,7 @@ mod tests {
         config.urdf = "model.urdf".into();
         let model = ControllerModel { assets };
         Ok((
-            AssignedArm {
+            AssignedControlGroup {
                 name: "arm".into(),
                 config_json: serde_json::to_vec(&config)?,
                 usb_serial: None,
@@ -374,8 +392,8 @@ mod tests {
     fn model_cache_rejects_corrupt_content() -> anyhow::Result<()> {
         let cache = tempfile::tempdir()?;
         let model_file = cache.path().join("model.pb");
-        let (arm, model) = bundle()?;
-        let digest = arm.expected_model_digest()?;
+        let (control_group, model) = bundle()?;
+        let digest = control_group.expected_model_digest()?;
         assert!(read_cached_model(&model_file, &digest)?.is_none());
         std::fs::write(&model_file, model.encode_to_vec())?;
         assert_eq!(read_cached_model(&model_file, &digest)?, Some(model));
@@ -387,8 +405,13 @@ mod tests {
     #[test]
     fn the_downloaded_model_loads_from_its_local_directory() -> anyhow::Result<()> {
         let destination = tempfile::tempdir()?;
-        let (arm, model) = bundle()?;
-        let config = load_config(&install_arm(&arm, model, destination.path(), None)?)?;
+        let (control_group, model) = bundle()?;
+        let config = load_config(&install_control_group(
+            &control_group,
+            model,
+            destination.path(),
+            None,
+        )?)?;
         let urdf = destination.path().join("arm/assets/model.urdf");
         assert_eq!(Path::new(&config.urdf), urdf);
         let model = urdf_rs::read_file(&urdf)?;
@@ -421,7 +444,7 @@ mod tests {
             path: "policy.onnx".into(),
             content: content.as_slice().into(),
         });
-        let installed = install_arm(&assigned, model, destination.path(), None)?;
+        let installed = install_control_group(&assigned, model, destination.path(), None)?;
         let local: ControllerConfigInput = serde_json::from_slice(&std::fs::read(installed)?)?;
         let policy = local
             .policy
@@ -436,17 +459,17 @@ mod tests {
 
     #[test]
     fn missing_and_duplicate_assets_prevent_setup() -> anyhow::Result<()> {
-        let (arm, valid) = bundle()?;
+        let (control_group, valid) = bundle()?;
         let mut missing = valid.clone();
         missing.assets.truncate(1);
         let mut duplicate = valid;
         duplicate.assets.push(duplicate.assets[0].clone());
         for (model, error_message) in [
-            (missing, "Assigned arm is missing a URDF mesh"),
+            (missing, "Assigned control group is missing a URDF mesh"),
             (duplicate, "Duplicate controller asset"),
         ] {
             let destination = tempfile::tempdir()?;
-            let result = install_arm(&arm, model, destination.path(), None);
+            let result = install_control_group(&control_group, model, destination.path(), None);
             assert_eq!(
                 result.err().as_ref().map(ToString::to_string).as_deref(),
                 Some(error_message)

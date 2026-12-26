@@ -63,7 +63,7 @@ export type OrientationSummary = {
 };
 
 /**
- * @description Where the arm was, measured, when a command ended.
+ * @description Where the control group was, measured, when a command ended.
  */
 export type Achieved = {
   /**
@@ -107,18 +107,7 @@ export type Achieved = {
 export type UnixNanos = string;
 
 /**
- * @description Where the arm stands.
- */
-export type ArmMode =
-  | "disabled"
-  | "holding"
-  | "moving"
-  | "faulted"
-  | "disconnected"
-  | "reconnected";
-
-/**
- * @description Where the arm stood, as measured, when it settled at the end of a segment.
+ * @description Where the control group stood, as measured, when it settled at the end of a segment.
  */
 export type Checkpoint = {
   destination_position: number[] | null;
@@ -143,7 +132,7 @@ export type EffectiveMotionLimits = {
 };
 
 /**
- * @description A move cut short where its straight joint path would first fold the arm into
+ * @description A move cut short where its straight joint path would first fold the control group into
  * itself or drive it down into the table: the plan's target is the last clear
  * sample before that, not what was asked for.
  */
@@ -225,7 +214,6 @@ export type RecordedCommand =
        * @description The effective trajectory caps at admission.
        */
       effective_motion_limits?: EffectiveMotionLimits | null;
-      group_id: string | null;
       /**
        * Format: `double`
        */
@@ -233,6 +221,7 @@ export type RecordedCommand =
       kind: "move";
       path_limited: PathLimited | null;
       pose_limited: PoseLimited | null;
+      synchronized_move_id: string | null;
     }
   | {
       /**
@@ -417,9 +406,20 @@ export type CommandRecord = {
 };
 
 /**
+ * @description Where the control group stands.
+ */
+export type ControlGroupMode =
+  | "disabled"
+  | "holding"
+  | "moving"
+  | "faulted"
+  | "disconnected"
+  | "reconnected";
+
+/**
  * @description Why automatic recovery stopped, including motors found without torque.
  */
-export type ArmRecoveryIssue = {
+export type ControlGroupRecoveryIssue = {
   detail: string;
   motors_without_torque: number[];
 };
@@ -467,18 +467,18 @@ export type Sample = {
    */
   gripper_angle: number | null;
   /**
-   * @description Where the arm holds between commands, which a plan must start from; only
+   * @description Where the control group holds between commands, which a plan must start from; only
    * while the motors are enabled.
    */
   hold_pose: number[] | null;
   /**
-   * @description Where the arm stands.
+   * @description Where the control group stands.
    */
-  mode: ArmMode;
+  mode: ControlGroupMode;
   positions: number[];
-  recovery_issue: ArmRecoveryIssue | null;
+  recovery_issue: ControlGroupRecoveryIssue | null;
   /**
-   * @description Where the arm rested unpowered when it was enabled; shutdown returns there.
+   * @description Where the control group rested unpowered when it was enabled; shutdown returns there.
    */
   rest_pose: number[] | null;
   /**
@@ -487,7 +487,7 @@ export type Sample = {
   segment: string | null;
   /**
    * @description The last reading of each driven motor, the gripper's last; empty in
-   * simulation. Sent while tripped too, so a holding arm that heats shows.
+   * simulation. Sent while tripped too, so a holding control group that heats shows.
    */
   temperatures_celsius: number[];
   velocities: number[];
@@ -535,11 +535,11 @@ export type Event =
        */
       log: Frame[];
       /**
-       * @description Where the arm stands.
+       * @description Where the control group stands.
        */
-      mode: ArmMode;
+      mode: ControlGroupMode;
       /**
-       * @description The commands the arm still remembers, oldest first, as they stand.
+       * @description The commands the control group still remembers, oldest first, as they stand.
        */
       records: CommandRecord[];
       sample: Sample | null;
@@ -601,9 +601,9 @@ export type Event =
       fault: string | null;
       kind: "mode";
       /**
-       * @description Where the arm stands.
+       * @description Where the control group stands.
        */
-      mode: ArmMode;
+      mode: ControlGroupMode;
     }
   | {
       kind: "rejected";

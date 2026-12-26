@@ -1,6 +1,6 @@
 import type { JobOutcome, JobRun } from "./server-types.js";
 
-/** Classify the server's job result while preserving all arm records. */
+/** Classify the server's job result while preserving all control group records. */
 export function jobOutcome(run: JobRun): JobOutcome {
   const records = run.steps.flat();
   const phase = run.phase;

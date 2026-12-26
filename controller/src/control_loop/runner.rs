@@ -8,15 +8,15 @@ use super::activity::{
 use super::cycle::{CycleOutputs, GripperEffect};
 use super::recovery::{RecoveryHold, assess_recovery_hold, recovery_positions};
 use super::{LONGEST_RECORDED_CYCLE_MICROSECONDS, Report, TrajectoryTracking};
-use crate::arm::{ArmCore, ArmTask, Now};
-use crate::arm_requests::ArmInbox;
 use crate::config::ControllerConfig;
+use crate::control_group::{ControlGroupCore, ControlGroupTask, Now};
+use crate::control_group_requests::ControlGroupInbox;
 use crate::controller_endpoint::{ControllerEndpoint, SampleRecycler};
 use crate::limits::Trip;
 use crate::plant::{Feedback, Pacing, Plant, Reconnection};
 use crate::trace::TraceWriter;
-use hebbian_contracts::ArmRecoveryIssue;
-use hebbian_contracts::{ArmMode, CommandOutcome, LoggedEvent};
+use hebbian_contracts::ControlGroupRecoveryIssue;
+use hebbian_contracts::{CommandOutcome, ControlGroupMode, LoggedEvent};
 use power::StartupHold;
 #[path = "power.rs"]
 mod power;
@@ -31,6 +31,7 @@ pub struct PlantWritePermit {
 
 const WRITE_PERMIT: PlantWritePermit = PlantWritePermit { _private: () };
 
+const ENABLE_REQUIRED: &str = "The control group is not enabled; send enable, then repeat the command";
 const BUS_FAILURE_GRACE_SECONDS: f64 = 0.5;
 // ROBOT-SAFETY: A cycle longer than this many periods is fed to the generators as this
 // many, so a late cycle does not become a jump.
@@ -40,7 +41,7 @@ pub(super) enum BusRecovery {
     Reconnecting,
     InspectingHold,
     VerifyingHold { feedback: Feedback, since: Instant },
-    AwaitingApproval(ArmRecoveryIssue),
+    AwaitingApproval(ControlGroupRecoveryIssue),
 }
 
 pub(super) struct PendingCycle {
@@ -86,7 +87,7 @@ enum CycleReading {
 
 enum SetpointFailure {
     Gripper(anyhow::Error),
-    Arm(anyhow::Error),
+    Joints(anyhow::Error),
 }
 
 pub(super) enum Flow {
@@ -99,7 +100,7 @@ pub(super) struct Runner<'a, P: Plant> {
     plant: &'a mut P,
     pub(super) publish_sample: Box<dyn Fn(hebbian_contracts::Sample) + Send>,
     pub(super) publish_log: std::sync::Arc<dyn Fn(LoggedEvent) + Send + Sync>,
-    pub(super) inbox: ArmInbox,
+    pub(super) inbox: ControlGroupInbox,
     pub(super) samples: SampleRecycler,
     pub(super) feedback: Feedback,
     pub(super) fresh_feedback: bool,
@@ -144,7 +145,7 @@ pub(super) fn runner_for<'a, P: Plant>(
         ));
         return Err(Box::new(report));
     };
-    let core = ArmCore::new(crate::arm::Limits::from(config), move |event| {
+    let core = ControlGroupCore::new(crate::control_group::Limits::from(config), move |event| {
         publish_log(event);
     });
     let initialized = plant.read_feedback().and_then(|feedback| {
@@ -196,7 +197,7 @@ impl<P: Plant> Runner<'_, P> {
         recovery_positions(self.config, &self.feedback)?;
         self.plant.start_guard_with_keepalive(keepalive)?;
         self.state
-            .arm()
+            .control_group()
             .bus_lost("Verifying powered startup hold", &[], Now::current());
         self.recovery = BusRecovery::InspectingHold;
         // ROBOT-SAFETY: The recovery loop verifies the hold while continuing guard heartbeats.
@@ -232,7 +233,9 @@ impl<P: Plant> Runner<'_, P> {
                 .into_iter()
                 .collect();
             self.state.power_down();
-            self.state.arm().enter_fault(&reason, &cleanup_errors, now);
+            self.state
+                .control_group()
+                .enter_fault(&reason, &cleanup_errors, now);
         }
     }
 
@@ -250,8 +253,8 @@ impl<P: Plant> Runner<'_, P> {
             BusRecovery::Disabled
         };
         self.state.power_down();
-        tracing::warn!(arm = %self.name, %reason, "Bus disconnected; retrying");
-        self.state.arm().bus_lost(&reason, &[], now);
+        tracing::warn!(control_group = %self.name, %reason, "Bus disconnected; retrying");
+        self.state.control_group().bus_lost(&reason, &[], now);
     }
 
     fn reconnect_step(&mut self, feedback: &mut Feedback, now: Now) {
@@ -259,11 +262,11 @@ impl<P: Plant> Runner<'_, P> {
             && let Err(failure) = self.plant.heartbeat()
         {
             let reason = format!("Guard unavailable during recovery: {failure:#}");
-            self.recovery = BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+            self.recovery = BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                 motors_without_torque: Vec::new(),
                 detail: reason.clone(),
             });
-            self.state.arm().enter_fault(&reason, &[], now);
+            self.state.control_group().enter_fault(&reason, &[], now);
             return;
         }
         self.take_recovery_request(now);
@@ -275,7 +278,7 @@ impl<P: Plant> Runner<'_, P> {
             return;
         }
         if matches!(self.recovery, BusRecovery::InspectingHold) {
-            self.inspect_reconnected_arm();
+            self.inspect_reconnected_control_group();
             return;
         }
         match self.plant.reconnect() {
@@ -283,15 +286,15 @@ impl<P: Plant> Runner<'_, P> {
             Reconnection::Failed(failure) => {
                 let reason = format!("{failure:#}");
                 if self.last_reconnect_failure.as_deref() != Some(reason.as_str()) {
-                    tracing::warn!(arm = %self.name, %reason, "Bus still disconnected");
+                    tracing::warn!(control_group = %self.name, %reason, "Bus still disconnected");
                     self.last_reconnect_failure = Some(reason);
                 }
             }
-            Reconnection::Restored => self.inspect_reconnected_arm(),
+            Reconnection::Restored => self.inspect_reconnected_control_group(),
         }
     }
 
-    fn inspect_reconnected_arm(&mut self) {
+    fn inspect_reconnected_control_group(&mut self) {
         if matches!(self.recovery, BusRecovery::Disabled) {
             self.finish_disabled_reconnection();
             return;
@@ -303,9 +306,9 @@ impl<P: Plant> Runner<'_, P> {
                     self.recovery = BusRecovery::Reconnecting;
                     return;
                 }
-                self.recovery = BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+                self.recovery = BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                     motors_without_torque: Vec::new(),
-                    detail: format!("Could not inspect the arm: {failure:#}"),
+                    detail: format!("Could not inspect the control group: {failure:#}"),
                 });
                 return;
             }
@@ -319,7 +322,7 @@ impl<P: Plant> Runner<'_, P> {
             || !motors_without_torque.is_empty()
             || observation.health_issue.is_some()
         {
-            self.recovery = BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+            self.recovery = BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                 motors_without_torque,
                 detail: observation.health_issue.unwrap_or_else(|| {
                     if observation.motor_torque.is_empty() {
@@ -332,7 +335,7 @@ impl<P: Plant> Runner<'_, P> {
             return;
         }
         if let Err(refusal) = recovery_positions(self.config, &observation.feedback) {
-            self.recovery = BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+            self.recovery = BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                 motors_without_torque: Vec::new(),
                 detail: refusal.to_string(),
             });
@@ -345,7 +348,7 @@ impl<P: Plant> Runner<'_, P> {
                         feedback: observation.feedback,
                         since: Instant::now(),
                     },
-                    Err(refusal) => BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+                    Err(refusal) => BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                         motors_without_torque: Vec::new(),
                         detail: refusal.to_string(),
                     }),
@@ -356,7 +359,7 @@ impl<P: Plant> Runner<'_, P> {
                     self.recovery = BusRecovery::Reconnecting;
                     return;
                 }
-                self.recovery = BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+                self.recovery = BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                     motors_without_torque: Vec::new(),
                     detail: format!("Could not establish a recovery hold: {failure:#}"),
                 });
@@ -367,19 +370,20 @@ impl<P: Plant> Runner<'_, P> {
     fn finish_disabled_reconnection(&mut self) {
         self.failed_cycles = 0;
         self.last_reconnect_failure = None;
-        self.state.arm().bus_reconnected();
+        self.state.control_group().bus_reconnected();
     }
 
     fn take_recovery_request(&mut self, now: Now) {
-        if let Some(job) = self.state.arm().next_job() {
-            if matches!(job, ArmTask::ApproveRecovery { .. })
+        if let Some(job) = self.state.control_group().next_job() {
+            if matches!(job, ControlGroupTask::ApproveRecovery { .. })
                 && matches!(self.recovery, BusRecovery::AwaitingApproval(_))
             {
                 self.approve_recovery(now);
             } else {
-                self.state
-                    .arm()
-                    .failed("The arm is not waiting for recovery approval", now);
+                self.state.control_group().failed(
+                    "The control group is not waiting for recovery approval",
+                    now,
+                );
             }
         }
     }
@@ -416,12 +420,12 @@ impl<P: Plant> Runner<'_, P> {
             }
             Err(error) => {
                 let detail = format!("Approved recovery failed: {error:#}");
-                self.state.arm().failed(&detail, now);
+                self.state.control_group().failed(&detail, now);
                 if error.is::<crate::plant::CommunicationFailure>() {
                     self.recovery = BusRecovery::Reconnecting;
                     return;
                 }
-                self.recovery = BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+                self.recovery = BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                     motors_without_torque: Vec::new(),
                     detail,
                 });
@@ -439,8 +443,8 @@ impl<P: Plant> Runner<'_, P> {
         };
         if self.state.core.stop_requested() {
             let detail = "Recovery approval was stopped before the hold was verified";
-            self.state.arm().failed(detail, now);
-            self.recovery = BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+            self.state.control_group().failed(detail, now);
+            self.recovery = BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                 motors_without_torque: Vec::new(),
                 detail: detail.into(),
             });
@@ -454,9 +458,11 @@ impl<P: Plant> Runner<'_, P> {
                         *feedback = observation.feedback;
                         self.state
                             .power_up(&feedback.positions, feedback.gripper_angle);
-                        self.state
-                            .arm()
-                            .enabled(&feedback.positions, feedback.gripper_angle, now);
+                        self.state.control_group().enabled(
+                            &feedback.positions,
+                            feedback.gripper_angle,
+                            now,
+                        );
                         let tool_pose = self
                             .state
                             .tool
@@ -471,18 +477,18 @@ impl<P: Plant> Runner<'_, P> {
                         self.failed_cycles = 0;
                         self.last_reconnect_failure = None;
                         self.recovery = BusRecovery::Disabled;
-                        tracing::info!(arm = %self.name, "Recovered at a measured hold");
+                        tracing::info!(control_group = %self.name, "Recovered at a measured hold");
                     }
                     RecoveryHold::Refused(issue) => {
                         self.state
-                            .arm()
-                            .failed("The arm did not remain at the recovery hold", now);
+                            .control_group()
+                            .failed("The control group did not remain at the recovery hold", now);
                         self.recovery = BusRecovery::AwaitingApproval(issue);
                     }
                 }
             }
             Err(failure) => {
-                self.state.arm().failed(
+                self.state.control_group().failed(
                     &format!("Could not verify the recovery hold: {failure:#}"),
                     now,
                 );
@@ -490,7 +496,7 @@ impl<P: Plant> Runner<'_, P> {
                     self.recovery = BusRecovery::Reconnecting;
                     return;
                 }
-                self.recovery = BusRecovery::AwaitingApproval(ArmRecoveryIssue {
+                self.recovery = BusRecovery::AwaitingApproval(ControlGroupRecoveryIssue {
                     motors_without_torque: Vec::new(),
                     detail: format!("Could not verify the recovery hold: {failure:#}"),
                 });
@@ -498,7 +504,7 @@ impl<P: Plant> Runner<'_, P> {
         }
     }
 
-    // ROBOT-SAFETY: A bus failure: an enabled arm's servos keep holding their last goal,
+    // ROBOT-SAFETY: A bus failure: an enabled control group's servos keep holding their last goal,
     // so nothing new is commanded and the bus is tried again next cycle; only
     // a failure that lasts the grace period counts as the bus lost.
     pub(super) fn bus_failed(&mut self, failure: &anyhow::Error, now: Now) {
@@ -510,7 +516,7 @@ impl<P: Plant> Runner<'_, P> {
             self.bus_lost(failure, now);
         } else if let Err(heartbeat_failure) = self.plant.heartbeat() {
             // INVARIANT: The heartbeat is not on the bus, and the guard must keep hearing it:
-            // a guard that is gone leaves the arm unwatched, so patience ends.
+            // a guard that is gone leaves the control group unwatched, so patience ends.
             self.plant_failed(&heartbeat_failure, now);
         }
     }
@@ -519,15 +525,15 @@ impl<P: Plant> Runner<'_, P> {
     // WHY: Enabling may take longer than a cycle; restart the cycle timer after a long admission.
     pub(super) fn dispatch_next_command(&mut self, now: Now, cycle_failure: Option<&Trip>) -> bool {
         let (job, mode) = {
-            let arm = self.state.arm();
-            (arm.next_job(), arm.mode())
+            let control_group = self.state.control_group();
+            (control_group.next_job(), control_group.mode())
         };
         let active_trip = self.state.tripped.as_ref().or(cycle_failure);
         let Some(job) = job else {
             // ROBOT-SAFETY: Release immediately on shutdown while a fault is active rather than
             // commanding a return-to-rest motion under an effort, tracking, feedback, or stall trip.
             if active_trip.is_some()
-                && self.state.arm().shutdown_requested()
+                && self.state.control_group().shutdown_requested()
                 && self.state.powered()
             {
                 self.state.shutdown_return = ShutdownReturn::SkippedAfterTrip;
@@ -537,75 +543,88 @@ impl<P: Plant> Runner<'_, P> {
             return self.shutdown_step(now);
         };
         match job {
-            ArmTask::ApproveRecovery { .. } => {
-                self.state
-                    .arm()
-                    .failed("The arm is not waiting for recovery approval", now);
+            ControlGroupTask::ApproveRecovery { .. } => {
+                self.state.control_group().failed(
+                    "The control group is not waiting for recovery approval",
+                    now,
+                );
                 false
             }
-            ArmTask::Enable { .. } => {
+            ControlGroupTask::Enable { .. } => {
                 if mode.accepts_enable() {
                     self.start_enable(now);
                 } else {
-                    self.state.arm().failed("The arm is already enabled", now);
+                    self.state
+                        .control_group()
+                        .failed("The control group is already enabled", now);
                 }
                 true
             }
-            ArmTask::Release { .. } => {
+            ControlGroupTask::Release { .. } => {
                 if self.state.powered() {
                     self.release(now);
                 } else {
-                    self.state.arm().failed(
-                        "The arm is not enabled; send enable, then repeat the command",
+                    self.state.control_group().failed(
+                        ENABLE_REQUIRED,
                         now,
                     );
                 }
                 true
             }
-            ArmTask::Move { .. } | ArmTask::Stream { .. } | ArmTask::Reach { .. }
+            ControlGroupTask::Move { .. }
+            | ControlGroupTask::Stream { .. }
+            | ControlGroupTask::Reach { .. }
                 if !self.state.powered() =>
             {
-                self.state.arm().failed(
-                    "The arm is not enabled; send enable, then repeat the command",
+                self.state.control_group().failed(
+                    ENABLE_REQUIRED,
                     now,
                 );
                 false
             }
-            ArmTask::Move { .. } | ArmTask::Stream { .. } | ArmTask::Reach { .. }
+            ControlGroupTask::Move { .. }
+            | ControlGroupTask::Stream { .. }
+            | ControlGroupTask::Reach { .. }
                 if active_trip.is_some() =>
             {
                 let reason = active_trip.map_or("", Trip::detail).to_owned();
                 self.state
-                    .arm()
-                    .failed(&format!("The arm is tripped: {reason}"), now);
+                    .control_group()
+                    .failed(&format!("The control group is tripped: {reason}"), now);
                 false
             }
-            ArmTask::Move {
+            ControlGroupTask::Move {
                 plan,
                 group: Some(group),
                 ..
             } => {
                 self.state.start_group_member(plan, group);
-                self.state.arm().begin_moving();
+                self.state.control_group().begin_moving();
                 false
             }
-            ArmTask::Move { plan, .. } => {
+            ControlGroupTask::Move { plan, .. } => {
                 match self.state.start_motion(plan) {
-                    Ok(()) => self.state.arm().begin_moving(),
-                    Err(reason) => self.state.arm().failed(&format!("{reason:#}"), now),
+                    Ok(()) => self.state.control_group().begin_moving(),
+                    Err(reason) => self
+                        .state
+                        .control_group()
+                        .failed(&format!("{reason:#}"), now),
                 }
                 false
             }
-            ArmTask::Reach { goal, .. } => {
+            ControlGroupTask::Reach { goal, .. } => {
                 match self.state.start_reach(goal) {
-                    Ok(()) => self.state.arm().begin_moving(),
-                    Err(reason) => self.state.arm().failed(&format!("{reason:#}"), now),
+                    Ok(()) => self.state.control_group().begin_moving(),
+                    Err(reason) => self
+                        .state
+                        .control_group()
+                        .failed(&format!("{reason:#}"), now),
                 }
                 false
             }
-            ArmTask::Stream { command_id } => {
+            ControlGroupTask::Stream { command_id } => {
                 self.state.start_stream(command_id);
-                self.state.arm().begin_moving();
+                self.state.control_group().begin_moving();
                 false
             }
         }
@@ -651,7 +670,7 @@ impl<P: Plant> Runner<'_, P> {
             self.progress_enable(hold, feedback, now);
             return self.finish_inactive_cycle(feedback, interval, now, false);
         }
-        if self.state.arm().mode() == ArmMode::Disconnected {
+        if self.state.control_group().mode() == ControlGroupMode::Disconnected {
             feedback.clone_from(&self.feedback);
             self.reconnect_step(feedback, now);
             // INVARIANT: The last reading stands; the sample's mode says it is stale.
@@ -672,7 +691,7 @@ impl<P: Plant> Runner<'_, P> {
                 self.bus_failed(&failure, now);
                 if matches!(
                     self.state.core.mode(),
-                    ArmMode::Disconnected | ArmMode::Faulted
+                    ControlGroupMode::Disconnected | ControlGroupMode::Faulted
                 ) {
                     // INVARIANT: Publish the transition, never the unspecified failed-read buffer.
                     let retained = std::mem::take(&mut self.feedback);
@@ -700,7 +719,7 @@ impl<P: Plant> Runner<'_, P> {
         };
         // ROBOT-SAFETY: If shutdown is requested while a fault or latched trip is active
         // (including a stall trip whose inputs cleared after holding), skip return-to-rest
-        // so the arm releases in place instead of moving back toward a possible obstruction.
+        // so the control group releases in place instead of moving back toward a possible obstruction.
         if (failure.is_some() || self.state.tripped.is_some())
             && self.state.core.shutdown_requested()
         {
@@ -854,14 +873,14 @@ impl<P: Plant> Runner<'_, P> {
         }
     }
 
-    pub(super) fn reject_prepared_inter_arm(
+    pub(super) fn reject_prepared_inter_group(
         &mut self,
         prepared: &mut PreparedCycle,
         detail: String,
     ) {
         let feedback = &self.feedback;
         self.state
-            .reject_inter_arm(&mut prepared.outputs, feedback, detail);
+            .reject_inter_group(&mut prepared.outputs, feedback, detail);
     }
 
     pub(super) fn finish_prepared_cycle(
@@ -889,7 +908,9 @@ impl<P: Plant> Runner<'_, P> {
             !matches!(written, Err(SetpointFailure::Gripper(_))),
             now,
         );
-        if let Err(SetpointFailure::Arm(failure) | SetpointFailure::Gripper(failure)) = written {
+        if let Err(SetpointFailure::Joints(failure) | SetpointFailure::Gripper(failure)) =
+            written
+        {
             self.bus_failed(&failure, now);
             self.feedback = feedback;
             return FinishedCycle {
@@ -901,11 +922,11 @@ impl<P: Plant> Runner<'_, P> {
         let write_time = self.started.elapsed().as_secs_f64();
         let group_write = match motion {
             MotionOutput::None => None,
-            MotionOutput::Arm(effects) => {
+            MotionOutput::Independent(effects) => {
                 self.state.commit_motion_effects(effects, now);
                 None
             }
-            MotionOutput::Group(effects) => Some(GroupWrite {
+            MotionOutput::Synchronized(effects) => Some(GroupWrite {
                 effects,
                 now,
                 interval,
@@ -1026,7 +1047,7 @@ impl<P: Plant> Runner<'_, P> {
     }
 
     pub(super) fn finished_or_continue(&self) -> Flow {
-        // CONSTRAINT: A simulator that is gone ends the arm's run: nothing paces the loop any
+        // CONSTRAINT: A simulator that is gone ends the control group's run: nothing paces the loop any
         // more, and the closed socket tells the server the controller is not live.
         if self.plant_lost || self.state.core.shutdown_finished() {
             Flow::End
@@ -1053,7 +1074,7 @@ impl<P: Plant> Runner<'_, P> {
             .command(&WRITE_PERMIT, &self.state.next_command, interval)
             .and_then(|()| self.plant.heartbeat());
         self.timings.command_write_seconds = write_started.elapsed().as_secs_f64();
-        written.map_err(SetpointFailure::Arm)
+        written.map_err(SetpointFailure::Joints)
     }
 
     fn commit_gripper(&mut self, gripper: GripperEffect, confirmed: bool, now: Now) {
@@ -1062,7 +1083,7 @@ impl<P: Plant> Runner<'_, P> {
                 if let Some(result) = write.completed
                     && let Some(command_id) = self.state.gripper_command.take()
                 {
-                    self.state.arm().finish_gripper(
+                    self.state.control_group().finish_gripper(
                         &command_id,
                         CommandOutcome::Completed,
                         Some(result.describe()),
@@ -1083,7 +1104,7 @@ impl<P: Plant> Runner<'_, P> {
         let Some(reason) = trip else { return };
         self.report.trip.get_or_insert_with(|| reason.clone());
         (self.publish_log)(LoggedEvent::tripped(reason.clone()));
-        self.state.arm().motion_ended(
+        self.state.control_group().motion_ended(
             CommandOutcome::Tripped,
             Some(reason),
             &feedback.positions,
@@ -1124,8 +1145,8 @@ impl<P: Plant> Runner<'_, P> {
             &mut sample.active_trip,
             self.state.tripped.as_ref().map(Trip::detail),
         );
-        sample.disconnected_while_disabled =
-            sample.mode == ArmMode::Disconnected && matches!(self.recovery, BusRecovery::Disabled);
+        sample.disconnected_while_disabled = sample.mode == ControlGroupMode::Disconnected
+            && matches!(self.recovery, BusRecovery::Disabled);
         sample.recovery_issue = match &self.recovery {
             BusRecovery::AwaitingApproval(issue) => Some(issue.clone()),
             BusRecovery::Disabled

@@ -3,8 +3,8 @@
   "revision": 1,
   "provisioning": {
     "deployment": { "mode": "hardware" },
-    "arms": {
-      "arm": { "source": "profile", "profile": "arm.toml", "profile_arm": "arm" }
+    "control_groups": {
+      "arm": { "source": "profile", "profile": "arm.toml", "profile_control_group": "arm" }
     }
   }
 }

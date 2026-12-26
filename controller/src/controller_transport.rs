@@ -6,8 +6,10 @@ use std::time::Duration;
 #[cfg(test)]
 use std::io::{Read, Write};
 
-use crate::action_step::PreparedArmAction;
-use hebbian_contracts::{ArmRecord, Command, CommandRecord, Event, RejectionReason, TraceContext};
+use crate::action_step::PreparedControlGroupAction;
+use hebbian_contracts::{
+    Command, CommandRecord, ControlGroupRecord, Event, RejectionReason, TraceContext,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -34,7 +36,7 @@ pub enum ControllerRequest {
         trace_context: Option<TraceContext>,
     },
     ActionStep {
-        actions: Vec<PreparedArmAction>,
+        actions: Vec<PreparedControlGroupAction>,
         fencing_tokens: BTreeMap<String, u64>,
         trace_context: Option<TraceContext>,
     },
@@ -45,7 +47,7 @@ pub enum ControllerAnswer {
     ControlHandoffReadiness(bool),
     CancelledCommand,
     Submitted(Box<CommandRecord>),
-    ActionStep(Vec<ArmRecord>),
+    ActionStep(Vec<ControlGroupRecord>),
     Refused {
         reason: RejectionReason,
         detail: String,
@@ -59,7 +61,7 @@ pub enum ControllerMessage {
     Shutdown,
     Request {
         request_id: ControllerRequestId,
-        arm: String,
+        control_group: String,
         request: ControllerRequest,
     },
     Answer {
@@ -71,7 +73,7 @@ pub enum ControllerMessage {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ControllerEvent {
-    pub arm: String,
+    pub control_group: String,
     pub event: Box<Event>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest_gripper_angle: Option<f64>,
@@ -84,14 +86,14 @@ impl ControllerEvent {
     }
 
     #[must_use]
-    pub fn new(arm: String, event: Event) -> Self {
+    pub fn new(control_group: String, event: Event) -> Self {
         let rest_gripper_angle = if let Event::State(sample) = &event {
             sample.rest_gripper_angle
         } else {
             None
         };
         Self {
-            arm,
+            control_group,
             event: Box::new(event),
             rest_gripper_angle,
         }

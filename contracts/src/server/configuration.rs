@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ArmMode, BasePose, CameraName, CameraStatus, ControllerStatus, MAX_LIVE_FEEDBACK_AGE};
+use crate::{
+    BasePose, CameraName, CameraStatus, ControlGroupMode, ControllerStatus, MAX_LIVE_FEEDBACK_AGE,
+};
 
-/// Active arms, mount positions and camera roles within one provisioned controller.
+/// Active control groups, mount positions and camera roles within one provisioned controller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GroupConfiguration {
@@ -16,20 +18,20 @@ pub struct GroupConfiguration {
     #[schemars(extend("pattern" = "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$"))]
     pub host: Option<String>,
     #[schemars(extend("minProperties" = 1, "propertyNames" = serde_json::json!({"pattern":"^[A-Za-z0-9_-]{1,64}$"})))]
-    pub arms: BTreeMap<String, ArmBinding>,
+    pub control_groups: BTreeMap<String, ControlGroupBinding>,
     #[serde(default)]
     pub cameras: BTreeMap<CameraName, CameraBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ArmBinding {
-    /// The USB adapter serial of a registered arm. The server loads its profile
-    /// and calibration from the arm registry. Omit it for an arm the server
-    /// provisions itself under this name, such as a simulated arm.
+pub struct ControlGroupBinding {
+    /// The USB adapter serial of a registered control group. The server loads its profile
+    /// and calibration from the control group registry. Omit it for a control group the server
+    /// provisions itself under this name, such as a simulated control group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<crate::AdapterSerial>,
-    /// If omitted the arm keeps its provisioned transform.
+    /// If omitted the control group keeps its provisioned transform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_pose: Option<BasePose>,
 }
@@ -77,14 +79,14 @@ pub struct ConfigurationStatus {
     pub maintenance_remaining_seconds: Option<u64>,
     pub desired: ConfigurationRevision,
     pub applied_revision: Option<u64>,
-    pub provisioned_arms: Vec<String>,
-    pub active_arms: Vec<String>,
+    pub provisioned_control_groups: Vec<String>,
+    pub active_control_groups: Vec<String>,
     pub controller: ControllerStatus,
     pub configuration_id: Option<String>,
     /// Identity of the independently supervised motor loop, stable across controller updates.
     pub motor_runtime_id: Option<String>,
-    /// Last reported mode for each arm. Check feedback age before acting on it.
-    pub arm_modes: BTreeMap<String, ArmMode>,
+    /// Last reported mode for each control group. Check feedback age before acting on it.
+    pub control_group_modes: BTreeMap<String, ControlGroupMode>,
     pub feedback_age_ms: BTreeMap<String, u64>,
     pub cameras: BTreeMap<CameraName, CameraStatus>,
 }
@@ -114,27 +116,27 @@ impl ConfigurationStatus {
             matches!(self.controller, ControllerStatus::Online) && self.configuration_id.is_some();
         // WHY: A removed registered arm leaves the membership, but its absence
         // is still evidence for the previously verified layout.
-        let arms: std::collections::BTreeSet<&String> = self
-            .provisioned_arms
+        let control_groups: std::collections::BTreeSet<&String> = self
+            .provisioned_control_groups
             .iter()
             .chain(
                 self.desired
                     .verified_configuration
                     .iter()
-                    .flat_map(|previous| previous.arms.keys()),
+                    .flat_map(|previous| previous.control_groups.keys()),
             )
             .collect();
-        for name in arms {
-            let field = format!("arms.{name}");
-            let active = self.active_arms.contains(name);
-            if let Some(arm) = applied.arms.get(name) {
+        for name in control_groups {
+            let field = format!("control_groups.{name}");
+            let active = self.active_control_groups.contains(name);
+            if let Some(control_group) = applied.control_groups.get(name) {
                 if active
                     && attached
                     && self.feedback_age_ms.get(name).is_some_and(|age| {
                         std::time::Duration::from_millis(*age) <= MAX_LIVE_FEEDBACK_AGE
                     })
                 {
-                    observed.insert(field, BindingValue::Arm(arm.clone()));
+                    observed.insert(field, BindingValue::ControlGroup(control_group.clone()));
                 }
             } else if !active {
                 observed.insert(field, BindingValue::Absent);
@@ -169,32 +171,36 @@ impl ConfigurationStatus {
         if self.applied_revision != Some(self.desired.revision) {
             issues.push("The runtime has not applied the approved revision".into());
         }
-        let expected: std::collections::BTreeSet<_> = configuration.arms.keys().collect();
+        let expected: std::collections::BTreeSet<_> = configuration.control_groups.keys().collect();
         if self
-            .active_arms
+            .active_control_groups
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
             != expected
         {
-            issues.push("Active arm membership differs from the approved configuration".into());
+            issues.push(
+                "Active control group membership differs from the approved configuration".into(),
+            );
         }
         match &self.controller {
             ControllerStatus::Online if self.configuration_id.is_some() => {
-                for arm in configuration.arms.keys() {
-                    match self.arm_modes.get(arm) {
+                for control_group in configuration.control_groups.keys() {
+                    match self.control_group_modes.get(control_group) {
                         Some(mode) if mode.refuses_everything() => {
-                            issues.push(format!("{arm} is {mode:?}. Inspect the controller fault and USB connection."));
+                            issues.push(format!("{control_group} is {mode:?}. Inspect the controller fault and USB connection."));
                         }
-                        None => issues.push(format!("No operating state for {arm}")),
+                        None => issues.push(format!("No operating state for {control_group}")),
                         Some(_) => {}
                     }
-                    match self.feedback_age_ms.get(arm) {
-                        None => issues.push(format!("{arm} has no feedback. Check power and USB.")),
+                    match self.feedback_age_ms.get(control_group) {
+                        None => issues.push(format!(
+                            "{control_group} has no feedback. Check power and USB."
+                        )),
                         Some(age)
                             if std::time::Duration::from_millis(*age) > MAX_LIVE_FEEDBACK_AGE =>
                         {
                             issues.push(format!(
-                                "{arm} feedback is {age} ms old. Inspect the controller and bus."
+                                "{control_group} feedback is {age} ms old. Inspect the controller and bus."
                             ));
                         }
                         Some(_) => {}
@@ -239,8 +245,8 @@ impl GroupConfiguration {
     /// # Errors
     /// Returns the conflicting binding or the first malformed value.
     pub fn validate(&self) -> Result<(), String> {
-        if self.arms.is_empty() {
-            return Err("A controller needs at least one arm.".into());
+        if self.control_groups.is_empty() {
+            return Err("A controller needs at least one control group.".into());
         }
         if let Some(host) = &self.host
             && (!host
@@ -255,20 +261,20 @@ impl GroupConfiguration {
             return Err("Invalid host label".into());
         }
         let mut serials = std::collections::BTreeSet::new();
-        for (name, binding) in &self.arms {
+        for (name, binding) in &self.control_groups {
             if !valid_alias(name) {
-                return Err(format!("Invalid arm name {name}"));
+                return Err(format!("Invalid control group name {name}"));
             }
             if let Some(serial) = &binding.serial
                 && !serials.insert(serial)
             {
-                return Err(format!("More than one arm uses adapter {serial}"));
+                return Err(format!("More than one control group uses adapter {serial}"));
             }
             if let Some(pose) = binding.base_pose
                 && (!pose.position_meters.into_iter().all(f64::is_finite)
                     || !pose.yaw_radians.is_finite())
             {
-                return Err(format!("Arm {name} needs a finite base pose"));
+                return Err(format!("Control group {name} needs a finite base pose"));
             }
         }
         let mut ports = std::collections::BTreeSet::new();
@@ -296,7 +302,7 @@ impl GroupConfiguration {
     /// A change to capture alone can keep an attached controller connected.
     #[must_use]
     pub fn same_controller(&self, other: &Self) -> bool {
-        self.host == other.host && self.arms == other.arms
+        self.host == other.host && self.control_groups == other.control_groups
     }
 }
 
@@ -323,7 +329,7 @@ pub enum DifferenceKind {
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum BindingValue {
     Absent,
-    Arm(ArmBinding),
+    ControlGroup(ControlGroupBinding),
     Camera(CameraBinding),
     Host(String),
 }
@@ -347,8 +353,11 @@ impl GroupConfiguration {
                 .clone()
                 .map_or(BindingValue::Absent, BindingValue::Host),
         )]);
-        for (name, arm) in &self.arms {
-            values.insert(format!("arms.{name}"), BindingValue::Arm(arm.clone()));
+        for (name, control_group) in &self.control_groups {
+            values.insert(
+                format!("control_groups.{name}"),
+                BindingValue::ControlGroup(control_group.clone()),
+            );
         }
         for (name, camera) in &self.cameras {
             values.insert(
@@ -423,7 +432,7 @@ impl ConfigurationPlan {
     /// Rejects malformed or out-of-scope bindings and implicit host transfers.
     pub fn new(
         current: &ConfigurationRevision,
-        provisioned_arms: &[String],
+        provisioned_control_groups: &[String],
         target: GroupConfiguration,
     ) -> Result<Self, String> {
         current.configuration.validate()?;
@@ -436,10 +445,10 @@ impl ConfigurationPlan {
         }
         // WHY: A registered arm is identified by its adapter serial, so any arm
         // that names one can be installed; others must be provisioned here.
-        for (arm, binding) in &target.arms {
-            if binding.serial.is_none() && !provisioned_arms.contains(arm) {
+        for (control_group, binding) in &target.control_groups {
+            if binding.serial.is_none() && !provisioned_control_groups.contains(control_group) {
                 return Err(format!(
-                    "Arm {arm} is outside this controller's inventory. Name its adapter serial."
+                    "Control group {control_group} is outside this controller's inventory. Name its adapter serial."
                 ));
             }
         }
@@ -474,7 +483,11 @@ impl ConfigurationPlan {
             verified_revision: None,
             verified_configuration: None,
         };
-        let reconstructed = Self::new(&base, &status.provisioned_arms, self.target.clone())?;
+        let reconstructed = Self::new(
+            &base,
+            &status.provisioned_control_groups,
+            self.target.clone(),
+        )?;
         if self != &reconstructed {
             return Err("The reviewed effects have changed. Generate a new plan.".into());
         }
@@ -505,7 +518,7 @@ mod tests {
     fn setup(port: &str) -> Result<GroupConfiguration, serde_json::Error> {
         serde_json::from_value(serde_json::json!({
             "host": "Pi4b",
-            "arms": {"left": {}},
+            "control_groups": {"left": {}},
             "cameras": {"wrist": {"port": port}}
         }))
     }
@@ -564,12 +577,12 @@ mod tests {
                 configuration,
             },
             applied_revision: Some(8),
-            provisioned_arms: vec!["left".into()],
-            active_arms: vec!["left".into()],
+            provisioned_control_groups: vec!["left".into()],
+            active_control_groups: vec!["left".into()],
             controller: ControllerStatus::Online,
             configuration_id: Some("bundle".into()),
             motor_runtime_id: None,
-            arm_modes: BTreeMap::from([("left".into(), ArmMode::Disabled)]),
+            control_group_modes: BTreeMap::from([("left".into(), ControlGroupMode::Disabled)]),
             feedback_age_ms: BTreeMap::from([("left".into(), 10)]),
             cameras: BTreeMap::new(),
         })
@@ -580,13 +593,19 @@ mod tests {
         let mut status = live_status()?;
         assert_eq!(status.readiness_issues(), Vec::<String>::new());
         assert!(matches!(
-            status.runtime_bindings().get("arms.left"),
-            Some(BindingValue::Arm(_))
+            status.runtime_bindings().get("control_groups.left"),
+            Some(BindingValue::ControlGroup(_))
         ));
         status.feedback_age_ms.insert("left".into(), 2000);
-        assert!(!status.runtime_bindings().contains_key("arms.left"));
+        assert!(
+            !status
+                .runtime_bindings()
+                .contains_key("control_groups.left")
+        );
         assert_eq!(status.readiness_issues().len(), 1);
-        status.arm_modes.insert("left".into(), ArmMode::Faulted);
+        status
+            .control_group_modes
+            .insert("left".into(), ControlGroupMode::Faulted);
         assert_eq!(status.readiness_issues().len(), 2);
         Ok(())
     }
@@ -596,8 +615,11 @@ mod tests {
     -> Result<(), String> {
         let mut status = live_status().map_err(|error| error.to_string())?;
         let target = setup("first").map_err(|error| error.to_string())?;
-        let plan =
-            ConfigurationPlan::new(&status.desired, &status.provisioned_arms, target.clone())?;
+        let plan = ConfigurationPlan::new(
+            &status.desired,
+            &status.provisioned_control_groups,
+            target.clone(),
+        )?;
         plan.validate_against(&status)?;
         let mut modified = plan.clone();
         modified.replace_controller = !plan.replace_controller;
@@ -608,15 +630,16 @@ mod tests {
         status.desired.revision += 2;
         assert!(plan.validate_against(&status).is_err());
         let mut invalid = plan.target.clone();
-        invalid.arms.insert(
+        invalid.control_groups.insert(
             "right".into(),
-            ArmBinding {
+            ControlGroupBinding {
                 serial: None,
                 base_pose: None,
             },
         );
         assert!(
-            ConfigurationPlan::new(&status.desired, &status.provisioned_arms, invalid).is_err()
+            ConfigurationPlan::new(&status.desired, &status.provisioned_control_groups, invalid)
+                .is_err()
         );
         Ok(())
     }

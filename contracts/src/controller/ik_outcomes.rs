@@ -9,11 +9,11 @@ pub enum IkFailure {
     /// The best pose it found has a joint at its limit, and no step improves it.
     AtJointLimit,
     /// No step improves the best pose it found, away from any limit: the target
-    /// is out of reach, or the arm is in a singular pose that cannot move toward it.
+    /// is out of reach, or the control group is in a singular pose that cannot move toward it.
     Stalled,
     /// It was still improving when it ran out of iterations.
     IterationLimit,
-    /// The target is farther from the arm's first joint than the arm's links
+    /// The target is farther from the control group's first joint than the control group's links
     /// reach; the best pose stretches toward it.
     OutOfReach,
 }
@@ -31,7 +31,7 @@ pub enum OrientationGoal {
     Free,
 }
 
-/// Where a solve left the arm.
+/// Where a solve left the control group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct IkPose {
     pub joints: Vec<f64>,

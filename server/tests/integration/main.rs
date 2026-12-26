@@ -34,16 +34,16 @@ mod controller_records {
         Ok(())
     }
 
-    // WHY: The arm profile every test controller drives without hardware.
-    pub(crate) fn simulated_arm(base_x: Option<f64>) -> serde_json::Value {
-        let mut arm = serde_json::json!({
+    // WHY: The control group profile every test controller drives without hardware.
+    pub(crate) fn simulated_control_group(base_x: Option<f64>) -> serde_json::Value {
+        let mut control_group = serde_json::json!({
             "source": "profile",
             "profile": "so101-sim-only-no-real-arm",
-            "profile_arm": "arm",
+            "profile_control_group": "arm",
         });
         if let Some(x) = base_x {
-            arm["base_pose"] = serde_json::json!({"position_meters": [x, 0.0, 0.0]});
+            control_group["base_pose"] = serde_json::json!({"position_meters": [x, 0.0, 0.0]});
         }
-        arm
+        control_group
     }
 }

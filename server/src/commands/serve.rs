@@ -27,7 +27,7 @@ pub(crate) struct ServeArguments {
     /// `--camera wrist=2 --camera overhead=4`. Use `name=none` to drop a profile camera.
     #[arg(long = "camera", value_parser = parse_camera)]
     pub(crate) cameras: Vec<(String, Option<String>)>,
-    /// Where the arms' configs and a simulator's plant sockets go, as
+    /// Where the control groups' configs and a simulator's plant sockets go, as
     /// `NAME.plant.sock`. Default: a new short directory in `/tmp`, so the socket paths fit.
     #[arg(long)]
     pub(crate) work_directory: Option<PathBuf>,
@@ -37,7 +37,7 @@ pub(crate) struct ServeArguments {
     /// How long to wait for your simulator to connect to each plant socket.
     #[arg(long, default_value_t = 30.0)]
     pub(crate) simulator_connect_seconds: f64,
-    /// How long your simulator may take to answer one step before the arm trips.
+    /// How long your simulator may take to answer one step before the control group trips.
     #[arg(long, default_value_t = 5.0)]
     pub(crate) simulator_reply_seconds: f64,
 }

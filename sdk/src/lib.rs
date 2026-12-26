@@ -26,7 +26,8 @@ mod units;
 
 pub use hebbian_contracts as contracts;
 pub use hebbian_contracts::{
-    ArmCommand, CompiledJob, ExecutionTrace, Job, JobContinuation, JobRun, JobStep, RobotState,
+    CompiledJob, ControlGroupCommand, ExecutionTrace, Job, JobContinuation, JobRun, JobStep,
+    RobotState,
 };
 
 pub use api::{RobotSelector, RuaApi};

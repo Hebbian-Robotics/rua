@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use super::{Begun, BusRecovery, Flow, Runner, runner_for};
-use crate::arm::Now;
 use crate::config::{ControllerConfig, EnableChecks};
+use crate::control_group::Now;
 use crate::control_link::Link;
 use crate::plant::{Feedback, Pacing, Plant, PlantWritePermit, RecoveryObservation};
-use hebbian_contracts::{ArmMode, Command};
-#[path = "inter_arm_tests.rs"]
-mod inter_arm_tests;
+use hebbian_contracts::{Command, ControlGroupMode};
+#[path = "inter_group_tests.rs"]
+mod inter_group_tests;
 
 #[derive(Default, Clone)]
 struct Calls {
@@ -20,7 +20,7 @@ struct Calls {
     recovery_hold: Arc<AtomicU32>,
     position_writes: Arc<AtomicU32>,
     gripper_writes: Arc<AtomicU32>,
-    joint_write_log: Arc<std::sync::Mutex<Vec<inter_arm_tests::ObservedWrite>>>,
+    joint_write_log: Arc<std::sync::Mutex<Vec<inter_group_tests::ObservedWrite>>>,
 }
 
 fn count(counter: &Arc<AtomicU32>) -> u32 {
@@ -111,7 +111,7 @@ impl Plant for ScriptedPlant {
                 .joint_write_log
                 .lock()
                 .unwrap()
-                .push(inter_arm_tests::ObservedWrite {
+                .push(inter_group_tests::ObservedWrite {
                     measured: self.last.positions.clone(),
                     target: positions.to_owned(),
                     accepted: !injected_failure && !self.position_write_fails,
@@ -290,7 +290,7 @@ fn wait_for_enable(
 fn request_enable(runner: &mut Runner<'_, ScriptedPlant>) -> hebbian_contracts::CommandId {
     runner
         .state
-        .arm()
+        .control_group()
         .submit(Command::Enable, Now::current())
         .unwrap()
         .command_id
@@ -399,7 +399,10 @@ fn a_refused_enable_releases_whatever_the_attempt_left_on_and_fails_the_command(
     let command_id = request_enable(&mut runner);
     wait_for_enable(&mut runner, &command_id);
     assert_eq!(count(&calls.release), 1);
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disabled);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disabled
+    );
     assert!(!runner.state.powered());
 }
 
@@ -424,7 +427,10 @@ fn a_clean_enable_turns_torque_on_once_and_powers_the_loop_up() {
     );
     assert_eq!(count(&calls.enable), 1);
     assert!(runner.state.powered());
-    assert_eq!(runner.state.arm().mode(), ArmMode::Holding);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Holding
+    );
 }
 
 fn powered_runner<'a>(
@@ -436,7 +442,7 @@ fn powered_runner<'a>(
     runner.state.power_up(&[0.0, 0.0], None);
     runner
         .state
-        .arm()
+        .control_group()
         .enabled(&[0.0, 0.0], None, Now::current());
     runner
 }
@@ -475,7 +481,10 @@ fn a_lost_bus_recovers_a_verified_hold_without_releasing_torque() {
     }
     cycle(&mut runner);
     assert!(!runner.state.powered());
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disconnected
+    );
     assert_eq!(count(&calls.release), 0);
     assert!(
         runner
@@ -486,7 +495,7 @@ fn a_lost_bus_recovers_a_verified_hold_without_releasing_torque() {
     );
     let refusal = runner
         .state
-        .arm()
+        .control_group()
         .submit(Command::Enable, Now::current())
         .unwrap_err();
     assert!(
@@ -497,16 +506,25 @@ fn a_lost_bus_recovers_a_verified_hold_without_releasing_torque() {
 
     for _ in 0..failed_reconnections {
         cycle(&mut runner);
-        assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+        assert_eq!(
+            runner.state.control_group().mode(),
+            ControlGroupMode::Disconnected
+        );
     }
     cycle(&mut runner);
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disconnected
+    );
     std::thread::sleep(Duration::from_millis(120));
     cycle(&mut runner);
     assert_eq!(count(&calls.release), 0);
     assert_eq!(count(&calls.enable), 0);
     assert!(runner.state.powered());
-    assert_eq!(runner.state.arm().mode(), ArmMode::Holding);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Holding
+    );
 }
 
 #[test]
@@ -536,18 +554,24 @@ fn powered_startup_verifies_the_hold_before_accepting_motion() {
     let mut runner = runner(&mut plant, &config, &link);
     runner.adopt_startup_hold(&mut || Ok(())).unwrap();
     runner.begin_cycle(Duration::from_millis(10), None);
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disconnected
+    );
     let sample = link
         .handle()
         .wait_for_fresh_sample(Duration::from_secs(1))
         .unwrap();
-    assert_eq!(sample.mode, ArmMode::Disconnected);
+    assert_eq!(sample.mode, ControlGroupMode::Disconnected);
     assert!(!sample.idle_disconnected());
     assert_eq!(count(&calls.guard_start), 1);
     assert_eq!(count(&calls.recovery_hold), 1);
     std::thread::sleep(Duration::from_millis(120));
     runner.begin_cycle(Duration::from_millis(10), None);
-    assert_eq!(runner.state.arm().mode(), ArmMode::Holding);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Holding
+    );
     assert_eq!(count(&calls.release), 0);
     assert_eq!(count(&calls.enable), 0);
 }
@@ -565,7 +589,10 @@ fn another_communication_failure_during_recovery_retries_the_full_hold_check() {
     runner.plant.recovery_unanswered_reads = 1;
     runner.begin_cycle(Duration::from_millis(10), None);
     assert!(matches!(runner.recovery, BusRecovery::Reconnecting));
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disconnected
+    );
     runner.begin_cycle(Duration::from_millis(10), None);
     assert!(matches!(runner.recovery, BusRecovery::VerifyingHold { .. }));
     runner.plant.recovery_unanswered_reads = 1;
@@ -575,7 +602,10 @@ fn another_communication_failure_during_recovery_retries_the_full_hold_check() {
     assert!(matches!(runner.recovery, BusRecovery::VerifyingHold { .. }));
     std::thread::sleep(Duration::from_millis(120));
     runner.begin_cycle(Duration::from_millis(10), None);
-    assert_eq!(runner.state.arm().mode(), ArmMode::Holding);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Holding
+    );
     assert_eq!(count(&calls.release), 0);
     assert_eq!(count(&calls.enable), 0);
 }
@@ -614,7 +644,10 @@ fn a_reconnected_bus_with_a_motor_unpowered_does_not_resume_or_release() {
     for _ in 0..3 {
         runner.begin_cycle(Duration::from_millis(10), None);
     }
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disconnected
+    );
     assert!(!runner.state.powered());
     assert!(matches!(
         &runner.recovery,
@@ -625,19 +658,25 @@ fn a_reconnected_bus_with_a_motor_unpowered_does_not_resume_or_release() {
 
     let record = runner
         .state
-        .arm()
+        .control_group()
         .submit(Command::ApproveRecovery, Now::current())
         .unwrap();
     runner.begin_cycle(Duration::from_millis(10), None);
     assert_eq!(count(&calls.enable), 1);
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disconnected
+    );
     std::thread::sleep(Duration::from_millis(120));
     runner.begin_cycle(Duration::from_millis(10), None);
-    assert_eq!(runner.state.arm().mode(), ArmMode::Holding);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Holding
+    );
     assert_eq!(
         runner
             .state
-            .arm()
+            .control_group()
             .record(&record.command_id)
             .unwrap()
             .outcome(),
@@ -660,21 +699,24 @@ fn stopping_an_approved_recovery_keeps_the_arm_paused() {
     runner.begin_cycle(Duration::from_millis(10), None);
     let approval = runner
         .state
-        .arm()
+        .control_group()
         .submit(Command::ApproveRecovery, Now::current())
         .unwrap();
     runner.begin_cycle(Duration::from_millis(10), None);
     runner
         .state
-        .arm()
+        .control_group()
         .submit(Command::Stop, Now::current())
         .unwrap();
     runner.begin_cycle(Duration::from_millis(10), None);
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disconnected);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disconnected
+    );
     assert_eq!(
         runner
             .state
-            .arm()
+            .control_group()
             .record(&approval.command_id)
             .unwrap()
             .outcome(),
@@ -712,7 +754,11 @@ fn a_shutdown_at_the_rest_pose_releases_without_moving() {
     let link = test_link(&config);
     let mut runner = powered_runner(&mut plant, &config, &link);
     let now = Now::current();
-    runner.state.arm().submit(Command::Shutdown, now).unwrap();
+    runner
+        .state
+        .control_group()
+        .submit(Command::Shutdown, now)
+        .unwrap();
     assert!(runner.shutdown_step(now));
     assert_eq!(count(&calls.release), 1);
     assert!(!runner.state.powered());
@@ -727,7 +773,11 @@ fn a_shutdown_away_from_rest_returns_once_and_then_releases() {
     let mut runner = powered_runner(&mut plant, &config, &link);
     let now = Now::current();
     runner.state.previous_command = vec![1.0, 0.0];
-    runner.state.arm().submit(Command::Shutdown, now).unwrap();
+    runner
+        .state
+        .control_group()
+        .submit(Command::Shutdown, now)
+        .unwrap();
     assert!(!runner.shutdown_step(now), "the return to rest begins");
     assert_eq!(
         runner.state.shutdown_return,
@@ -747,14 +797,24 @@ fn shutdown_releases_instead_of_returning_to_rest_outside_joint_limits() {
     let link = test_link(&config);
     let mut runner = powered_runner(&mut plant, &config, &link);
     let now = Now::current();
-    runner.state.arm().enabled(&[2.05, 0.0], None, now);
-    runner.state.arm().set_hold(&[0.0, 0.0]);
-    runner.state.arm().submit(Command::Shutdown, now).unwrap();
+    runner
+        .state
+        .control_group()
+        .enabled(&[2.05, 0.0], None, now);
+    runner.state.control_group().set_hold(&[0.0, 0.0]);
+    runner
+        .state
+        .control_group()
+        .submit(Command::Shutdown, now)
+        .unwrap();
 
     runner.shutdown_step(now);
 
     assert!(!runner.state.powered());
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disabled);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disabled
+    );
     assert_eq!(count(&calls.position_writes), 0);
     assert_eq!(count(&calls.release), 1);
 }
@@ -767,13 +827,23 @@ fn shutdown_can_return_to_a_home_pose_just_outside_joint_limits() {
     let link = test_link(&config);
     let mut runner = powered_runner(&mut plant, &config, &link);
     let now = Now::current();
-    runner.state.arm().enabled(&[2.02, 0.0], None, now);
-    runner.state.arm().set_hold(&[0.0, 0.0]);
-    runner.state.arm().submit(Command::Shutdown, now).unwrap();
+    runner
+        .state
+        .control_group()
+        .enabled(&[2.02, 0.0], None, now);
+    runner.state.control_group().set_hold(&[0.0, 0.0]);
+    runner
+        .state
+        .control_group()
+        .submit(Command::Shutdown, now)
+        .unwrap();
 
     runner.shutdown_step(now);
 
-    assert_eq!(runner.state.arm().mode(), ArmMode::Moving);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Moving
+    );
     assert_eq!(count(&calls.release), 0);
 }
 
@@ -789,16 +859,26 @@ fn a_shutdown_not_requested_or_an_unpowered_arm_does_nothing() {
     assert!(runner.state.powered());
     assert_eq!(count(&calls.release), 0);
 
-    runner.state.arm().submit(Command::Shutdown, now).unwrap();
+    runner
+        .state
+        .control_group()
+        .submit(Command::Shutdown, now)
+        .unwrap();
     assert!(runner.shutdown_step(now));
     assert!(!runner.state.powered());
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disabled);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disabled
+    );
     assert_eq!(count(&calls.release), 1);
     assert_eq!(count(&calls.position_writes), 0);
 
     assert!(!runner.shutdown_step(now));
     assert!(!runner.state.powered());
-    assert_eq!(runner.state.arm().mode(), ArmMode::Disabled);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Disabled
+    );
     assert_eq!(count(&calls.release), 1);
     assert_eq!(count(&calls.position_writes), 0);
 }
@@ -833,7 +913,7 @@ fn the_loop_answers_a_bounded_number_of_requests_each_cycle_and_the_rest_next_cy
     let mut plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &calls);
     let link = test_link(&config);
     let mut runner = runner(&mut plant, &config, &link);
-    let (handle, inbox) = crate::arm_requests::arm_channel();
+    let (handle, inbox) = crate::control_group_requests::control_group_channel();
     runner.inbox = inbox;
     let excess = 6;
     let answers: Vec<_> = (0..crate::control_loop::MAXIMUM_REQUESTS_PER_CYCLE + excess)
@@ -898,7 +978,7 @@ fn malformed_feedback_never_becomes_a_position_or_gripper_write() {
 }
 
 #[test]
-fn every_enable_reading_must_have_the_arms_finite_joint_count() {
+fn every_enable_reading_must_have_the_control_groups_finite_joint_count() {
     for invalid_stage in 1..=3 {
         for positions in [vec![], vec![0.0], vec![f64::NAN, 0.0], vec![0.0; 3]] {
             let mut readings = vec![at([0.0, 0.0]); 4];
@@ -915,7 +995,7 @@ fn every_enable_reading_must_have_the_arms_finite_joint_count() {
 
 fn start_short_move(
     runner: &mut Runner<'_, ScriptedPlant>,
-    group: Option<crate::arm::SynchronizedMoveMembership>,
+    group: Option<crate::control_group::SynchronizedMoveMembership>,
 ) -> hebbian_contracts::CommandId {
     let now = Now::current();
     let plan = hebbian_contracts::CornerPlan {
@@ -939,7 +1019,7 @@ fn start_short_move(
             "move",
             plan,
             hebbian_contracts::JointSpeed::new(0.5).unwrap(),
-            crate::arm::ShortOfTarget::default(),
+            crate::control_group::ShortOfTarget::default(),
             group,
             now,
         )
@@ -973,7 +1053,7 @@ fn a_stalled_move_reports_stopped_short_and_holds_at_feedback() {
 
     let record = runner.state.core.record(&command_id).unwrap();
     assert_eq!(record.outcome(), Some(CommandOutcome::StoppedShort));
-    assert_eq!(runner.state.core.mode(), ArmMode::Holding);
+    assert_eq!(runner.state.core.mode(), ControlGroupMode::Holding);
     assert!(
         runner
             .state
@@ -999,7 +1079,7 @@ fn an_expired_trajectory_brakes_to_a_hold_before_sending_the_target() {
     let command_id = start_short_move(&mut runner, None);
     run_motion_cycle(&mut runner);
     run_motion_cycle(&mut runner);
-    assert_eq!(runner.state.core.mode(), ArmMode::Moving);
+    assert_eq!(runner.state.core.mode(), ControlGroupMode::Moving);
     assert!(runner.state.next_command[0] > 0.0);
 
     // WHY: The delayed cycle exceeds the move's budget while staying within the loop deadline.
@@ -1010,7 +1090,7 @@ fn an_expired_trajectory_brakes_to_a_hold_before_sending_the_target() {
 
     let record = runner.state.core.record(&command_id).unwrap();
     assert_eq!(record.outcome(), Some(CommandOutcome::TimedOut));
-    assert_eq!(runner.state.core.mode(), ArmMode::Holding);
+    assert_eq!(runner.state.core.mode(), ControlGroupMode::Holding);
     assert!((0.0..0.005).contains(&runner.state.next_command[0]));
     for _ in 0..50 {
         run_motion_cycle(&mut runner);
@@ -1135,7 +1215,7 @@ fn a_stream_reports_stopped_only_after_its_braking_write_succeeds() {
 
 #[test]
 fn a_partial_group_write_stops_the_group_without_publishing_completion() {
-    use crate::arm::SynchronizedMoveMembership;
+    use crate::control_group::SynchronizedMoveMembership;
     use crate::control_loop::activity::MotionStatus;
     use crate::control_loop::group::{confirm_group_writes, form_groups, step_groups};
     use hebbian_contracts::CommandOutcome;
@@ -1156,7 +1236,7 @@ fn a_partial_group_write_stops_the_group_without_publishing_completion() {
     runners[1].name = "right".into();
     let membership = SynchronizedMoveMembership {
         id: "formation".into(),
-        arms: vec!["left".into(), "right".into()],
+        control_groups: vec!["left".into(), "right".into()],
     };
     let command_ids: Vec<_> = runners
         .iter_mut()
@@ -1221,7 +1301,7 @@ fn a_partial_group_write_stops_the_group_without_publishing_completion() {
 
 #[test]
 fn inconsistent_group_configuration_fails_all_members_instead_of_waiting_forever() {
-    use crate::arm::{ShortOfTarget, SynchronizedMoveMembership};
+    use crate::control_group::{ShortOfTarget, SynchronizedMoveMembership};
     use hebbian_contracts::{CommandOutcome, CornerPlan, Segment};
     let left_config = config("group-formation-left");
     let right_config = config("group-formation-right");
@@ -1242,7 +1322,7 @@ fn inconsistent_group_configuration_fails_all_members_instead_of_waiting_forever
     right.name = "right".into();
     let membership = SynchronizedMoveMembership {
         id: "formation".into(),
-        arms: vec!["left".into(), "right".into()],
+        control_groups: vec!["left".into(), "right".into()],
     };
     let motion = || CornerPlan {
         peak_speed: 0.5,
@@ -1482,7 +1562,7 @@ fn delayed_braking_feedback(cycles: usize) -> Vec<Feedback> {
 
 #[test]
 fn stopping_a_moving_policy_reach_brakes_smoothly_under_servo_delay() {
-    use crate::arm::ReachGoal;
+    use crate::control_group::ReachGoal;
     use crate::control_loop::activity::Activity;
     use crate::policy::ActiveReach;
     use hebbian_contracts::CommandOutcome;
@@ -1787,7 +1867,7 @@ fn release_runs_while_effort_and_feedback_faults_persist() {
     let mut runner = powered_runner(&mut plant, &config, &link);
     let command_id = runner
         .state
-        .arm()
+        .control_group()
         .submit(Command::Disable, Now::current())
         .unwrap()
         .command_id;
@@ -1817,7 +1897,7 @@ fn shutdown_releases_without_moving_while_fault_persists() {
     runner.state.previous_command = vec![0.5, 0.0];
     runner
         .state
-        .arm()
+        .control_group()
         .submit(Command::Shutdown, Now::current())
         .unwrap();
 
@@ -1905,7 +1985,7 @@ fn shutdown_after_policy_stall_trip_during_motion_releases_without_returning_to_
     let now = Now::current();
     let stream = runner
         .state
-        .arm()
+        .control_group()
         .submit(
             Command::StartLiveMotion {
                 target: hebbian_contracts::LiveTarget::Joints {
@@ -1935,7 +2015,11 @@ fn shutdown_after_policy_stall_trip_during_motion_releases_without_returning_to_
     runner.state.policy_at_full_lead = vec![true, false];
     runner.state.policy_stalled_seconds = vec![0.04, 0.0];
 
-    runner.state.arm().submit(Command::Shutdown, now).unwrap();
+    runner
+        .state
+        .control_group()
+        .submit(Command::Shutdown, now)
+        .unwrap();
 
     let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(20), None) else {
         panic!("active stream cycle trips in finish_cycle before releasing");
@@ -1978,7 +2062,7 @@ fn failed_shutdown_release_faults_arm_and_records_trip() {
     runner.state.previous_command = vec![0.5, 0.0];
     runner
         .state
-        .arm()
+        .control_group()
         .submit(Command::Shutdown, Now::current())
         .unwrap();
 
@@ -1989,7 +2073,10 @@ fn failed_shutdown_release_faults_arm_and_records_trip() {
     assert!(matches!(flow, Flow::End));
     assert!(restart_timer);
     assert!(!runner.state.powered());
-    assert_eq!(runner.state.arm().mode(), ArmMode::Faulted);
+    assert_eq!(
+        runner.state.control_group().mode(),
+        ControlGroupMode::Faulted
+    );
     assert!(
         runner
             .report
@@ -2003,7 +2090,7 @@ fn failed_shutdown_release_faults_arm_and_records_trip() {
 
 #[test]
 fn rejected_group_member_fails_waiting_peers_instead_of_stranding_them() {
-    use crate::arm::{ShortOfTarget, SynchronizedMoveMembership};
+    use crate::control_group::{ShortOfTarget, SynchronizedMoveMembership};
     use hebbian_contracts::{CommandOutcome, CornerPlan, Segment};
 
     let left_config = config("group-reject-left");
@@ -2021,7 +2108,7 @@ fn rejected_group_member_fails_waiting_peers_instead_of_stranding_them() {
     right.name = "right".into();
     let membership = SynchronizedMoveMembership {
         id: "rejected-member-group".into(),
-        arms: vec!["left".into(), "right".into()],
+        control_groups: vec!["left".into(), "right".into()],
     };
     let motion = || CornerPlan {
         peak_speed: 0.5,
@@ -2082,7 +2169,12 @@ fn rejected_group_member_fails_waiting_peers_instead_of_stranding_them() {
 
     let left_record = runners[0].state.core.record(&left_id).unwrap();
     assert_eq!(left_record.outcome(), Some(CommandOutcome::Failed));
-    assert!(left_record.detail().unwrap().contains("The arm is tripped"));
+    assert!(
+        left_record
+            .detail()
+            .unwrap()
+            .contains("The control group is tripped")
+    );
     assert!(matches!(runners[0].state.activity, super::Activity::Idle));
 
     let right_record = runners[1].state.core.record(&right_id).unwrap();
@@ -2115,7 +2207,7 @@ fn soft_trip_during_settling_finishes_queued_replacement_move() {
 
     let replacement = runner
         .state
-        .arm()
+        .control_group()
         .submit(
             Command::Move {
                 label: "replacement".into(),
@@ -2170,7 +2262,7 @@ fn soft_trip_during_settling_finishes_queued_replacement_move() {
         "expected trip reason in stopped replacement detail, got {:?}",
         replacement_record.detail()
     );
-    assert!(runner.state.arm().next_job().is_none());
+    assert!(runner.state.control_group().next_job().is_none());
     assert!(matches!(runner.state.activity, super::Activity::Idle));
 }
 
@@ -2194,13 +2286,13 @@ fn observation_only_plant_refuses_joint_and_gripper_writes() {
             .command(&WRITE_PERMIT, &[0.2], 0.02)
             .unwrap_err()
             .to_string(),
-        "This arm is observation-only"
+        "This control group is observation-only"
     );
     assert_eq!(
         plant
             .command_gripper(&WRITE_PERMIT, 0.5)
             .unwrap_err()
             .to_string(),
-        "This arm is observation-only"
+        "This control group is observation-only"
     );
 }

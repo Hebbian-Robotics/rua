@@ -1,7 +1,7 @@
 use super::activity::{ActiveGroupMember, Activity, GroupReference, MotionStatus};
 use super::runner::{GroupWrite, PendingCycle, Runner};
-use crate::arm::{Now, SynchronizedMoveMembership};
 use crate::config::ControllerConfig;
+use crate::control_group::{Now, SynchronizedMoveMembership};
 use crate::corner_path::{MotionSupervisor, ValidatedPlan};
 use crate::limits::Trip;
 use crate::motion_values::SynchronizedMoveId;
@@ -17,12 +17,15 @@ impl<P: Plant> Runner<'_, P> {
         }
     }
 
-    pub(super) fn last_group_failure(&self, group_id: &SynchronizedMoveId) -> Option<String> {
-        let arm = &self.state.core;
-        let record = arm
+    pub(super) fn last_group_failure(
+        &self,
+        synchronized_move_id: &SynchronizedMoveId,
+    ) -> Option<String> {
+        let control_group = &self.state.core;
+        let record = control_group
             .last_finished()
-            .filter(|record| record.group_id() == Some(group_id.as_str()))
-            .or_else(|| arm.finished_group_record(group_id.as_str()))?;
+            .filter(|record| record.synchronized_move_id() == Some(synchronized_move_id.as_str()))
+            .or_else(|| control_group.finished_group_record(synchronized_move_id.as_str()))?;
         let outcome = record
             .outcome()
             .filter(|outcome| *outcome != CommandOutcome::Completed)?;
@@ -72,7 +75,7 @@ impl ActiveGroup {
             );
             anyhow::ensure!(
                 plan.initial_corner().len() == config.joint_count,
-                "A group member's plan does not match its arm's joint count"
+                "A group member's plan does not match its control group's joint count"
             );
         }
         let joined = |corner: fn(&Segment) -> &Vec<f64>| -> Vec<f64> {
@@ -175,8 +178,8 @@ impl ActiveGroup {
         &self.shares[index]
     }
 
-    fn matches(&self, group_id: &SynchronizedMoveId) -> bool {
-        self.id == *group_id
+    fn matches(&self, synchronized_move_id: &SynchronizedMoveId) -> bool {
+        self.id == *synchronized_move_id
     }
 
     fn step_members<P: Plant>(
@@ -287,7 +290,7 @@ impl ActiveGroup {
             .find_map(|runner| runner.last_group_failure(&self.id))
     }
 
-    // ROBOT-SAFETY: Stop the remaining arms if a member fails and retire the group once no arms follow it.
+    // ROBOT-SAFETY: Stop the remaining control groups if a member fails and retire the group once no control groups follow it.
     fn settle<P: Plant>(&self, runners: &mut [Runner<'_, P>]) -> bool {
         if !self
             .members
@@ -308,7 +311,7 @@ impl ActiveGroup {
     }
 }
 
-// INVARIANT: Start the groups whose arms have all begun their parts. Arms are admitted
+// INVARIANT: Start the groups whose control groups have all begun their parts. Control groups are admitted
 // into a group together, but each begins on its own cycle, so a group forms on
 // the first cycle when all of them have.
 pub(super) fn form_groups<P: Plant>(runners: &mut [Runner<'_, P>], groups: &mut Vec<ActiveGroup>) {
@@ -324,11 +327,11 @@ pub(super) fn form_groups<P: Plant>(runners: &mut [Runner<'_, P>], groups: &mut 
     }
     for membership in candidates {
         let indexes: Option<Vec<usize>> = membership
-            .arms
+            .control_groups
             .iter()
-            .map(|arm| {
+            .map(|control_group| {
                 runners.iter().position(|runner| {
-                    runner.name == *arm
+                    runner.name == *control_group
                         && runner.group_member().is_some_and(|member| {
                             member.group.id == membership.id && member.stop_reason.is_none()
                         })
@@ -339,10 +342,10 @@ pub(super) fn form_groups<P: Plant>(runners: &mut [Runner<'_, P>], groups: &mut 
             // ROBOT-SAFETY: If any member already failed, stopped, or was rejected before
             // group formation, stop the waiting peers cleanly instead of stranding them in
             // Activity::Group.
-            let failed_member = membership.arms.iter().find_map(|arm| {
+            let failed_member = membership.control_groups.iter().find_map(|control_group| {
                 runners
                     .iter()
-                    .find(|runner| runner.name == *arm)
+                    .find(|runner| runner.name == *control_group)
                     .and_then(|runner| runner.last_group_failure(&membership.id))
             });
             if let Some(detail) = failed_member {

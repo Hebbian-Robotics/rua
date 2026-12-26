@@ -28,9 +28,9 @@ const ARCHIVE_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 pub struct TelemetryArguments {
     #[arg(long, default_value = "http://127.0.0.1:8792")]
     server_url: String,
-    /// Provisioned controller membership, including inactive arms.
-    #[arg(long = "expected-controller-arm")]
-    expected_controller_arms: Vec<String>,
+    /// Provisioned controller membership, including inactive control groups.
+    #[arg(long = "expected-control-group")]
+    expected_control_groups: Vec<String>,
 }
 
 /// Follow server telemetry independently of `LiveKit` publishing.
@@ -244,7 +244,7 @@ fn recording_verdict(
     } else if let Some(error) = capture_error {
         json!({"status": "incomplete", "reason": error.to_string()})
     } else if controller_interrupted {
-        json!({"status": "incomplete", "reason": "The motor controller was unavailable during the recording; arm telemetry has a gap"})
+        json!({"status": "incomplete", "reason": "The motor controller was unavailable during the recording; control group telemetry has a gap"})
     } else {
         json!({"status": "complete"})
     }

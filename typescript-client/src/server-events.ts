@@ -37,7 +37,7 @@ export type IncomingServerMessage =
 function parseServerMessage(payload: unknown): IncomingServerMessage {
   const { kind } = serverMessageEnvelope.parse(payload);
   if (kind === "resync_required") return { kind };
-  // WHY: Arm frames are consumed by the Rust SDK. This SDK uses server state.
+  // WHY: Control group frames are consumed by the Rust SDK. This SDK uses server state.
   if (kind === "frame") return { kind: "ignored_frame" };
   const schema = serverMessagesByKind.get(kind);
   if (schema === undefined) return { kind: "unknown", wireKind: kind };

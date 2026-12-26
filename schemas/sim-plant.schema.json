@@ -24,11 +24,11 @@
   ],
   "$defs": {
     "SimHello": {
-      "description": "The simulator's first line: who it is, and where the arm starts.",
+      "description": "The simulator's first line: who it is, and where the control group starts.",
       "type": "object",
       "properties": {
         "joint_names": {
-          "description": "The URDF joint names the simulator serves: the arm's, then the gripper's\nwhen it has one. They must equal the controller's driven joints.",
+          "description": "The URDF joint names the simulator serves: the control group's, then the gripper's\nwhen it has one. They must equal the controller's driven joints.",
           "type": "array",
           "items": {
             "type": "string"
@@ -71,7 +71,7 @@
           "default": null
         },
         "positions": {
-          "description": "The arm's joints, in the order of the hello's `joint_names`.",
+          "description": "The control group's joints, in the order of the hello's `joint_names`.",
           "type": "array",
           "items": {
             "type": "number",
@@ -107,7 +107,7 @@
           "default": null
         },
         "positions": {
-          "description": "Position targets for the arm's joints.",
+          "description": "Position targets for the control group's joints.",
           "type": "array",
           "items": {
             "type": "number",
@@ -115,7 +115,7 @@
           }
         },
         "powered": {
-          "description": "Whether the arm's actuators have torque. When unpowered, the arm moves\nunder gravity, passive forces and contacts without actuator torque.",
+          "description": "Whether the control group's actuators have torque. When unpowered, the control group moves\nunder gravity, passive forces and contacts without actuator torque.",
           "type": "boolean"
         },
         "seconds": {

@@ -42,7 +42,7 @@ fn print_register_table(ids: &[u8], registers: &[(String, Result<Vec<i64>, Strin
     }
 }
 
-pub(crate) fn check_arm(config_path: &Path) -> anyhow::Result<()> {
+pub(crate) fn check_control_group(config_path: &Path) -> anyhow::Result<()> {
     inspect_hardware(&load_config(config_path)?, print_inspection)
 }
 
@@ -109,7 +109,7 @@ struct PolicyReplayStep {
 #[derive(Deserialize)]
 struct PolicyReplay {
     urdf: PathBuf,
-    arm_joints: Vec<String>,
+    motion_joints: Vec<String>,
     tool_link: String,
     onnx: PathBuf,
     steps: Vec<PolicyReplayStep>,
@@ -117,7 +117,7 @@ struct PolicyReplay {
 
 pub(crate) fn replay_policy(trace_path: &Path) -> anyhow::Result<()> {
     let replay: PolicyReplay = read_json(trace_path)?;
-    let robot = Robot::load(&replay.urdf, &replay.arm_joints)?;
+    let robot = Robot::load(&replay.urdf, &replay.motion_joints)?;
     let mut network = Policy::load(&replay.onnx, &replay.urdf)?;
     let results = replay
         .steps
@@ -139,7 +139,7 @@ pub(crate) fn replay_policy(trace_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn disable_arm(config_path: &Path) -> anyhow::Result<()> {
+pub(crate) fn disable_control_group(config_path: &Path) -> anyhow::Result<()> {
     release_hardware(&load_config(config_path)?)
 }
 
@@ -152,7 +152,7 @@ pub(crate) fn check_config(config_path: &Path) -> anyhow::Result<()> {
 pub(crate) fn print_profile_config(
     profile_name: &str,
     selection: &crate::so101::SelectionArguments,
-    arm: &str,
+    control_group: &str,
     profile_directory: Option<&Path>,
     urdf_limits: bool,
 ) -> anyhow::Result<()> {
@@ -168,7 +168,7 @@ pub(crate) fn print_profile_config(
     };
     let config = profile::controller_config(
         &robot_profile,
-        arm,
+        control_group,
         joint_limits,
         &hebbian_rua_so101::calibration::lerobot_calibration_root(),
     )?;

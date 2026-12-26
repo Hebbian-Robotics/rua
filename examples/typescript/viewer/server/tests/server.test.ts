@@ -34,7 +34,7 @@ function app(environment: NodeJS.ProcessEnv = { OPENAI_API_KEY: "key" }) {
 }
 
 const body = JSON.stringify({
-  arm: "follower",
+  control_group: "follower",
   task: "t",
   settings: { provider: "openai", model: "gpt-6.2-astra" },
 });
@@ -95,14 +95,14 @@ test("bad bodies and unknown runs are refused with a detail", async () => {
   for (const settings of [{ model: "gpt-6.2-astra" }, { provider: "openai" }]) {
     const response = await server.request("/api/runs", {
       ...post,
-      body: JSON.stringify({ arm: "follower", task: "t", settings }),
+      body: JSON.stringify({ control_group: "follower", task: "t", settings }),
     });
     expect(response.status).toBe(400);
   }
   const unsupported = await server.request("/api/runs", {
     ...post,
     body: JSON.stringify({
-      arm: "follower",
+      control_group: "follower",
       task: "t",
       settings: {
         provider: "gemini",
@@ -118,7 +118,7 @@ test("bad bodies and unknown runs are refused with a detail", async () => {
   const noUltrafast = await server.request("/api/runs", {
     ...post,
     body: JSON.stringify({
-      arm: "follower",
+      control_group: "follower",
       task: "t",
       settings: {
         provider: "anthropic",

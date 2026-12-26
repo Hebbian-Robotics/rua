@@ -80,7 +80,7 @@ def ready_session(lines: Iterator[str]) -> str:
         event = json.loads(line.removeprefix("data: "))
         if event["kind"] == "session":
             session_id = event["id"]
-        if event["kind"] == "state" and event["state"]["arms"]:
+        if event["kind"] == "state" and event["state"]["control_groups"]:
             assert isinstance(session_id, str)
             return session_id
     pytest.fail("Viewer stream ended before it reported server state")
@@ -116,16 +116,16 @@ def test_a_viewer_move_completes_after_its_tab_disconnects(
                 operator_lines = operator.iter_lines()
                 operator_id = ready_session(operator_lines)
                 request(operator_id, kind="connect", record=False).raise_for_status()
-                arm = server.get("/state").json()["arms"][0]
-                first_joint, *remaining_joints = arm["measured_joints"]
+                control_group = server.get("/state").json()["control_groups"][0]
+                first_joint, *remaining_joints = control_group["measured_joints"]
                 run_id = str(uuid4())
                 move_response = requests.submit(
                     request,
                     operator_id,
                     kind="send",
                     operationId=run_id,
-                    arm=arm["arm"],
-                    expectedRevision=arm["revision"],
+                    control_group=control_group["control_group"],
+                    expectedRevision=control_group["revision"],
                     command={
                         "kind": "move_to_joints",
                         "joints": [first_joint + 0.2, *remaining_joints],

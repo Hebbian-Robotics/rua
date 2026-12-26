@@ -326,7 +326,7 @@ mod tests {
             workspace_id: "workspace".to_owned(),
             alias: alias.map(str::to_owned),
             location_name: None,
-            arms: Vec::new(),
+            control_groups: Vec::new(),
             cameras: None,
             readiness: hebbian_contracts::RobotReadiness::Ready,
             reservation: hebbian_contracts::RobotReservation::Available,

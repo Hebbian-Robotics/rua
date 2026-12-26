@@ -52,7 +52,10 @@ async fn run() -> ExitCode {
     if executable.as_deref().is_some_and(|name| name == "rua auth") {
         return hosted::run_auth(arguments).await;
     }
-    if executable.as_deref().is_some_and(|name| name == "rua arms") {
+    if executable
+        .as_deref()
+        .is_some_and(|name| name == "rua control-groups")
+    {
         return hosted::run(arguments).await;
     }
     if executable
@@ -85,7 +88,7 @@ async fn run() -> ExitCode {
         .subcommand(configuration::Configuration::command())
         .subcommand(operator::command())
         .subcommand(hosted::auth_command())
-        .subcommand(hosted::arms_command())
+        .subcommand(hosted::control_groups_command())
         .subcommand(hosted::workspaces_command())
         .subcommand(hosted::select_command())
         .no_binary_name(true)
@@ -149,8 +152,8 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
         return exit_code;
     }
     let cli = Cli::from_arg_matches_mut(matches).unwrap_or_else(|error| error.exit());
-    if let Some(arm) = duplicate_expected_revision(&cli.expected_revision) {
-        eprintln!("error: duplicate --expected-revision for arm {arm:?}");
+    if let Some(control_group) = duplicate_expected_revision(&cli.expected_revision) {
+        eprintln!("error: duplicate --expected-revision for control group {control_group:?}");
         return ExitCode::from(2);
     }
     // WHY: The compact view drops record IDs, and history searches need session IDs.
@@ -192,7 +195,7 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
 async fn run_hosted_command(matches: &clap::ArgMatches) -> Option<ExitCode> {
     match matches.subcommand()? {
         ("auth", arguments) => Some(hosted::run_auth_matches(arguments).await),
-        ("arms", arguments) => Some(hosted::run_arms_matches(arguments).await),
+        ("control-groups", arguments) => Some(hosted::run_control_groups_matches(arguments).await),
         ("workspaces", arguments) => Some(hosted::run_workspaces_matches(arguments).await),
         _ => None,
     }
@@ -260,11 +263,11 @@ async fn dispatch(
         Command::Describe => json_value(&server.describe_robot().await?),
         Command::State => json_value(&server.get_state().await?),
         Command::Observation {
-            arm,
+            control_group,
             camera,
             optional_camera,
             output,
-        } => capture_observation(server, arm, camera, optional_camera, &output).await,
+        } => capture_observation(server, control_group, camera, optional_camera, &output).await,
         Command::Debug(DebugCommand::Operation { id }) => {
             json_value(&server.get_operation(&id).await?)
         }
@@ -283,17 +286,28 @@ async fn dispatch(
         Command::Disconnect { all } => {
             connection::disconnect(server, all, session.connection.as_ref()).await
         }
-        Command::Enable { arm } => json_value(&server.enable_with(&arm, options()).await?),
-        Command::ApproveRecovery { arm } => {
-            json_value(&server.approve_recovery_with(&arm, options()).await?)
+        Command::Enable { control_group } => {
+            json_value(&server.enable_with(&control_group, options()).await?)
         }
-        Command::Disable { arm, immediately } => json_value(&if immediately {
-            server.disable_immediately_with(&arm, options()).await?
+        Command::ApproveRecovery { control_group } => json_value(
+            &server
+                .approve_recovery_with(&control_group, options())
+                .await?,
+        ),
+        Command::Disable {
+            control_group,
+            immediately,
+        } => json_value(&if immediately {
+            server
+                .disable_immediately_with(&control_group, options())
+                .await?
         } else {
-            server.disable_with(&arm, options()).await?
+            server.disable_with(&control_group, options()).await?
         }),
-        Command::Stop { arm } => json_value(&server.stop(&arm).await?),
-        Command::ClearFault { arm } => json_value(&server.clear_fault_with(&arm, options()).await?),
+        Command::Stop { control_group } => json_value(&server.stop(&control_group).await?),
+        Command::ClearFault { control_group } => {
+            json_value(&server.clear_fault_with(&control_group, options()).await?)
+        }
         Command::PreviewPose { input } => {
             let request: PreviewBatchInput = read_json(&input)?;
             let candidates = request
@@ -302,7 +316,7 @@ async fn dispatch(
                 .map(|candidate| (candidate.label, candidate.pose))
                 .collect();
             let results = server
-                .preview_pose_candidates(&request.arm, candidates)
+                .preview_pose_candidates(&request.control_group, candidates)
                 .await?;
             json_value(&PosePreviewBatchResponse { results })
         }
@@ -338,14 +352,14 @@ fn job_wait_failure(handle: &JobRunHandle, error: Error) -> Failure {
 
 async fn capture_observation(
     server: &RuaClient,
-    arm: Vec<String>,
+    control_group: Vec<String>,
     camera: Vec<String>,
     optional_camera: Vec<String>,
     output: &Path,
 ) -> Result<Value, Failure> {
     let answer = server
         .capture_observation_http(&ObservationRequest {
-            arms: arm,
+            control_groups: control_group,
             required_cameras: parse_camera_names(camera)?,
             optional_cameras: parse_camera_names(optional_camera)?,
             wait: None,
@@ -362,7 +376,7 @@ async fn capture_observation(
                 json!({"status": "observation_captured", "state": state, "cameras": frames, "missing_optional_cameras": missing_optional_cameras}),
             )
         }
-        other @ (ObservationAnswer::ObservationArmDisconnected { .. }
+        other @ (ObservationAnswer::ObservationControlGroupDisconnected { .. }
         | ObservationAnswer::ObservationRevisionChanged { .. }
         | ObservationAnswer::ObservationRequiredCameraUnavailable { .. }
         | ObservationAnswer::ObservationRecoveryEnded { .. }
@@ -459,7 +473,7 @@ fn compilation_outcome(outcome: CompilationOutcome) -> Result<Value, Failure> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreviewBatchInput {
-    arm: String,
+    control_group: String,
     poses: Vec<PreviewCandidateInput>,
 }
 
@@ -480,19 +494,23 @@ async fn job(
         JobCommand::Run {
             path,
             input_native,
-            arm,
+            control_group,
             interactive: _,
             takeover,
             camera,
             purpose,
             submission,
         } => {
-            if let Some(arm) = arm {
+            if let Some(control_group) = control_group {
                 return interactive::run(
                     server,
-                    &arm,
+                    &control_group,
                     takeover,
-                    session.options.expected_revisions.get(&arm).copied(),
+                    session
+                        .options
+                        .expected_revisions
+                        .get(&control_group)
+                        .copied(),
                 )
                 .await;
             }

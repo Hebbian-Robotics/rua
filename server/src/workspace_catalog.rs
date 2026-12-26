@@ -6,8 +6,8 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use hebbian_contracts::{
-    AccountTokenMetadata, AccountTokenScope, AssignWorkspaceArmRequest, ControllerDescriptor,
-    UpdateWorkspaceMemberRequest, WorkspaceMembership,
+    AccountTokenMetadata, AccountTokenScope, AssignWorkspaceControlGroupRequest,
+    ControllerDescriptor, UpdateWorkspaceMemberRequest, WorkspaceMembership,
 };
 use tokio::runtime::Handle;
 use uuid::Uuid;
@@ -62,7 +62,7 @@ impl Actor {
 #[derive(Default)]
 pub struct CatalogView {
     pub workspaces: Vec<WorkspaceMembership>,
-    pub arms: Vec<CatalogArm>,
+    pub control_groups: Vec<CatalogControlGroup>,
     pub robots: Vec<RobotIdentity>,
 }
 
@@ -108,12 +108,12 @@ pub struct RobotIdentity {
     pub alias: Option<String>,
 }
 
-pub struct CatalogArm {
+pub struct CatalogControlGroup {
     pub id: String,
     pub name: String,
     pub workspace_id: String,
     pub controller_id: String,
-    pub server_arm: String,
+    pub server_control_group: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -216,11 +216,11 @@ pub trait WorkspaceCatalog: Send + Sync {
 
     async fn create_workspace_as(&self, actor: &Actor, name: &str) -> Response;
 
-    async fn assign_arm_as(
+    async fn assign_control_group_as(
         &self,
         actor: &Actor,
         workspace: Uuid,
-        input: AssignWorkspaceArmRequest,
+        input: AssignWorkspaceControlGroupRequest,
     ) -> Response;
 
     // WHY: A deployment can limit when a workspace uses its robots. The server asks

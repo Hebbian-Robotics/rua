@@ -77,7 +77,7 @@ enum CameraAction {
 
 #[derive(Subcommand)]
 enum RobotAction {
-    /// List robots sharing a board, an arm's USB controller or a camera with this robot.
+    /// List robots sharing a board, a control group's USB controller or a camera with this robot.
     Related {
         robot_id: String,
         /// Ignore corrections and relate robots by shared parts only.

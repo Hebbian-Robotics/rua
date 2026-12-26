@@ -8,12 +8,12 @@ use super::{
     Calls, FollowWrites, ScriptedPlant, at, config, count, powered_runner, request_enable, runner,
     test_link,
 };
-use crate::arm::{Now, ShortOfTarget, SynchronizedMoveMembership};
+use crate::control_group::{Now, ShortOfTarget, SynchronizedMoveMembership};
 use crate::control_loop::runner::Begun;
-use crate::control_loop::{InterArmGuard, Runner, run_runner_cycles};
+use crate::control_loop::{InterGroupGuard, Runner, run_runner_cycles};
 use crate::plant::Pacing;
-use crate::self_collision::{GroupCollisionArm, SelfCollisionGuard};
-use hebbian_contracts::{ArmMode, Command, CornerPlan, JointSpeed, Segment};
+use crate::self_collision::{CollisionParticipant, SelfCollisionGuard};
+use hebbian_contracts::{Command, ControlGroupMode, CornerPlan, JointSpeed, Segment};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,11 +25,11 @@ pub(super) struct ObservedWrite {
     pub(super) accepted: bool,
 }
 
-fn models() -> GroupCollisionArm {
+fn models() -> CollisionParticipant {
     model_with_driven_joints(&["a".into(), "b".into()])
 }
 
-fn model_with_driven_joints(driven_joints: &[String]) -> GroupCollisionArm {
+fn model_with_driven_joints(driven_joints: &[String]) -> CollisionParticipant {
     let urdf = r#"<robot name="inter-arm">
         <link name="base"/><link name="arm"/>
         <link name="tip"><collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>
@@ -40,36 +40,46 @@ fn model_with_driven_joints(driven_joints: &[String]) -> GroupCollisionArm {
     let path = dir.path().join("inter-arm.urdf");
     std::fs::write(&path, urdf).unwrap();
     let robot = crate::robot::Robot::load(&path, driven_joints).unwrap();
-    GroupCollisionArm {
+    CollisionParticipant {
         guard: Arc::new(SelfCollisionGuard::new(Arc::new(robot), 0.003, &[]).unwrap()),
         base: Isometry3::identity(),
         gripper_angle: None,
     }
 }
 
-fn attach(runner: &mut Runner<'_, ScriptedPlant>, name: &str, model: &GroupCollisionArm) {
+fn attach(runner: &mut Runner<'_, ScriptedPlant>, name: &str, model: &CollisionParticipant) {
     runner.name = name.to_owned();
     runner.state.core.group_collision = Some(model.clone());
     runner.state.self_collision = Some(model.guard.clone());
 }
 
-fn overlaps(arm: &GroupCollisionArm, target: &[f64], sibling: &GroupCollisionArm) -> bool {
+fn overlaps(
+    control_group: &CollisionParticipant,
+    target: &[f64],
+    sibling: &CollisionParticipant,
+) -> bool {
     let mut workspace = CollisionWorkspace::default();
     workspace
-        .scene_collision(&[arm.body(target), sibling.body(&[0.0, 0.0])], 0.003)
+        .scene_collision(
+            &[control_group.body(target), sibling.body(&[0.0, 0.0])],
+            0.003,
+        )
         .unwrap()
         .is_some_and(|hit| hit.bodies == [0, 1])
 }
 
 fn poses_overlap(
-    arm: &GroupCollisionArm,
+    control_group: &CollisionParticipant,
     target: &[f64],
-    sibling: &GroupCollisionArm,
+    sibling: &CollisionParticipant,
     sibling_target: &[f64],
 ) -> bool {
     let mut workspace = CollisionWorkspace::default();
     workspace
-        .scene_collision(&[arm.body(target), sibling.body(sibling_target)], 0.003)
+        .scene_collision(
+            &[control_group.body(target), sibling.body(sibling_target)],
+            0.003,
+        )
         .unwrap()
         .is_some_and(|hit| hit.bodies == [0, 1])
 }
@@ -98,12 +108,12 @@ fn stream_to(positions: Vec<f64>, id: Option<CommandId>) -> Command {
 
 #[test]
 fn inter_arm_rejects_overlapping_targets_from_two_moving_arms() {
-    verify_two_moving_arms(Duration::from_secs(1));
+    verify_two_moving_control_groups(Duration::from_secs(1));
 }
 
 #[test]
 fn inter_arm_budget_exhaustion_allows_both_moving_arms_to_write() {
-    verify_two_moving_arms(Duration::ZERO);
+    verify_two_moving_control_groups(Duration::ZERO);
 }
 
 #[test]
@@ -146,7 +156,7 @@ fn candidate_budget_miss_preserves_an_earlier_overlap_hold() {
                 .unwrap();
             let Begun::Pending(pending) = runner.begin_cycle(config.control_timing.period, None)
             else {
-                panic!("expected a prepared arm cycle");
+                panic!("expected a prepared control group cycle");
             };
             let cycle = runner.prepare_cycle_checked(pending, None, |_, _, _| Ok(()));
             // WHY: The candidate-stage test uses exact targets independent of stream ramp-up.
@@ -155,7 +165,7 @@ fn candidate_budget_miss_preserves_an_earlier_overlap_hold() {
         })
         .collect();
     let budget = Duration::from_secs(1);
-    let mut guard = InterArmGuard::new(budget);
+    let mut guard = InterGroupGuard::new(budget);
     let mut pairs = 0;
     guard.check_candidates_with_timer(&mut runners, &mut prepared, || {
         let elapsed = if pairs == 0 { Duration::ZERO } else { budget };
@@ -189,7 +199,7 @@ fn candidate_budget_miss_preserves_an_earlier_overlap_hold() {
     }
 }
 
-fn verify_two_moving_arms(budget: Duration) {
+fn verify_two_moving_control_groups(budget: Duration) {
     let config = config("cross-targets");
     let left_link = test_link(&config);
     let right_link = test_link(&config);
@@ -250,7 +260,7 @@ fn verify_two_moving_arms(budget: Duration) {
     assert!(poses_overlap(&left_model, &target, &right_model, &target));
 
     let mut runners = vec![left, right];
-    let mut guard = InterArmGuard::new(budget);
+    let mut guard = InterGroupGuard::new(budget);
     run(&mut runners, &mut guard);
 
     let left_writes = left_calls.joint_write_log.lock().unwrap();
@@ -285,11 +295,11 @@ fn verify_two_moving_arms(budget: Duration) {
             .all(|(left, right)| {
                 !poses_overlap(&left_model, &left.target, &right_model, &right.target)
             }),
-        "a pair of overlapping arm targets was written"
+        "a pair of overlapping control group targets was written"
     );
 }
 
-fn run(runners: &mut [Runner<'_, ScriptedPlant>], guard: &mut InterArmGuard) {
+fn run(runners: &mut [Runner<'_, ScriptedPlant>], guard: &mut InterGroupGuard) {
     run_runner_cycles(
         runners,
         Some(Duration::from_millis(1800)),
@@ -340,7 +350,7 @@ fn verify_enabling_sibling(fail_read: bool) {
         .submit(stream(None), Now::current())
         .unwrap();
     let mut runners = vec![left, right];
-    let mut guard = InterArmGuard::new(Duration::from_secs(1));
+    let mut guard = InterGroupGuard::new(Duration::from_secs(1));
     run(&mut runners, &mut guard);
 
     let enable = runners[1].state.core.record(&enable_id).unwrap();
@@ -397,7 +407,7 @@ fn verify_stream(case: Scenario) {
     });
     let mut left = powered_runner(&mut left_plant, &config, &left_link);
     let mut right = runner(&mut right_plant, &config, &right_link);
-    assert_eq!(right.state.core.mode(), ArmMode::Disabled);
+    assert_eq!(right.state.core.mode(), ControlGroupMode::Disabled);
     let left_model = models();
     let mut right_model = left_model.clone();
     let clear = matches!(case, Scenario::Clear | Scenario::ReadFailure);
@@ -436,16 +446,19 @@ fn verify_stream(case: Scenario) {
     }
     runners.push(right);
     let mut guard = if matches!(case, Scenario::ExpiredBudget) {
-        InterArmGuard::new(Duration::ZERO)
+        InterGroupGuard::new(Duration::ZERO)
     } else {
-        InterArmGuard::new(Duration::from_secs(1))
+        InterGroupGuard::new(Duration::from_secs(1))
     };
     run(&mut runners, &mut guard);
     assert_eq!(
         guard.misses.geometry_pairs,
         u64::from(matches!(case, Scenario::GeometryFailure))
     );
-    assert_eq!(runners.last().unwrap().state.core.mode(), ArmMode::Disabled);
+    assert_eq!(
+        runners.last().unwrap().state.core.mode(),
+        ControlGroupMode::Disabled
+    );
     let left = &mut runners[0];
     assert_eq!(count(&right_calls.position_writes), 0);
     assert_eq!(count(&right_calls.gripper_writes), 0);
@@ -491,7 +504,7 @@ fn verify_stream(case: Scenario) {
     assert_eq!(receipt.outcome(), Some(CommandOutcome::Tripped));
     let detail = receipt.detail().unwrap();
     let candidate_json = detail
-        .strip_prefix("Inter-arm overlap between left:tip and right:tip at ")
+        .strip_prefix("Inter-group overlap between left:tip and right:tip at ")
         .unwrap();
     let rejected: Vec<f64> = serde_json::from_str(candidate_json).unwrap();
     assert!(overlaps(&left_model, &rejected, &right_model));
@@ -551,10 +564,11 @@ fn verify_stream(case: Scenario) {
 }
 
 fn group_move(
-    arm: &mut Runner<'_, ScriptedPlant>,
+    control_group: &mut Runner<'_, ScriptedPlant>,
     membership: &SynchronizedMoveMembership,
 ) -> CommandId {
-    arm.state
+    control_group
+        .state
         .core
         .submit_move(
             "group move",
@@ -608,7 +622,7 @@ fn inter_arm_checks_other_pairs_when_sibling_feedback_is_missing() {
 }
 
 #[test]
-fn inter_arm_holds_when_geometry_fails() {
+fn inter_group_holds_when_geometry_fails() {
     verify_stream(Scenario::GeometryFailure);
 }
 
@@ -625,7 +639,7 @@ fn inter_arm_coordinated_peer_brakes_after_the_clash_cycle() {
     let mut right_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &right_calls);
     let mut obstacle_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &obstacle_calls);
     // WHY: Advance the coordinated move by one nominal step per read so a host scheduling
-    // delay cannot trip both arms before the simulated collision.
+    // delay cannot trip both control groups before the simulated collision.
     for plant in [&mut left_plant, &mut right_plant, &mut obstacle_plant] {
         plant.pacing = Pacing::RepliesAtClockSpeed;
     }
@@ -644,12 +658,12 @@ fn inter_arm_coordinated_peer_brakes_after_the_clash_cycle() {
     attach(&mut obstacle, "obstacle", &obstacle_model);
     let membership = SynchronizedMoveMembership {
         id: "guard".into(),
-        arms: vec!["left".to_owned(), "right".to_owned()],
+        control_groups: vec!["left".to_owned(), "right".to_owned()],
     };
     let left_id = group_move(&mut left, &membership);
     let right_id = group_move(&mut right, &membership);
     let mut runners = vec![left, right, obstacle];
-    let mut guard = InterArmGuard::new(Duration::from_secs(1));
+    let mut guard = InterGroupGuard::new(Duration::from_secs(1));
     run(&mut runners, &mut guard);
     assert_eq!(guard.misses.geometry_pairs, 0);
 

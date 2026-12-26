@@ -3,8 +3,8 @@ mod trajectory;
 
 use super::TrajectoryTracking;
 use super::tool_pose::ToolPose;
-use crate::arm::{ArmCore, Now, StreamGoal};
 use crate::config::ControllerConfig;
+use crate::control_group::{ControlGroupCore, Now, StreamGoal};
 use crate::gripper::GripperController;
 use crate::limits::{Trip, check_effort, validated_tracking_error};
 use crate::motion_guards::{
@@ -39,22 +39,22 @@ pub(super) enum MotionPlan {
 
 #[derive(Default)]
 pub(super) struct MotionEffects {
-    waypoint_gripper: Option<crate::arm::GripperTarget>,
+    waypoint_gripper: Option<crate::control_group::GripperTarget>,
     checkpoints: Vec<Checkpoint>,
     completion: Option<MotionCompletion>,
 }
 
 pub(super) enum MotionOutput {
     None,
-    Arm(MotionEffects),
-    Group(MotionEffects),
+    Independent(MotionEffects),
+    Synchronized(MotionEffects),
 }
 
 impl MotionOutput {
     pub(super) fn ends_motion(&self) -> bool {
         match self {
             Self::None => false,
-            Self::Arm(effects) | Self::Group(effects) => effects.completion.is_some(),
+            Self::Independent(effects) | Self::Synchronized(effects) => effects.completion.is_some(),
         }
     }
 }
@@ -94,7 +94,7 @@ pub(super) struct PolicyStallLimit {
 pub(super) struct Loop<'a> {
     trajectory_tracking: TrajectoryTracking,
     pub(super) config: &'a ControllerConfig,
-    pub(super) core: ArmCore,
+    pub(super) core: ControlGroupCore,
     pub(super) filter: ReferenceFilter,
     pub(super) guard: Option<SurfaceGuard>,
     pub(super) self_collision: Option<std::sync::Arc<SelfCollisionGuard>>,
@@ -121,8 +121,8 @@ pub(super) struct Loop<'a> {
     pub(super) next_command: Vec<f64>,
     pub(super) reference: Reference,
     pub(super) hold_at: Option<Vec<f64>>,
-    // INVARIANT: Why the arm last tripped, while the check that tripped it still fails.
-    // A tripped arm already holds; tripping again would move that hold point
+    // INVARIANT: Why the control group last tripped, while the check that tripped it still fails.
+    // A tripped control group already holds; tripping again would move that hold point
     // and repeat the event. It also refuses new motion until the check passes.
     pub(super) tripped: Option<Trip>,
     pub(super) shutdown_return: ShutdownReturn,
@@ -131,14 +131,15 @@ pub(super) struct Loop<'a> {
 }
 
 impl Loop<'_> {
-    pub(super) fn arm(&mut self) -> &mut ArmCore {
+    pub(super) fn control_group(&mut self) -> &mut ControlGroupCore {
         &mut self.core
     }
 
     pub(super) fn powered(&self) -> bool {
         matches!(
             self.core.mode(),
-            hebbian_contracts::ArmMode::Holding | hebbian_contracts::ArmMode::Moving
+            hebbian_contracts::ControlGroupMode::Holding
+                | hebbian_contracts::ControlGroupMode::Moving
         )
     }
 
@@ -226,7 +227,7 @@ impl Loop<'_> {
         self.pending_policy_at_full_lead.fill(false);
         self.hold_at = Some(feedback.positions.clone());
         self.activity = Activity::Idle;
-        // ROBOT-SAFETY: A trip during shutdown disables return-to-rest so the arm releases in
+        // ROBOT-SAFETY: A trip during shutdown disables return-to-rest so the control group releases in
         // place even if transient trip inputs (like policy stall) clear after holding.
         if self.core.shutdown_requested() {
             self.shutdown_return = ShutdownReturn::SkippedAfterTrip;
@@ -264,7 +265,7 @@ impl Loop<'_> {
         feedback: &Feedback,
     ) -> Result<f64, String> {
         if let Some(reason) = &self.tripped {
-            return Err(format!("The arm is tripped: {reason}"));
+            return Err(format!("The control group is tripped: {reason}"));
         }
         let mut last_safe = measured;
         for fraction in crate::robot::path_sample_fractions(&[measured], &[requested]) {
@@ -360,7 +361,7 @@ impl Loop<'_> {
     // ROBOT-SAFETY: When stopping or timing out a moving policy command, seed the braking filter
     // from measured position and velocity rather than the policy's target-lead setpoint (which
     // would sit past the static tracking margin) or a zero-velocity snap (which would trip
-    // ExcessLag as the arm coasts through servo delay).
+    // ExcessLag as the control group coasts through servo delay).
     pub(super) fn prepare_policy_braking_hold(
         &mut self,
         outcome: CommandOutcome,
@@ -424,7 +425,9 @@ impl Loop<'_> {
             } else {
                 self.prepare_stop_write(Vec::new(), "Stopped".into())
             };
-            return Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)));
+            return Ok(MotionPlan::ReferenceReady(MotionOutput::Independent(
+                effects,
+            )));
         }
         let command_id = stream.command_id.as_str();
         let timed_out = self.core.stream_timed_out(command_id, now.instant);
@@ -441,7 +444,9 @@ impl Loop<'_> {
                 } else {
                     self.prepare_stop_write(Vec::new(), detail)
                 };
-                Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)))
+                Ok(MotionPlan::ReferenceReady(MotionOutput::Independent(
+                    effects,
+                )))
             }
             Some(_) if self.core.stream_finish_requested(command_id) => {
                 let detail = "Stream released".to_owned();
@@ -454,7 +459,9 @@ impl Loop<'_> {
                 } else {
                     self.prepare_braking_hold(Vec::new(), CommandOutcome::Completed, detail)
                 };
-                Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)))
+                Ok(MotionPlan::ReferenceReady(MotionOutput::Independent(
+                    effects,
+                )))
             }
             Some((
                 StreamGoal::Joints {
@@ -491,7 +498,7 @@ impl Loop<'_> {
         let stop = self.core.stop_requested();
         let effects = match self.activity {
             Activity::Motion(_) => {
-                MotionOutput::Arm(self.motion_reference(interval, feedback, stop)?)
+                MotionOutput::Independent(self.motion_reference(interval, feedback, stop)?)
             }
             Activity::Group(_) => self.group_reference(feedback, stop, group)?,
             Activity::Stream(_) => return self.stream_reference(feedback, stop, now),
@@ -545,7 +552,7 @@ impl Loop<'_> {
 
 pub(super) fn initialize_loop<'a>(
     config: &'a ControllerConfig,
-    mut core: ArmCore,
+    mut core: ControlGroupCore,
     first: &Feedback,
     trajectory_tracking: TrajectoryTracking,
 ) -> anyhow::Result<Loop<'a>> {
@@ -553,7 +560,7 @@ pub(super) fn initialize_loop<'a>(
     let reference = Reference::at_rest(&first.positions, None);
     let self_collision = build_self_collision(config, robot.as_ref())?.map(std::sync::Arc::new);
     if let (Some(guard), Some(base)) = (&self_collision, &config.base_pose) {
-        core.group_collision = Some(crate::self_collision::GroupCollisionArm {
+        core.group_collision = Some(crate::self_collision::CollisionParticipant {
             guard: guard.clone(),
             base: crate::kinematics::base_pose_isometry(base),
             gripper_angle: first.gripper_angle,

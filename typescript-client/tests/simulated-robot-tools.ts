@@ -28,7 +28,7 @@ const session = await connection.connectToRobot({ record: false });
 const robot = createRobotTools({
   tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],
   connection,
-  arm: "arm",
+  control_group: "arm",
 });
 try {
   const cancellation = new AbortController();
@@ -50,7 +50,7 @@ try {
           reportError: assert.fail,
         },
         async (task) => {
-          const tools = task.robotTools({ arm: "arm" });
+          const tools = task.robotTools({ control_group: "arm" });
           await tools.execute([
             {
               id: "slow-move",
@@ -91,7 +91,9 @@ try {
   assert.ok(context.jointNames.length > 0);
   assert.ok(context.description);
   const state = await connection.state();
-  const enabled = state.arms.find((arm) => arm.arm === "arm");
+  const enabled = state.control_groups.find(
+    (control_group) => control_group.control_group === "arm",
+  );
   assert.ok(enabled);
   const [stale] = await robot.execute(
     [
@@ -101,7 +103,7 @@ try {
         arguments: {},
       },
     ],
-    { arm: enabled.revision + 1 },
+    { control_group: enabled.revision + 1 },
   );
   assert.equal(stale?.interrupted, true);
   assert.equal(stale.jobOutcome?.kind, "refused");
@@ -112,7 +114,7 @@ try {
   const position = enabled.tool?.position;
   assert.ok(position);
   const httpPreviews = await connection.previewPoses({
-    arm: "arm",
+    control_group: "arm",
     poses: [{ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", pose: { position } }],
   });
   assert.equal(
@@ -220,8 +222,8 @@ try {
     gripperModel.steps[0]?.[0]?.record.joint_speed_degrees_per_second,
     Math.round(context.maxJointSpeedDegreesPerSecond * 10) / 10,
   );
-  const homeJoints = (await connection.state()).arms.find(
-    (arm) => arm.arm === "arm",
+  const homeJoints = (await connection.state()).control_groups.find(
+    (control_group) => control_group.control_group === "arm",
   )?.rest_pose;
   assert.ok(homeJoints);
   const displacedJoints = [...homeJoints];
@@ -279,8 +281,8 @@ try {
   const missing = await queryHistory({ run_id: "missing-run" });
   assert.equal(missing.isError, true);
   assert.match(missing.text, /404/);
-  const beforeRehome = (await connection.state()).arms.find(
-    (arm) => arm.arm === "arm",
+  const beforeRehome = (await connection.state()).control_groups.find(
+    (control_group) => control_group.control_group === "arm",
   );
   assert.ok(beforeRehome);
   const openingBeforeRehome = beforeRehome.gripper_opening;
@@ -293,8 +295,8 @@ try {
     );
   });
   const rehome = await connection.startJobExecution(
-    { steps: [{ arms: { arm: { kind: "rehome" } } }] },
-    "Return the arm to its saved home pose.",
+    { steps: [{ control_groups: { control_group: { kind: "rehome" } } }] },
+    "Return the control group to its saved home pose.",
   );
   const rehomed = await rehome.wait();
   assert.equal(rehomed.phase.state, "completed");
@@ -307,8 +309,8 @@ try {
       (joint, index) => Math.abs(joint - (homeJoints[index] ?? 0)) < 0.02,
     ),
   );
-  const rehomedOpening = (await connection.state()).arms.find(
-    (arm) => arm.arm === "arm",
+  const rehomedOpening = (await connection.state()).control_groups.find(
+    (control_group) => control_group.control_group === "arm",
   )?.gripper_opening;
   assert.ok(rehomedOpening != null);
   assert.ok(Math.abs(rehomedOpening - savedOpening) < 0.02);

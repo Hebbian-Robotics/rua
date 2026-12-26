@@ -1,7 +1,9 @@
 use std::time::Instant;
 
-use super::state::{ArmCore, ArmTask, CommandState};
-use super::types::{ArmFault, GripperTarget, Now, Observation, Poses, PowerState, ShutdownState};
+use super::state::{CommandState, ControlGroupCore, ControlGroupTask};
+use super::types::{
+    ControlGroupFault, GripperTarget, Now, Observation, Poses, PowerState, ShutdownState,
+};
 use hebbian_contracts::{Checkpoint, CommandOutcome, GripperResult};
 
 #[derive(Clone, Copy)]
@@ -10,7 +12,7 @@ enum FaultKind {
     Disconnected,
 }
 
-impl ArmCore {
+impl ControlGroupCore {
     pub(crate) fn observe(
         &mut self,
         sampled_at: Now,
@@ -85,7 +87,7 @@ impl ArmCore {
         }
     }
 
-    pub(crate) fn next_job(&mut self) -> Option<ArmTask> {
+    pub(crate) fn next_job(&mut self) -> Option<ControlGroupTask> {
         let job = match std::mem::replace(&mut self.command_state, CommandState::Idle) {
             CommandState::Queued(job) => job,
             other @ (CommandState::Idle
@@ -260,7 +262,7 @@ impl ArmCore {
         self.cancel_queued(
             now,
             match kind {
-                FaultKind::HardFault => "Stopped before start because the arm faulted",
+                FaultKind::HardFault => "Stopped before start because the control group faulted",
                 FaultKind::Disconnected => "The bus stopped answering",
             },
         );
@@ -275,7 +277,7 @@ impl ArmCore {
             .chain(cleanup_errors.iter().cloned())
             .collect::<Vec<_>>()
             .join("; ");
-        let fault = ArmFault {
+        let fault = ControlGroupFault {
             detail: detail.clone(),
             entered_at: now.instant,
         };

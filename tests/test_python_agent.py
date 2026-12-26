@@ -32,7 +32,7 @@ from hebbian_rua.client.contract.server_api import (
     JobRunCanceled,
     JobRunRunning,
 )
-from tests.fixture_server import ARM, running_server
+from tests.fixture_server import CONTROL_GROUP, running_server
 from tests.fixture_server_http import scripted_http_server, state_message
 
 
@@ -55,7 +55,7 @@ def test_cancelling_python_agent_task_stops_its_running_job(
                 async with agent_task(
                     client, description, task_id=task_id, report_error=pytest.fail
                 ) as task:
-                    tools = task.robot_tools(RobotTools(client, ARM))
+                    tools = task.robot_tools(RobotTools(client, CONTROL_GROUP))
                     await tools.execute(
                         [
                             RobotToolCall(
@@ -96,14 +96,14 @@ def test_cancelling_python_agent_task_stops_its_running_job(
 
 
 @pytest.mark.server
-def test_python_agent_records_a_task_with_an_unknown_arm(
+def test_python_agent_records_a_task_with_an_unknown_control_group(
     server_binary: Path,
 ) -> None:
     task = "hold the workspace pose"
 
     async def exercise(url: str) -> None:
         async with RuaClient(url) as client, client.session(record=False):
-            with pytest.raises(LookupError, match="no arm unknown"):
+            with pytest.raises(LookupError, match="no control group unknown"):
                 await run_task(
                     client,
                     "openai",
@@ -180,8 +180,8 @@ def test_finish_reports_completion_and_rejects_combined_robot_actions(
                 RuaClient(server.server) as client,
                 client.session(record=False),
             ):
-                robot = AgentRobotTools(client, ARM)
-                before = await client.arm(ARM).state()
+                robot = AgentRobotTools(client, CONTROL_GROUP)
+                before = await client.control_group(CONTROL_GROUP).state()
                 finish = RobotToolCall(
                     "finish",
                     "finish",
@@ -201,7 +201,7 @@ def test_finish_reports_completion_and_rejects_combined_robot_actions(
                     assert result.is_error
                     assert "Call finish alone" in result.text
                 assert robot.finish is None
-                after = await client.arm(ARM).state()
+                after = await client.control_group(CONTROL_GROUP).state()
                 assert after.gripper_opening == before.gripper_opening
                 assert after.last_command == before.last_command
 
@@ -453,4 +453,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             assert block["type"] == "text"
             observation = block["text"]
             assert [output["is_error"] for output in outputs] == [False, False, True]
-    assert json.loads(observation)["arms"][0]["sampled_unix_nano"] == "2000000000"
+    assert (
+        json.loads(observation)["control_groups"][0]["sampled_unix_nano"]
+        == "2000000000"
+    )

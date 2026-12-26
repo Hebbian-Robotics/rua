@@ -1,18 +1,18 @@
-//! Arm feedback frames and motion inputs shared by the server and controller.
+//! Control group feedback frames and motion inputs shared by the server and controller.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ArmMode, ArmRecoveryIssue, CommandRecord, CornerPlan, JointSpeed, PathLimited, PoseLimited,
-    UnixNanos,
+    CommandRecord, ControlGroupMode, ControlGroupRecoveryIssue, CornerPlan, JointSpeed,
+    PathLimited, PoseLimited, UnixNanos,
 };
 
-/// One arm's part of a grouped move: a single straight run from where the arm
+/// One control group's part of a grouped move: a single straight run from where the control group
 /// holds to its target.
 #[derive(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ArmMove {
-    pub arm: String,
+pub struct ControlGroupMove {
+    pub control_group: String,
     pub plan: CornerPlan,
     /// The speed the plan was made at, after clamping; recorded.
     pub joint_speed: JointSpeed,
@@ -27,15 +27,15 @@ pub const MAX_LIVE_FEEDBACK_AGE: std::time::Duration = std::time::Duration::from
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sample {
     pub cycle: u64,
-    pub mode: ArmMode,
+    pub mode: ControlGroupMode,
     /// The command being carried out, when one is.
     pub active_command: Option<String>,
     /// The segment of the active motion being followed.
     pub segment: Option<String>,
-    /// Where the arm holds between commands, which a plan must start from; only
+    /// Where the control group holds between commands, which a plan must start from; only
     /// while the motors are enabled.
     pub hold_pose: Option<Vec<f64>>,
-    /// Where the arm rested unpowered when it was enabled; shutdown returns there.
+    /// Where the control group rested unpowered when it was enabled; shutdown returns there.
     pub rest_pose: Option<Vec<f64>>,
     /// Measured jaw angle saved for rehome planning inside the server.
     #[serde(skip)]
@@ -47,7 +47,7 @@ pub struct Sample {
     /// Each arm joint's load, in percent of the servo's rated load.
     pub efforts: Vec<f64>,
     /// The last reading of each driven motor, the gripper's last; empty in
-    /// simulation. Sent while tripped too, so a holding arm that heats shows.
+    /// simulation. Sent while tripped too, so a holding control group that heats shows.
     pub temperatures_celsius: Vec<f64>,
     /// The supply voltage each driven motor last reported, as the temperatures.
     pub voltages_volts: Vec<f64>,
@@ -57,7 +57,7 @@ pub struct Sample {
     /// The protective check currently preventing new motion, if any.
     #[serde(default)]
     pub active_trip: Option<String>,
-    pub recovery_issue: Option<ArmRecoveryIssue>,
+    pub recovery_issue: Option<ControlGroupRecoveryIssue>,
     /// Positive evidence from the motor loop that the bus was lost with torque
     /// disabled. A powered hold under inspection also reports disconnected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -67,11 +67,11 @@ pub struct Sample {
 
 impl Sample {
     /// An idle motor loop reporting an unavailable servo bus.
-    // WHY: A disconnected arm repeats its last reading. A fault in it, such as the low
-    // voltage of a power switch, says nothing about the arm now.
+    // WHY: A disconnected control group repeats its last reading. A fault in it, such as the low
+    // voltage of a power switch, says nothing about the control group now.
     #[must_use]
     pub fn idle_disconnected(&self) -> bool {
-        self.mode == ArmMode::Disconnected
+        self.mode == ControlGroupMode::Disconnected
             && self.disconnected_while_disabled
             && self.active_command.is_none()
             && self.recovery_issue.is_none()
@@ -83,7 +83,7 @@ impl Sample {
     pub fn blank() -> Self {
         Self {
             cycle: 0,
-            mode: ArmMode::Disabled,
+            mode: ControlGroupMode::Disabled,
             active_command: None,
             segment: None,
             hold_pose: None,
@@ -140,9 +140,9 @@ pub enum Event {
         /// The newest sequence number issued; subscribing after it misses nothing.
         seq: u64,
         sample: Option<Sample>,
-        mode: ArmMode,
+        mode: ControlGroupMode,
         fault: Option<String>,
-        /// The commands the arm still remembers, oldest first, as they stand.
+        /// The commands the control group still remembers, oldest first, as they stand.
         records: Vec<CommandRecord>,
         /// The retained log, oldest first.
         log: Vec<Frame>,
@@ -159,23 +159,23 @@ pub enum Event {
     /// A command's record changed: accepted, started, a checkpoint, ended.
     #[schemars(title = "Record")]
     Record(CommandRecord),
-    /// The arm changed mode.
+    /// The control group changed mode.
     #[schemars(title = "Mode")]
     Mode {
-        mode: ArmMode,
+        mode: ControlGroupMode,
         /// Why, after a fault.
         fault: Option<String>,
     },
     /// A request that was not acted on, when it carried no request id to reply to.
     #[schemars(title = "Rejected")]
     Rejected { reason: String },
-    /// A safety check stopped the arm, which holds where it is. Reported once
+    /// A safety check stopped the control group, which holds where it is. Reported once
     /// each time a check starts failing.
     #[schemars(title = "Tripped")]
     Tripped { reason: String },
-    /// The server lost its motor-controller process; the arm's torque is unknown.
+    /// The server lost its motor-controller process; the control group's torque is unknown.
     ControllerUnavailable { reason: String },
-    /// A fresh controller passed startup checks and the arm is disabled.
+    /// A fresh controller passed startup checks and the control group is disabled.
     ControllerAvailable,
 }
 
@@ -212,7 +212,7 @@ impl LoggedEvent {
     }
 
     #[must_use]
-    pub fn mode(mode: ArmMode, fault: Option<String>) -> Self {
+    pub fn mode(mode: ControlGroupMode, fault: Option<String>) -> Self {
         Self(Event::Mode { mode, fault })
     }
 

@@ -52,7 +52,7 @@ pub use session::{
     CONNECTION_REQUIRED, ClientAccount, ClientConnection, ClientIdentity, RobotSessions,
     SessionOrigin, SessionRecord,
 };
-pub use state::{arm_state, server_state};
+pub use state::{control_group_state, server_state};
 pub use submissions::{CommandOutcomeUnknown, RequestError};
 
 // WHY: These are not part of the request, so a retry from another connection still
@@ -66,10 +66,10 @@ pub struct SubmissionContext {
 #[derive(Clone, Debug)]
 pub enum WorkAuthority {
     Client(Option<hebbian_contracts::ConnectionId>),
-    // ROBOT-SAFETY: Disabling an arm never needs a session, so neither does the
-    // return home that comes first. The ticket cancels it if anyone stops the arm.
+    // ROBOT-SAFETY: Disabling a control group never needs a session, so neither does the
+    // return home that comes first. The ticket cancels it if anyone stops the control group.
     ReturnHome {
-        arm: String,
+        control_group: String,
         ticket: GenerationTicket,
     },
 }
@@ -199,10 +199,10 @@ impl JobRuntime {
     // supersedes this assignment. Keep feedback and explicit disable available.
     pub fn invalidate_assignment(&self) {
         self.assignment_invalidated.cancel();
-        if let Some(arms) = self.arms() {
-            for (arm, link) in arms {
+        if let Some(control_groups) = self.control_groups() {
+            for (control_group, link) in control_groups {
                 if let Err(error) = link.interrupt(None) {
-                    tracing::warn!(%arm, detail = %error.detail, "Cannot queue stop on superseded controller");
+                    tracing::warn!(%control_group, detail = %error.detail, "Cannot queue stop on superseded controller");
                 }
             }
         }
@@ -257,12 +257,15 @@ impl JobRuntime {
             return Ok(());
         }
         let unavailable = "Waiting for fresh feedback from the assigned controller";
-        let Some(arms) = self.arms().filter(|arms| !arms.is_empty()) else {
+        let Some(control_groups) = self
+            .control_groups()
+            .filter(|control_groups| !control_groups.is_empty())
+        else {
             return Err(unavailable);
         };
         let deadline = tokio::time::Instant::now() + MAX_LIVE_FEEDBACK_AGE;
-        for arm in arms.values() {
-            let Some(view) = tokio::time::timeout_at(deadline, arm.view())
+        for control_group in control_groups.values() {
+            let Some(view) = tokio::time::timeout_at(deadline, control_group.view())
                 .await
                 .ok()
                 .flatten()
@@ -276,10 +279,12 @@ impl JobRuntime {
                 return Err(unavailable);
             }
             match view.sample.map(|sample| sample.mode) {
-                Some(hebbian_contracts::ArmMode::Faulted) => {
+                Some(hebbian_contracts::ControlGroupMode::Faulted) => {
                     return Err("Resolve the controller fault before starting new work");
                 }
-                None | Some(hebbian_contracts::ArmMode::Disconnected) => return Err(unavailable),
+                None | Some(hebbian_contracts::ControlGroupMode::Disconnected) => {
+                    return Err(unavailable);
+                }
                 Some(_) => {}
             }
         }
@@ -303,7 +308,7 @@ impl JobRuntime {
         self.job_history.get()
     }
 
-    // INVARIANT: Attach before installing arms, so motion cannot begin without its history.
+    // INVARIANT: Attach before installing control groups, so motion cannot begin without its history.
     pub fn attach_job_history(&self, path: &Path, sources: HistorySources) -> anyhow::Result<()> {
         self.job_history
             .set(JobHistory::open(path, sources)?)
@@ -322,14 +327,14 @@ impl JobRuntime {
     }
 
     #[must_use]
-    pub fn arms(&self) -> Option<&BTreeMap<String, LinkHandle>> {
+    pub fn control_groups(&self) -> Option<&BTreeMap<String, LinkHandle>> {
         self.assignment.get().map(|assignment| &assignment.links)
     }
 
     fn assigned_control_groups(&self) -> Result<&ControlGroupAssignment, JobError> {
         self.assignment
             .get()
-            .ok_or(JobError::Unavailable("Robot arms are not ready"))
+            .ok_or(JobError::Unavailable("Robot control groups are not ready"))
     }
 
     // INVARIANT: Publish the links and their shared authority as one assignment.
@@ -343,20 +348,26 @@ impl JobRuntime {
             .is_ok()
     }
 
-    pub fn attach_arms(&self, arms: BTreeMap<String, LinkHandle>, authority: Arc<MotionAuthority>) {
-        if !self.install_control_groups(arms.clone(), authority) {
+    pub fn attach_control_groups(
+        &self,
+        control_groups: BTreeMap<String, LinkHandle>,
+        authority: Arc<MotionAuthority>,
+    ) {
+        if !self.install_control_groups(control_groups.clone(), authority) {
             return;
         }
-        let snapshot_arms = arms.clone();
+        let snapshot_control_groups = control_groups.clone();
         let snapshot_events = Arc::clone(&self.events);
         self.tasks
             .spawn(self.retired.clone().run_until_cancelled_owned(async move {
                 let mut interval = tokio::time::interval(Duration::from_millis(100));
                 loop {
                     interval.tick().await;
-                    if let Ok(Some(state)) =
-                        tokio::time::timeout(Duration::from_secs(3), server_state(&snapshot_arms))
-                            .await
+                    if let Ok(Some(state)) = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        server_state(&snapshot_control_groups),
+                    )
+                    .await
                     {
                         snapshot_events.publish(ServerMessage::State {
                             state: Box::new(state),
@@ -366,8 +377,8 @@ impl JobRuntime {
                     }
                 }
             }));
-        for (arm_name, link) in arms {
-            let arm_events = Arc::clone(&self.events);
+        for (control_group_name, link) in control_groups {
+            let control_group_events = Arc::clone(&self.events);
             let event_link = link.clone();
             self.tasks
                 .spawn(self.retired.clone().run_until_cancelled_owned(async move {
@@ -375,21 +386,20 @@ impl JobRuntime {
                         let (client, mut frames) = event_link.connect(4096);
                         event_link.snapshot(client);
                         while let Some(frame) = frames.recv().await {
-                            arm_events.publish(ServerMessage::Frame {
-                                arm: arm_name.clone(),
+                            control_group_events.publish(ServerMessage::Frame {
+                                control_group: control_group_name.clone(),
                                 frame: Box::new(frame),
                             });
                         }
                         event_link.disconnect(client);
-                        arm_events.resync_arm(arm_name.clone());
+                        control_group_events.resync_control_group(control_group_name.clone());
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 }));
-            self.tasks.spawn(
-                self.retired
-                    .clone()
-                    .run_until_cancelled_owned(interlocks::watch_arm(link, self.admission.clone())),
-            );
+            self.tasks
+                .spawn(self.retired.clone().run_until_cancelled_owned(
+                    interlocks::watch_control_group(link, self.admission.clone()),
+                ));
         }
     }
 
@@ -439,13 +449,17 @@ mod event_http_tests {
         .unwrap()
     }
 
-    fn attach_arm(server: &HttpServer, arm: &str) -> (Link, ControllerEndpoint) {
+    fn attach_control_group(
+        server: &HttpServer,
+        control_group: &str,
+    ) -> (Link, ControllerEndpoint) {
         let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
         let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
-        server
-            .job_runtime()
-            .attach_arms(BTreeMap::from([(arm.to_owned(), link.handle())]), authority);
+        server.job_runtime().attach_control_groups(
+            BTreeMap::from([(control_group.to_owned(), link.handle())]),
+            authority,
+        );
         (link, endpoint)
     }
 
@@ -529,7 +543,7 @@ mod event_http_tests {
     #[test]
     fn http_stream_resumes_after_the_delivered_event() {
         let server = server();
-        let (link, _endpoint) = attach_arm(&server, "replayed");
+        let (link, _endpoint) = attach_control_group(&server, "replayed");
         let mut link = Some(link);
         let url = format!("http://{}/events", server.local_address());
         let client = reqwest::Client::new();
@@ -578,12 +592,15 @@ mod event_http_tests {
                     "event {sequence} was not after cursor sequence {previous_sequence}: {raw}"
                 );
                 previous_sequence = sequence;
-                if data["kind"] == "resync_required" && data["arm"] == "replayed" {
+                if data["kind"] == "resync_required" && data["control_group"] == "replayed" {
                     saw_replayed_resync = true;
                     break;
                 }
             }
-            assert!(saw_replayed_resync, "the arm resync was not replayed");
+            assert!(
+                saw_replayed_resync,
+                "the control group resync was not replayed"
+            );
         });
         server.close();
     }
@@ -603,7 +620,7 @@ mod event_http_tests {
                 reqwest::StatusCode::SERVICE_UNAVAILABLE
             );
 
-            let (link, _endpoint) = attach_arm(&server, "snapshot-arm");
+            let (link, _endpoint) = attach_control_group(&server, "snapshot-arm");
             wait_for_event_stream(&client, &url).await;
             for headers in [vec![], vec![("Last-Event-ID", "old-instance:1")]] {
                 let mut request = client.get(&url);
@@ -622,17 +639,21 @@ mod event_http_tests {
                 assert!(
                     items.iter().any(|item| {
                         item["kind"] == "state"
-                            && item["state"]["arms"].as_array().is_some_and(|arms| {
-                                arms.iter().any(|arm| arm["arm"] == "snapshot-arm")
-                            })
+                            && item["state"]["control_groups"].as_array().is_some_and(
+                                |control_groups| {
+                                    control_groups.iter().any(|control_group| {
+                                        control_group["control_group"] == "snapshot-arm"
+                                    })
+                                },
+                            )
                     }),
-                    "snapshot lacks the production-published arm state: {snapshot}"
+                    "snapshot lacks the production-published control group state: {snapshot}"
                 );
                 assert!(
-                    items
-                        .iter()
-                        .any(|item| { item["kind"] == "frame" && item["arm"] == "snapshot-arm" }),
-                    "snapshot lacks the production-published arm frame: {snapshot}"
+                    items.iter().any(|item| {
+                        item["kind"] == "frame" && item["control_group"] == "snapshot-arm"
+                    }),
+                    "snapshot lacks the production-published control group frame: {snapshot}"
                 );
             }
 

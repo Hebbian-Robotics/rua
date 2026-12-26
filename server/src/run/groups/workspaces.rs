@@ -12,7 +12,8 @@ mod tokens;
 mod viewers;
 
 use crate::workspace_catalog::{
-    Actor, CatalogArm, CatalogView, RobotIdentity, WorkspaceCatalogFactory, workspace_unavailable,
+    Actor, CatalogControlGroup, CatalogView, RobotIdentity, WorkspaceCatalogFactory,
+    workspace_unavailable,
 };
 pub(super) use catalog::Catalog;
 use identity::Provider as WorkspaceIdentityProvider;
@@ -31,9 +32,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    AssignWorkspaceArmRequest, ControllerDescriptor, CreateWorkspaceRequest, MembershipChange,
-    UpdateWorkspaceMemberRequest, WorkspaceArm, WorkspaceArms, WorkspaceAssignments,
-    WorkspaceMembership, WorkspaceMemberships, WorkspaceRole, WorkspaceSummary,
+    AssignWorkspaceControlGroupRequest, ControllerDescriptor, CreateWorkspaceRequest,
+    MembershipChange, UpdateWorkspaceMemberRequest, WorkspaceAssignments, WorkspaceControlGroup,
+    WorkspaceControlGroups, WorkspaceMembership, WorkspaceMemberships, WorkspaceRole,
+    WorkspaceSummary,
 };
 use rusqlite::{Connection, params};
 use tokio::sync::OnceCell;
@@ -154,14 +156,14 @@ struct Workspaces {
 }
 
 impl CatalogView {
-    // INVARIANT: A robot belongs to a workspace only while every one of its arms does.
+    // INVARIANT: A robot belongs to a workspace only while every one of its control groups does.
     fn controller_workspace(&self, controller: &ControllerDescriptor) -> Option<&str> {
         let mut workspace = None;
-        for role in &controller.arm_ids {
-            let mut matches = self
-                .arms
-                .iter()
-                .filter(|arm| arm.controller_id == controller.id && &arm.server_arm == role);
+        for role in &controller.control_group_ids {
+            let mut matches = self.control_groups.iter().filter(|control_group| {
+                control_group.controller_id == controller.id
+                    && &control_group.server_control_group == role
+            });
             let owner = matches.next()?.workspace_id.as_str();
             if matches.next().is_some() || workspace.is_some_and(|previous| previous != owner) {
                 return None;
@@ -200,7 +202,7 @@ fn account_routes(token_issuer: tokens::TokenIssuer) -> Router<Workspaces> {
         .merge(tokens::api_routes(token_issuer))
         .route("/v1/workspaces", post(create))
         .route("/v1/workspaces/{workspace_id}/members", post(update_member))
-        .route("/v1/workspaces/{workspace_id}/arms", post(assign))
+        .route("/v1/workspaces/{workspace_id}/control-groups", post(assign))
         .layer(DefaultBodyLimit::max(4096))
 }
 
@@ -216,7 +218,10 @@ fn robot_routes(
         )
         .route("/v1/workspaces", get(list))
         .route("/v1/workspaces/assignments", get(assignments))
-        .route("/v1/workspaces/{workspace_id}/arms", get(workspace_arms))
+        .route(
+            "/v1/workspaces/{workspace_id}/control-groups",
+            get(workspace_control_groups),
+        )
         .merge(super::client_version::protect(
             robots::routes()
                 .merge(recordings::routes(provider.clone()))
@@ -568,10 +573,10 @@ async fn assignments(
         .iter()
         .map(|membership| membership.workspace.id.as_str())
         .collect();
-    let arms = view.assigned_arms(|workspace| visible.contains(workspace));
+    let control_groups = view.assigned_control_groups(|workspace| visible.contains(workspace));
     Json(WorkspaceAssignments {
         workspaces: view.workspaces,
-        arms,
+        control_groups,
     })
     .into_response()
 }
@@ -608,7 +613,7 @@ async fn create_workspace(
 fn read_assignments(
     database: &Connection,
     controllers: &[ControllerDescriptor],
-) -> Result<Vec<CatalogArm>> {
+) -> Result<Vec<CatalogControlGroup>> {
     let mut statement = database.prepare("SELECT arm_id, workspace_id FROM arm_assignments")?;
     let assignments = statement
         .query_map([], |row| {
@@ -619,13 +624,19 @@ fn read_assignments(
     Ok(controllers
         .iter()
         .flat_map(|controller| {
-            controller.arm_ids.iter().map(|arm_id| CatalogArm {
-                id: arm_id.clone(),
-                name: arm_id.clone(),
-                controller_id: controller.id.clone(),
-                workspace_id: assignments.get(arm_id).unwrap_or(&default).clone(),
-                server_arm: arm_id.clone(),
-            })
+            controller
+                .control_group_ids
+                .iter()
+                .map(|control_group_id| CatalogControlGroup {
+                    id: control_group_id.clone(),
+                    name: control_group_id.clone(),
+                    controller_id: controller.id.clone(),
+                    workspace_id: assignments
+                        .get(control_group_id)
+                        .unwrap_or(&default)
+                        .clone(),
+                    server_control_group: control_group_id.clone(),
+                })
         })
         .collect())
 }
@@ -635,7 +646,7 @@ fn catalog_failure(error: &anyhow::Error) -> Response {
     workspace_unavailable()
 }
 
-async fn workspace_arms(
+async fn workspace_control_groups(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
     Path(workspace_id): Path<Uuid>,
@@ -653,12 +664,15 @@ async fn workspace_arms(
     {
         return participant_error(StatusCode::NOT_FOUND, "Workspace unavailable");
     }
-    let arms = view.assigned_arms(|workspace| workspace == workspace_id);
-    Json(WorkspaceArms { arms }).into_response()
+    let control_groups = view.assigned_control_groups(|workspace| workspace == workspace_id);
+    Json(WorkspaceControlGroups { control_groups }).into_response()
 }
 
 impl CatalogView {
-    fn assigned_arms(&self, include_workspace: impl Fn(&str) -> bool) -> Vec<WorkspaceArm> {
+    fn assigned_control_groups(
+        &self,
+        include_workspace: impl Fn(&str) -> bool,
+    ) -> Vec<WorkspaceControlGroup> {
         let robot_ids: BTreeMap<_, _> = self
             .robots
             .iter()
@@ -669,15 +683,18 @@ impl CatalogView {
                 )
             })
             .collect();
-        self.arms
+        self.control_groups
             .iter()
-            .filter(|arm| include_workspace(&arm.workspace_id))
-            .map(|arm| WorkspaceArm {
-                id: arm.id.clone(),
-                name: arm.name.clone(),
-                workspace_id: arm.workspace_id.clone(),
+            .filter(|control_group| include_workspace(&control_group.workspace_id))
+            .map(|control_group| WorkspaceControlGroup {
+                id: control_group.id.clone(),
+                name: control_group.name.clone(),
+                workspace_id: control_group.workspace_id.clone(),
                 robot_id: robot_ids
-                    .get(&(arm.workspace_id.as_str(), arm.controller_id.as_str()))
+                    .get(&(
+                        control_group.workspace_id.as_str(),
+                        control_group.controller_id.as_str(),
+                    ))
                     .copied()
                     .cloned(),
             })
@@ -689,11 +706,11 @@ async fn assign(
     State(state): State<Workspaces>,
     Extension(actor): Extension<Actor>,
     Path(workspace): Path<Uuid>,
-    Json(input): Json<AssignWorkspaceArmRequest>,
+    Json(input): Json<AssignWorkspaceControlGroupRequest>,
 ) -> Response {
     let controllers = state.directory.workspace_topology();
     state
         .catalog
-        .assign_arm(actor, workspace, input, &controllers)
+        .assign_control_group(actor, workspace, input, &controllers)
         .await
 }

@@ -244,7 +244,7 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
             &server_state.runtime,
         )))
         .route(
-            "/model/{arm}/{*asset}",
+            "/model/{control_group}/{*asset}",
             get(super::model_assets::read_model_asset),
         )
         .route("/instance", get(server_instance))
@@ -275,42 +275,42 @@ fn router(server_state: Arc<ServerHttpState>) -> Router {
         .merge(health_routes())
 }
 
-fn arms_not_set_up() -> Response {
+fn control_groups_not_set_up() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        "The arms are not set up yet",
+        "The control groups are not set up yet",
     )
         .into_response()
 }
 
 async fn read_state(State(server_state): State<Arc<ServerHttpState>>) -> Response {
-    let Some(arms) = server_state.runtime.arms() else {
-        return arms_not_set_up();
+    let Some(control_groups) = server_state.runtime.control_groups() else {
+        return control_groups_not_set_up();
     };
-    match crate::runtime::server_state(arms).await {
+    match crate::runtime::server_state(control_groups).await {
         Some(state) => Json(state).into_response(),
-        None => arms_not_set_up(),
+        None => control_groups_not_set_up(),
     }
 }
 
 async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Response {
     use hebbian_contracts::RobotDescription;
-    let Some(links) = server_state.runtime.arms() else {
-        return arms_not_set_up();
+    let Some(links) = server_state.runtime.control_groups() else {
+        return control_groups_not_set_up();
     };
-    let Some(first_arm) = links.values().next() else {
-        return arms_not_set_up();
+    let Some(first_control_group) = links.values().next() else {
+        return control_groups_not_set_up();
     };
-    let arms = match server_state.runtime.arm_capabilities() {
-        Ok(arms) => arms,
+    let control_groups = match server_state.runtime.control_group_capabilities() {
+        Ok(control_groups) => control_groups,
         Err(error) => return HttpFailure::from(error).into_response(),
     };
-    let configured = first_arm.config().server.as_ref();
+    let configured = first_control_group.config().server.as_ref();
     let cameras = server_state.runtime.camera_inventory().await;
     Json(RobotDescription {
         robot: configured.map(|server| server.robot.clone()),
         description: configured.map(|server| server.description.clone()),
-        arms,
+        control_groups,
         cameras,
     })
     .into_response()
@@ -669,7 +669,7 @@ fn trace_files(directories: &[PathBuf]) -> Vec<(TraceFile, PathBuf)> {
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map_or(0.0, |since| since.as_secs_f64());
             let path = entry.path();
-            // WHY: The canonical path distinguishes arms and keeps IDs stable across restarts.
+            // WHY: The canonical path distinguishes control groups and keeps IDs stable across restarts.
             let id = hex::encode(Sha256::digest(
                 directory.join(name).as_os_str().as_encoded_bytes(),
             ));
@@ -776,16 +776,16 @@ async fn download_trace(
 }
 
 pub fn controller_trace_directories<'a>(
-    arms: impl ExactSizeIterator<
+    control_groups: impl ExactSizeIterator<
         Item = (
             &'a str,
             &'a hebbian_rua_controller::config::ControllerConfig,
         ),
     >,
 ) -> Vec<PathBuf> {
-    let arm_count = arms.len();
-    let directories: Vec<_> = arms
-        .map(|(name, config)| config.arm_trace_directory(name, arm_count))
+    let control_group_count = control_groups.len();
+    let directories: Vec<_> = control_groups
+        .map(|(name, config)| config.control_group_trace_directory(name, control_group_count))
         .collect();
     trace_directories(directories.iter().map(PathBuf::as_path))
 }

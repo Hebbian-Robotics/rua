@@ -49,7 +49,10 @@ export function reuseBatchObservation(results: RobotToolResult[]): {
       text: observation.text,
       cameras: observation.cameras ?? {},
       revisions: Object.fromEntries(
-        parsed.data.arms.map((arm) => [arm.arm, arm.revision]),
+        parsed.data.control_groups.map((control_group) => [
+          control_group.control_group,
+          control_group.revision,
+        ]),
       ),
     },
     results: results.map((result, index) =>
@@ -70,7 +73,7 @@ export async function observe(
     "observe_robot",
     {
       [KIND_ATTRIBUTE]: "observe_robot",
-      "hebbian.arm": environment.arm,
+      "hebbian.arm": environment.control_group,
       "hebbian.cameras": environment.cameras.join(","),
       "hebbian.observation.note": note,
       "hebbian.progress": progress.viewerSnapshot(),

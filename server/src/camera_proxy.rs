@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::web_types::ServedArms;
+use crate::web_types::ServedControlGroups;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, State};
@@ -11,7 +11,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::routing::post;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use hebbian_contracts::{ArmMode, ObservationAnswer, ObservationFrame, ObservationRequest};
+use hebbian_contracts::{
+    ControlGroupMode, ObservationAnswer, ObservationFrame, ObservationRequest,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::Semaphore;
 
@@ -266,14 +268,20 @@ async fn forward(proxy: Option<&CameraProxy>, request: CameraRequest<'_>) -> Res
 
 #[derive(Clone)]
 struct ObservationSource {
-    arms: ServedArms,
+    control_groups: ServedControlGroups,
     cameras: Option<Arc<CameraProxy>>,
 }
 
-pub(crate) fn observation_router(arms: ServedArms, cameras: Option<Arc<CameraProxy>>) -> Router {
+pub(crate) fn observation_router(
+    control_groups: ServedControlGroups,
+    cameras: Option<Arc<CameraProxy>>,
+) -> Router {
     Router::new()
         .route("/observations", post(observe))
-        .with_state(ObservationSource { arms, cameras })
+        .with_state(ObservationSource {
+            control_groups,
+            cameras,
+        })
 }
 
 const MAX_OBSERVATION_CAMERAS: usize = 8;
@@ -287,7 +295,7 @@ enum CameraImportance {
 }
 
 struct ObservationSelection {
-    arms: BTreeSet<String>,
+    control_groups: BTreeSet<String>,
     cameras: Vec<(hebbian_contracts::SnapshotName, CameraImportance)>,
 }
 
@@ -295,7 +303,7 @@ impl TryFrom<ObservationRequest> for ObservationSelection {
     type Error = anyhow::Error;
 
     fn try_from(request: ObservationRequest) -> Result<Self, Self::Error> {
-        let arms = request.arms.into_iter().collect();
+        let control_groups = request.control_groups.into_iter().collect();
         let mut names = BTreeSet::new();
         let mut cameras = Vec::new();
         for (selection, importance) in [
@@ -314,7 +322,10 @@ impl TryFrom<ObservationRequest> for ObservationSelection {
                 cameras.push((name, importance));
             }
         }
-        Ok(Self { arms, cameras })
+        Ok(Self {
+            control_groups,
+            cameras,
+        })
     }
 }
 
@@ -325,20 +336,30 @@ async fn observe(
     let wait = request.wait.clone();
     let selection = ObservationSelection::try_from(request)
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
-    let links = source.arms.get().ok_or((
+    let links = source.control_groups.get().ok_or((
         StatusCode::SERVICE_UNAVAILABLE,
-        "Robot arms are not ready".to_owned(),
+        "Robot control groups are not ready".to_owned(),
     ))?;
-    if let Some(arm) = selection.arms.iter().find(|arm| !links.contains_key(*arm)) {
-        return Err((StatusCode::BAD_REQUEST, format!("Unknown arm {arm}")));
+    if let Some(control_group) = selection
+        .control_groups
+        .iter()
+        .find(|control_group| !links.contains_key(*control_group))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Unknown control group {control_group}"),
+        ));
     }
     if let Some(wait) = wait {
         links
-            .get(&wait.arm)
-            .filter(|_| selection.arms.is_empty() || selection.arms.contains(&wait.arm))
+            .get(&wait.control_group)
+            .filter(|_| {
+                selection.control_groups.is_empty()
+                    || selection.control_groups.contains(&wait.control_group)
+            })
             .ok_or((
                 StatusCode::BAD_REQUEST,
-                format!("Unknown or unselected arm {}", wait.arm),
+                format!("Unknown or unselected control group {}", wait.control_group),
             ))?;
         return wait_for_observation(&source, links, &selection, &wait)
             .await
@@ -366,7 +387,8 @@ async fn wait_for_observation(
     }
     let capture = async {
         loop {
-            let answer = capture_observation(source, links, selection, Some(&wait.arm)).await;
+            let answer =
+                capture_observation(source, links, selection, Some(&wait.control_group)).await;
             match answer {
                 Ok(ObservationAnswer::ObservationCaptured {
                     state,
@@ -376,10 +398,14 @@ async fn wait_for_observation(
                     let Some(latest) = hebbian_rua_core::runtime::server_state(links).await else {
                         continue;
                     };
-                    let Some(selected) = latest.arms.iter().find(|arm| arm.arm == wait.arm) else {
+                    let Some(selected) = latest
+                        .control_groups
+                        .iter()
+                        .find(|control_group| control_group.control_group == wait.control_group)
+                    else {
                         continue;
                     };
-                    if let Some(outcome) = arm_recovery_outcome(selected) {
+                    if let Some(outcome) = control_group_recovery_outcome(selected) {
                         if matches!(outcome, ObservationAnswer::ObservationRecoveryEnded { .. }) {
                             return Ok(outcome);
                         }
@@ -389,16 +415,17 @@ async fn wait_for_observation(
                     // the revision. Refresh the interlocks under the captured revision.
                     let mut state = state;
                     let mut stable = true;
-                    for arm in &mut state.arms {
-                        let (interlocks, revision) = links[&arm.arm].interlocks();
-                        stable &= arm.revision == revision;
-                        arm.interlocks = interlocks;
+                    for control_group in &mut state.control_groups {
+                        let (interlocks, revision) =
+                            links[&control_group.control_group].interlocks();
+                        stable &= control_group.revision == revision;
+                        control_group.interlocks = interlocks;
                     }
                     if stable
-                        && state
-                            .arms
-                            .iter()
-                            .any(|arm| arm.arm == wait.arm && arm.interlocks.is_empty())
+                        && state.control_groups.iter().any(|control_group| {
+                            control_group.control_group == wait.control_group
+                                && control_group.interlocks.is_empty()
+                        })
                     {
                         return Ok(ObservationAnswer::ObservationCaptured {
                             state,
@@ -409,7 +436,7 @@ async fn wait_for_observation(
                 }
                 Ok(
                     ObservationAnswer::ObservationRequiredCameraUnavailable { .. }
-                    | ObservationAnswer::ObservationArmDisconnected { .. }
+                    | ObservationAnswer::ObservationControlGroupDisconnected { .. }
                     | ObservationAnswer::ObservationRevisionChanged { .. },
                 )
                 | Err((StatusCode::SERVICE_UNAVAILABLE, _)) => {}
@@ -426,23 +453,30 @@ async fn wait_for_observation(
     .unwrap_or(Ok(ObservationAnswer::ObservationWaitTimedOut))
 }
 
-fn arm_recovery_outcome(arm: &hebbian_contracts::ArmState) -> Option<ObservationAnswer> {
+fn control_group_recovery_outcome(
+    control_group: &hebbian_contracts::ControlGroupState,
+) -> Option<ObservationAnswer> {
     use hebbian_contracts::Interlock;
-    if matches!(arm.mode, ArmMode::Faulted | ArmMode::Disabled) {
+    if matches!(
+        control_group.mode,
+        ControlGroupMode::Faulted | ControlGroupMode::Disabled
+    ) {
         return Some(ObservationAnswer::ObservationRecoveryEnded {
-            arm: arm.arm.clone(),
-            mode: arm.mode,
+            control_group: control_group.control_group.clone(),
+            mode: control_group.mode,
         });
     }
-    let recovering = matches!(arm.mode, ArmMode::Disconnected | ArmMode::Reconnected)
-        || arm.interlocks.iter().any(|interlock| {
-            matches!(
-                interlock,
-                Interlock::ArmDisconnected | Interlock::RecoveryApprovalRequired { .. }
-            )
-        });
-    recovering.then(|| ObservationAnswer::ObservationArmDisconnected {
-        arm: arm.arm.clone(),
+    let recovering = matches!(
+        control_group.mode,
+        ControlGroupMode::Disconnected | ControlGroupMode::Reconnected
+    ) || control_group.interlocks.iter().any(|interlock| {
+        matches!(
+            interlock,
+            Interlock::ControlGroupDisconnected | Interlock::RecoveryApprovalRequired { .. }
+        )
+    });
+    recovering.then(|| ObservationAnswer::ObservationControlGroupDisconnected {
+        control_group: control_group.control_group.clone(),
     })
 }
 
@@ -450,7 +484,7 @@ async fn capture_observation(
     source: &ObservationSource,
     links: &ObservationLinks,
     selection: &ObservationSelection,
-    wait_arm: Option<&str>,
+    wait_control_group: Option<&str>,
 ) -> ObservationResult {
     let state_unavailable = || {
         (
@@ -461,20 +495,26 @@ async fn capture_observation(
     let mut state = hebbian_rua_core::runtime::server_state(links)
         .await
         .ok_or_else(state_unavailable)?;
-    state
-        .arms
-        .retain(|arm| selection.arms.is_empty() || selection.arms.contains(&arm.arm));
-    for arm in &state.arms {
-        if wait_arm.is_some_and(|selected| selected != arm.arm) {
+    state.control_groups.retain(|control_group| {
+        selection.control_groups.is_empty()
+            || selection
+                .control_groups
+                .contains(&control_group.control_group)
+    });
+    for control_group in &state.control_groups {
+        if wait_control_group.is_some_and(|selected| selected != control_group.control_group) {
             continue;
         }
-        if wait_arm.is_some() {
-            if let Some(outcome) = arm_recovery_outcome(arm) {
+        if wait_control_group.is_some() {
+            if let Some(outcome) = control_group_recovery_outcome(control_group) {
                 return Ok(outcome);
             }
-        } else if matches!(arm.mode, ArmMode::Disconnected | ArmMode::Reconnected) {
-            return Ok(ObservationAnswer::ObservationArmDisconnected {
-                arm: arm.arm.clone(),
+        } else if matches!(
+            control_group.mode,
+            ControlGroupMode::Disconnected | ControlGroupMode::Reconnected
+        ) {
+            return Ok(ObservationAnswer::ObservationControlGroupDisconnected {
+                control_group: control_group.control_group.clone(),
             });
         }
     }
@@ -518,11 +558,13 @@ async fn capture_observation(
         }
     }
     missing_optional_cameras.sort();
-    for arm in &state.arms {
-        let link = links.get(&arm.arm).ok_or_else(state_unavailable)?;
-        if link.interlocks().1 != arm.revision {
+    for control_group in &state.control_groups {
+        let link = links
+            .get(&control_group.control_group)
+            .ok_or_else(state_unavailable)?;
+        if link.interlocks().1 != control_group.revision {
             return Ok(ObservationAnswer::ObservationRevisionChanged {
-                arm: arm.arm.clone(),
+                control_group: control_group.control_group.clone(),
             });
         }
     }
@@ -544,7 +586,7 @@ mod tests {
         let wrist = SnapshotName::try_from("wrist".to_owned())?;
         let selection = ObservationSelection::try_from(ObservationRequest {
             wait: None,
-            arms: vec![],
+            control_groups: vec![],
             required_cameras: vec![wrist.clone()],
             optional_cameras: vec![wrist],
         });
@@ -561,7 +603,7 @@ mod tests {
         };
         let mut request = ObservationRequest {
             wait: None,
-            arms: vec![],
+            control_groups: vec![],
             required_cameras: cameras(0..4)?,
             optional_cameras: cameras(4..8)?,
         };

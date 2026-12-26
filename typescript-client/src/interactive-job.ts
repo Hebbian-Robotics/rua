@@ -6,7 +6,7 @@ import type {
 export type InteractiveRequest =
   | {
       kind: "start";
-      arm: string;
+      control_group: string;
       expected_revision: number;
       max_joint_speed?: number | null | undefined;
     }
@@ -20,7 +20,7 @@ export interface InteractiveJob {
 }
 
 export interface InteractiveJobOptions {
-  arm: string;
+  control_group: string;
   expectedRevision: number;
   maxJointSpeed?: number | undefined;
   onError(error: unknown): void;
@@ -38,7 +38,7 @@ export function createInteractiveJob(
   let release: Promise<void> | undefined;
   const id = send({
     kind: "start",
-    arm: options.arm,
+    control_group: options.control_group,
     expected_revision: options.expectedRevision,
     max_joint_speed: options.maxJointSpeed,
   });

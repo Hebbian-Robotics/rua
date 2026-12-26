@@ -33,7 +33,7 @@ from hebbian_rua.client.contract.server_api import (
 from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.client.server_types import jobs_traced_with
 from tests.fixture_server import (
-    ARM,
+    CONTROL_GROUP,
     REPOSITORY_ROOT,
     robot_history_database,
     robot_url,
@@ -66,18 +66,18 @@ async def run_python_operation(
             ]
         return event.event_id
     async with RuaClient(server_url) as client, client.session(record=False):
-        arm = client.arm(ARM)
+        control_group = client.control_group(CONTROL_GROUP)
         if operation == "run_job":
-            sequence = await arm.run_job(
+            sequence = await control_group.run_job(
                 [JobGripper(gripper_opening=1)], purpose="Verify job execution"
             )
             assert isinstance(sequence.phase, JobRunCompleted)
             assert len(sequence.steps) == 1
             return sequence.id
-        result = await arm.stop()
+        result = await control_group.stop()
         assert result.completed, result
         assert isinstance(result.record, CommandRecord)
-        state = await client.arm(ARM).state()
+        state = await client.control_group(CONTROL_GROUP).state()
         assert state.last_command is not None
         assert state.last_command.command_id == result.record.command_id
         return result.record.command_id
@@ -200,7 +200,7 @@ def test_sdk_recovers_the_original_operation_after_losing_its_reply(
                             "--conditions=development",
                             "typescript-client/tests/simulated-command-recovery.ts",
                             proxy_url + robot_path,
-                            ARM,
+                            CONTROL_GROUP,
                             operation,
                         ],
                         cwd=REPOSITORY_ROOT,
@@ -242,7 +242,7 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
                 "settings": {"temperature": 0},
                 "input": [{"role": "user", "content": "Open the gripper"}],
                 "output": {},
-                "reasoning_summary": "The arm is ready.",
+                "reasoning_summary": "The control group is ready.",
             },
         }
     )
@@ -268,8 +268,16 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
             async with RuaClient(url) as client, client.session(record=False):
                 await client.record_agent_history_event(turn)
                 await client.record_agent_history_event(turn)
-                await client.arm(ARM).enable()
-                job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=1)})])
+                await client.control_group(CONTROL_GROUP).enable()
+                job = Job(
+                    steps=[
+                        JobStep(
+                            control_groups={
+                                CONTROL_GROUP: JobGripper(gripper_opening=1)
+                            }
+                        )
+                    ]
+                )
                 operator = JobOperator(
                     holder=OperatorRole.agent, label="restart recovery"
                 )
@@ -329,7 +337,11 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
                         )
                         assert not unmatched.tasks
                         assert not unmatched.jobs
-                        assert (await replacement_client.arm(ARM).enable()).completed
+                        assert (
+                            await replacement_client.control_group(
+                                CONTROL_GROUP
+                            ).enable()
+                        ).completed
                         replayed = await replacement_client.start_job_execution(
                             job,
                             operation_id=UUID(execution.id),
@@ -358,7 +370,9 @@ def test_retry_explains_a_restart_before_job_acceptance(
     server_binary: Path, tmp_path: Path
 ) -> None:
     recordings = tmp_path / "recordings"
-    job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=0.4)})])
+    job = Job(
+        steps=[JobStep(control_groups={CONTROL_GROUP: JobGripper(gripper_opening=0.4)})]
+    )
     request_id = uuid4()
     purpose = "Verify interrupted submission recovery"
 
@@ -380,7 +394,7 @@ def test_retry_explains_a_restart_before_job_acceptance(
                 RuaClient(original.http_server()) as client,
                 client.session(record=False),
             ):
-                assert (await client.arm(ARM).enable()).completed
+                assert (await client.control_group(CONTROL_GROUP).enable()).completed
                 with pytest.raises(HttpError) as unconfirmed:
                     await client.start_job_execution(
                         job, purpose=purpose, operation_id=request_id
@@ -415,7 +429,9 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
     server_binary: Path, tmp_path: Path
 ) -> None:
     recordings = tmp_path / "recordings"
-    job = Job(steps=[JobStep(arms={ARM: JobGripper(gripper_opening=0.4)})])
+    job = Job(
+        steps=[JobStep(control_groups={CONTROL_GROUP: JobGripper(gripper_opening=0.4)})]
+    )
     request_id = uuid4()
 
     async def check() -> None:
@@ -435,8 +451,8 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 """)
                 journal.commit()
             async with RuaClient(url) as client, client.session(record=False):
-                assert (await client.arm(ARM).enable()).completed
-                initial = await client.arm(ARM).state()
+                assert (await client.control_group(CONTROL_GROUP).enable()).completed
+                initial = await client.control_group(CONTROL_GROUP).state()
                 execution = await client.start_job_execution(
                     job, operation_id=request_id, purpose="Verify dispatch gate"
                 )
@@ -446,7 +462,7 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 assert result.phase.failure.stage == "dispatch_not_started"
                 assert result.steps == []
                 assert (
-                    await client.arm(ARM).state()
+                    await client.control_group(CONTROL_GROUP).state()
                 ).gripper_opening == initial.gripper_opening
             server.crash()
 
@@ -462,7 +478,7 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 stopped = await client.wait_for_job_run(str(request_id))
                 assert stopped.phase.state == "stopped"
                 assert stopped.phase.failure.stage == "dispatch_not_started"
-                assert (await client.arm(ARM).enable()).completed
+                assert (await client.control_group(CONTROL_GROUP).enable()).completed
                 continuation = await client.continue_job_execution(
                     str(request_id), job, purpose="Run the step that was not sent"
                 )
@@ -470,7 +486,9 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 assert result.phase.state == "completed"
                 assert result.continuation is not None
                 assert result.continuation.parent_attempted_steps == 0
-                assert [arm.arm for arm in result.steps[0]] == [ARM]
+                assert [
+                    control_group.control_group for control_group in result.steps[0]
+                ] == [CONTROL_GROUP]
 
     asyncio.run(asyncio.wait_for(check(), timeout=35))
 
@@ -482,7 +500,7 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
     request_id = str(uuid4())
     profile = REPOSITORY_ROOT / "examples/mujoco_sim/profiles/bimanual.toml"
     recordings = tmp_path / "recordings"
-    arms = ("left", "right")
+    control_groups = ("left", "right")
     submission = {
         "request_id": request_id,
         "purpose": "Verify interrupted coordinated motion is never replayed",
@@ -491,8 +509,8 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
             "job": {
                 "steps": [
                     {
-                        "arms": {
-                            arm: {
+                        "control_groups": {
+                            control_group: {
                                 "kind": "move",
                                 "max_joint_speed": 0.05,
                                 "goal": {
@@ -500,10 +518,16 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                                     "joints": [pan, -0.5, 0.5, 0, 0],
                                 },
                             }
-                            for arm, pan in zip(arms, [0.3, -0.3], strict=True)
+                            for control_group, pan in zip(
+                                control_groups, [0.3, -0.3], strict=True
+                            )
                         }
                     },
-                    {"arms": {"left": {"kind": "gripper", "gripper_opening": 0.2}}},
+                    {
+                        "control_groups": {
+                            "left": {"kind": "gripper", "gripper_opening": 0.2}
+                        }
+                    },
                 ],
             },
         },
@@ -534,19 +558,22 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
             assert response.status == 200, response.reason
             return None if discard_response else json.loads(response.read())
 
-    async def enable_arms(client: RuaClient) -> None:
-        for arm in arms:
-            result = await client.arm(arm).enable()
+    async def enable_control_groups(client: RuaClient) -> None:
+        for control_group in control_groups:
+            result = await client.control_group(control_group).enable()
             assert result.completed, result
 
     async def check() -> None:
         with server_process(
-            server_binary, profile=profile, arms=arms, recordings_directory=recordings
+            server_binary,
+            profile=profile,
+            control_groups=control_groups,
+            recordings_directory=recordings,
         ) as original:
             url = original.http_server()
             await asyncio.to_thread(wait_until_server_live, url)
             async with RuaClient(url) as client, client.session(record=False):
-                await enable_arms(client)
+                await enable_control_groups(client)
                 await asyncio.to_thread(submit, url, discard_response=True)
                 async with asyncio.timeout(5):
                     while True:
@@ -564,14 +591,14 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
         with server_process(
             server_binary,
             profile=profile,
-            arms=arms,
+            control_groups=control_groups,
             recordings_directory=recordings,
             http_address=urlsplit(url).netloc,
         ) as replacement:
             assert replacement.http_server() == url
             await asyncio.to_thread(wait_until_server_live, url)
             async with RuaClient(url) as client, client.session(record=False):
-                await enable_arms(client)
+                await enable_control_groups(client)
                 before = await client.state()
                 await client.cancel_job_run(request_id)
                 unknown_id = str(uuid4())
@@ -587,24 +614,38 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                 assert recovered.phase.state == "stopped"
                 assert recovered.phase.failure.stage == "admission_unknown"
                 assert [
-                    (entry.arm, entry.record.phase.kind) for entry in recovered.steps[0]
+                    (entry.control_group, entry.record.phase.kind)
+                    for entry in recovered.steps[0]
                 ] == [("left", "outcome_unknown"), ("right", "outcome_unknown")]
                 after = await client.state()
-                assert [arm.last_command for arm in before.arms] == [
-                    arm.last_command for arm in after.arms
+                assert [
+                    control_group.last_command
+                    for control_group in before.control_groups
+                ] == [
+                    control_group.last_command for control_group in after.control_groups
                 ]
                 assert await client.inspect_run(request_id) == recovered
                 remaining = Job(
-                    steps=[JobStep(arms={"left": JobGripper(gripper_opening=0.2)})]
+                    steps=[
+                        JobStep(
+                            control_groups={"left": JobGripper(gripper_opening=0.2)}
+                        )
+                    ]
                 )
-                with pytest.raises(HttpError, match="Observe every arm") as stale:
+                with pytest.raises(
+                    HttpError, match="Observe every control group"
+                ) as stale:
                     await client.continue_job_execution(
                         request_id,
                         remaining,
                         purpose="Continue after observing the scene",
                     )
                 assert stale.value.status == 409
-                left = next(arm for arm in after.arms if arm.arm == "left")
+                left = next(
+                    control_group
+                    for control_group in after.control_groups
+                    if control_group.control_group == "left"
+                )
                 continued = await client.continue_job_execution(
                     request_id,
                     remaining,
@@ -617,9 +658,9 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                 assert finished.continuation is not None
                 assert finished.continuation.prior_job_run_id == request_id
                 assert finished.continuation.parent_attempted_steps == 1
-                assert [[entry.arm for entry in step] for step in finished.steps] == [
-                    ["left"]
-                ]
+                assert [
+                    [entry.control_group for entry in step] for step in finished.steps
+                ] == [["left"]]
 
     asyncio.run(check())
 
@@ -644,7 +685,7 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
 
     async def exercise(url: str) -> None:
         async with RuaClient(url) as client, client.session(record=False):
-            robot = RobotTools(client, ARM)
+            robot = RobotTools(client, CONTROL_GROUP)
             with jobs_traced_with(context), trace.use_span(parent):
                 [result] = await robot.execute(
                     [
@@ -662,7 +703,11 @@ def test_python_jobs_inherit_trace_at_each_dispatch(server_binary: Path) -> None
                 source_run = JobRun.model_validate(result.data)
                 replacement = Job(
                     steps=[
-                        JobStep(arms={ARM: JobGripper(gripper_opening=0.6)}),
+                        JobStep(
+                            control_groups={
+                                CONTROL_GROUP: JobGripper(gripper_opening=0.6)
+                            }
+                        ),
                     ]
                 )
                 continuation = await client.continue_job_execution(

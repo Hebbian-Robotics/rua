@@ -48,10 +48,10 @@ test("the viewer uses a token from .env without calling the RUA CLI", async () =
             {
               id: "robot",
               workspace_id: "a",
-              arms: [
+              control_groups: [
                 {
                   id: "hardware-id",
-                  name: "Arm",
+                  name: "ControlGroup",
                   role: "left",
                   feedback_fresh: false,
                 },

@@ -3,10 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hebbian_contracts::{
-    ArmCommand, ArmMode, CommandSubmissionRequest, Job, JobProgram, JobRunPhase, JobStep,
-    RejectionReason, SubmitJobRunRequest,
+    CommandSubmissionRequest, ControlGroupCommand, ControlGroupMode, Job, JobProgram, JobRunPhase,
+    JobStep, RejectionReason, SubmitJobRunRequest,
 };
-use hebbian_rua_controller::arm::Rejection;
+use hebbian_rua_controller::control_group::Rejection;
 use hebbian_rua_controller::control_link::LinkHandle;
 use hebbian_rua_controller::motion_authority::GenerationTicket;
 
@@ -17,34 +17,37 @@ const COMPLETION_POLL: Duration = Duration::from_secs(60);
 fn is_powered(link: &LinkHandle) -> bool {
     matches!(
         link.current_mode(),
-        Some(ArmMode::Holding | ArmMode::Moving)
+        Some(ControlGroupMode::Holding | ControlGroupMode::Moving)
     )
 }
 
 impl JobRuntime {
-    // ROBOT-SAFETY: An arm that could not reach home stays powered. Only an
+    // ROBOT-SAFETY: A control group that could not reach home stays powered. Only an
     // explicit immediate disable cuts torque away from the rest pose.
     pub(super) async fn return_home_before_disable(
         self: &Arc<Self>,
         request: &CommandSubmissionRequest,
         ticket: GenerationTicket,
     ) -> Result<GenerationTicket, Rejection> {
-        let Some(link) = self.arms().and_then(|arms| arms.get(&request.arm)) else {
+        let Some(link) = self
+            .control_groups()
+            .and_then(|control_groups| control_groups.get(&request.control_group))
+        else {
             return Ok(ticket);
         };
         if !is_powered(link) {
             return Ok(ticket);
         }
         match self.stop_and_rehome(link, request, &ticket).await {
-            // WHY: The return home superseded the earlier ticket. The arm now rests at
+            // WHY: The return home superseded the earlier ticket. The control group now rests at
             // home, or an immediate disable overtook it, so cutting torque is safe.
             Ok(()) => Ok(link.submission_generation()),
             Err(_) if !is_powered(link) => Ok(link.submission_generation()),
             Err(detail) => Err(Rejection {
-                reason: RejectionReason::ArmBusy,
+                reason: RejectionReason::ControlGroupBusy,
                 detail: format!(
-                    "The arm did not return home, so it is still powered: {detail}. \
-                     To cut torque where it is, support the arm and disable it with immediately"
+                    "The control_group did not return home, so it is still powered: {detail}. \
+                     To cut torque where it is, support the control_group and disable it with immediately"
                 ),
             }),
         }
@@ -64,7 +67,7 @@ impl JobRuntime {
             .map_err(|_| "the controller did not confirm the stop")?
             .map_err(|refusal| refusal.detail)?;
         if !link.wait_for_execution_stop().await {
-            return Err("the arm did not stop in time".into());
+            return Err("the control group did not stop in time".into());
         }
         let run_id = self
             .submit_authorized_job_with_context(
@@ -73,12 +76,15 @@ impl JobRuntime {
                     server_instance_id: self.instance_id.clone(),
                     program: JobProgram::Source {
                         job: Job {
-                            steps: vec![JobStep::single(&request.arm, ArmCommand::Rehome)],
+                            steps: vec![JobStep::single(
+                                &request.control_group,
+                                ControlGroupCommand::Rehome,
+                            )],
                         },
                     },
-                    purpose: format!("Return {} home before disabling it", request.arm),
+                    purpose: format!("Return {} home before disabling it", request.control_group),
                     expected_revisions: request.expected_revision.map_or_default(|revision| {
-                        BTreeMap::from([(request.arm.clone(), revision)])
+                        BTreeMap::from([(request.control_group.clone(), revision)])
                     }),
                     await_first_admission: false,
                     capture_cameras: Vec::new(),
@@ -91,7 +97,7 @@ impl JobRuntime {
                 SubmissionContext {
                     trace: request.trace_context.clone(),
                     authority: WorkAuthority::ReturnHome {
-                        arm: request.arm.clone(),
+                        control_group: request.control_group.clone(),
                         ticket,
                     },
                 },

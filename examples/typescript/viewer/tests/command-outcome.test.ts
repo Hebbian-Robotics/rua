@@ -13,7 +13,7 @@ function stoppedMove(jointErrors: number[] | null): CommandRecord {
       kind: "move",
       destination_joints: [0.1],
       joint_speed: 1,
-      group_id: null,
+      synchronized_move_id: null,
       destination_position: null,
       destination_quaternion: null,
       path_limited: null,

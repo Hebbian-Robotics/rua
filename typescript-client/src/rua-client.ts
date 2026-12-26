@@ -28,7 +28,7 @@ import {
   type ServerCapabilitiesSchemaType,
   submitJobRunRequestSchema,
 } from "./generated/api-schemas.js";
-import { armPowerCommands } from "./generated/arm-commands.js";
+import { controlGroupPowerCommands } from "./generated/control-group-commands.js";
 import { createServerEffectApi } from "./generated/http-routes.js";
 import {
   createInteractiveJob,
@@ -80,7 +80,7 @@ function jobTraceContext(
 const TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS = 5_000;
 /** How long a request, or an awaited state, waits before it is given up on. */
 const REPLY_TIMEOUT_MILLISECONDS = 30_000;
-/** Disabling an arm answers only after the arm returns home. */
+/** Disabling a control group answers only after the control group returns home. */
 const RETURN_HOME_TIMEOUT_MILLISECONDS = 5 * 60_000;
 
 interface JobRequests {
@@ -138,7 +138,7 @@ export interface RuaClientOptions {
 }
 
 /** How a command is sent and what is waited for. */
-export interface ArmCommandOptions {
+export interface ControlGroupCommandOptions {
   /** Stable ID for retries, status, and cancellation. Generated if omitted. */
   readonly operationId?: string;
   /** Aborting ends the client wait. */
@@ -171,14 +171,14 @@ export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
   recordingEnabled(): Promise<boolean>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
   /**
-   * Immediate controls for one arm: `enable`, `disable`,
+   * Immediate controls for one control_group: `enable`, `disable`,
    * `clear_fault`, `approve_recovery` and `stop`. They run to their outcome
    * unless `waitForOutcome` is false.
    */
-  arm(
-    arm: string,
-    options?: ArmCommandOptions,
-  ): ReturnType<typeof armPowerCommands<Promise<CommandAnswer>>>;
+  controlGroup(
+    control_group: string,
+    options?: ControlGroupCommandOptions,
+  ): ReturnType<typeof controlGroupPowerCommands<Promise<CommandAnswer>>>;
   captureObservation(
     selection: ObservationRequestSchemaType,
     signal?: AbortSignal,
@@ -278,7 +278,7 @@ export function createRuaClient(
   }
 
   function sendCommand(
-    arm: string,
+    control_group: string,
     command: ControlCommand,
     expectedRevision?: number,
     traceContext?: TraceContext,
@@ -295,7 +295,7 @@ export function createRuaClient(
           commandSubmissionRequestSchema.parse({
             operation_id,
             server_instance_id,
-            arm,
+            control_group,
             command,
             expected_revision: expectedRevision,
             trace_context: traceContext,
@@ -357,15 +357,15 @@ export function createRuaClient(
   }
 
   function sendAs(
-    arm: string,
-    options: ArmCommandOptions,
+    control_group: string,
+    options: ControlGroupCommandOptions,
   ): (
     command: ControlCommand,
     expectedRevision?: number,
   ) => Promise<CommandAnswer> {
     return (command, expectedRevision) =>
       runCommand(
-        arm,
+        control_group,
         command,
         expectedRevision,
         options.signal,
@@ -376,7 +376,7 @@ export function createRuaClient(
   }
 
   function runCommand(
-    arm: string,
+    control_group: string,
     command: ControlCommand,
     expectedRevision?: number,
     signal?: AbortSignal,
@@ -385,7 +385,7 @@ export function createRuaClient(
     operationId?: string,
   ): Promise<CommandAnswer> {
     return sendCommand(
-      arm,
+      control_group,
       command,
       expectedRevision,
       traceContext,
@@ -582,10 +582,12 @@ export function createRuaClient(
         submitJob({
           program: {
             kind: "interactive",
-            arm: request.arm,
+            control_group: request.control_group,
             max_joint_speed: request.max_joint_speed,
           },
-          expected_revisions: { [request.arm]: request.expected_revision },
+          expected_revisions: {
+            [request.control_group]: request.expected_revision,
+          },
           purpose: "Interactive control",
         }),
         requestSignal(),
@@ -627,7 +629,8 @@ export function createRuaClient(
       runServerEffect(api.getRecordingEnabled(), requestSignal()),
     recordingStatus: () =>
       runServerEffect(api.recordingStatus(), requestSignal()),
-    arm: (arm, options = {}) => armPowerCommands(sendAs(arm, options)),
+    controlGroup: (control_group, options = {}) =>
+      controlGroupPowerCommands(sendAs(control_group, options)),
     captureObservation: (selection, signal) =>
       runServerEffect(
         api.captureObservationHttp(selection),

@@ -1,7 +1,7 @@
 // INVARIANT: Learned-policy adaptation produces references and advances command state; hardware writes and setpoint guards remain in the common loop.
 
 use super::{Activity, Loop, MotionOutput, MotionPlan, PolicyRequest, PolicySession};
-use crate::arm::ReachGoal;
+use crate::control_group::ReachGoal;
 use crate::limits::Trip;
 use crate::plant::Feedback;
 use crate::policy::{ActiveReach, ReachStatus, TargetLeadLaw};
@@ -37,7 +37,7 @@ impl Loop<'_> {
         stop: bool,
     ) -> Result<MotionPlan, Trip> {
         if stop {
-            return Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(
+            return Ok(MotionPlan::ReferenceReady(MotionOutput::Independent(
                 self.prepare_policy_braking_hold(
                     CommandOutcome::Stopped,
                     Some("Stopped".into()),
@@ -63,11 +63,15 @@ impl Loop<'_> {
                     Some("The pose was not reached before the deadline".into()),
                     feedback,
                 );
-                return Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)));
+                return Ok(MotionPlan::ReferenceReady(MotionOutput::Independent(
+                    effects,
+                )));
             }
             ReachStatus::Settled => {
                 let effects = self.prepare_measured_hold(CommandOutcome::Completed, None, feedback);
-                return Ok(MotionPlan::ReferenceReady(MotionOutput::Arm(effects)));
+                return Ok(MotionPlan::ReferenceReady(MotionOutput::Independent(
+                    effects,
+                )));
             }
         }
         let goal = active.goal();

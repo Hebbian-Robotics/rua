@@ -24,9 +24,9 @@ pub(crate) async fn receive(
             "Expected controller trace metadata",
         ));
     };
-    let directory = directories
-        .get(&header.arm)
-        .ok_or_else(|| Status::permission_denied("Arm is not assigned to this trace receiver"))?;
+    let directory = directories.get(&header.control_group).ok_or_else(|| {
+        Status::permission_denied("Control group is not assigned to this trace receiver")
+    })?;
     let staging_directory = directory.clone();
     let staged = tokio::task::spawn_blocking(move || {
         std::fs::create_dir_all(&staging_directory)?;
@@ -65,7 +65,7 @@ pub(crate) async fn receive(
     let sha256 = hex::encode(digest.finalize());
     if let Some(archive) = archive {
         archive
-            .upload(&header.arm, &sha256, staged.path())
+            .upload(&header.control_group, &sha256, staged.path())
             .await
             .map_err(storage_error)?;
         return Ok(TraceUploadReceipt { sha256 });

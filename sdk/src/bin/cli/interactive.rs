@@ -12,15 +12,19 @@ struct Steering {
 
 pub(super) async fn run(
     server: &RuaClient,
-    arm: &str,
+    control_group: &str,
     takeover: Option<String>,
     revision: Option<u64>,
 ) -> Result<Value, Failure> {
     if let Some(id) = takeover {
         let prior = server.inspect_run(&id).await?;
-        if !prior.arms.iter().any(|name| name == arm) {
+        if !prior
+            .control_groups
+            .iter()
+            .any(|name| name == control_group)
+        {
             return Err(Failure::Usage(
-                "The selected run does not own this arm".into(),
+                "The selected run does not own this control group".into(),
             ));
         }
         if prior.phase.is_active() {
@@ -30,12 +34,12 @@ pub(super) async fn run(
     }
     let state = server.state().await?;
     let observed = state
-        .arms
+        .control_groups
         .iter()
-        .find(|sample| sample.arm == arm)
-        .ok_or_else(|| Failure::Usage(format!("Unknown arm {arm}")))?;
+        .find(|sample| sample.control_group == control_group)
+        .ok_or_else(|| Failure::Usage(format!("Unknown control group {control_group}")))?;
     let mut job = server
-        .start_interactive_job(arm, revision.unwrap_or(observed.revision), None)
+        .start_interactive_job(control_group, revision.unwrap_or(observed.revision), None)
         .await?;
     let id = job.run.id().to_owned();
     eprintln!("Interactive job {id}. Send a JSON pose in metres, hold or finish on each line.");

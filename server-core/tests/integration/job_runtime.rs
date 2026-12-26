@@ -4,24 +4,24 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use hebbian_contracts::{
-    ArmCommand, ArmMode, CommandAnswer, CommandSubmissionRequest, ControlCommand, Job, JobProgram,
-    JobRunPhase, JobStep, MoveGoal, SubmitJobRunRequest,
+    CommandAnswer, CommandSubmissionRequest, ControlCommand, ControlGroupCommand, ControlGroupMode,
+    Job, JobProgram, JobRunPhase, JobStep, MoveGoal, SubmitJobRunRequest,
 };
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_link::Link;
-use hebbian_rua_controller::control_loop::ArmSetup;
+use hebbian_rua_controller::control_loop::ControlGroupSetup;
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_controller::plant::NoPhysicsStandIn;
 use hebbian_rua_core::runtime::{CommandError, JobCompilation, JobError, JobRuntime};
 use uuid::Uuid;
 
-use super::support::RunningArms;
+use super::support::RunningControlGroups;
 
 const WAIT: Duration = Duration::from_secs(10);
 
 fn control_request(runtime: &JobRuntime, command: ControlCommand) -> CommandSubmissionRequest {
     CommandSubmissionRequest {
-        arm: "arm".into(),
+        control_group: "arm".into(),
         command,
         operation_id: Uuid::new_v4().to_string(),
         server_instance_id: runtime.instance_id().to_owned(),
@@ -30,7 +30,7 @@ fn control_request(runtime: &JobRuntime, command: ControlCommand) -> CommandSubm
     }
 }
 
-async fn enable_simulated_arm(runtime: &Arc<JobRuntime>) -> Result<RunningArms> {
+async fn enable_simulated_control_group(runtime: &Arc<JobRuntime>) -> Result<RunningControlGroups> {
     let mut input =
         ControllerConfig::parse(include_str!("../support/two_joint_config.json"))?.into_input();
     input.urdf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/two_joint.urdf").into();
@@ -39,9 +39,9 @@ async fn enable_simulated_arm(runtime: &Arc<JobRuntime>) -> Result<RunningArms> 
     let authority = Arc::new(MotionAuthority::new());
     let (link, endpoint) = Link::new(&config, Arc::clone(&authority))?;
     let mut mode = link.handle().changes();
-    runtime.attach_arms(BTreeMap::from([("arm".into(), link.handle())]), authority);
-    let arms = RunningArms::start(vec![(
-        ArmSetup::new(
+    runtime.attach_control_groups(BTreeMap::from([("arm".into(), link.handle())]), authority);
+    let control_groups = RunningControlGroups::start(vec![(
+        ControlGroupSetup::new(
             "arm".into(),
             config,
             NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02),
@@ -57,15 +57,19 @@ async fn enable_simulated_arm(runtime: &Arc<JobRuntime>) -> Result<RunningArms> 
         matches!(answer, CommandAnswer::Accepted { .. }),
         "{answer:?}"
     );
-    tokio::time::timeout(WAIT, mode.wait_for(|mode| *mode == Some(ArmMode::Holding))).await??;
-    Ok(arms)
+    tokio::time::timeout(
+        WAIT,
+        mode.wait_for(|mode| *mode == Some(ControlGroupMode::Holding)),
+    )
+    .await??;
+    Ok(control_groups)
 }
 
 fn slow_move() -> Job {
     Job {
         steps: vec![JobStep::single(
             "arm",
-            ArmCommand::Move {
+            ControlGroupCommand::Move {
                 goal: MoveGoal::Joints {
                     joints: vec![1.5, -1.5],
                 },
@@ -84,7 +88,7 @@ fn submission(runtime: &JobRuntime, program: JobProgram) -> SubmitJobRunRequest 
     SubmitJobRunRequest {
         request_id: Uuid::new_v4().to_string(),
         server_instance_id: runtime.instance_id().to_owned(),
-        purpose: "Exercise a simulated arm".into(),
+        purpose: "Exercise a simulated control group".into(),
         program,
         expected_revisions: BTreeMap::new(),
         await_first_admission: true,
@@ -103,7 +107,7 @@ async fn a_canceled_compiled_job_replays_after_restart_without_a_controller() ->
     let tasks = tokio::runtime::Handle::current();
     let runtime = JobRuntime::new(&tasks, Arc::default());
     runtime.attach_job_history(&history, hebbian_rua_core::runtime::HistorySources::none())?;
-    let arms = enable_simulated_arm(&runtime).await?;
+    let control_groups = enable_simulated_control_group(&runtime).await?;
     let artifact = match runtime.compile_job(slow_move())? {
         JobCompilation::Ready(artifact) => artifact,
         JobCompilation::Rejected(errors) => anyhow::bail!("Unexpected diagnostics {errors:?}"),
@@ -130,7 +134,7 @@ async fn a_canceled_compiled_job_replays_after_restart_without_a_controller() ->
         .context("stop timed out")?;
     assert_eq!(canceled.phase, JobRunPhase::Canceled { step: 0 });
     assert!(runtime.ready_for_maintenance().await);
-    drop(arms);
+    drop(control_groups);
     drop(runtime);
 
     let restarted = JobRuntime::new(&tasks, Arc::default());
@@ -157,7 +161,7 @@ async fn invalidating_an_assignment_preserves_replay_and_disable_but_refuses_new
         &directory.path().join("history.sqlite3"),
         hebbian_rua_core::runtime::HistorySources::none(),
     )?;
-    let _arms = enable_simulated_arm(&runtime).await?;
+    let _control_groups = enable_simulated_control_group(&runtime).await?;
     let mut request = submission(&runtime, JobProgram::Source { job: slow_move() });
     let id = runtime.submit_job(request.clone()).await?;
     runtime.invalidate_assignment();
@@ -165,7 +169,7 @@ async fn invalidating_an_assignment_preserves_replay_and_disable_but_refuses_new
     let interrupted = runtime
         .wait_job_run_completion(&id, WAIT)
         .await?
-        .context("the old assignment did not release the arm")?;
+        .context("the old assignment did not release the control group")?;
     assert!(!matches!(interrupted.phase, JobRunPhase::Completed));
     let disabled = runtime
         .submit_command(control_request(
@@ -199,7 +203,7 @@ async fn a_rejected_submission_preserves_the_original_diagnostic_across_restart(
     let tasks = tokio::runtime::Handle::current();
     let runtime = JobRuntime::new(&tasks, Arc::default());
     runtime.attach_job_history(&history, hebbian_rua_core::runtime::HistorySources::none())?;
-    let arms = enable_simulated_arm(&runtime).await?;
+    let control_groups = enable_simulated_control_group(&runtime).await?;
     let mut request = submission(
         &runtime,
         JobProgram::Source {
@@ -212,7 +216,7 @@ async fn a_rejected_submission_preserves_the_original_diagnostic_across_restart(
         if diagnostics.len() == 1 && diagnostics[0].detail.contains("at least one step"))
     );
     assert!(runtime.job_run(&request.request_id).await?.is_none());
-    drop(arms);
+    drop(control_groups);
     drop(runtime);
 
     let restarted = JobRuntime::new(&tasks, Arc::default());

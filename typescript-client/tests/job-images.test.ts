@@ -60,7 +60,7 @@ test("retained job images are optional and only exposed on request", async () =>
     .mockResolvedValue(state);
   const sequence = jobRunSchema.parse({
     id: "sequence",
-    arms: ["follower"],
+    control_groups: ["follower"],
     phase: { state: "completed" },
     requested_steps: [],
     compilation_id: "compilation",
@@ -75,7 +75,7 @@ test("retained job images are optional and only exposed on request", async () =>
   }));
   const robot = createRobotTools({
     connection,
-    arm: "follower",
+    control_group: "follower",
     cameras: ["front"],
   });
   try {
@@ -216,7 +216,7 @@ test("a delayed sequence submission reply cannot replace newer image history", a
   function execution(id: string) {
     const record = jobRunSchema.parse({
       id,
-      arms: ["follower"],
+      control_groups: ["follower"],
       phase: { state: "completed" },
       requested_steps: [],
       compilation_id: "compilation",
@@ -251,7 +251,7 @@ test("a delayed sequence submission reply cannot replace newer image history", a
   });
   const robot = createRobotTools({
     connection,
-    arm: "follower",
+    control_group: "follower",
     cameras: ["front"],
   });
   const sequenceCall = (id: string) => ({

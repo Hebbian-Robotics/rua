@@ -15,7 +15,7 @@ vi.mock("../src/features/robot-scene/robot-scene.js", () => ({
 const VIEWER_IMPORT_TIMEOUT_MS = 30_000;
 
 test(
-  "the viewer connects before enabling an arm, and records unless the preference is off",
+  "the viewer connects before enabling a control group, and records unless the preference is off",
   async () => {
     vi.useFakeTimers();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -47,8 +47,8 @@ test(
     );
 
     const sessionId = "ea636106-13d8-4e1d-9a95-54f4284b4652";
-    const arm: RobotState["arms"][number] = {
-      arm: "follower",
+    const control_group: RobotState["control_groups"][number] = {
+      control_group: "follower",
       controller: "ik",
       mode: "disabled",
       base_pose: null,
@@ -71,7 +71,7 @@ test(
       tool: null,
     };
     const state: RobotState = {
-      arms: [arm],
+      control_groups: [control_group],
       description: null,
       jaw_closing_axis: "x",
       joint_names: ["joint"],
@@ -158,12 +158,13 @@ test(
               },
               trace_context: null,
             };
-            arm.last_command = record;
-            arm.mode = request.action === "enable" ? "holding" : "disabled";
+            control_group.last_command = record;
+            control_group.mode =
+              request.action === "enable" ? "holding" : "disabled";
             publishState();
             return Response.json({
               status: "accepted",
-              records: [{ arm: arm.arm, record }],
+              records: [{ control_group: control_group.control_group, record }],
             });
           }
           return Response.json(null);
@@ -197,7 +198,10 @@ test(
           agentModelSelection: { provider: "openai", model: "test-model" },
         }),
       );
-      localStorage.setItem("hebbian-agent-task:v1", "Describe the arm");
+      localStorage.setItem(
+        "hebbian-agent-task:v1",
+        "Describe the control group",
+      );
 
       await act(async () => {
         await import("../src/app/main.js");
@@ -208,7 +212,7 @@ test(
         emit({ kind: "connected", connected: true });
         publishState();
       });
-      const enable = document.getElementById("enable-arm");
+      const enable = document.getElementById("enable-control-group");
       if (!(enable instanceof HTMLButtonElement))
         throw new Error("Missing the enable button");
       expect(enable.disabled).toBe(false);
@@ -241,19 +245,19 @@ test(
         { by: "connect", record: false },
         { by: "run", record: false },
       ]);
-      const secondArm: RobotState["arms"][number] = {
-        ...arm,
-        arm: "second",
+      const secondControlGroup: RobotState["control_groups"][number] = {
+        ...control_group,
+        control_group: "second",
         mode: "disconnected",
       };
       await interact(() => {
-        state.arms.push(secondArm);
+        state.control_groups.push(secondControlGroup);
         publishState();
       });
-      await interact(() => button("Disable arm").click());
+      await interact(() => button("Disable control group").click());
       for (const mode of ["holding", "moving"] as const) {
         await interact(() => {
-          secondArm.mode = mode;
+          secondControlGroup.mode = mode;
           publishState();
         });
         expect(
@@ -263,13 +267,13 @@ test(
         ).toBe(false);
       }
       await interact(() => {
-        secondArm.mode = "disconnected";
+        secondControlGroup.mode = "disconnected";
         publishState();
       });
       expect(button("Disconnect")).toBeDefined();
       for (const mode of ["faulted", "disconnected"] as const) {
         await interact(() => {
-          arm.mode = mode;
+          control_group.mode = mode;
           publishState();
         });
         expect(button("Disconnect")).toBeDefined();

@@ -605,13 +605,13 @@ fn resolve_interrupted_run(
     checkpoint_at: UnixNanos,
 ) -> JobRun {
     if recorded_instance != current_instance && run.phase.is_active() {
-        for arm in run
+        for control_group in run
             .steps
             .iter_mut()
             .flatten()
-            .filter(|arm| arm.record.is_pending())
+            .filter(|control_group| control_group.record.is_pending())
         {
-            arm.record.phase = hebbian_contracts::CommandPhase::OutcomeUnknown {
+            control_group.record.phase = hebbian_contracts::CommandPhase::OutcomeUnknown {
                 finished_unix_nano: checkpoint_at,
                 detail: Some("Server restarted before recording the command outcome".into()),
             };
@@ -1083,7 +1083,7 @@ mod tests {
             .append_run(JobRun {
                 id: id.clone(),
                 compilation_id: Some("compiled".into()),
-                arms: vec!["arm".into()],
+                control_groups: vec!["arm".into()],
                 phase: JobRunPhase::Running { step: 1 },
                 continuation: None,
                 requested_steps: Vec::new(),
@@ -1113,7 +1113,7 @@ mod tests {
         let run = |id: &str, phase: JobRunPhase| JobRun {
             id: id.to_owned(),
             compilation_id: Some("compiled".into()),
-            arms: vec!["arm".into()],
+            control_groups: vec!["arm".into()],
             phase,
             continuation: None,
             requested_steps: Vec::new(),
@@ -1246,7 +1246,7 @@ mod tests {
             .append_run(JobRun {
                 id: id.clone(),
                 compilation_id: Some("compiled".into()),
-                arms: vec!["arm".into()],
+                control_groups: vec!["arm".into()],
                 phase: JobRunPhase::DispatchIntent { step: 1 },
                 continuation: None,
                 requested_steps: Vec::new(),

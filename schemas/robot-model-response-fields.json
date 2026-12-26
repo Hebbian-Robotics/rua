@@ -1,6 +1,6 @@
 {
-  "arm": [
-    "arm",
+  "control_group": [
+    "control_group",
     "fixed_joint_origins",
     "mode",
     "fault",
@@ -16,7 +16,7 @@
   "diagnostic": [
     "id",
     "command_id",
-    "group_id",
+    "synchronized_move_id",
     "stream_command_id",
     "job_run_id",
     "checkpoints",

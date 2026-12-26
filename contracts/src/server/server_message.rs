@@ -18,9 +18,12 @@ pub struct ServerEventSnapshot<Item> {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ServerMessage {
-    /// One frame from one arm's link.
-    #[schemars(title = "ArmFrame")]
-    Frame { arm: String, frame: Box<Frame> },
+    /// One frame from one control group's link.
+    #[schemars(title = "ControlGroupFrame")]
+    Frame {
+        control_group: String,
+        frame: Box<Frame>,
+    },
     /// The server, ten times a second.
     #[schemars(title = "StateMessage")]
     State { state: Box<RobotState> },

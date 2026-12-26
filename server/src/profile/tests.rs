@@ -35,14 +35,16 @@ allowed_collision_pairs = [["first_link", "second_link"]]
 
 #[test]
 fn profile_arm_names_must_be_unique_socket_names() {
-    for (arms, expected_error) in [
-        (r#"["arm", "arm"]"#, "Duplicate arm name"),
-        (r#"["arm/other"]"#, "Invalid arm name"),
+    for (control_groups, expected_error) in [
+        (r#"["arm", "arm"]"#, "Duplicate control group name"),
+        (r#"["arm/other"]"#, "Invalid control group name"),
     ] {
         let path = scratch_directory().join("invalid-arms.toml");
         std::fs::write(
             &path,
-            format!("extends = \"so101-sim-only-no-real-arm\"\narms = {arms}\n"),
+            format!(
+                "extends = \"so101-sim-only-no-real-arm\"\ncontrol_groups = {control_groups}\n"
+            ),
         )
         .unwrap();
         let error = load_robot_profile(&bundled_profiles(), path.to_str().unwrap()).unwrap_err();
@@ -159,7 +161,7 @@ fn bundled_profiles_resolve_by_name_and_so101_offers_only_hardware_and_simulator
 fn an_extending_profile_replaces_values_inside_merged_tables() {
     let path = bimanual_hardware_profile();
     let profile = load_robot_profile(&bundled_profiles(), path.to_str().unwrap()).unwrap();
-    assert_eq!(profile.arms, ["left", "right"]);
+    assert_eq!(profile.control_groups, ["left", "right"]);
     let ports: Vec<&String> = profile.feetech().unwrap().ports.keys().collect();
     assert_eq!(ports, ["left", "right"]);
     assert!((profile.tracking.static_margin_radians - 0.1).abs() < 1e-12);
@@ -236,7 +238,10 @@ fn a_learned_profile_selects_its_policy_explicitly() {
 fn a_learned_profile_must_match_the_layout_its_policy_was_made_for() {
     let policy = format!("[policy]\nkind = \"so101_pose_v1\"\n{POLICY_TABLE_WITHOUT_KIND}");
     for (case, layout) in [
-        ("two arms", "arms = [\"left\", \"right\"]\n"),
+        (
+            "two control groups",
+            "control_groups = [\"left\", \"right\"]\n",
+        ),
         (
             "a transformed base",
             "[base_poses.arm]\nposition_meters = [0.0, 0.0, 0.1]\n",
@@ -288,17 +293,17 @@ fn configuration_id_ignores_json_formatting_but_tracks_motor_calibration() -> an
         directory.path(),
     )?;
     let path = directory.path().join("arm.json");
-    let arms = [("arm".to_owned(), path.clone())];
+    let control_groups = [("arm".to_owned(), path.clone())];
     std::fs::write(&path, serde_json::to_vec(&config)?)?;
-    let original = local_configuration_id(&arms)?;
+    let original = local_configuration_id(&control_groups)?;
 
     let mut edited = serde_json::to_value(config)?;
     std::fs::write(&path, serde_json::to_vec_pretty(&edited)?)?;
-    assert_eq!(local_configuration_id(&arms)?, original);
+    assert_eq!(local_configuration_id(&control_groups)?, original);
 
     edited["backend"]["settings"]["joints"][0]["calibration"]["homing_offset"] = 11.into();
     std::fs::write(&path, serde_json::to_vec_pretty(&edited)?)?;
-    assert_ne!(local_configuration_id(&arms)?, original);
+    assert_ne!(local_configuration_id(&control_groups)?, original);
     Ok(())
 }
 
@@ -316,7 +321,7 @@ fn a_feetech_arm_without_its_calibration_is_refused() {
 }
 
 #[test]
-fn an_unknown_arm_is_refused() {
+fn an_unknown_control_group_is_refused() {
     let profile = load_robot_profile(&bundled_profiles(), "so101").unwrap();
     assert!(
         controller_config(
@@ -371,8 +376,8 @@ fn malformed_profiles_are_refused() {
         ),
         (
             "missing port",
-            "extends = \"so101\"\narms = [\"arm\", \"spare\"]\n",
-            "Every arm needs a port and a calibration id",
+            "extends = \"so101\"\ncontrol_groups = [\"arm\", \"spare\"]\n",
+            "Every control group needs a port and a calibration id",
         ),
     ];
     for (case, text, expected_error) in cases {
@@ -468,7 +473,7 @@ fn invalid_inheritance_and_base_poses_are_rejected() {
         (
             "extends = \"so101-sim-only-no-real-arm\"\n[base_poses.nobody]\nposition_meters = [0, 0, 0]\n"
                 .to_owned(),
-            "unknown arm",
+            "unknown control group",
         ),
         (
             "extends = \"so101-sim-only-no-real-arm\"\n[base_poses.arm]\nposition_meters = [0, 0, nan]\n".to_owned(),

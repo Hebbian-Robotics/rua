@@ -13,7 +13,7 @@ from tests.fixture_server_http import scripted_http_server, state_message
 
 
 def test_observation_is_reused_for_read_only_turns_and_refreshed_after_motion() -> None:
-    revisions = {"arm": 1}
+    revisions = {"control_group": 1}
     read_only = [
         RobotToolResult(RobotToolCall(name, name, arguments), "ok", False, data={})
         for name, arguments in [
@@ -24,7 +24,7 @@ def test_observation_is_reused_for_read_only_turns_and_refreshed_after_motion() 
     ]
     assert next_observation_revisions(revisions, read_only) == revisions
 
-    observed_revisions = {"arm": 2}
+    observed_revisions = {"control_group": 2}
     observe = RobotToolResult(
         RobotToolCall("live", "observe_robot", {"source": "live"}),
         "ok",
@@ -56,7 +56,9 @@ def test_changed_arm_revision_rejects_the_entire_batch() -> None:
             revisions = (await robot.observe()).revisions
             await client.connect()
             await server.event("server", state_message(revision=1))
-            await client.wait_for_state(lambda state: state.arms[0].revision == 1)
+            await client.wait_for_state(
+                lambda state: state.control_groups[0].revision == 1
+            )
 
             update = RobotToolCall("update", "task_progress", {"notes": ["ready"]})
             motion = RobotToolCall(
@@ -122,13 +124,13 @@ def test_job_admission_uncertainty_stops_the_agent_even_without_an_interruption(
             "id": "run",
             "compilation_id": "compilation",
             "continuation": None,
-            "arms": ["arm"],
+            "control_groups": ["arm"],
             "phase": {
                 "state": "stopped",
                 "failure": {"stage": stage, "step": 0, "detail": "Dispatch failed"},
             },
             "requested_steps": [
-                {"arms": {"arm": {"kind": "gripper", "gripper_opening": 0.5}}}
+                {"control_groups": {"arm": {"kind": "gripper", "gripper_opening": 0.5}}}
             ],
             "steps": [],
         },

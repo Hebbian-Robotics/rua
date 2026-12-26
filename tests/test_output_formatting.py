@@ -40,7 +40,7 @@ def test_motion_summary_keeps_failure_and_achieved_pose_without_losing_raw_histo
             destination_position=None,
             destination_quaternion=None,
             joint_speed=0.5,
-            group_id=None,
+            synchronized_move_id=None,
             path_limited=None,
             pose_limited=None,
         ),
@@ -92,15 +92,15 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
         "robot": "test",
         "joint_names": ["shoulder"],
         "max_joint_speed": 0.5,
-        "arms": [
+        "control_groups": [
             {
-                "arm": "left",
+                "control_group": "left",
                 "mode": "holding",
                 "measured_joints": [0.123456789],
                 "measured_joint_velocities": [0.5],
                 "fixed_joint_origins": [],
                 "measured_joint_efforts": [0.42],
-                "interlocks": [{"kind": "arm_disconnected"}],
+                "interlocks": [{"kind": "control_group_disconnected"}],
                 "fault": "test fault",
                 "revision": 4,
                 "tool": {
@@ -115,7 +115,7 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
     output = RobotOutput(
         "observation",
         state,
-        selected_arm="left",
+        selected_control_group="left",
         cameras={"table": b"jpeg", "side": b"side-jpeg"},
         notes=("Recovered connection",),
         missing_optional_cameras=("wrist",),
@@ -126,10 +126,10 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
     )
     transformed = select_output_cameras(summarize_output(output), {"table"})
     assert isinstance(transformed.data, dict)
-    assert transformed.data["arms"][0]["measured_joints"] == [0.123456789]
+    assert transformed.data["control_groups"][0]["measured_joints"] == [0.123456789]
     summary = render_output(transformed)
     assert summary.cameras == {"table": b"jpeg"}
-    assert "arm_disconnected" in summary.text
+    assert "control_group_disconnected" in summary.text
     assert "measured_joint_velocities" not in summary.text
     assert "measured_joint_efforts" not in summary.text
     assert "test fault" in summary.text
@@ -150,4 +150,4 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
     assert detailed.cameras == {"table": b"jpeg", "side": b"side-jpeg"}
     assert "124.123456789" in detailed.text
     assert output.camera_intervals["side"] == (124.123456789, 124.234567891)
-    assert state["arms"][0]["measured_joints"] == [0.123456789]
+    assert state["control_groups"][0]["measured_joints"] == [0.123456789]

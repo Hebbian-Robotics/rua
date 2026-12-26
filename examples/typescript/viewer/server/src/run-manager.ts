@@ -201,8 +201,10 @@ export class RunManager {
       outcome = await runAgent(
         {
           runId: entry.run.id,
-          arm: request.arm,
-          ...(request.arms ? { arms: request.arms } : {}),
+          control_group: request.control_group,
+          ...(request.control_groups
+            ? { control_groups: request.control_groups }
+            : {}),
           task: request.task,
           ...(request.promptImages?.length
             ? {

@@ -151,7 +151,7 @@ function compactEarlierStep(value: unknown): unknown {
     const record = entry["record"];
     if (!isRecord(record)) return conciseOutput(entry);
     return conciseOutput({
-      ...keepFields(entry, ["arm"]),
+      ...keepFields(entry, ["control_group"]),
       record: keepFields(
         modelCommandRecord(record),
         modelResponseFields.earlier_step,
@@ -172,8 +172,8 @@ export function conciseOutput(
     return value.map((item) => conciseOutput(item, options));
   if (!isRecord(value)) return value;
   const record = modelCommandRecord(value);
-  if ("arms" in record && "joint_names" in record) {
-    const arms = arrayOrEmpty(record["arms"]);
+  if ("control_groups" in record && "joint_names" in record) {
+    const control_groups = arrayOrEmpty(record["control_groups"]);
     return {
       ...keepFields(record, [
         ...modelResponseFields.state,
@@ -181,9 +181,11 @@ export function conciseOutput(
           ? modelResponseFields.server_context
           : []),
       ]),
-      arms: arms.map((arm) =>
+      control_groups: control_groups.map((control_group) =>
         conciseOutput(
-          isRecord(arm) ? keepFields(arm, modelResponseFields.arm) : {},
+          isRecord(control_group)
+            ? keepFields(control_group, modelResponseFields.control_group)
+            : {},
         ),
       ),
     };
@@ -192,7 +194,7 @@ export function conciseOutput(
     const requested = arrayOrEmpty(record["requested_steps"]);
     const steps = arrayOrEmpty(record["steps"]);
     return {
-      ...keepFields(record, ["arms", "phase"]),
+      ...keepFields(record, ["control_groups", "phase"]),
       requested_step_count: requested.length,
       recorded_step_count: steps.length,
       steps: steps.map((step, index) =>

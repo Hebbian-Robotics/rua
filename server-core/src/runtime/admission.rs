@@ -203,7 +203,7 @@ mod tests {
             id: parent_id.clone(),
             continuation: None,
             compilation_id: Some("compilation".into()),
-            arms: vec!["arm".into()],
+            control_groups: vec!["arm".into()],
             requested_steps: vec![],
             phase: JobRunPhase::Completed,
             steps: vec![],

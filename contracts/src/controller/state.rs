@@ -9,7 +9,7 @@ pub struct SurfaceGuardConfig {
     pub leeway_meters: f64,
 }
 
-/// Where the arm stood, as measured, when it settled at the end of a segment.
+/// Where the control group stood, as measured, when it settled at the end of a segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Checkpoint {
     pub label: String,
@@ -68,7 +68,7 @@ pub struct PoseDescription {
     pub position: [f64; 3],
     pub quaternion: [f64; 4],
     pub orientation: OrientationSummary,
-    /// Each joint's origin, then the tool's: the points a viewer draws the arm through.
+    /// Each joint's origin, then the tool's: the points a viewer draws the control group through.
     pub model_points: Vec<[f64; 3]>,
 }
 
@@ -79,10 +79,10 @@ pub enum ControllerKind {
     Policy,
 }
 
-/// Where the arm stands.
+/// Where the control group stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ArmMode {
+pub enum ControlGroupMode {
     /// Torque off; only `enable` is accepted.
     Disabled,
     /// Torque on, holding between commands.
@@ -99,7 +99,7 @@ pub enum ArmMode {
     Reconnected,
 }
 
-impl ArmMode {
+impl ControlGroupMode {
     /// Torque off, ready for `enable`.
     #[must_use]
     pub fn accepts_enable(self) -> bool {
@@ -118,11 +118,11 @@ impl ArmMode {
 #[serde(rename_all = "snake_case")]
 pub enum CommandOutcome {
     Completed,
-    // INVARIANT: The client asked it to stop, or the arm was disabled.
+    // INVARIANT: The client asked it to stop, or the control group was disabled.
     Stopped,
-    // INVARIANT: A safety limit tripped; the arm stopped and holds where it was.
+    // INVARIANT: A safety limit tripped; the control group stopped and holds where it was.
     Tripped,
-    // INVARIANT: It ran past its budget; the arm holds where it is.
+    // INVARIANT: It ran past its budget; the control group holds where it is.
     TimedOut,
     // INVARIANT: A planned motion came to rest short of its target, outside the settled
     // tolerance, and was no longer closing on it; `achieved` has each joint's error.
@@ -132,13 +132,13 @@ pub enum CommandOutcome {
     Superseded,
     // INVARIANT: A hard fault: the motors were powered off at once.
     Faulted,
-    // INVARIANT: Communication was lost; the arm may have continued toward its last goal.
+    // INVARIANT: Communication was lost; the control group may have continued toward its last goal.
     Interrupted,
     // INVARIANT: A command failed. Its phase records whether it ran.
     Failed,
 }
 
-/// A move cut short where its straight joint path would first fold the arm into
+/// A move cut short where its straight joint path would first fold the control group into
 /// itself or drive it down into the table: the plan's target is the last clear
 /// sample before that, not what was asked for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -164,12 +164,12 @@ pub struct PoseLimited {
     pub advice: String,
 }
 
-/// Whether the arm ended where the command was aimed.
+/// Whether the control group ended where the command was aimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalStatus {
     Reached,
-    /// The arm reached an adjusted pose or path target.
+    /// The control group reached an adjusted pose or path target.
     Limited,
     // INVARIANT: Rest outside the settled tolerance, no longer closing on the target.
     StoppedShort,
@@ -177,7 +177,7 @@ pub enum GoalStatus {
     NotStarted,
 }
 
-/// Where the arm was, measured, when a command ended.
+/// Where the control group was, measured, when a command ended.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Achieved {
     pub sampled_at: f64,
@@ -243,7 +243,7 @@ pub enum RecordedCommand {
         effective_motion_limits: Option<crate::EffectiveMotionLimits>,
         path_limited: Option<PathLimited>,
         pose_limited: Option<PoseLimited>,
-        group_id: Option<String>,
+        synchronized_move_id: Option<String>,
     },
     #[schemars(title = "RecordedPolicyReach")]
     PolicyReach { goal_pose: CommandPose },
@@ -440,7 +440,7 @@ pub enum CommandPhase {
         completion: CommandCompletion,
         achieved: Option<Box<Achieved>>,
     },
-    /// Control was interrupted and the final arm position could not be confirmed.
+    /// Control was interrupted and the final control group position could not be confirmed.
     #[schemars(title = "CommandOutcomeUnknown")]
     OutcomeUnknown {
         finished_unix_nano: UnixNanos,
@@ -524,9 +524,12 @@ impl CommandRecord {
     }
 
     #[must_use]
-    pub fn group_id(&self) -> Option<&str> {
+    pub fn synchronized_move_id(&self) -> Option<&str> {
         match &self.command {
-            RecordedCommand::Move { group_id, .. } => group_id.as_deref(),
+            RecordedCommand::Move {
+                synchronized_move_id,
+                ..
+            } => synchronized_move_id.as_deref(),
             RecordedCommand::PolicyReach { .. }
             | RecordedCommand::JointStream { .. }
             | RecordedCommand::PoseStream { .. }
@@ -610,16 +613,16 @@ impl CommandRecord {
     }
 }
 
-/// A command record and the arm it belongs to.
+/// A command record and the control group it belongs to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ArmRecord {
-    pub arm: String,
+pub struct ControlGroupRecord {
+    pub control_group: String,
     pub record: CommandRecord,
 }
 
 /// Why automatic recovery stopped, including motors found without torque.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ArmRecoveryIssue {
+pub struct ControlGroupRecoveryIssue {
     pub motors_without_torque: Vec<u8>,
     pub detail: String,
 }
@@ -633,16 +636,16 @@ pub struct FixedJointOrigin {
     pub origin_meters: [f64; 3],
 }
 
-/// One arm as clients see it.
+/// One control group as clients see it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ArmState {
-    pub arm: String,
-    /// The arm's URDF root in the server world frame. None means the world origin.
+pub struct ControlGroupState {
+    pub control_group: String,
+    /// The control group's URDF root in the server world frame. None means the world origin.
     #[serde(default)]
     pub base_pose: Option<BasePose>,
     /// Origins of arm joints whose upstream links are rigidly attached to the base.
     pub fixed_joint_origins: Vec<FixedJointOrigin>,
-    pub mode: ArmMode,
+    pub mode: ControlGroupMode,
     /// Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.
     pub sampled_unix_nano: Option<UnixNanos>,
     pub measured_joints: Vec<f64>,
@@ -651,14 +654,14 @@ pub struct ArmState {
     /// Measured joint efforts in the hardware profile's effort units, in
     /// `measured_joints` order.
     pub measured_joint_efforts: Vec<f64>,
-    /// Joint setpoint sent in the latest sample, if the arm was commanded.
+    /// Joint setpoint sent in the latest sample, if the control group was commanded.
     pub commanded_joints: Option<Vec<f64>>,
     /// The tool's pose at the measured joints, its orientation in grasp terms,
-    /// and the joint origins a viewer sketches the arm through.
+    /// and the joint origins a viewer sketches the control group through.
     pub tool: Option<PoseDescription>,
     /// Which controller turns commands into motion.
     pub controller: ControllerKind,
-    /// The pose the arm was enabled at; shutdown returns there first.
+    /// The pose the control group was enabled at; shutdown returns there first.
     pub rest_pose: Option<Vec<f64>>,
     pub segment: Option<String>,
     pub active_command: Option<CommandRecord>,
@@ -667,11 +670,11 @@ pub struct ArmState {
     /// The protective check currently preventing new motion, if any.
     #[serde(default)]
     pub active_trip: Option<String>,
-    pub recovery_issue: Option<ArmRecoveryIssue>,
+    pub recovery_issue: Option<ControlGroupRecoveryIssue>,
     /// Measured jaw opening relative to the calibrated endpoints (0 closed, 1 open).
     /// Feedback beyond either endpoint can fall outside that range.
     pub gripper_opening: Option<f64>,
-    /// Conditions refusing motion on this arm until they clear.
+    /// Conditions refusing motion on this control group until they clear.
     pub interlocks: Vec<Interlock>,
     /// Advanced when an interlock is raised or its details change. Commands may carry it as
     /// `expected_revision`.
@@ -691,5 +694,5 @@ pub struct RobotState {
     /// The tool-frame axis the jaws close along.
     pub jaw_closing_axis: JawClosingAxis,
     pub max_joint_speed: f64,
-    pub arms: Vec<ArmState>,
+    pub control_groups: Vec<ControlGroupState>,
 }

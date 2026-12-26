@@ -28,10 +28,10 @@ export function previewRequest(
 }
 
 async function askForProjection(
-  arm: string,
+  control_group: string,
   request: PreviewPose,
 ): Promise<PoseProjection> {
-  const answer = await serverConnection.preview(arm, request);
+  const answer = await serverConnection.preview(control_group, request);
   if (answer.status === "refused") throw new Error(answer.detail);
   return answer.projection;
 }
@@ -50,12 +50,12 @@ function grasp(orientation: {
 // WHY: Read approach and yaw back from the server at full precision rather than
 // reconstructing them locally; resubmission must reproduce the same orientation.
 export async function readCurrentOrientation(
-  armName: string,
+  controlGroupName: string,
   position: number[],
   quaternion: number[],
 ): Promise<Orientation | null> {
   try {
-    const projection = await askForProjection(armName, {
+    const projection = await askForProjection(controlGroupName, {
       position,
       orientation: { kind: "quaternion", quaternion },
     });

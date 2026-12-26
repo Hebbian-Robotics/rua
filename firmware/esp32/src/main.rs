@@ -15,7 +15,7 @@ use esp_idf_svc::{
     nvs::{EspDefaultNvsPartition, EspNvs},
 };
 use hebbian_rua_controller::{
-    config::ControllerConfig, controller_session::run_arm_session,
+    config::ControllerConfig, controller_session::run_control_group_session,
     controller_transport::ControllerInstanceId, plant::Plant,
 };
 use hebbian_rua_controller_cloud::{
@@ -85,23 +85,23 @@ fn run_controller() -> Result<()> {
         .checked_sub(configuration.encoded_len())
         .context("Controller assignment exceeds the transfer limit")?;
     ensure!(
-        configuration.arms.len() == 1,
-        "This firmware drives one assigned arm"
+        configuration.control_groups.len() == 1,
+        "This firmware drives one assigned control group"
     );
-    let assigned_arm = configuration
-        .arms
+    let assigned_control_group = configuration
+        .control_groups
         .into_iter()
         .next()
-        .context("Missing assigned arm")?;
-    let name = assigned_arm.name.clone();
+        .context("Missing assigned control group")?;
+    let name = assigned_control_group.name.clone();
     let model = runtime.block_on(fetch_controller_model(
         channel,
         &credential,
-        &assigned_arm.expected_model_digest()?,
+        &assigned_control_group.expected_model_digest()?,
         model_limit,
     ))?;
     let mut input = install_assets(
-        &assigned_arm.config_json,
+        &assigned_control_group.config_json,
         model,
         &Path::new(ASSET_DIRECTORY).join("assignment"),
     )?;
@@ -139,5 +139,5 @@ fn run_controller() -> Result<()> {
     if let Some(status_led) = &status_led {
         status_led.set(StatusLedState::Online);
     }
-    run_arm_session(socket, instance, name, configuration, plant)
+    run_control_group_session(socket, instance, name, configuration, plant)
 }

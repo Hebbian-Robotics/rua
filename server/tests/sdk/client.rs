@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hebbian_rua::contracts::{
-    ArmCommand, ArmMode, CommandOutcome, CommandRecord, CompilationOutcome, ExecutionFailure,
-    GripperResult, Job, JobRun, JobRunPhase, JobStep, MoveGoal, PoseOrientation,
+    CommandOutcome, CommandRecord, CompilationOutcome, ControlGroupCommand, ControlGroupMode,
+    ExecutionFailure, GripperResult, Job, JobRun, JobRunPhase, JobStep, MoveGoal, PoseOrientation,
     PosePreviewBatchRequest, PosePreviewCandidate, PreviewAnswer, PreviewPose, ProjectionOutcome,
     RejectionReason, RunEvent, TraceContext,
 };
@@ -18,7 +18,7 @@ use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-use super::simulated_server::{ARM, REST, SimulatedServer};
+use super::simulated_server::{CONTROL_GROUP, REST, SimulatedServer};
 
 async fn run_motion_step(client: &RuaClient, step: JobStep) -> hebbian_rua::Result<JobRun> {
     client
@@ -33,10 +33,10 @@ fn completed_step_record(mut run: JobRun) -> Result<CommandRecord, Box<dyn std::
     Ok(run.steps.remove(0).remove(0).record)
 }
 
-fn gripper_step(arm: &str, opening: f64) -> JobStep {
+fn gripper_step(control_group: &str, opening: f64) -> JobStep {
     JobStep::single(
-        arm,
-        ArmCommand::Gripper {
+        control_group,
+        ControlGroupCommand::Gripper {
             gripper_opening: opening,
             max_joint_speed: None,
         },
@@ -47,12 +47,12 @@ fn gripper_step(arm: &str, opening: f64) -> JobStep {
 async fn history_tool_searches_and_inspects_saved_jobs() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let execution = within(client.start_job_execution(
         Job {
             steps: vec![JobStep::single(
-                ARM,
-                ArmCommand::Move {
+                CONTROL_GROUP,
+                ControlGroupCommand::Move {
                     at_seconds: None,
                     max_joint_speed: None,
                     max_joint_acceleration: None,
@@ -173,19 +173,19 @@ impl TestServer {
     async fn start_with_jaw_blocked_at(
         blocked_at: Option<f64>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::start_with_arms(&[ARM], blocked_at).await
+        Self::start_with_control_groups(&[CONTROL_GROUP], blocked_at).await
     }
 
-    async fn start_with_arms(
-        arm_names: &[&str],
+    async fn start_with_control_groups(
+        control_group_names: &[&str],
         blocked_at: Option<f64>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let initial_jaw_angle = if blocked_at.is_some() { 1.0 } else { 0.0 };
-        Self::start_with_media(arm_names, initial_jaw_angle, blocked_at, None).await
+        Self::start_with_media(control_group_names, initial_jaw_angle, blocked_at, None).await
     }
 
     async fn start_with_media(
-        arm_names: &[&str],
+        control_group_names: &[&str],
         initial_jaw_angle: f64,
         blocked_at: Option<f64>,
         media_address: Option<std::net::SocketAddr>,
@@ -194,7 +194,7 @@ impl TestServer {
         let plant_obstruction = Arc::clone(&jaw_obstruction);
         let runtime = SimulatedServer::start(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots"),
-            arm_names,
+            control_group_names,
             move || ObstructedJawPlant {
                 inner: NoPhysicsStandIn::at(REST.to_vec(), 0.02).with_gripper(initial_jaw_angle),
                 obstruction: Arc::clone(&plant_obstruction),
@@ -221,25 +221,25 @@ async fn within<T>(future: impl Future<Output = T>) -> Result<T, tokio::time::er
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn state_lists_the_arm_and_no_holder() -> TestResult {
+async fn state_lists_the_control_group_and_no_holder() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     let state = within(client.state()).await??;
     assert_eq!(state.joint_names.len(), 5);
     assert_eq!(
         state
-            .arms
+            .control_groups
             .iter()
-            .map(|arm| arm.arm.as_str())
+            .map(|control_group| control_group.control_group.as_str())
             .collect::<Vec<_>>(),
-        [ARM]
+        [CONTROL_GROUP]
     );
     let description = within(client.describe_robot()).await??;
-    let configured_arm = &description.arms[ARM];
-    assert_eq!(configured_arm.joint_count, 5);
-    assert!(configured_arm.supports_joint_moves);
-    assert!(configured_arm.supports_pose_moves);
-    assert!(configured_arm.has_gripper);
+    let configured_control_group = &description.control_groups[CONTROL_GROUP];
+    assert_eq!(configured_control_group.joint_count, 5);
+    assert!(configured_control_group.supports_joint_moves);
+    assert!(configured_control_group.supports_pose_moves);
+    assert!(configured_control_group.has_gripper);
     drop(client);
     Ok(())
 }
@@ -256,7 +256,7 @@ async fn a_joint_move_completes_and_the_arm_rests_at_the_target() -> TestResult 
     let server = TestServer::start().await?;
     let client = server.connect().await?;
 
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let record = completed_step_record(
         within(run_motion_step(
             &client,
@@ -267,9 +267,9 @@ async fn a_joint_move_completes_and_the_arm_rests_at_the_target() -> TestResult 
     assert_eq!(record.outcome(), Some(CommandOutcome::Completed));
 
     let state = within(client.state()).await??;
-    let arm = &state.arms[0];
-    assert!((arm.measured_joints[0] - 0.3).abs() < 0.05);
-    assert!((arm.measured_joints[1] + 0.4).abs() < 0.05);
+    let control_group = &state.control_groups[0];
+    assert!((control_group.measured_joints[0] - 0.3).abs() < 0.05);
+    assert!((control_group.measured_joints[1] + 0.4).abs() < 0.05);
     drop(client);
     Ok(())
 }
@@ -289,7 +289,7 @@ async fn refused_commands_surface_their_reason() -> TestResult {
             | ExecutionFailure::Admission { reason: RejectionReason::NotEnabled, detail, .. }
     } if detail.contains("enable")));
 
-    within(holder.enable(ARM)).await??;
+    within(holder.enable(CONTROL_GROUP)).await??;
     let invalid_target = within(run_motion_step(
         &holder,
         joint_sequence_step(vec![0.1], None),
@@ -307,13 +307,13 @@ async fn refused_commands_surface_their_reason() -> TestResult {
 async fn a_stopped_move_is_recorded_in_the_job() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
 
     let stopper = server.connect().await?;
     let mut step = joint_sequence_step(vec![1.0, -0.5, 0.5, 0.0, 0.0], None);
-    if let Some(ArmCommand::Move {
+    if let Some(ControlGroupCommand::Move {
         max_joint_speed, ..
-    }) = step.arms.get_mut(ARM)
+    }) = step.control_groups.get_mut(CONTROL_GROUP)
     {
         *max_joint_speed = Some(0.05);
     }
@@ -321,12 +321,12 @@ async fn a_stopped_move_is_recorded_in_the_job() -> TestResult {
     let stopping = async {
         loop {
             let state = stopper.state().await?;
-            if state.arms[0].active_command.is_some() {
+            if state.control_groups[0].active_command.is_some() {
                 break;
             }
             tokio::task::yield_now().await;
         }
-        stopper.stop(ARM).await
+        stopper.stop(CONTROL_GROUP).await
     };
     let (moved, stop_sent) = Box::pin(within(async { tokio::join!(moving, stopping) })).await?;
     stop_sent?;
@@ -342,8 +342,8 @@ async fn a_stopped_move_is_recorded_in_the_job() -> TestResult {
 
 fn joint_sequence_step(joints: Vec<f64>, at_seconds: Option<f64>) -> JobStep {
     JobStep::single(
-        ARM,
-        ArmCommand::Move {
+        CONTROL_GROUP,
+        ControlGroupCommand::Move {
             at_seconds,
             max_joint_acceleration: None,
             max_joint_jerk: None,
@@ -395,7 +395,12 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
         return Err("valid source failed compilation".into());
     };
     let state = client.get_state().await?;
-    assert!(state.arms.iter().all(|arm| arm.active_command.is_none()));
+    assert!(
+        state
+            .control_groups
+            .iter()
+            .all(|control_group| control_group.active_command.is_none())
+    );
     let inspection = client
         .inspect_compiled_job(&artifact.compilation_id)
         .await?;
@@ -419,7 +424,7 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
         }
     ));
     assert_eq!(disabled.steps.len(), 0);
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     verify_compiled_camera_requirement(&client, &artifact.compilation_id).await?;
     let explicit = within(client.run_compiled_job(
         &artifact.compilation_id,
@@ -476,8 +481,13 @@ async fn compiled_job_can_run_and_continue_without_a_client_claim() -> TestResul
 async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    let saved_home = client.state().await?.arms.remove(0).measured_joints;
+    within(client.enable(CONTROL_GROUP)).await??;
+    let saved_home = client
+        .state()
+        .await?
+        .control_groups
+        .remove(0)
+        .measured_joints;
     completed_step_record(
         within(run_motion_step(
             &client,
@@ -487,7 +497,7 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
     )?;
     let rehomed = within(client.run_job(
         Job {
-            steps: vec![JobStep::single(ARM, ArmCommand::Rehome)],
+            steps: vec![JobStep::single(CONTROL_GROUP, ControlGroupCommand::Rehome)],
         },
         "Verify robot execution".into(),
     ))
@@ -504,11 +514,16 @@ async fn rehome_job_uses_the_pose_saved_when_the_arm_was_enabled() -> TestResult
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn disable_returns_home_unless_someone_stops_the_arm() -> TestResult {
+async fn disable_returns_home_unless_someone_stops_the_control_group() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    let saved_home = client.state().await?.arms.remove(0).measured_joints;
+    within(client.enable(CONTROL_GROUP)).await??;
+    let saved_home = client
+        .state()
+        .await?
+        .control_groups
+        .remove(0)
+        .measured_joints;
     completed_step_record(
         within(run_motion_step(
             &client,
@@ -519,27 +534,30 @@ async fn disable_returns_home_unless_someone_stops_the_arm() -> TestResult {
 
     let disabling = tokio::spawn({
         let client = client.clone();
-        async move { client.disable(ARM).await }
+        async move { client.disable(CONTROL_GROUP).await }
     });
     within(async {
-        while client.state().await?.arms[0].mode != ArmMode::Moving {
+        while client.state().await?.control_groups[0].mode != ControlGroupMode::Moving {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         Ok::<_, hebbian_rua::Error>(())
     })
     .await??;
-    within(client.stop(ARM)).await??;
+    within(client.stop(CONTROL_GROUP)).await??;
     let refused = within(disabling).await??;
     assert!(
         matches!(&refused, Err(error) if error.to_string().contains("still powered")),
         "{refused:?}"
     );
-    assert_eq!(client.state().await?.arms[0].mode, ArmMode::Holding);
+    assert_eq!(
+        client.state().await?.control_groups[0].mode,
+        ControlGroupMode::Holding
+    );
 
-    within(client.disable(ARM)).await??;
-    let arm = client.state().await?.arms.remove(0);
-    assert_eq!(arm.mode, ArmMode::Disabled);
-    for (measured, home) in arm.measured_joints.iter().zip(&saved_home) {
+    within(client.disable(CONTROL_GROUP)).await??;
+    let control_group = client.state().await?.control_groups.remove(0);
+    assert_eq!(control_group.mode, ControlGroupMode::Disabled);
+    for (measured, home) in control_group.measured_joints.iter().zip(&saved_home) {
         assert!((measured - home).abs() < 0.02, "{measured} is not {home}");
     }
     Ok(())
@@ -563,20 +581,21 @@ async fn source_job_acknowledgment_is_independent_of_controller_admission() -> T
             .steps
             .iter()
             .flatten()
-            .all(|arm| arm.record.outcome() != Some(CommandOutcome::Completed))
+            .all(|control_group| control_group.record.outcome() != Some(CommandOutcome::Completed))
     );
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult {
-    let prefix_arm = "prefix_arm";
-    let server = TestServer::start_with_arms(&[prefix_arm, ARM], None).await?;
+    let prefix_control_group = "prefix_control_group";
+    let server =
+        TestServer::start_with_control_groups(&[prefix_control_group, CONTROL_GROUP], None).await?;
     let client = server.connect().await?;
-    within(client.enable(prefix_arm)).await??;
+    within(client.enable(prefix_control_group)).await??;
     let first = JobStep::single(
-        prefix_arm,
-        ArmCommand::Gripper {
+        prefix_control_group,
+        ControlGroupCommand::Gripper {
             gripper_opening: 0.3,
             max_joint_speed: None,
         },
@@ -592,11 +611,15 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     ))
     .await??;
     assert_eq!(stopped.steps.len(), 1);
-    assert_eq!(stopped.steps[0][0].arm, prefix_arm);
+    assert_eq!(stopped.steps[0][0].control_group, prefix_control_group);
     assert!(matches!(stopped.phase, JobRunPhase::Stopped { .. }));
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     completed_step_record(
-        within(run_motion_step(&client, gripper_step(prefix_arm, 0.75))).await??,
+        within(run_motion_step(
+            &client,
+            gripper_step(prefix_control_group, 0.75),
+        ))
+        .await??,
     )?;
 
     let invalid_revision = within(client.continue_job_execution(
@@ -634,7 +657,7 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     .await??;
     let completed = within(execution.wait()).await??;
     assert_eq!(completed.phase, JobRunPhase::Completed);
-    assert_eq!(completed.arms, vec![ARM]);
+    assert_eq!(completed.control_groups, vec![CONTROL_GROUP]);
     assert_eq!(completed.requested_steps, vec![replacement]);
     assert_eq!(
         completed.continuation,
@@ -650,10 +673,10 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     );
     let state = client.get_state().await?;
     let opening = state
-        .arms
+        .control_groups
         .iter()
-        .find(|arm| arm.arm == prefix_arm)
-        .and_then(|arm| arm.gripper_opening);
+        .find(|control_group| control_group.control_group == prefix_control_group)
+        .and_then(|control_group| control_group.gripper_opening);
     assert!(opening.is_some_and(|opening| (opening - 0.75).abs() < 0.02));
     Ok(())
 }
@@ -664,8 +687,8 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     let client = server.connect().await?;
     let source = Job {
         steps: vec![JobStep::single(
-            ARM,
-            ArmCommand::Gripper {
+            CONTROL_GROUP,
+            ControlGroupCommand::Gripper {
                 gripper_opening: 0.8,
                 max_joint_speed: None,
             },
@@ -696,10 +719,10 @@ async fn imported_compilations_rebuild_source_without_trusting_saved_operations(
     assert_eq!(imported.compiled.steps.len(), 1);
     assert_eq!(
         imported.compiled.steps[0],
-        hebbian_rua::contracts::CompiledStep::SingleArm {
-            arm: ARM.into(),
-            controller_group: imported.targets[ARM].controller_group.clone(),
-            op: hebbian_rua::contracts::CompiledSingleArmOp::Gripper {
+        hebbian_rua::contracts::CompiledStep::SingleControlGroup {
+            control_group: CONTROL_GROUP.into(),
+            controller_group: imported.targets[CONTROL_GROUP].controller_group.clone(),
+            op: hebbian_rua::contracts::CompiledSingleControlGroupOp::Gripper {
                 opening: 0.8.try_into().unwrap(),
                 max_joint_speed: None,
             },
@@ -715,8 +738,8 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     let client = server.connect().await?;
     let source = Job {
         steps: vec![JobStep::single(
-            ARM,
-            ArmCommand::Gripper {
+            CONTROL_GROUP,
+            ControlGroupCommand::Gripper {
                 gripper_opening: 0.8,
                 max_joint_speed: None,
             },
@@ -725,7 +748,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
     let CompilationOutcome::Compiled { artifact } = client.compile_job(&source).await? else {
         return Err("valid source failed compilation".into());
     };
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let transport = reqwest::Client::new();
     let instance = client.get_server_instance().await?;
     let submission = hebbian_rua::contracts::SubmitJobRunRequest {
@@ -770,7 +793,7 @@ async fn compiled_submission_retries_share_one_physical_execution() -> TestResul
         .json(&json!({
             "operation_id": submission.request_id,
             "server_instance_id": instance.id,
-            "arm": ARM,
+            "control_group": CONTROL_GROUP,
             "command": { "kind": "disable" },
         }))
         .send()
@@ -841,12 +864,12 @@ async fn assert_cancelled_program_cannot_start(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_preview_answers_without_moving_the_arm() -> TestResult {
+async fn a_preview_answers_without_moving_the_control_group() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     let without_lease = client
         .preview_poses(&PosePreviewBatchRequest {
-            arm: "unknown".into(),
+            control_group: "unknown".into(),
             poses: vec![PosePreviewCandidate {
                 id: uuid::Uuid::new_v4().to_string(),
                 label: None,
@@ -864,8 +887,8 @@ async fn a_preview_answers_without_moving_the_arm() -> TestResult {
         without_lease.results[0].answer,
         PreviewAnswer::Refused { .. }
     ));
-    within(client.enable(ARM)).await??;
-    let before = within(client.state()).await??.arms.remove(0);
+    within(client.enable(CONTROL_GROUP)).await??;
+    let before = within(client.state()).await??.control_groups.remove(0);
     let reachable = PreviewPose {
         max_joint_speed: None,
         max_joint_acceleration: None,
@@ -873,24 +896,24 @@ async fn a_preview_answers_without_moving_the_arm() -> TestResult {
         position: before
             .tool
             .as_ref()
-            .ok_or("the arm reports no tool pose")?
+            .ok_or("the control group reports no tool pose")?
             .position,
         orientation: None,
     };
-    let (valid_preview, unknown_arm_preview) = tokio::join!(
-        client.preview_pose_candidates(ARM, vec![(None, reachable.clone())]),
+    let (valid_preview, unknown_control_group_preview) = tokio::join!(
+        client.preview_pose_candidates(CONTROL_GROUP, vec![(None, reachable.clone())]),
         client.preview_pose_candidates("unknown", vec![(None, reachable.clone())]),
     );
     assert!(valid_preview.is_ok());
     assert!(matches!(
-        unknown_arm_preview?[0].answer,
+        unknown_control_group_preview?[0].answer,
         PreviewAnswer::Refused { .. }
     ));
 
     assert_http_pose_preview_batch(&client, reachable).await?;
 
     within(client.preview_pose_candidates(
-        ARM,
+        CONTROL_GROUP,
         vec![(
             None,
             PreviewPose {
@@ -903,7 +926,7 @@ async fn a_preview_answers_without_moving_the_arm() -> TestResult {
         )],
     ))
     .await??;
-    let after = within(client.state()).await??.arms.remove(0);
+    let after = within(client.state()).await??.control_groups.remove(0);
     assert_eq!(after.mode, before.mode);
     Ok(())
 }
@@ -914,10 +937,13 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
 
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let state = within(client.state()).await??;
-    let arm = &state.arms[0];
-    let tool = arm.tool.as_ref().ok_or("expected tool feedback")?;
+    let control_group = &state.control_groups[0];
+    let tool = control_group
+        .tool
+        .as_ref()
+        .ok_or("expected tool feedback")?;
     let requested = PreviewPose {
         position: tool.position,
         orientation: None,
@@ -926,7 +952,8 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
         max_joint_jerk: Some(2.0),
     };
     let preview =
-        within(client.preview_pose_candidates(ARM, vec![(None, requested.clone())])).await??;
+        within(client.preview_pose_candidates(CONTROL_GROUP, vec![(None, requested.clone())]))
+            .await??;
     let PreviewAnswer::Projected { projection } = &preview[0].answer else {
         return Err("expected a projected pose".into());
     };
@@ -937,11 +964,11 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
     };
     assert_eq!(projection.effective_motion_limits, Some(expected));
 
-    let mut target = arm.measured_joints.clone();
+    let mut target = control_group.measured_joints.clone();
     target[0] += 0.05;
     let invalid = client
         .preview_pose_candidates(
-            ARM,
+            CONTROL_GROUP,
             vec![(
                 None,
                 PreviewPose {
@@ -960,8 +987,8 @@ async fn per_move_caps_are_resolved_the_same_in_preview_and_execution() -> TestR
     ));
     let capped_step = |max_joint_jerk| {
         JobStep::single(
-            ARM,
-            ArmCommand::Move {
+            CONTROL_GROUP,
+            ControlGroupCommand::Move {
                 goal: MoveGoal::Joints {
                     joints: target.clone(),
                 },
@@ -1002,7 +1029,7 @@ async fn assert_http_pose_preview_batch(client: &RuaClient, reachable: PreviewPo
     ];
     let batch = within(
         client.preview_poses(&PosePreviewBatchRequest {
-            arm: ARM.into(),
+            control_group: CONTROL_GROUP.into(),
             poses: candidates
                 .iter()
                 .enumerate()
@@ -1062,7 +1089,7 @@ async fn assert_http_pose_preview_batch(client: &RuaClient, reachable: PreviewPo
     };
     let invalid = client
         .preview_poses(&PosePreviewBatchRequest {
-            arm: ARM.into(),
+            control_group: CONTROL_GROUP.into(),
             poses: vec![duplicate.clone(), duplicate],
         })
         .await;
@@ -1146,7 +1173,7 @@ async fn commands_carry_a_trace_context_and_an_expected_revision() -> TestResult
         tracestate: None,
     };
     let record = within(client.enable_with(
-        ARM,
+        CONTROL_GROUP,
         CommandOptions {
             max_joint_acceleration: None,
             max_joint_jerk: None,
@@ -1164,12 +1191,12 @@ async fn commands_carry_a_trace_context_and_an_expected_revision() -> TestResult
             },
             "Verify the planning revision".into(),
             hebbian_rua::JobSubmissionOptions {
-                expected_revisions: BTreeMap::from([(ARM.to_owned(), revision)]),
+                expected_revisions: BTreeMap::from([(CONTROL_GROUP.to_owned(), revision)]),
                 ..Default::default()
             },
         )
     };
-    let current = within(client.state()).await??.arms[0].revision;
+    let current = within(client.state()).await??.control_groups[0].revision;
     let stale = within(submit_at(current + 1)).await??;
     let stopped = within(stale.wait()).await??;
     assert!(matches!(
@@ -1196,7 +1223,7 @@ async fn commands_carry_a_trace_context_and_an_expected_revision() -> TestResult
 async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let completion_client = server.connect().await?;
     completion_client.close_event_stream();
     assert!(matches!(
@@ -1207,8 +1234,8 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
     let id = within(client.start_job(
         Job {
             steps: vec![JobStep::single(
-                ARM,
-                ArmCommand::Move {
+                CONTROL_GROUP,
+                ControlGroupCommand::Move {
                     at_seconds: None,
                     max_joint_acceleration: None,
                     max_joint_jerk: None,
@@ -1238,7 +1265,7 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
         Job {
             steps: vec![joint_sequence_step(REST.to_vec(), None)],
         },
-        "Verify the arm is available after cancellation".into(),
+        "Verify the control group is available after cancellation".into(),
     ))
     .await??;
     let next_run = within(client.wait_for_job_run(&next_id)).await??;
@@ -1252,9 +1279,9 @@ async fn a_cancelled_job_stops_and_is_published_on_the_updates() -> TestResult {
 async fn cancelling_abandoned_model_tools_stops_their_job() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let mut updates = client.job_run_updates();
-    let tools = RobotTools::new(client.clone(), ARM);
+    let tools = RobotTools::new(client.clone(), CONTROL_GROUP);
     let waiting_tools = tools.clone();
     let waiting = tokio::spawn(async move {
         waiting_tools
@@ -1297,7 +1324,7 @@ async fn an_accepted_job_outlives_the_submitting_client() -> TestResult {
     let server = TestServer::start().await?;
     let first = server.connect().await?;
     let second = server.connect().await?;
-    within(first.enable(ARM)).await??;
+    within(first.enable(CONTROL_GROUP)).await??;
     let operation_id = uuid::Uuid::new_v4();
     let options = || hebbian_rua::JobSubmissionOptions {
         operation_id: Some(operation_id),
@@ -1312,7 +1339,8 @@ async fn an_accepted_job_outlives_the_submitting_client() -> TestResult {
     let purpose = "Finish without a submitting client";
     let admitted =
         within(first.start_job_execution_with(source.clone(), purpose.into(), options())).await??;
-    within(first.wait_for_state(|state| state.arms[0].active_command.is_some())).await??;
+    within(first.wait_for_state(|state| state.control_groups[0].active_command.is_some()))
+        .await??;
     first.close_event_stream();
     drop(first);
 
@@ -1329,7 +1357,7 @@ async fn an_accepted_job_outlives_the_submitting_client() -> TestResult {
 async fn an_out_of_range_sequence_target_prevents_the_first_step_from_running() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let steps = [
         vec![100.0, -0.5, 0.5, 0.0, 0.0],
         vec![0.2, -0.5, 0.5, 0.0, 0.0],
@@ -1349,7 +1377,10 @@ async fn an_out_of_range_sequence_target_prevents_the_first_step_from_running() 
     );
     let submission = within(client.start_job(source, "Verify robot execution".into())).await?;
     assert!(matches!(submission, Err(Error::Http { status: 422, .. })));
-    assert_eq!(client.get_state().await?.arms[0].measured_joints, REST);
+    assert_eq!(
+        client.get_state().await?.control_groups[0].measured_joints,
+        REST
+    );
     Ok(())
 }
 
@@ -1426,7 +1457,7 @@ async fn assert_constrained_tool_move(tools: &RobotTools, client: &RuaClient) ->
     let examples: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/model-tool-simulation.json"
     ))?;
-    let tool_pose = client.state().await?.arms[0]
+    let tool_pose = client.state().await?.control_groups[0]
         .tool
         .clone()
         .ok_or("missing tool pose")?;
@@ -1447,7 +1478,7 @@ async fn assert_model_pose_previews(client: &RuaClient, tools: &RobotTools) -> T
         name: name.into(),
         arguments,
     };
-    let preview_position = client.state().await?.arms[0]
+    let preview_position = client.state().await?.control_groups[0]
         .tool
         .as_ref()
         .ok_or("missing tool pose")?
@@ -1489,13 +1520,13 @@ async fn assert_model_pose_previews(client: &RuaClient, tools: &RobotTools) -> T
         projection["results"][1]["answer"]["projection"]["outcome"]["within_tolerance"],
         false
     );
-    let absent_arm = RobotTools::new(client.clone(), "not-an-arm").with_operations(
+    let absent_control_group = RobotTools::new(client.clone(), "not-an-arm").with_operations(
         &hebbian_rua::contracts::robot_tool_catalog()
             .into_iter()
             .map(|tool| tool.operation)
             .collect(),
     );
-    let refused = absent_arm
+    let refused = absent_control_group
         .execute(
             call("preview_pose", json!({"poses": [{"pose": {"position_mm": preview_position.map(|coordinate| coordinate * 1000.0)}}]})),
             CommandOptions::default(),
@@ -1506,7 +1537,7 @@ async fn assert_model_pose_previews(client: &RuaClient, tools: &RobotTools) -> T
     };
     assert_eq!(refused["results"][0]["answer"]["status"], "refused");
     assert!(
-        absent_arm
+        absent_control_group
             .definitions()
             .iter()
             .any(|definition| definition.name == "rehome"
@@ -1561,14 +1592,14 @@ async fn assert_specialized_model_tools(tools: &RobotTools) -> TestResult {
 async fn model_tools_execute_against_the_simulated_server() -> TestResult {
     let server = TestServer::start_with_jaw_blocked_at(Some(0.2)).await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let saved_opening = within(client.state())
         .await??
-        .arms
+        .control_groups
         .remove(0)
         .gripper_opening
         .ok_or("missing saved gripper opening")?;
-    let tools = RobotTools::new(client.clone(), ARM)
+    let tools = RobotTools::new(client.clone(), CONTROL_GROUP)
         .with_operations(
             &hebbian_rua::contracts::robot_tool_catalog()
                 .into_iter()
@@ -1594,7 +1625,10 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
     assert_model_pose_previews(&client, &tools).await?;
     let invalid_gripper = tools
         .execute(
-            call("rehome", json!({"arm": ARM, "opening": "half"})),
+            call(
+                "rehome",
+                json!({"control_group": CONTROL_GROUP, "opening": "half"}),
+            ),
             CommandOptions::default(),
         )
         .await?;
@@ -1603,7 +1637,7 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
         RobotToolOutcome::InvalidInput(_)
     ));
     assert_constrained_tool_move(&tools, &client).await?;
-    let before_rehome = within(client.state()).await??.arms.remove(0);
+    let before_rehome = within(client.state()).await??.control_groups.remove(0);
     let opening_before_rehome = before_rehome
         .gripper_opening
         .ok_or("missing gripper opening")?;
@@ -1629,13 +1663,15 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
             .as_f64()
             .is_some_and(|actual| (actual - expected).abs() < 0.02)
     }));
-    let arm = within(client.state()).await??.arms.remove(0);
+    let control_group = within(client.state()).await??.control_groups.remove(0);
     assert!(
-        arm.gripper_opening
+        control_group
+            .gripper_opening
             .is_some_and(|opening| (opening - saved_opening).abs() < 0.02)
     );
     assert!(
-        arm.measured_joints
+        control_group
+            .measured_joints
             .iter()
             .zip(REST)
             .all(|(actual, expected)| (actual - expected).abs() < 0.02)
@@ -1659,8 +1695,8 @@ async fn model_tools_execute_against_the_simulated_server() -> TestResult {
 async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    let tools = RobotTools::new(client.clone(), ARM);
+    within(client.enable(CONTROL_GROUP)).await??;
+    let tools = RobotTools::new(client.clone(), CONTROL_GROUP);
     let joints_at = |base_offset_degrees: f64| {
         let mut joints = REST.map(f64::to_degrees);
         joints[0] += base_offset_degrees;
@@ -1689,7 +1725,7 @@ async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> Test
     assert_eq!(raw["phase"]["state"], "stopped");
     assert_eq!(raw["phase"]["failure"]["stage"], "preparation");
     assert_eq!(raw["phase"]["failure"]["step"], 0);
-    assert_eq!(raw["phase"]["failure"]["arm"], ARM);
+    assert_eq!(raw["phase"]["failure"]["control_group"], CONTROL_GROUP);
     assert_eq!(
         raw["phase"]["failure"]["stop_required_waypoint_indices"],
         json!([1, 3]),
@@ -1733,10 +1769,10 @@ async fn continuous_move_reports_all_stops_and_revalidates_split_steps() -> Test
 async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let home_joints = within(client.state())
         .await??
-        .arms
+        .control_groups
         .remove(0)
         .measured_joints;
     completed_step_record(
@@ -1751,7 +1787,7 @@ async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> T
     let record = completed_step_record(
         within(run_motion_step(
             &client,
-            JobStep::single(ARM, ArmCommand::Rehome),
+            JobStep::single(CONTROL_GROUP, ControlGroupCommand::Rehome),
         ))
         .await??,
     )?;
@@ -1761,15 +1797,19 @@ async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> T
             .is_some_and(|detail| detail.contains("release stopped short"))
     );
 
-    let arm = within(
-        client.wait_for_state(|state| state.arms[0].mode == hebbian_contracts::ArmMode::Holding),
-    )
+    let control_group = within(client.wait_for_state(|state| {
+        state.control_groups[0].mode == hebbian_contracts::ControlGroupMode::Holding
+    }))
     .await??
-    .arms
+    .control_groups
     .remove(0);
-    assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
+    assert_eq!(
+        control_group.mode,
+        hebbian_contracts::ControlGroupMode::Holding
+    );
     assert!(
-        arm.measured_joints
+        control_group
+            .measured_joints
             .iter()
             .zip(&home_joints)
             .all(|(measured, home)| (measured - home).abs() < 0.02)
@@ -1781,14 +1821,16 @@ async fn rehome_returns_to_the_saved_joints_even_if_the_jaw_does_not_open() -> T
 async fn rehome_completes_with_a_note_when_the_saved_gripper_opening_is_blocked() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
+    within(client.enable(CONTROL_GROUP)).await??;
+    completed_step_record(
+        within(run_motion_step(&client, gripper_step(CONTROL_GROUP, 0.5))).await??,
+    )?;
     *server.jaw_obstruction.lock().unwrap() = Some(JawObstruction::ClosingAt(0.3));
 
     let record = completed_step_record(
         within(run_motion_step(
             &client,
-            JobStep::single(ARM, ArmCommand::Rehome),
+            JobStep::single(CONTROL_GROUP, ControlGroupCommand::Rehome),
         ))
         .await??,
     )?;
@@ -1797,28 +1839,37 @@ async fn rehome_completes_with_a_note_when_the_saved_gripper_opening_is_blocked(
             .detail()
             .is_some_and(|detail| detail.contains("Saved gripper opening was not reached"))
     );
-    let arm = within(
-        client.wait_for_state(|state| state.arms[0].mode == hebbian_contracts::ArmMode::Holding),
-    )
+    let control_group = within(client.wait_for_state(|state| {
+        state.control_groups[0].mode == hebbian_contracts::ControlGroupMode::Holding
+    }))
     .await??
-    .arms
+    .control_groups
     .remove(0);
-    assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
-    assert!(arm.gripper_opening.is_some_and(|opening| opening > 0.02));
+    assert_eq!(
+        control_group.mode,
+        hebbian_contracts::ControlGroupMode::Holding
+    );
+    assert!(
+        control_group
+            .gripper_opening
+            .is_some_and(|opening| opening > 0.02)
+    );
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rehome_completes_with_a_note_when_the_saved_gripper_opening_is_clamped() -> TestResult {
-    let server = TestServer::start_with_media(&[ARM], -0.1, None, None).await?;
+    let server = TestServer::start_with_media(&[CONTROL_GROUP], -0.1, None, None).await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
+    within(client.enable(CONTROL_GROUP)).await??;
+    completed_step_record(
+        within(run_motion_step(&client, gripper_step(CONTROL_GROUP, 0.5))).await??,
+    )?;
 
     let record = completed_step_record(
         within(run_motion_step(
             &client,
-            JobStep::single(ARM, ArmCommand::Rehome),
+            JobStep::single(CONTROL_GROUP, ControlGroupCommand::Rehome),
         ))
         .await??,
     )?;
@@ -1827,15 +1878,19 @@ async fn rehome_completes_with_a_note_when_the_saved_gripper_opening_is_clamped(
             .detail()
             .is_some_and(|detail| detail.contains("Saved gripper opening was not reached"))
     );
-    let arm = within(
-        client.wait_for_state(|state| state.arms[0].mode == hebbian_contracts::ArmMode::Holding),
-    )
+    let control_group = within(client.wait_for_state(|state| {
+        state.control_groups[0].mode == hebbian_contracts::ControlGroupMode::Holding
+    }))
     .await??
-    .arms
+    .control_groups
     .remove(0);
-    assert_eq!(arm.mode, hebbian_contracts::ArmMode::Holding);
+    assert_eq!(
+        control_group.mode,
+        hebbian_contracts::ControlGroupMode::Holding
+    );
     assert!(
-        arm.gripper_opening
+        control_group
+            .gripper_opening
             .is_some_and(|opening| opening.abs() < 0.02)
     );
     Ok(())
@@ -1846,10 +1901,11 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
     const BLOCKED_AT_RADIANS: f64 = 0.3;
     let server = TestServer::start_with_jaw_blocked_at(Some(BLOCKED_AT_RADIANS)).await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
 
-    let opened =
-        completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??)?;
+    let opened = completed_step_record(
+        within(run_motion_step(&client, gripper_step(CONTROL_GROUP, 0.5))).await??,
+    )?;
     if !matches!(
         opened.phase,
         hebbian_contracts::CommandPhase::Finished {
@@ -1862,8 +1918,9 @@ async fn a_gripper_command_reports_whether_the_jaw_arrived_or_stopped_short() ->
     ) {
         return Err(format!("opening should arrive: {:?}", opened.phase).into());
     }
-    let closed =
-        completed_step_record(within(run_motion_step(&client, gripper_step(ARM, 0.0))).await??)?;
+    let closed = completed_step_record(
+        within(run_motion_step(&client, gripper_step(CONTROL_GROUP, 0.0))).await??,
+    )?;
     let hebbian_contracts::CommandPhase::Finished { completion, .. } = closed.phase else {
         return Err("the close did not finish".into());
     };
@@ -1904,7 +1961,8 @@ async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_fail
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let server =
-        TestServer::start_with_media(&[ARM], 0.0, None, Some(listener.local_addr()?)).await?;
+        TestServer::start_with_media(&[CONTROL_GROUP], 0.0, None, Some(listener.local_addr()?))
+            .await?;
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(hebbian_rua::ConnectOptions {
         server: server.url.clone(),
@@ -1932,7 +1990,7 @@ async fn a_camera_without_a_frame_reports_the_cameras_listed_and_the_latest_fail
 
 #[tokio::test]
 async fn both_arm_traces_are_listed_and_downloadable() -> TestResult {
-    let server = TestServer::start_with_arms(&["left", "right"], None).await?;
+    let server = TestServer::start_with_control_groups(&["left", "right"], None).await?;
     let client = server.connect().await?;
     let traces = within(client.list_traces()).await??;
     assert_eq!(traces.len(), 2);
@@ -1946,11 +2004,11 @@ async fn both_arm_traces_are_listed_and_downloadable() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_gripper() -> TestResult {
-    use hebbian_rua::contracts::ArmCommand;
-    let server = TestServer::start_with_arms(&["left", "right"], None).await?;
+    use hebbian_rua::contracts::ControlGroupCommand;
+    let server = TestServer::start_with_control_groups(&["left", "right"], None).await?;
     let client = server.connect().await?;
     within(client.enable("left")).await??;
-    let action = |pan, gripper_opening| ArmCommand::Move {
+    let action = |pan, gripper_opening| ControlGroupCommand::Move {
         at_seconds: None,
         max_joint_acceleration: None,
         max_joint_jerk: None,
@@ -1964,7 +2022,7 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
     let first = within(client.run_job(
         Job {
             steps: vec![JobStep {
-                arms: BTreeMap::from([
+                control_groups: BTreeMap::from([
                     ("left".into(), action(0.1, None)),
                     ("right".into(), action(-0.1, None)),
                 ]),
@@ -1976,9 +2034,9 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
     assert!(matches!(first.phase, JobRunPhase::Stopped { .. }));
     let state = client.state().await?;
     let left = state
-        .arms
+        .control_groups
         .iter()
-        .find(|arm| arm.arm == "left")
+        .find(|control_group| control_group.control_group == "left")
         .ok_or("missing left arm")?;
     assert!((left.measured_joints[0] - REST[0]).abs() < 1e-6);
     assert_eq!(left.gripper_opening, Some(0.0));
@@ -1987,7 +2045,7 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
         Job {
             steps: vec![
                 JobStep {
-                    arms: BTreeMap::from([
+                    control_groups: BTreeMap::from([
                         ("left".into(), action(0.1, None)),
                         ("right".into(), action(-0.1, None)),
                     ]),
@@ -1999,7 +2057,7 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
     ))
     .await??;
     assert_eq!(result.phase, JobRunPhase::Completed);
-    assert_eq!(result.arms, ["left", "right"]);
+    assert_eq!(result.control_groups, ["left", "right"]);
     assert_eq!(
         result.steps.iter().map(Vec::len).collect::<Vec<_>>(),
         [2, 2]
@@ -2010,13 +2068,17 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
             .all(|record| record.record.outcome() == Some(CommandOutcome::Completed))
     );
     let state = within(client.wait_for_state(|state| {
-        state.arms.iter().all(|arm| {
-            let target = if arm.arm == "left" { 0.0 } else { -0.1 };
-            (arm.measured_joints[0] - target).abs() < 0.02
+        state.control_groups.iter().all(|control_group| {
+            let target = if control_group.control_group == "left" {
+                0.0
+            } else {
+                -0.1
+            };
+            (control_group.measured_joints[0] - target).abs() < 0.02
         })
     }))
     .await??;
-    assert_eq!(state.arms.len(), 2);
+    assert_eq!(state.control_groups.len(), 2);
     Ok(())
 }
 
@@ -2061,8 +2123,8 @@ async fn verify_server_retained_job_images(
         .start_job(
             Job {
                 steps: vec![JobStep::single(
-                    ARM,
-                    ArmCommand::Gripper {
+                    CONTROL_GROUP,
+                    ControlGroupCommand::Gripper {
                         gripper_opening: 0.0,
                         max_joint_speed: None,
                     },
@@ -2092,7 +2154,8 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
     let media = job_camera_routes();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let media_address = listener.local_addr()?;
-    let server = TestServer::start_with_media(&[ARM], 0.0, None, Some(media_address)).await?;
+    let server =
+        TestServer::start_with_media(&[CONTROL_GROUP], 0.0, None, Some(media_address)).await?;
     let media_task = tokio::spawn(async move { axum::serve(listener, media).await });
     let (client, _) = RuaClient::connect_with(ConnectOptions {
         server: server.url.clone(),
@@ -2100,9 +2163,9 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
         run_after: None,
     })
     .await?;
-    client.enable(ARM).await?;
-    let tools =
-        RobotTools::new(client.clone(), ARM).with_cameras(vec!["front".into(), "missing".into()]);
+    client.enable(CONTROL_GROUP).await?;
+    let tools = RobotTools::new(client.clone(), CONTROL_GROUP)
+        .with_cameras(vec!["front".into(), "missing".into()]);
     let observe_call = |identifier: &str, arguments| RobotToolCall {
         id: identifier.into(),
         name: "observe_robot".into(),
@@ -2181,7 +2244,7 @@ async fn model_jobs_retain_camera_evidence_without_recording() -> TestResult {
 async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let mut waypoint = REST.to_vec();
     waypoint[0] += 0.1;
     let mut goal = REST.to_vec();
@@ -2190,8 +2253,8 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
         Job {
             steps: vec![
                 JobStep::single(
-                    ARM,
-                    ArmCommand::Move {
+                    CONTROL_GROUP,
+                    ControlGroupCommand::Move {
                         at_seconds: Some(3.0),
                         max_joint_acceleration: None,
                         max_joint_jerk: None,
@@ -2213,19 +2276,21 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
         "Verify robot execution".into(),
     ))
     .await??;
-    let before_waypoint = within(
-        client.wait_for_state(|state| (0.02..0.08).contains(&state.arms[0].measured_joints[0])),
-    )
+    let before_waypoint = within(client.wait_for_state(|state| {
+        (0.02..0.08).contains(&state.control_groups[0].measured_joints[0])
+    }))
     .await??;
     assert!(
-        before_waypoint.arms[0]
+        before_waypoint.control_groups[0]
             .gripper_opening
             .is_some_and(|opening| opening < 0.01)
     );
     let after_waypoint = within(client.wait_for_state(|state| {
-        let arm = &state.arms[0];
-        (0.1..0.22).contains(&arm.measured_joints[0])
-            && arm.gripper_opening.is_some_and(|opening| opening > 0.01)
+        let control_group = &state.control_groups[0];
+        (0.1..0.22).contains(&control_group.measured_joints[0])
+            && control_group
+                .gripper_opening
+                .is_some_and(|opening| opening > 0.01)
     }))
     .await??;
     let result = within(client.wait_for_job_run(&execution)).await??;
@@ -2236,7 +2301,7 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
     );
     let first_move = &result.steps[0][0].record;
     let return_move = &result.steps[1][0].record;
-    let waypoint_observed = after_waypoint.arms[0].sampled_unix_nano.unwrap();
+    let waypoint_observed = after_waypoint.control_groups[0].sampled_unix_nano.unwrap();
     // CONSTRAINT: Allow 100 ms around the clock boundary for the controller and server samples.
     assert!(waypoint_observed.0 - first_move.accepted_unix_nano.0 >= 1_400_000_000);
     for (movement, minimum_nanos) in [(first_move, 2_900_000_000), (return_move, 1_900_000_000)] {
@@ -2247,7 +2312,7 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
     }
     let state = within(client.get_state()).await??;
     assert!(
-        state.arms[0]
+        state.control_groups[0]
             .gripper_opening
             .is_some_and(|opening| (opening - 0.35).abs() < 0.05)
     );
@@ -2258,22 +2323,24 @@ async fn timed_waypoint_opens_the_jaw_and_each_move_uses_its_own_clock() -> Test
 async fn cancelling_before_a_waypoint_leaves_the_gripper_closed() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    let source: Job = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
+    within(client.enable(CONTROL_GROUP)).await??;
+    let source: Job = serde_json::from_value(json!({"steps":[{"control_groups":{(CONTROL_GROUP):{
         "kind": "move",
         "goal": {"kind":"joints","joints":[0.4,-0.5,0.5,0.0,0.0]},
         "waypoints":[{"at":{"kind":"joints","joints":[0.22,-0.5,0.5,0.0,0.0]},"gripper_opening":1.0}]
     }}}]}))?;
     let execution = within(client.start_job(source, "Verify robot execution".into())).await??;
-    within(client.wait_for_state(|state| (0.01..0.08).contains(&state.arms[0].measured_joints[0])))
-        .await??;
+    within(client.wait_for_state(|state| {
+        (0.01..0.08).contains(&state.control_groups[0].measured_joints[0])
+    }))
+    .await??;
     within(client.cancel_job_run(&execution)).await??;
     let result = within(client.wait_for_job_run(&execution)).await??;
     assert!(matches!(result.phase, JobRunPhase::Canceled { .. }));
     let state = within(client.get_state()).await??;
-    assert!(state.arms[0].measured_joints[0] < 0.22);
+    assert!(state.control_groups[0].measured_joints[0] < 0.22);
     assert!(
-        state.arms[0]
+        state.control_groups[0]
             .gripper_opening
             .is_some_and(|opening| opening < 0.01)
     );
@@ -2284,8 +2351,8 @@ async fn cancelling_before_a_waypoint_leaves_the_gripper_closed() -> TestResult 
 async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
-    let source = serde_json::from_value(json!({"steps":[{"arms":{(ARM):{
+    within(client.enable(CONTROL_GROUP)).await??;
+    let source = serde_json::from_value(json!({"steps":[{"control_groups":{(CONTROL_GROUP):{
         "kind": "move",
         "goal": {"kind":"joints","joints":[0.02,-0.5,0.5,0.0,0.0]},
         "gripper_opening":1.0,
@@ -2304,7 +2371,7 @@ async fn a_waypoint_can_reverse_an_unfinished_step_gripper_move() -> TestResult 
     );
     let state = within(client.get_state()).await??;
     assert!(
-        state.arms[0]
+        state.control_groups[0]
             .gripper_opening
             .is_some_and(|opening| opening < 0.02)
     );
@@ -2316,17 +2383,25 @@ async fn interactive_job_reserves_one_arm_then_returns_it_to_jobs() -> TestResul
     use hebbian_rua::contracts::LivePose;
     let server = TestServer::start().await?;
     let client = server.connect().await?;
-    within(client.enable(ARM)).await??;
+    within(client.enable(CONTROL_GROUP)).await??;
     let state = within(client.state()).await??;
-    let arm = &state.arms[0];
-    let tool = arm.tool.as_ref().ok_or("expected tool feedback")?;
-    let refused_open =
-        within(client.start_interactive_job(ARM, arm.revision.wrapping_add(1), None)).await?;
+    let control_group = &state.control_groups[0];
+    let tool = control_group
+        .tool
+        .as_ref()
+        .ok_or("expected tool feedback")?;
+    let refused_open = within(client.start_interactive_job(
+        CONTROL_GROUP,
+        control_group.revision.wrapping_add(1),
+        None,
+    ))
+    .await?;
     assert!(matches!(refused_open, Err(error) if error.to_string().contains("revision changed")));
-    let mut motion = within(client.start_interactive_job(ARM, arm.revision, None)).await??;
+    let mut motion =
+        within(client.start_interactive_job(CONTROL_GROUP, control_group.revision, None)).await??;
     assert!(
         client
-            .start_interactive_job(ARM, arm.revision, None)
+            .start_interactive_job(CONTROL_GROUP, control_group.revision, None)
             .await
             .is_err()
     );
@@ -2344,7 +2419,7 @@ async fn interactive_job_reserves_one_arm_then_returns_it_to_jobs() -> TestResul
         within(client.inspect_run(&id)).await??.phase,
         JobRunPhase::Completed
     ));
-    let run = within(run_motion_step(&client, gripper_step(ARM, 0.5))).await??;
+    let run = within(run_motion_step(&client, gripper_step(CONTROL_GROUP, 0.5))).await??;
     completed_step_record(run)?;
     Ok(())
 }
@@ -2354,16 +2429,16 @@ async fn cancelling_an_idle_interactive_job_allows_takeover_and_fences_late_inpu
     let server = TestServer::start().await?;
     let first = server.connect().await?;
     let next = server.connect().await?;
-    within(first.enable(ARM)).await??;
-    let revision = within(first.state()).await??.arms[0].revision;
-    let mut previous = within(first.start_interactive_job(ARM, revision, None)).await??;
+    within(first.enable(CONTROL_GROUP)).await??;
+    let revision = within(first.state()).await??.control_groups[0].revision;
+    let mut previous = within(first.start_interactive_job(CONTROL_GROUP, revision, None)).await??;
     let id = previous.run.id();
     within(next.cancel_job_run(id)).await??;
     assert!(matches!(
         within(previous.run.wait()).await??.phase,
         JobRunPhase::Canceled { .. }
     ));
-    let replacement = within(next.start_interactive_job(ARM, revision, None)).await??;
+    let replacement = within(next.start_interactive_job(CONTROL_GROUP, revision, None)).await??;
     assert!(within(previous.hold()).await?.is_err());
     within(replacement.finish()).await??;
     Ok(())

@@ -102,17 +102,17 @@
   }
 }
 
-.viewer-arm-controls {
+.viewer-group-controls {
   flex: 0 0 auto;
   width: 100%;
   min-width: 0;
 }
-.viewer-arm-controls #enable-arm[data-highlighted] {
+.viewer-group-controls #enable-control-group[data-highlighted] {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
   scroll-margin: 8px;
 }
-.viewer-arm-controls .arm-control {
+.viewer-group-controls .group-control {
   padding: 6px 0;
 }
 .arm-power-actions {
@@ -138,14 +138,14 @@
   width: 100%;
   margin-inline-start: 0;
 }
-.viewer-arm-controls .control-actions {
+.viewer-group-controls .control-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
-.viewer-arm-controls .control-actions button,
-.viewer-arm-controls .arm-control > button,
-.viewer-arm-controls .arm-control-direct-disable button {
+.viewer-group-controls .control-actions button,
+.viewer-group-controls .group-control > button,
+.viewer-group-controls .group-control-direct-disable button {
   width: 100%;
   min-width: 0;
   white-space: normal;
@@ -155,11 +155,11 @@
   .viewer-stop-button {
     margin-inline-start: 0;
   }
-  .viewer-arm-controls {
+  .viewer-group-controls {
     max-height: 35dvh;
     overflow-y: auto;
   }
-  .viewer-arm-controls .arm-control-heading {
+  .viewer-group-controls .group-control-heading {
     justify-content: flex-start;
   }
   .arm-power-actions {
@@ -177,7 +177,7 @@
   .arm-power-actions .viewer-stop-button {
     width: auto;
   }
-  .viewer-arm-controls .arm-control > button {
+  .viewer-group-controls .group-control > button {
     width: fit-content;
     max-width: 100%;
     justify-self: start;

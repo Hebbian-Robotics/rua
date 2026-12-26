@@ -1,13 +1,13 @@
 use hebbian_contracts::{
-    ArmRecord, Command, CommandAnswer, CommandRecord, CommandSubmissionRequest, ControlCommand,
-    Interlock,
+    Command, CommandAnswer, CommandRecord, CommandSubmissionRequest, ControlCommand,
+    ControlGroupRecord, Interlock,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tokio::sync::oneshot;
 
-use hebbian_rua_controller::arm::{Rejection, rejection};
+use hebbian_rua_controller::control_group::{Rejection, rejection};
 use hebbian_rua_controller::control_link::{LinkHandle, PlantAccess, SubmissionAuthority};
 
 use super::admission::{AdmissionClosed, AdmissionState};
@@ -23,7 +23,7 @@ pub enum CommandError {
     NotRetained(String),
     Refused(String),
     StateUnavailable,
-    ArmsUnavailable,
+    ControlGroupsUnavailable,
     AssignmentUnavailable(&'static str),
     SessionRequired(String),
     AdmissionUnavailable,
@@ -54,7 +54,9 @@ impl std::fmt::Display for CommandError {
             Self::NotRetained(id) => write!(formatter, "Operation {id} is not retained"),
             Self::Refused(detail) | Self::SessionRequired(detail) => formatter.write_str(detail),
             Self::StateUnavailable => formatter.write_str("Server state is unavailable"),
-            Self::ArmsUnavailable => formatter.write_str("Robot arms are not ready"),
+            Self::ControlGroupsUnavailable => {
+                formatter.write_str("Robot control groups are not ready")
+            }
             Self::AssignmentUnavailable(detail) => formatter.write_str(detail),
             Self::AdmissionUnavailable => formatter.write_str("Server admission is unavailable"),
             Self::Conflict => {
@@ -193,7 +195,7 @@ type CommandAdmission =
 async fn command_submission_outcome(
     admitted: Result<CommandAdmission, AdmissionClosed>,
 ) -> Admission {
-    let (arm, reply) = match admitted {
+    let (control_group, reply) = match admitted {
         Err(_) => return Err(CommandOutcomeUnknown::AdmissionWorker),
         Ok(Err(Rejection { reason, detail })) => {
             return Ok(CommandAnswer::Refused { reason, detail });
@@ -202,7 +204,10 @@ async fn command_submission_outcome(
     };
     match reply.await {
         Ok(Ok(record)) => Ok(CommandAnswer::Accepted {
-            records: vec![ArmRecord { arm, record }],
+            records: vec![ControlGroupRecord {
+                control_group,
+                record,
+            }],
         }),
         Ok(Err(error)) => Ok(CommandAnswer::Refused {
             reason: error.reason,
@@ -218,11 +223,14 @@ async fn admit_command(
     mut input: CommandSubmissionRequest,
     context: SubmissionContext,
 ) -> Result<CommandAnswer, CommandError> {
-    let links = server.arms().ok_or(CommandError::ArmsUnavailable)?.clone();
+    let links = server
+        .control_groups()
+        .ok_or(CommandError::ControlGroupsUnavailable)?
+        .clone();
     let request = input.clone();
     // INVARIANT: A retry can arrive in a different span without changing the reserved request.
     input.trace_context = input.trace_context.or(context.trace.clone());
-    let generation = submission_generation(&links, &input.arm);
+    let generation = submission_generation(&links, &input.control_group);
     // INVARIANT: Fence the original request before any wait. Only a new
     // submission needs authority, so retained replies survive a disconnect.
     let command = input.command;
@@ -261,7 +269,7 @@ async fn admit_command(
                         return;
                     };
                     if !unfinished.is_empty()
-                        && let Some(links) = server.arms()
+                        && let Some(links) = server.control_groups()
                     {
                         let result = await_motion_completion(links, unfinished).await;
                         let _ = server
@@ -291,10 +299,10 @@ async fn admit_command(
 
 fn submission_generation(
     links: &BTreeMap<String, LinkHandle>,
-    arm: &str,
+    control_group: &str,
 ) -> Vec<hebbian_rua_controller::motion_authority::GenerationTicket> {
     links
-        .get(arm)
+        .get(control_group)
         .into_iter()
         .map(LinkHandle::submission_generation)
         .collect()
@@ -351,11 +359,11 @@ fn apply_control_ledger_health(
             for link in links.values() {
                 link.raise_interlock(Interlock::ControlLedgerUnavailable);
             }
-            // ROBOT-SAFETY: A write failure triggers an independent stop for every arm.
+            // ROBOT-SAFETY: A write failure triggers an independent stop for every control_group.
             // Never forward a command whose request ID could not be claimed.
-            for (arm, link) in links {
+            for (control_group, link) in links {
                 if let Err(error) = link.interrupt(None) {
-                    tracing::error!(%arm, detail = %error.detail, "Cannot queue control history safety stop");
+                    tracing::error!(%control_group, detail = %error.detail, "Cannot queue control history safety stop");
                 }
             }
         }
@@ -371,28 +379,27 @@ fn apply_control_ledger_health(
 
 async fn await_motion_completion(
     links: &BTreeMap<String, LinkHandle>,
-    mut records: Vec<ArmRecord>,
-) -> Result<Vec<ArmRecord>, CommandOutcomeUnknown> {
+    mut records: Vec<ControlGroupRecord>,
+) -> Result<Vec<ControlGroupRecord>, CommandOutcomeUnknown> {
     // WHY: Each wait registers with the link that owns terminal controller records.
     // Register every member concurrently so a short move's outcome survives a
-    // longer move on another arm.
+    // longer move on another control group.
     let mut completions = tokio::task::JoinSet::new();
     for (index, entry) in records
         .iter()
         .enumerate()
         .filter(|(_, entry)| entry.record.is_pending())
     {
-        let link = links
-            .get(&entry.arm)
-            .cloned()
-            .ok_or_else(|| CommandOutcomeUnknown::MissingArm(entry.arm.clone()))?;
-        let arm = entry.arm.clone();
+        let link = links.get(&entry.control_group).cloned().ok_or_else(|| {
+            CommandOutcomeUnknown::MissingControlGroup(entry.control_group.clone())
+        })?;
+        let control_group = entry.control_group.clone();
         let command_id = entry.record.command_id.clone();
         completions.spawn(async move {
             let record = link
                 .await_completion(command_id)
                 .await
-                .ok_or(CommandOutcomeUnknown::MissingCompletion(arm))?;
+                .ok_or(CommandOutcomeUnknown::MissingCompletion(control_group))?;
             Ok::<_, CommandOutcomeUnknown>((index, record))
         });
     }
@@ -410,10 +417,10 @@ fn prepare_single_command(
     input: CommandSubmissionRequest,
 ) -> Result<impl FnOnce(&mut AdmissionState) -> CommandAdmission + use<>, Rejection> {
     let link = links
-        .get(&input.arm)
+        .get(&input.control_group)
         .ok_or(rejection(
             hebbian_contracts::RejectionReason::InvalidTarget,
-            "Unknown arm".to_owned(),
+            "Unknown control group".to_owned(),
         ))?
         .clone();
     if matches!(
@@ -423,7 +430,7 @@ fn prepare_single_command(
     {
         return Err(rejection(
             hebbian_contracts::RejectionReason::InvalidTarget,
-            "This arm is observation-only".to_owned(),
+            "This control group is observation-only".to_owned(),
         ));
     }
     let command = match input.command {
@@ -447,7 +454,7 @@ fn prepare_single_command(
                 input.expected_revision,
             )
         }?;
-        Ok((input.arm, reply))
+        Ok((input.control_group, reply))
     })
 }
 
@@ -456,12 +463,12 @@ mod tests {
     use super::*;
     use hebbian_rua_controller::config::ControllerConfig;
     use hebbian_rua_controller::control_link::Link;
-    use hebbian_rua_controller::controller_bridge::{PendingServerAnswer, ServerArm};
+    use hebbian_rua_controller::controller_bridge::{PendingServerAnswer, ServerControlGroup};
     use hebbian_rua_controller::controller_transport::ControllerRequest;
     use hebbian_rua_controller::motion_authority::MotionAuthority;
     use std::time::Duration;
 
-    fn server_with_controller() -> (Arc<JobRuntime>, Link, ServerArm) {
+    fn server_with_controller() -> (Arc<JobRuntime>, Link, ServerControlGroup) {
         let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let authority = Arc::new(MotionAuthority::new());
         let (link, endpoint) = Link::for_server(&config, Arc::clone(&authority)).unwrap();
@@ -480,7 +487,7 @@ mod tests {
             CommandSubmissionRequest {
                 operation_id,
                 server_instance_id: server.instance_id.clone(),
-                arm: "arm".to_owned(),
+                control_group: "arm".to_owned(),
                 command: ControlCommand::Enable,
                 expected_revision: None,
                 trace_context: None,
@@ -489,7 +496,7 @@ mod tests {
     }
 
     async fn next_controller_request(
-        endpoint: &ServerArm,
+        endpoint: &ServerControlGroup,
     ) -> (ControllerRequest, PendingServerAnswer) {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {

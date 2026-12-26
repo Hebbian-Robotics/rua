@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hebbian_rua_controller::arm::ReachGoal;
 use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_group::ReachGoal;
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_controller::preview::{Preview, PreviewOutcome, PreviewRequest};
@@ -23,7 +23,7 @@ use hebbian_rua_controller::robot::Robot;
 use serde_json::{Value, json};
 
 use super::support::LinkClient;
-use hebbian_contracts::{ArmMode, CommandOutcome, Event, ProjectionOutcome};
+use hebbian_contracts::{CommandOutcome, ControlGroupMode, Event, ProjectionOutcome};
 
 const JOINTS: [&str; 6] = [
     "shoulder_pan",
@@ -170,7 +170,7 @@ fn a_pose_beyond_reach_ends_once_the_arm_stops_closing_on_it() {
         .unwrap();
     assert_eq!(ended.outcome, PreviewOutcome::TimedOut);
     assert!(ended.reason.is_some());
-    // WHY: Once the arm rests short of the pose, the rest of the 8 s deadline would end at
+    // WHY: Once the control group rests short of the pose, the rest of the 8 s deadline would end at
     // the same joints, and a drag waits on every rehearsal.
     assert!(ended.simulated_seconds < 4.0, "{ended:?}");
 }
@@ -214,7 +214,7 @@ fn a_rehearsal_over_the_link_leaves_the_arm_and_its_records_alone() {
     let mut client = LinkClient::connect(&handle);
     client.command(hebbian_contracts::Command::Enable);
     client.read_until(
-        |event| matches!(event, Event::State(sample) if sample.mode == ArmMode::Holding),
+        |event| matches!(event, Event::State(sample) if sample.mode == ControlGroupMode::Holding),
     );
 
     client.snapshot();
@@ -266,7 +266,7 @@ fn a_rehearsal_over_the_link_leaves_the_arm_and_its_records_alone() {
     else {
         unreachable!()
     };
-    assert_eq!(mode, ArmMode::Holding);
+    assert_eq!(mode, ControlGroupMode::Holding);
     let after_ids: Vec<_> = records
         .iter()
         .map(|record| record.command_id.clone())
@@ -276,7 +276,7 @@ fn a_rehearsal_over_the_link_leaves_the_arm_and_its_records_alone() {
     for (after, before) in after_positions.iter().zip(&before_positions) {
         assert!(
             (after - before).abs() < 1e-9,
-            "the rehearsal moved the arm: {before_positions:?} -> {after_positions:?}"
+            "the rehearsal moved the control group: {before_positions:?} -> {after_positions:?}"
         );
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -320,8 +320,9 @@ fn a_live_policy_reach_uses_direct_bounded_actions_and_completes_in_simulation()
     });
     let mut client = LinkClient::connect(&handle);
     client.command(hebbian_contracts::Command::Enable);
-    client
-        .read_until(|event| matches!(event,Event::State(sample) if sample.mode==ArmMode::Holding));
+    client.read_until(
+        |event| matches!(event,Event::State(sample) if sample.mode==ControlGroupMode::Holding),
+    );
     let goal = goal_near_start([0.06, 0.0, 0.0]);
     client.command(hebbian_contracts::Command::ReachPose {
         label: "policy_move".into(),
@@ -373,6 +374,6 @@ fn a_live_policy_reach_uses_direct_bounded_actions_and_completes_in_simulation()
     }
     assert!(
         active_steps > 0,
-        "the policy must actually move the simulated arm"
+        "the policy must actually move the simulated control group"
     );
 }

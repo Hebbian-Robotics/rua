@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use portable_atomic::AtomicU64;
 
-use crate::arm::{PoseGoalSettings, ReachGoal};
-use crate::arm_requests::{ArmHandle, arm_channel};
 use crate::config::ControllerConfig;
+use crate::control_group::{PoseGoalSettings, ReachGoal};
+use crate::control_group_requests::{ControlGroupHandle, control_group_channel};
 use crate::controller_endpoint::ControllerEndpoint;
 use crate::motion_authority::{
     CommandAuthority, ControlGroupAdmission, ControlGroupGate, GenerationTicket, MotionAuthority,
@@ -22,7 +22,7 @@ use crate::preview::{Preview, PreviewRequest};
 use crate::sync::LockUnpoisoned;
 use hebbian_contracts::MAX_LIVE_FEEDBACK_AGE;
 use hebbian_contracts::{
-    ArmMode, CommandRecord, Event, FixedJointOrigin, Frame, Interlock, LoggedEvent,
+    CommandRecord, ControlGroupMode, Event, FixedJointOrigin, Frame, Interlock, LoggedEvent,
     PoseOrientation, PoseProjection, RejectionReason, Sample, UnixNanos,
 };
 
@@ -55,7 +55,7 @@ enum Outgoing {
         tokio::sync::oneshot::Sender<CommandRecord>,
     ),
     WaitForFreshSample(SampleRequest),
-    View(tokio::sync::oneshot::Sender<ArmView>),
+    View(tokio::sync::oneshot::Sender<ControlGroupView>),
 }
 
 struct SampleRequest {
@@ -76,7 +76,7 @@ pub enum PlantAccess {
 #[derive(Clone)]
 struct Shared {
     plant_access: PlantAccess,
-    arm: ArmHandle,
+    control_group: ControlGroupHandle,
     controller_group: Option<Arc<str>>,
     generation: Arc<AtomicU64>,
     motion_authority: Arc<MotionAuthority>,
@@ -89,11 +89,11 @@ struct Shared {
     gripper: Option<crate::config::GripperLimits>,
     config: Arc<ControllerConfig>,
     next_client: Arc<AtomicU64>,
-    changes: Arc<tokio::sync::watch::Sender<Option<ArmMode>>>,
+    changes: Arc<tokio::sync::watch::Sender<Option<ControlGroupMode>>>,
 }
 
 #[derive(Debug, Clone)]
-pub struct ArmView {
+pub struct ControlGroupView {
     pub sample: Option<Sample>,
     pub sample_age: Option<Duration>,
     pub sample_received_at: Option<UnixNanos>,
@@ -115,22 +115,24 @@ impl LinkHandle {
     }
 
     #[must_use]
-    pub fn controller_loop_arm(&self) -> crate::controller_bridge::LoopArm {
-        crate::controller_bridge::LoopArm::new(self.shared.arm.clone())
+    pub fn controller_loop_control_group(&self) -> crate::controller_bridge::LoopControlGroup {
+        crate::controller_bridge::LoopControlGroup::new(self.shared.control_group.clone())
     }
 
     #[must_use]
     pub fn stop_run(
         &self,
         ticket: &GenerationTicket,
-    ) -> Option<tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>> {
+    ) -> Option<
+        tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::control_group::Rejection>>,
+    > {
         self.shared
             .motion_authority
             .interrupt_if_current(
                 &self.shared.generation,
                 std::slice::from_ref(ticket),
                 |fencing_token| {
-                    self.shared.arm.submit_async(
+                    self.shared.control_group.submit_async(
                         hebbian_contracts::Command::Stop,
                         fencing_token,
                         None,
@@ -142,7 +144,7 @@ impl LinkHandle {
     }
 
     // ROBOT-SAFETY: The returned ticket covers work that follows this stop. Another
-    // stop at any point invalidates it, so that work cannot move the arm again.
+    // stop at any point invalidates it, so that work cannot move the control group again.
     pub fn stop_and_continue(
         &self,
         ticket: &GenerationTicket,
@@ -150,15 +152,15 @@ impl LinkHandle {
     ) -> Result<
         (
             GenerationTicket,
-            tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>,
+            tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::control_group::Rejection>>,
         ),
-        crate::arm::Rejection,
+        crate::control_group::Rejection,
     > {
         self.shared.motion_authority.interrupt_if_current(
             &self.shared.generation,
             std::slice::from_ref(ticket),
             |fencing_token| {
-                let stopping = self.shared.arm.submit_async(
+                let stopping = self.shared.control_group.submit_async(
                     hebbian_contracts::Command::Stop,
                     fencing_token,
                     trace_context,
@@ -175,7 +177,7 @@ impl LinkHandle {
             let poll_interval = Duration::from_millis(10);
             let mut changes = self.changes();
             loop {
-                let Ok(reply) = self.shared.arm.control_handoff_readiness() else {
+                let Ok(reply) = self.shared.control_group.control_handoff_readiness() else {
                     return false;
                 };
                 let ready = loop {
@@ -189,12 +191,16 @@ impl LinkHandle {
                     // INVARIANT: The core is stopped. Let the sample used to plan the next
                     // command catch up before publishing the terminal sequence state.
                     return changes
-                        .wait_for(|mode| *mode != Some(ArmMode::Moving))
+                        .wait_for(|mode| *mode != Some(ControlGroupMode::Moving))
                         .await
                         .is_ok_and(|mode| {
                             matches!(
                                 *mode,
-                                Some(ArmMode::Holding | ArmMode::Disabled | ArmMode::Faulted)
+                                Some(
+                                    ControlGroupMode::Holding
+                                        | ControlGroupMode::Disabled
+                                        | ControlGroupMode::Faulted
+                                )
                             )
                         });
                 }
@@ -283,12 +289,12 @@ impl LinkHandle {
     }
 
     #[must_use]
-    pub fn changes(&self) -> tokio::sync::watch::Receiver<Option<ArmMode>> {
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<Option<ControlGroupMode>> {
         self.shared.changes.subscribe()
     }
 
     #[must_use]
-    pub fn current_mode(&self) -> Option<ArmMode> {
+    pub fn current_mode(&self) -> Option<ControlGroupMode> {
         *self.shared.changes.borrow()
     }
 
@@ -313,7 +319,7 @@ impl LinkHandle {
             .ok()
     }
 
-    pub async fn view(&self) -> Option<ArmView> {
+    pub async fn view(&self) -> Option<ControlGroupView> {
         let (answer, answered) = tokio::sync::oneshot::channel();
         self.shared.outgoing.send(Outgoing::View(answer)).ok()?;
         answered.await.ok()
@@ -368,13 +374,13 @@ impl LinkHandle {
         trace_context: Option<hebbian_contracts::TraceContext>,
         expected_revision: Option<u64>,
     ) -> Result<
-        tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>,
-        crate::arm::Rejection,
+        tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::control_group::Rejection>>,
+        crate::control_group::Rejection,
     > {
         let command_authority = CommandAuthority::for_command(&command);
         let enqueue = |fencing_token| {
             self.shared
-                .arm
+                .control_group
                 .submit_async(command, fencing_token, trace_context)
         };
         match command_authority {
@@ -408,7 +414,7 @@ impl LinkHandle {
 
     pub fn action_step_async(
         &self,
-        actions: Vec<crate::action_step::PreparedArmAction>,
+        actions: Vec<crate::action_step::PreparedControlGroupAction>,
         fencing_tokens: BTreeMap<String, u64>,
         authority: SubmissionAuthority<'_>,
         gates: &[ControlGroupGate],
@@ -416,9 +422,9 @@ impl LinkHandle {
         cancellation: &tokio::sync::watch::Receiver<bool>,
     ) -> Result<
         tokio::sync::oneshot::Receiver<
-            Result<Vec<hebbian_contracts::ArmRecord>, crate::arm::Rejection>,
+            Result<Vec<hebbian_contracts::ControlGroupRecord>, crate::control_group::Rejection>,
         >,
-        crate::arm::Rejection,
+        crate::control_group::Rejection,
     > {
         enqueue_with_lease(
             &self.shared,
@@ -430,13 +436,13 @@ impl LinkHandle {
                 // Acquire the cancellation fence second and retain it through enqueue.
                 let cancelled = cancellation.borrow();
                 if *cancelled {
-                    return Err(crate::arm::Rejection {
-                        reason: hebbian_contracts::RejectionReason::ArmBusy,
+                    return Err(crate::control_group::Rejection {
+                        reason: hebbian_contracts::RejectionReason::ControlGroupBusy,
                         detail: "Motion submission canceled".into(),
                     });
                 }
                 self.shared
-                    .arm
+                    .control_group
                     .action_step_async(actions, fencing_tokens, trace_context)
             },
         )
@@ -446,13 +452,13 @@ impl LinkHandle {
         &self,
         trace_context: Option<hebbian_contracts::TraceContext>,
     ) -> Result<
-        tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::arm::Rejection>>,
-        crate::arm::Rejection,
+        tokio::sync::oneshot::Receiver<Result<CommandRecord, crate::control_group::Rejection>>,
+        crate::control_group::Rejection,
     > {
         self.shared
             .motion_authority
             .interrupt(&self.shared.generation, |fencing_token| {
-                self.shared.arm.submit_async(
+                self.shared.control_group.submit_async(
                     hebbian_contracts::Command::Stop,
                     fencing_token,
                     trace_context,
@@ -463,11 +469,14 @@ impl LinkHandle {
     pub fn interrupt(
         &self,
         trace_context: Option<hebbian_contracts::TraceContext>,
-    ) -> Result<Receiver<Result<CommandRecord, crate::arm::Rejection>>, crate::arm::Rejection> {
+    ) -> Result<
+        Receiver<Result<CommandRecord, crate::control_group::Rejection>>,
+        crate::control_group::Rejection,
+    > {
         self.shared
             .motion_authority
             .interrupt(&self.shared.generation, |fencing_token| {
-                self.shared.arm.submit_unawaited(
+                self.shared.control_group.submit_unawaited(
                     hebbian_contracts::Command::Stop,
                     fencing_token,
                     trace_context,
@@ -481,11 +490,11 @@ impl LinkHandle {
         orientation: Option<PoseOrientation>,
         joints: &[f64],
         gripper_angle: Option<f64>,
-    ) -> Result<PoseProjection, crate::arm::Rejection> {
+    ) -> Result<PoseProjection, crate::control_group::Rejection> {
         let planner = self.shared.planner.as_deref().ok_or_else(|| {
-            crate::arm::rejection(
+            crate::control_group::rejection(
                 RejectionReason::InvalidTarget,
-                "This arm has no tool link to plan for",
+                "This control group has no tool link to plan for",
             )
         })?;
         Ok(match (&self.shared.preview, &self.shared.reach_settings) {
@@ -525,7 +534,7 @@ impl LinkHandle {
             return false;
         }
         while Instant::now() < deadline {
-            let Ok(readiness) = self.shared.arm.control_handoff_readiness() else {
+            let Ok(readiness) = self.shared.control_group.control_handoff_readiness() else {
                 return false;
             };
             match readiness.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -562,8 +571,8 @@ impl Link {
     }
 
     #[must_use]
-    pub fn controller_loop_arm(&self) -> crate::controller_bridge::LoopArm {
-        crate::controller_bridge::LoopArm::new(self.shared.arm.clone())
+    pub fn controller_loop_control_group(&self) -> crate::controller_bridge::LoopControlGroup {
+        crate::controller_bridge::LoopControlGroup::new(self.shared.control_group.clone())
     }
 
     pub fn new(
@@ -576,12 +585,12 @@ impl Link {
     pub fn for_server(
         config: &ControllerConfig,
         motion_authority: Arc<MotionAuthority>,
-    ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
+    ) -> anyhow::Result<(Self, crate::controller_bridge::ServerControlGroup)> {
         let (link, endpoint) =
             Self::with_planning(config, motion_authority, None, PlantAccess::Commandable)?;
         Ok((
             link,
-            crate::controller_bridge::ServerArm::new(endpoint.inbox),
+            crate::controller_bridge::ServerControlGroup::new(endpoint.inbox),
         ))
     }
 
@@ -590,7 +599,7 @@ impl Link {
         motion_authority: Arc<MotionAuthority>,
         controller_group: Arc<str>,
         plant_access: PlantAccess,
-    ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
+    ) -> anyhow::Result<(Self, crate::controller_bridge::ServerControlGroup)> {
         let (link, endpoint) = Self::with_planning(
             config,
             motion_authority,
@@ -599,7 +608,7 @@ impl Link {
         )?;
         Ok((
             link,
-            crate::controller_bridge::ServerArm::new(endpoint.inbox),
+            crate::controller_bridge::ServerControlGroup::new(endpoint.inbox),
         ))
     }
 
@@ -679,10 +688,10 @@ impl Link {
             })
         };
 
-        let (arm, inbox) = arm_channel();
+        let (control_group, inbox) = control_group_channel();
         let shared = Shared {
             changes: Arc::clone(&changes),
-            arm,
+            control_group,
             controller_group,
             generation: Arc::new(AtomicU64::new(0)),
             motion_authority,
@@ -781,9 +790,9 @@ struct Hub {
     // so the latest finish time wins, not the last record logged.
     pending_finished: Option<(hebbian_contracts::CommandId, UnixNanos)>,
     settled_last: Option<(hebbian_contracts::CommandId, UnixNanos)>,
-    mode: Option<(ArmMode, Option<String>)>,
+    mode: Option<(ControlGroupMode, Option<String>)>,
     recycle_sample: Option<SyncSender<Sample>>,
-    changes: Option<Arc<tokio::sync::watch::Sender<Option<ArmMode>>>>,
+    changes: Option<Arc<tokio::sync::watch::Sender<Option<ControlGroupMode>>>>,
 }
 
 impl Hub {
@@ -819,7 +828,7 @@ impl Hub {
                         .as_ref()
                         .and_then(|sample| sample.active_command.as_deref()),
                 );
-                let _ = answer.send(ArmView {
+                let _ = answer.send(ControlGroupView {
                     sample: self.latest_sample.clone(),
                     sample_age: self.latest_sample_at.map(|at| at.monotonic.elapsed()),
                     sample_received_at: self.latest_sample_at.map(|at| at.unix),
@@ -926,7 +935,7 @@ impl Hub {
             record.phase = hebbian_contracts::CommandPhase::OutcomeUnknown {
                 finished_unix_nano: now,
                 detail: Some(format!(
-                    "Controller lost; command outcome and arm torque are unknown: {reason}"
+                    "Controller lost; command outcome and control group torque are unknown: {reason}"
                 )),
             };
             self.log_event(Event::Record(record));
@@ -1002,7 +1011,10 @@ impl Hub {
     }
 
     fn send_snapshot(&mut self, client: u64) {
-        let (mode, fault) = self.mode.clone().unwrap_or((ArmMode::Disabled, None));
+        let (mode, fault) = self
+            .mode
+            .clone()
+            .unwrap_or((ControlGroupMode::Disabled, None));
         let records = self
             .record_order
             .iter()
@@ -1038,8 +1050,8 @@ fn enqueue_with_lease<R>(
     authority: SubmissionAuthority<'_>,
     admission: ControlGroupAdmission,
     gates: &[ControlGroupGate],
-    enqueue: impl FnOnce() -> Result<R, crate::arm::Rejection>,
-) -> Result<R, crate::arm::Rejection> {
+    enqueue: impl FnOnce() -> Result<R, crate::control_group::Rejection>,
+) -> Result<R, crate::control_group::Rejection> {
     shared.motion_authority.admit_generation(
         authority.reservation,
         gates,
@@ -1114,7 +1126,7 @@ mod tests {
 
     #[test]
     fn disable_sends_a_new_fence_even_without_a_reserved_run() {
-        use crate::arm_requests::{ArmRequest, SingleArmRequest};
+        use crate::control_group_requests::{ControlGroupRequest, SingleControlGroupRequest};
 
         let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
         let (link, endpoint) = Link::new(&config, Arc::new(MotionAuthority::new())).unwrap();
@@ -1135,7 +1147,7 @@ mod tests {
         let _reply = handle
             .submit_command_async(Command::Disable, authority, None, Some(0))
             .unwrap();
-        let Some(ArmRequest::Single(SingleArmRequest::Submit {
+        let Some(ControlGroupRequest::Single(SingleControlGroupRequest::Submit {
             command,
             fencing_token,
             ..

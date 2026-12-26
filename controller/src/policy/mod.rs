@@ -37,13 +37,13 @@ pub(crate) trait LearnedPolicy: Send {
 
 #[cfg(feature = "host")]
 pub(crate) struct ProfileLayout<'a> {
-    pub(crate) arm_count: usize,
+    pub(crate) control_group_count: usize,
     pub(crate) joint_names: &'a [String],
     pub(crate) has_base_poses: bool,
 }
 
 #[cfg(feature = "host")]
-pub(crate) struct ArmLayout<'a> {
+pub(crate) struct ControlGroupLayout<'a> {
     pub(crate) joint_count: usize,
     pub(crate) frequency_hertz: f64,
     pub(crate) driven_joints: &'a [String],
@@ -56,7 +56,7 @@ pub(crate) trait PolicyDefinition: Sync {
 
     fn validate_profile(&self, layout: &ProfileLayout<'_>) -> anyhow::Result<()>;
 
-    fn validate_arm(&self, layout: &ArmLayout<'_>) -> anyhow::Result<()>;
+    fn validate_control_group(&self, layout: &ControlGroupLayout<'_>) -> anyhow::Result<()>;
 }
 
 #[cfg(feature = "host")]
@@ -69,13 +69,13 @@ pub(crate) fn definition(kind: PolicyKind) -> &'static dyn PolicyDefinition {
 #[cfg(feature = "host")]
 pub fn profile_frequency_hertz(
     kind: PolicyKind,
-    arm_count: usize,
+    control_group_count: usize,
     joint_names: &[String],
     has_base_poses: bool,
 ) -> anyhow::Result<f64> {
     let policy = definition(kind);
     policy.validate_profile(&ProfileLayout {
-        arm_count,
+        control_group_count,
         joint_names,
         has_base_poses,
     })?;

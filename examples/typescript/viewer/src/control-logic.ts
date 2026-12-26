@@ -2,7 +2,10 @@ import type { Interlock } from "hebbian-rua";
 import { match } from "ts-pattern";
 export function describeInterlock(interlock: Interlock): string {
   return match(interlock)
-    .with({ kind: "arm_disconnected" }, () => "arm disconnected")
+    .with(
+      { kind: "control_group_disconnected" },
+      () => "control group disconnected",
+    )
     .with(
       { kind: "control_ledger_unavailable" },
       () => "control request history unavailable",
@@ -24,7 +27,7 @@ export function commandMessage(result: CommandResult): string {
   return match(result)
     .with(
       { kind: "accepted" },
-      () => "Command accepted. See arm status for the outcome.",
+      () => "Command accepted. See control group status for the outcome.",
     )
     .with({ kind: "closest_pose" }, ({ advice }) => advice)
     .with({ kind: "rejected" }, ({ message }) => `Command rejected: ${message}`)

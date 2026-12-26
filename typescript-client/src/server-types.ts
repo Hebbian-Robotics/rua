@@ -14,7 +14,7 @@ import type {
   JobRunSchemaType,
   jobSchema,
   LiveRunSchemaType,
-  moveArmsCommandSchema,
+  moveControlGroupsCommandSchema,
   PreviewAnswerSchemaType,
   previewPoseSchema,
   RobotStateSchemaType,
@@ -26,17 +26,19 @@ import type {
 
 export type ServerMessage = ServerMessageSchemaType;
 export type RobotState = RobotStateSchemaType;
-export type ArmState = RobotState["arms"][number];
+export type ControlGroupState = RobotState["control_groups"][number];
 export type LiveRun = LiveRunSchemaType;
-export type Interlock = ArmState["interlocks"][number];
+export type Interlock = ControlGroupState["interlocks"][number];
 
 export type ControlCommand = z.input<typeof controlCommandSchema>;
 export type RobotCommand = z.input<typeof robotCommandSchema>;
-export type MoveArmsCommand = z.input<typeof moveArmsCommandSchema>;
+export type MoveControlGroupsCommand = z.input<
+  typeof moveControlGroupsCommandSchema
+>;
 export type PreviewPose = z.input<typeof previewPoseSchema>;
 export type Job = z.input<typeof jobSchema>;
 export type JobStep = Job["steps"][number];
-export type ArmCommand = JobStep["arms"][string];
+export type ControlGroupCommand = JobStep["control_groups"][string];
 export type CompiledJob = CompiledJobSchemaType;
 export type JobRun = JobRunSchemaType;
 export type JobContinuation = JobContinuationSchemaType;
@@ -59,7 +61,7 @@ export type PoseProjection = Extract<
   { status: "projected" }
 >["projection"];
 /** A command's record, as the state and the answers carry it. */
-export type CommandRecord = NonNullable<ArmState["last_command"]>;
+export type CommandRecord = NonNullable<ControlGroupState["last_command"]>;
 
 /** The caller's W3C trace context, which parents a command's span on the server. */
 export type TraceContext = z.input<typeof traceContextSchema>;

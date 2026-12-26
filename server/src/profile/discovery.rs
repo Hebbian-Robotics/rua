@@ -7,7 +7,7 @@ use std::path::Path;
 
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct ArmMotionOverrides {
+struct ControlGroupMotionOverrides {
     motion: MotionOverrides,
     trajectory: TrajectoryOverrides,
 }
@@ -32,7 +32,7 @@ fn apply_motion_overrides(path: &Path, profile: &mut RobotProfile) -> anyhow::Re
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error).with_context(|| format!("Cannot read {}", path.display())),
     };
-    let overrides: ArmMotionOverrides =
+    let overrides: ControlGroupMotionOverrides =
         toml::from_str(&content).with_context(|| format!("Cannot parse {}", path.display()))?;
     let maximum = overrides
         .motion
@@ -96,7 +96,7 @@ enum ServoSupply {
 }
 
 fn registered_cameras(
-    arm_directory: &Path,
+    control_group_directory: &Path,
     model_variant: ModelVariant,
 ) -> anyhow::Result<BTreeMap<String, String>> {
     let model = match model_variant {
@@ -104,13 +104,13 @@ fn registered_cameras(
         ModelVariant::SoftGripperCamera => "soft-gripper-camera",
     };
     let mut cameras = BTreeMap::new();
-    if let Some(registry) = arm_directory.parent().and_then(Path::parent) {
+    if let Some(registry) = control_group_directory.parent().and_then(Path::parent) {
         let mut defaults: BTreeMap<String, BTreeMap<String, String>> =
             read_optional_settings(&registry.join("camera-defaults.toml"))?;
         cameras.extend(defaults.remove(model).unwrap_or_default());
     }
     let overrides: BTreeMap<String, String> =
-        read_optional_settings(&arm_directory.join("cameras.toml"))?;
+        read_optional_settings(&control_group_directory.join("cameras.toml"))?;
     cameras.extend(overrides);
     cameras.retain(|_, identity| identity != "none");
     Ok(cameras)
@@ -141,8 +141,8 @@ pub fn load_registered_profile(
     apply_motion_overrides(&registered.directory.join("motion.toml"), &mut profile)?;
     profile.usb_cameras = registered_cameras(&registered.directory, setup.model_variant)?;
     profile.name = format!("so101-{}", setup.serial);
-    let arm_name = "arm".to_owned();
-    profile.arms = vec![arm_name.clone()];
+    let control_group_name = "arm".to_owned();
+    profile.control_groups = vec![control_group_name.clone()];
     let Driver::Feetech(settings) = &mut profile.driver else {
         bail!("SO-101 base profile must use the Feetech driver")
     };
@@ -157,8 +157,13 @@ pub fn load_registered_profile(
         settings.min_voltage_volts = 4.5;
         settings.max_voltage_volts = 5.5;
     }
-    settings.ports = [(arm_name.clone(), registered.controller.port.clone())].into();
-    settings.calibration_ids = [(arm_name, (&registered.controller.serial).into())].into();
+    settings.ports = [(
+        control_group_name.clone(),
+        registered.controller.port.clone(),
+    )]
+    .into();
+    settings.calibration_ids =
+        [(control_group_name, (&registered.controller.serial).into())].into();
     let (joint_motor_ids, gripper_motor_id) = setup.motor_ids.motor_ids_in_joint_order();
     settings.motor_ids = joint_motor_ids.into();
     settings.gripper_motor_id = Some(gripper_motor_id);
@@ -167,7 +172,7 @@ pub fn load_registered_profile(
     settings.gripper_sign = setup.alignment.gripper_sign;
     settings.gripper_offset_radians = setup.alignment.gripper_offset_radians;
     settings.validate_profile_mapping(
-        &profile.arms,
+        &profile.control_groups,
         profile.joint_names.len(),
         profile.gripper.is_some(),
     )?;

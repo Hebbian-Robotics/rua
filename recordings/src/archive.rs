@@ -59,14 +59,14 @@ pub struct TraceArchive {
 }
 
 impl TraceArchive {
-    fn key(&self, arm: &str, digest: &str) -> Result<ObjectPath, Error> {
-        if !valid_segment(arm) || !valid_digest(digest) {
+    fn key(&self, control_group: &str, digest: &str) -> Result<ObjectPath, Error> {
+        if !valid_segment(control_group) || !valid_digest(digest) {
             return Err(Error::NotFound);
         }
         Ok(self
             .prefix
             .clone()
-            .join(arm)
+            .join(control_group)
             .join(format!("controller-{digest}-trace.jsonl")))
     }
 
@@ -80,16 +80,17 @@ impl TraceArchive {
                     let Some(mut parts) = object.location.prefix_match(&self.prefix) else {
                         continue;
                     };
-                    let (Some(arm), Some(name), None) = (parts.next(), parts.next(), parts.next())
+                    let (Some(control_group), Some(name), None) =
+                        (parts.next(), parts.next(), parts.next())
                     else {
                         continue;
                     };
-                    let arm = arm.as_ref();
+                    let control_group = control_group.as_ref();
                     let name = name.as_ref();
                     let Some(digest) = name
                         .strip_prefix("controller-")
                         .and_then(|value| value.strip_suffix("-trace.jsonl"))
-                        .filter(|digest| valid_segment(arm) && valid_digest(digest))
+                        .filter(|digest| valid_segment(control_group) && valid_digest(digest))
                     else {
                         continue;
                     };
@@ -97,7 +98,7 @@ impl TraceArchive {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0.0, |duration| duration.as_secs_f64());
                     files.push(hebbian_contracts::TraceFile {
-                        id: format!("archive-{arm}-{digest}"),
+                        id: format!("archive-{control_group}-{digest}"),
                         name: name.to_owned(),
                         size_bytes: object.size,
                         modified_unix_seconds,
@@ -111,19 +112,24 @@ impl TraceArchive {
     }
 
     pub async fn download(&self, id: &str) -> Result<GetResult, Error> {
-        let (arm, digest) = id
+        let (control_group, digest) = id
             .strip_prefix("archive-")
             .and_then(|value| value.rsplit_once('-'))
             .ok_or(Error::NotFound)?;
-        let key = self.key(arm, digest)?;
+        let key = self.key(control_group, digest)?;
         tokio::time::timeout(ARCHIVE_REQUEST_TIMEOUT, self.store.get(&key))
             .await
             .map_err(|_| Error::ArchiveReadTimedOut)?
             .map_err(map_store_error)
     }
 
-    pub async fn upload(&self, arm: &str, digest: &str, path: &Path) -> Result<(), Error> {
-        let key = self.key(arm, digest)?;
+    pub async fn upload(
+        &self,
+        control_group: &str,
+        digest: &str,
+        path: &Path,
+    ) -> Result<(), Error> {
+        let key = self.key(control_group, digest)?;
         tokio::time::timeout(Duration::from_secs(45), async {
             match self.store.head(&key).await {
                 Ok(_) => return Ok(()),

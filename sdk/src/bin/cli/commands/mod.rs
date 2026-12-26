@@ -17,7 +17,7 @@ use hebbian_rua::contracts::ClientName;
 /// help cannot drift from the contract.
 macro_rules! job_request_example {
     () => {
-        r#"{"steps": [{"arms": {"arm": {"goal": {"joints_degrees": [0, -30, 30, 0, 0]}, "gripper_opening": 1.0}}}, {"arms": {"arm": {"gripper_opening": 0.0}}}]}"#
+        r#"{"steps": [{"control_groups": {"arm": {"goal": {"joints_degrees": [0, -30, 30, 0, 0]}, "gripper_opening": 1.0}}}, {"control_groups": {"arm": {"gripper_opening": 0.0}}}]}"#
     };
 }
 
@@ -31,11 +31,11 @@ max_joint_speed_degrees_per_second). Use --input-native for native RUA server JS
 Output is the same concise model view the SDKs give their tools: positions in millimetres
 (`position_mm`), joint angles in degrees (`joints_degrees`), rounded, null fields omitted, and
 history and diagnostics left out (checkpoints, trace metadata, render geometry, a sequence's full
-steps, each arm's last command). `state` also keeps the robot `description` (frames). Pass `--raw` for full records with the server's native field units.
+steps, each control_group's last command). `state` also keeps the robot `description` (frames). Pass `--raw` for full records with the server's native field units.
 Motion commands wait for the outcome and exit 1 unless it completed.
 
-Run `rua connect` before enabling an arm or running a job, and `rua disconnect` when finished.
-Motion commands submit jobs. The server reserves the arms until the run ends.
+Run `rua connect` before enabling an control_group or running a job, and `rua disconnect` when finished.
+Motion commands submit jobs. The server reserves the control_groups until the run ends.
 
 Exit codes: 0 completed, 1 refused or not completed (stopped, faulted, limited...), 2 usage,
 3 connection failure or timeout.
@@ -63,10 +63,10 @@ pub struct Cli {
     /// millimetre and degree form.
     #[arg(long, global = true)]
     pub raw: bool,
-    /// Refuse a power or motion command as stale once an arm's revision has moved on, so
+    /// Refuse a power or motion command as stale once a control group's revision has moved on, so
     /// nothing acts on an interrupted view (an interlock raised since you read `state`).
-    /// `ARM=REVISION` from state's `revision`; repeatable. Not applied to `stop`.
-    #[arg(long, global = true, value_name = "ARM=REVISION", value_parser = parse_expected_revision)]
+    /// `CONTROL_GROUP=REVISION` from state's `revision`; repeatable. Not applied to `stop`.
+    #[arg(long, global = true, value_name = "CONTROL_GROUP=REVISION", value_parser = parse_expected_revision)]
     pub expected_revision: Vec<(String, u64)>,
     /// Use a separate connection with this name, instead of the one everyone on this
     /// computer shares. Pass it to `rua connect` first.
@@ -78,26 +78,26 @@ pub struct Cli {
 
 pub(crate) fn duplicate_expected_revision(values: &[(String, u64)]) -> Option<&str> {
     let mut seen = HashSet::new();
-    values
-        .iter()
-        .find_map(|(arm, _)| (!seen.insert(arm.as_str())).then_some(arm.as_str()))
+    values.iter().find_map(|(control_group, _)| {
+        (!seen.insert(control_group.as_str())).then_some(control_group.as_str())
+    })
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Report optional features configured on the selected server or controller.
     Capabilities,
-    /// Print one state snapshot: arms, measured joints, tool pose, faults, interlocks.
+    /// Print one state snapshot: control groups, measured joints, tool pose, faults, interlocks.
     ///
     /// Example: rua state
     State,
-    /// Describe the robot, its arms and coordinate frames.
+    /// Describe the robot, its control groups and coordinate frames.
     Describe,
-    /// Capture selected arms and camera frames while checking arm revisions.
+    /// Capture selected control groups and camera frames while checking control group revisions.
     /// Camera timestamps may differ; repeat --camera or --optional-camera.
     Observation {
         #[arg(long)]
-        arm: Vec<String>,
+        control_group: Vec<String>,
         #[arg(long)]
         camera: Vec<String>,
         #[arg(long)]
@@ -110,12 +110,12 @@ pub enum Command {
     ///
     /// Every shell and agent on this computer shares the connection, and a background
     /// process keeps it up until `rua disconnect`. Sessions are recorded by default.
-    /// Enabling arms and running jobs need a connection. Reads, stop and disable never do.
+    /// Enabling control groups and running jobs need a connection. Reads, stop and disable never do.
     ///
     /// Example: rua connect
     Connect(ConnectArgs),
     /// Disconnect this computer. The session ends when the last client disconnects.
-    /// A running job finishes first, and arms keep their power.
+    /// A running job finishes first, and control groups keep their power.
     ///
     /// Example: rua disconnect
     Disconnect {
@@ -126,44 +126,44 @@ pub enum Command {
     /// Show who is connected, or look back at earlier sessions.
     #[command(subcommand)]
     Session(SessionCommand),
-    /// Preflight, then enable the arm holding its current pose.
+    /// Preflight, then enable the control group holding its current pose.
     ///
     /// Example: rua enable arm
-    Enable { arm: String },
+    Enable { control_group: String },
     /// Approve recovery after inspecting and supporting the arm, once it has faulted or been
     /// disabled and the server is waiting for approval (`recovery_issue` in state).
     ///
     /// Example: rua approve-recovery arm
-    ApproveRecovery { arm: String },
-    /// Stop, return to the rest pose, then turn torque off. If the arm cannot get
+    ApproveRecovery { control_group: String },
+    /// Stop, return to the rest pose, then turn torque off. If the control group cannot get
     /// there, it stays powered and the command fails.
     ///
     /// Example: rua disable arm
     Disable {
-        arm: String,
-        /// WARNING: turn torque off where the arm is. An unsupported arm falls.
+        control_group: String,
+        /// WARNING: turn torque off where the control group is. An unsupported arm falls.
         #[arg(long)]
         immediately: bool,
     },
     /// Stop the active motion and hold. Always accepted.
     ///
     /// Example: rua stop arm
-    Stop { arm: String },
-    /// Acknowledge a fault after inspecting the arm.
+    Stop { control_group: String },
+    /// Acknowledge a fault after inspecting the control group.
     ///
     /// Example: rua clear-fault arm
-    ClearFault { arm: String },
-    /// Preview independent pose candidates for one arm without moving it.
+    ClearFault { control_group: String },
+    /// Preview independent pose candidates for one control group without moving it.
     ///
     /// Read a JSON object from a file or stdin. Use millimeters and degrees by
     /// default, or pass --input-native for meters and radians.
     ///
-    /// Example: echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
+    /// Example: echo '{"control_group":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
     PreviewPose {
         #[command(flatten)]
         input: MotionFileArgs,
     },
-    /// Run a job across one or more arms, cancel a run, or inspect it.
+    /// Run a job across one or more control groups, cancel a run, or inspect it.
     #[command(subcommand)]
     Job(JobCommand),
     /// Invite a browser camera, list cameras, or save a JPEG frame.
@@ -245,20 +245,23 @@ pub struct MotionFileArgs {
     pub input_native: bool,
 }
 
-/// `ARM=REVISION`, a revision read from `state`.
+/// `CONTROL_GROUP=REVISION`, a revision read from `state`.
 fn parse_expected_revision(text: &str) -> Result<(String, u64), String> {
-    let (arm, revision) = text
+    let (control_group, revision) = text
         .split_once('=')
-        .ok_or_else(|| "expected ARM=REVISION, such as arm=3".to_owned())?;
-    let arm = arm.trim();
-    if arm.is_empty() {
-        return Err("expected ARM=REVISION with a non-empty arm name, such as arm=3".to_owned());
+        .ok_or_else(|| "expected CONTROL_GROUP=REVISION, such as arm=3".to_owned())?;
+    let control_group = control_group.trim();
+    if control_group.is_empty() {
+        return Err(
+            "expected CONTROL_GROUP=REVISION with a non-empty control group name, such as arm=3"
+                .to_owned(),
+        );
     }
     let revision = revision
         .trim()
         .parse::<u64>()
         .map_err(|error| format!("revision {revision:?}: {error}"))?;
-    Ok((arm.to_owned(), revision))
+    Ok((control_group.to_owned(), revision))
 }
 
 #[derive(Debug, clap::Args)]
@@ -275,13 +278,13 @@ pub enum JobCommand {
     ///
     /// Example: rua job run steps.json --purpose "Move to the inspection pose"
     #[command(after_long_help = concat!(
-        "A request (steps run in order; arms within a step start together and settle before \
-         the next step; goal and gripper targets on an arm start together):\n",
+        "A request (steps run in order; control_groups within a step start together and settle before \
+         the next step; goal and gripper targets on an control_group start together):\n",
         job_request_example!(),
         "\nA pose goal is {\"position_mm\": [x, y, z], \"orientation\": ...}, \
          where orientation is {\"quaternion\": [x, y, z, w]} or \
-         {\"approach\": [x, y, z], \"jaw_yaw_degrees\": d}.\n         Use {\"kind\": \"rehome\"} as an arm's action to return it to its saved rest state.\n\
-         For a timed single-arm move, set at_seconds beside each waypoint's at and the \
+         {\"approach\": [x, y, z], \"jaw_yaw_degrees\": d}.\n         Use {\"kind\": \"rehome\"} as an control_group's action to return it to its saved rest state.\n\
+         For a timed single-control_group move, set at_seconds beside each waypoint's at and the \
          step's goal. Times are in seconds from the start of the step and must increase."
     ))]
     Run {
@@ -294,11 +297,11 @@ pub enum JobCommand {
         #[arg(long, conflicts_with = "interactive")]
         input_native: bool,
         /// Read newline-delimited tool poses in metres, hold or finish from stdin.
-        #[arg(long,requires="arm",conflicts_with_all=["camera","no_wait","purpose"])]
+        #[arg(long,requires="control_group",conflicts_with_all=["camera","no_wait","purpose"])]
         interactive: bool,
         #[arg(long, requires = "interactive")]
-        arm: Option<String>,
-        /// Cancel this specific run on the arm before starting interactive control.
+        control_group: Option<String>,
+        /// Cancel this specific run on the control group before starting interactive control.
         #[arg(long, requires = "interactive", value_name = "RUN_ID")]
         takeover: Option<String>,
         /// Sample this camera during the job; repeat for multiple cameras.

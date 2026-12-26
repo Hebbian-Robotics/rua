@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::{ArmRecord, GripperOpening, JointSpeed, PoseOrientation};
+use crate::{ControlGroupRecord, GripperOpening, JointSpeed, PoseOrientation};
 
 /// The final pose or joint configuration where this move settles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -34,12 +34,12 @@ pub struct JobWaypoint {
     pub gripper_opening: Option<GripperOpening>,
 }
 
-/// An arm command can move, set a gripper opening, or return to the saved home pose.
+/// A control group command can move, set a gripper opening, or return to the saved home pose.
 /// A move with a gripper opening starts both resources together.
-/// The compiler validates the opening and motion limits with step and arm context.
+/// The compiler validates the opening and motion limits with step and control group context.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ArmCommand {
+pub enum ControlGroupCommand {
     #[schemars(title = "JobRehome")]
     Rehome,
     #[schemars(title = "JobMove")]
@@ -49,22 +49,22 @@ pub enum ArmCommand {
         #[serde(default)]
         waypoints: Vec<JobWaypoint>,
         /// Earliest reference arrival in seconds from the start of this move.
-        /// For one planned arm per step. Time every waypoint and the goal in increasing order.
+        /// For one planned control group per step. Time every waypoint and the goal in increasing order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("minimum" = 0.0, "x-omit-when-none" = true))]
         at_seconds: Option<f64>,
         #[serde(default)]
         #[schemars(range(min = 0.0, max = 1.0))]
         gripper_opening: Option<f64>,
-        /// Speed in rad/s for planned arm motion and gripper motion.
-        /// Learned arm motion follows the policy profile.
+        /// Speed in rad/s for planned control group motion and gripper motion.
+        /// Learned control group motion follows the policy profile.
         #[serde(default)]
         max_joint_speed: Option<f64>,
-        /// Joint acceleration cap in rad/s²; defaults to the arm profile.
+        /// Joint acceleration cap in rad/s²; defaults to the control group profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
         max_joint_acceleration: Option<f64>,
-        /// Joint jerk cap in rad/s³; defaults to the arm profile.
+        /// Joint jerk cap in rad/s³; defaults to the control group profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
         max_joint_jerk: Option<f64>,
@@ -79,7 +79,7 @@ pub enum ArmCommand {
     },
 }
 
-impl ArmCommand {
+impl ControlGroupCommand {
     #[must_use]
     pub fn goal(&self) -> Option<&MoveGoal> {
         match self {
@@ -102,18 +102,18 @@ impl ArmCommand {
     }
 }
 
-/// One synchronized step; a single-arm action is a map with one entry.
+/// One synchronized step; a single-group action is a map with one entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct JobStep {
-    pub arms: BTreeMap<String, ArmCommand>,
+    pub control_groups: BTreeMap<String, ControlGroupCommand>,
 }
 
 impl JobStep {
     #[must_use]
-    pub fn single(arm: impl Into<String>, action: ArmCommand) -> Self {
+    pub fn single(control_group: impl Into<String>, action: ControlGroupCommand) -> Self {
         Self {
-            arms: BTreeMap::from([(arm.into(), action)]),
+            control_groups: BTreeMap::from([(control_group.into(), action)]),
         }
     }
 }
@@ -124,7 +124,7 @@ impl JobStep {
 pub enum OperatorRole {
     /// A model loop, started from the terminal or the agent server.
     Agent,
-    /// A person driving the arms from the viewer's manual controls.
+    /// A person driving the control groups from the viewer's manual controls.
     Manual,
 }
 
@@ -138,7 +138,7 @@ pub struct JobOperator {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum JobProgram {
     Interactive {
-        arm: String,
+        control_group: String,
         max_joint_speed: Option<crate::JointSpeed>,
     },
     Source {
@@ -177,24 +177,24 @@ fn job_steps_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Sche
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "BTreeMap<String, CompiledGroupArmMove>")]
+#[serde(try_from = "BTreeMap<String, CompiledSynchronizedTarget>")]
 #[schemars(!try_from, inline)]
 #[schemars(extend("minProperties" = 2))]
-pub struct GroupedArmMoves(BTreeMap<String, CompiledGroupArmMove>);
+pub struct SynchronizedMoves(BTreeMap<String, CompiledSynchronizedTarget>);
 
-impl TryFrom<BTreeMap<String, CompiledGroupArmMove>> for GroupedArmMoves {
+impl TryFrom<BTreeMap<String, CompiledSynchronizedTarget>> for SynchronizedMoves {
     type Error = &'static str;
 
-    fn try_from(moves: BTreeMap<String, CompiledGroupArmMove>) -> Result<Self, Self::Error> {
+    fn try_from(moves: BTreeMap<String, CompiledSynchronizedTarget>) -> Result<Self, Self::Error> {
         if moves.len() < 2 {
-            return Err("A synchronized group requires at least two arms");
+            return Err("A synchronized group requires at least two control groups");
         }
         Ok(Self(moves))
     }
 }
 
-impl std::ops::Deref for GroupedArmMoves {
-    type Target = BTreeMap<String, CompiledGroupArmMove>;
+impl std::ops::Deref for SynchronizedMoves {
+    type Target = BTreeMap<String, CompiledSynchronizedTarget>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -204,38 +204,42 @@ impl std::ops::Deref for GroupedArmMoves {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompiledStep {
-    SingleArm {
-        arm: String,
+    SingleControlGroup {
+        control_group: String,
         controller_group: Option<String>,
-        op: CompiledSingleArmOp,
+        op: CompiledSingleControlGroupOp,
     },
     SynchronizedGroup {
         controller_group: Option<String>,
-        moves: GroupedArmMoves,
+        moves: SynchronizedMoves,
     },
 }
 
 impl CompiledStep {
-    pub fn arms(&self) -> impl Iterator<Item = &String> {
+    pub fn control_groups(&self) -> impl Iterator<Item = &String> {
         let (single, grouped) = match self {
-            Self::SingleArm { arm, .. } => (Some(arm), None),
+            Self::SingleControlGroup { control_group, .. } => (Some(control_group), None),
             Self::SynchronizedGroup { moves, .. } => (None, Some(moves.keys())),
         };
         single.into_iter().chain(grouped.into_iter().flatten())
     }
 
     #[must_use]
-    pub fn requested_joints(&self, arm_name: &str) -> Option<&[f64]> {
+    pub fn requested_joints(&self, control_group_name: &str) -> Option<&[f64]> {
         let goal = match self {
-            Self::SingleArm { arm, op, .. } if arm == arm_name => match op {
-                CompiledSingleArmOp::DirectMove { goal, .. }
-                | CompiledSingleArmOp::ContinuousMove { goal, .. } => Some(goal),
-                CompiledSingleArmOp::PolicyReach { .. }
-                | CompiledSingleArmOp::Gripper { .. }
-                | CompiledSingleArmOp::Rehome => None,
+            Self::SingleControlGroup {
+                control_group, op, ..
+            } if control_group == control_group_name => match op {
+                CompiledSingleControlGroupOp::DirectMove { goal, .. }
+                | CompiledSingleControlGroupOp::ContinuousMove { goal, .. } => Some(goal),
+                CompiledSingleControlGroupOp::PolicyReach { .. }
+                | CompiledSingleControlGroupOp::Gripper { .. }
+                | CompiledSingleControlGroupOp::Rehome => None,
             },
-            Self::SingleArm { .. } => None,
-            Self::SynchronizedGroup { moves, .. } => moves.get(arm_name).map(|motion| &motion.goal),
+            Self::SingleControlGroup { .. } => None,
+            Self::SynchronizedGroup { moves, .. } => {
+                moves.get(control_group_name).map(|motion| &motion.goal)
+            }
         };
         match goal {
             Some(MoveGoal::Joints { joints }) => Some(joints),
@@ -246,7 +250,7 @@ impl CompiledStep {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CompiledGroupArmMove {
+pub struct CompiledSynchronizedTarget {
     pub goal: MoveGoal,
     pub max_joint_speed: Option<JointSpeed>,
 }
@@ -334,7 +338,7 @@ impl std::ops::Deref for ContinuousWaypoints {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CompiledSingleArmOp {
+pub enum CompiledSingleControlGroupOp {
     DirectMove {
         goal: MoveGoal,
         minimum_duration_seconds: Option<MinimumSectionDuration>,
@@ -367,7 +371,7 @@ pub enum CompiledSingleArmOp {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CompiledJobPlan {
     pub steps: Vec<CompiledStep>,
-    pub arms: Vec<String>,
+    pub control_groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -376,7 +380,7 @@ pub struct CompilationTarget {
     pub configuration_identity: String,
     pub joint_count: usize,
     pub jaw_closing_axis: crate::JawClosingAxis,
-    pub control_mode: ArmControlMode,
+    pub control_mode: MotionStrategy,
     pub joint_limits: Vec<[f64; 2]>,
     pub max_joint_speed: f64,
     pub trajectory_limits: crate::TrajectoryLimits,
@@ -386,14 +390,14 @@ pub struct CompilationTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ArmControlMode {
+pub enum MotionStrategy {
     PlannedIk,
     LearnedPolicy,
     GripperOnly,
     ObservationOnly,
 }
 
-impl ArmControlMode {
+impl MotionStrategy {
     #[must_use]
     pub fn supports_joint_moves(self) -> bool {
         matches!(self, Self::PlannedIk)
@@ -409,7 +413,7 @@ impl ArmControlMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CompilationDiagnostic {
     pub step: Option<usize>,
-    pub arm: Option<String>,
+    pub control_group: Option<String>,
     pub detail: String,
 }
 
@@ -417,8 +421,8 @@ impl std::fmt::Display for CompilationDiagnostic {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(step) = self.step {
             write!(formatter, "Step {}", step + 1)?;
-            if let Some(arm) = &self.arm {
-                write!(formatter, ", arm {arm}")?;
+            if let Some(control_group) = &self.control_group {
+                write!(formatter, ", control group {control_group}")?;
             }
             write!(formatter, ": ")?;
         }
@@ -426,7 +430,7 @@ impl std::fmt::Display for CompilationDiagnostic {
     }
 }
 
-pub const COMPILATION_SCHEMA_VERSION: u32 = 7;
+pub const COMPILATION_SCHEMA_VERSION: u32 = 8;
 
 fn deserialize_compilation_version<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -495,10 +499,10 @@ pub enum ExecutionFailure {
     #[schemars(title = "PreparationFailure")]
     Preparation {
         step: usize,
-        arm: String,
+        control_group: String,
         reason: crate::RejectionReason,
         detail: String,
-        /// All zero-based indices in the failed arm's waypoint list that require a stop or
+        /// All zero-based indices in the failed control group's waypoint list that require a stop or
         /// reversal, in ascending order. Present only for this continuous-path failure.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("x-omit-when-none" = true))]
@@ -583,12 +587,12 @@ pub struct JobRun {
     pub id: String,
     /// Interactive runs receive targets during execution and have no compiled plan.
     pub compilation_id: Option<String>,
-    pub arms: Vec<String>,
+    pub control_groups: Vec<String>,
     /// The submitted steps, including those not yet executed.
     pub requested_steps: Vec<JobStep>,
     pub phase: JobRunPhase,
     /// Command records for steps that have finished or been interrupted.
-    pub steps: Vec<Vec<ArmRecord>>,
+    pub steps: Vec<Vec<ControlGroupRecord>>,
 }
 
 impl JobRun {
@@ -618,14 +622,14 @@ mod compiled_collection_tests {
         ] {
             let wire = serde_json::json!({"kind": "synchronized_group", "moves": moves});
             let error = serde_json::from_value::<CompiledStep>(wire).unwrap_err();
-            assert!(error.to_string().contains("at least two arms"));
+            assert!(error.to_string().contains("at least two control groups"));
         }
         let wire = serde_json::json!({
             "kind": "continuous_move",
             "goal": {"kind": "joints", "joints": [0.0]},
             "waypoints": [],
         });
-        let error = serde_json::from_value::<CompiledSingleArmOp>(wire).unwrap_err();
+        let error = serde_json::from_value::<CompiledSingleControlGroupOp>(wire).unwrap_err();
         assert!(error.to_string().contains("at least one waypoint"));
     }
 }

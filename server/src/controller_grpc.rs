@@ -33,7 +33,7 @@ pub struct ControllerIngress {
     credential: String,
     assignment: ControllerAssignment,
     activation: Option<ControllerActivation>,
-    arms: std::collections::BTreeSet<String>,
+    control_groups: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
     pub(crate) admissions: RemoteAdmissions,
     pairing_code_file: Option<std::path::PathBuf>,
@@ -54,7 +54,7 @@ impl ControllerIngress {
     pub(crate) fn new(
         credential: String,
         assignment: ControllerAssignment,
-        arms: std::collections::BTreeSet<String>,
+        control_groups: std::collections::BTreeSet<String>,
     ) -> (Self, std::sync::mpsc::Receiver<ServerConnection>) {
         let (sender, accepted) = std::sync::mpsc::sync_channel(1);
         (
@@ -62,7 +62,7 @@ impl ControllerIngress {
                 credential,
                 assignment,
                 activation: None,
-                arms,
+                control_groups,
                 accepted: sender,
                 admissions: RemoteAdmissions {
                     maintenance: Arc::new(Semaphore::new(1)),
@@ -250,7 +250,7 @@ impl ControllerLink for ControllerIngress {
                 (false, configuration.attachment_id)
             }
         };
-        // WHY: A handoff can change the arm list while a client is downloading its
+        // WHY: A handoff can change the control group list while a client is downloading its
         // configuration. Treat a stale download as retryable before checking membership.
         let configuration_id = uuid::Uuid::from_slice(&hello.configuration_id)
             .map_err(|_| Status::invalid_argument("Expected a controller configuration ID"))?;
@@ -259,9 +259,9 @@ impl ControllerLink for ControllerIngress {
                 "Controller configuration changed; reload the assigned configuration",
             ));
         }
-        if wrong_instance || !hello.arms.iter().eq(self.arms.iter()) {
+        if wrong_instance || !hello.control_groups.iter().eq(self.control_groups.iter()) {
             return Err(Status::permission_denied(
-                "Controller identity or arm assignment mismatch",
+                "Controller identity or control group assignment mismatch",
             ));
         }
         self.require_assignment().await?;
@@ -300,7 +300,7 @@ impl ControllerLink for ControllerIngress {
 pub async fn upload_controller_trace(
     endpoint: tonic::transport::Endpoint,
     credential: &str,
-    arm: &str,
+    control_group: &str,
     path: &std::path::Path,
 ) -> anyhow::Result<()> {
     use sha2::{Digest, Sha256};
@@ -318,7 +318,7 @@ pub async fn upload_controller_trace(
         sender
             .send(wire::TraceUploadFrame {
                 message: Some(Message::Header(wire::TraceUploadHeader {
-                    arm: arm.to_owned(),
+                    control_group: control_group.to_owned(),
                     size_bytes,
                 })),
             })
@@ -354,23 +354,24 @@ pub async fn ship_controller_traces(
     credential: &str,
     directories: &[(String, std::path::PathBuf)],
 ) {
-    for (arm, directory) in directories {
-        if let Err(error) = ship_arm(endpoint, credential, arm, directory).await {
-            tracing::debug!(%arm, %error, "Controller trace remains queued locally");
+    for (control_group, directory) in directories {
+        if let Err(error) = ship_control_group(endpoint, credential, control_group, directory).await
+        {
+            tracing::debug!(%control_group, %error, "Controller trace remains queued locally");
         }
     }
 }
 
-async fn ship_arm(
+async fn ship_control_group(
     endpoint: &tonic::transport::Endpoint,
     credential: &str,
-    arm: &str,
+    control_group: &str,
     directory: &std::path::Path,
 ) -> anyhow::Result<()> {
     let mut traces = completed_traces(directory).await?;
     traces.sort_unstable_by_key(|trace| trace.timestamp);
     for trace in traces {
-        upload_controller_trace(endpoint.clone(), credential, arm, &trace.path).await?;
+        upload_controller_trace(endpoint.clone(), credential, control_group, &trace.path).await?;
         tokio::fs::remove_file(&trace.path).await?;
     }
     Ok(())
@@ -442,17 +443,18 @@ mod tests {
     use wire::controller_link_server::ControllerLinkServer;
 
     fn test_configuration(
-        arm: &str,
+        control_group: &str,
         directory: &std::path::Path,
     ) -> anyhow::Result<PublishedConfiguration> {
         use crate::profile::{JointLimitSource, controller_config_input, load_robot_profile};
         let profiles = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
-        let config = controller_config_input(&profile, arm, JointLimitSource::Urdf, directory)?;
+        let config =
+            controller_config_input(&profile, control_group, JointLimitSource::Urdf, directory)?;
         let config_path = directory.join("arm.json");
         std::fs::write(&config_path, serde_json::to_vec(&config)?)?;
         PublishedConfiguration::load(
-            vec![(arm.to_owned(), config_path)],
+            vec![(control_group.to_owned(), config_path)],
             &std::collections::BTreeMap::new(),
         )
     }
@@ -496,11 +498,12 @@ mod tests {
         std::fs::File::create(directory.path().join("mesh.stl"))?.set_len(33 * 1024 * 1024)?;
         config["urdf"] = serde_json::to_value(model_path)?;
         std::fs::write(&config_path, serde_json::to_vec(&config)?)?;
-        let arms = vec![("arm".into(), config_path)];
-        crate::controller_bootstrap::local_configuration_id(&arms)?;
-        let error = PublishedConfiguration::load(arms, &std::collections::BTreeMap::new())
-            .err()
-            .expect("remote transfer rejects the external mesh");
+        let control_groups = vec![("arm".into(), config_path)];
+        crate::controller_bootstrap::local_configuration_id(&control_groups)?;
+        let error =
+            PublishedConfiguration::load(control_groups, &std::collections::BTreeMap::new())
+                .err()
+                .expect("remote transfer rejects the external mesh");
         assert!(format!("{error:#}").contains("Invalid relative controller asset path"));
         Ok(())
     }
@@ -508,7 +511,7 @@ mod tests {
     async fn assert_assigned_configuration(
         endpoint: &Endpoint,
         credential: &str,
-        arm: &str,
+        control_group: &str,
         configuration_id: uuid::Uuid,
     ) -> anyhow::Result<()> {
         let refusal = fetch_controller_manifest(
@@ -531,12 +534,12 @@ mod tests {
         )
         .await?;
         assert_eq!(assigned.configuration_id, configuration_id.as_bytes());
-        assert_eq!(assigned.arms.len(), 1);
-        assert_eq!(assigned.arms[0].name, arm);
+        assert_eq!(assigned.control_groups.len(), 1);
+        assert_eq!(assigned.control_groups[0].name, control_group);
         let packaged: hebbian_rua_controller::config::ControllerConfigInput =
-            serde_json::from_slice(&assigned.arms[0].config_json)?;
+            serde_json::from_slice(&assigned.control_groups[0].config_json)?;
         assert_eq!(packaged.urdf, "model.urdf");
-        let digest = assigned.arms[0].expected_model_digest()?;
+        let digest = assigned.control_groups[0].expected_model_digest()?;
         let model = fetch_controller_model(
             hebbian_rua_controller_cloud::controller_channel(endpoint.clone()),
             credential,
@@ -604,11 +607,11 @@ mod tests {
         );
         let mut client = ControllerLinkClient::connect(endpoint).await?;
         let bytes = b"{\"cycle\":1}\n";
-        let upload = |arm: &str, size_bytes| {
+        let upload = |control_group: &str, size_bytes| {
             tokio_stream::iter([
                 wire::TraceUploadFrame {
                     message: Some(Message::Header(wire::TraceUploadHeader {
-                        arm: arm.into(),
+                        control_group: control_group.into(),
                         size_bytes,
                     })),
                 },
@@ -618,7 +621,7 @@ mod tests {
             ])
         };
         let size = bytes.len() as u64;
-        for (arm, size, token, expected) in [
+        for (control_group, size, token, expected) in [
             (
                 "arm",
                 size,
@@ -629,7 +632,7 @@ mod tests {
             ("arm", size + 1, &credential, tonic::Code::InvalidArgument),
         ] {
             let result = client
-                .upload_trace(authenticated_request(upload(arm, size), token)?)
+                .upload_trace(authenticated_request(upload(control_group, size), token)?)
                 .await;
             assert_eq!(result.unwrap_err().code(), expected);
             assert_eq!(std::fs::read_dir(directory.path())?.count(), 0);
@@ -742,7 +745,7 @@ mod tests {
     async fn assert_invalid_attachments(
         endpoint: &Endpoint,
         credential: &str,
-        arm: &str,
+        control_group: &str,
         configuration_id: uuid::Uuid,
         old_attachment: uuid::Uuid,
         accepted: &std::sync::mpsc::Receiver<ServerConnection>,
@@ -751,41 +754,41 @@ mod tests {
         let cases = [
             (
                 credential,
-                arm.to_owned(),
+                control_group.to_owned(),
                 old_attachment,
                 tonic::Code::Aborted,
             ),
             (
                 credential,
-                "retired_arm".into(),
+                "retired_control_group".into(),
                 old_attachment,
                 tonic::Code::Aborted,
             ),
             (
                 "other credential",
-                arm.to_owned(),
+                control_group.to_owned(),
                 configuration_id,
                 tonic::Code::Unauthenticated,
             ),
             (
                 credential,
-                "other_arm".into(),
+                "other_control_group".into(),
                 configuration_id,
                 tonic::Code::PermissionDenied,
             ),
             (
                 credential,
-                arm.to_owned(),
+                control_group.to_owned(),
                 uuid::Uuid::new_v4(),
                 tonic::Code::Aborted,
             ),
         ];
-        for (credential, arm, configuration_id, expected) in cases {
+        for (credential, control_group, configuration_id, expected) in cases {
             let refused = connect_controller(
                 endpoint.clone(),
                 credential,
                 instance,
-                vec![arm],
+                vec![control_group],
                 configuration_id,
             )
             .await;
@@ -807,29 +810,30 @@ mod tests {
     async fn a_listener_only_accepts_its_assigned_controller() -> anyhow::Result<()> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
-        let arm = String::from("arm");
+        let control_group = String::from("arm");
         let credential = uuid::Uuid::new_v4().to_string();
         let temporary = tempfile::tempdir()?;
-        let configuration = test_configuration(&arm, temporary.path())?.activate(1);
+        let configuration = test_configuration(&control_group, temporary.path())?.activate(1);
         let old_attachment = configuration.attachment_id;
         let configuration = configuration.activate(3);
         let configuration_id = configuration.attachment_id;
         let (ingress, accepted) = ControllerIngress::new(
             credential.clone(),
             ControllerAssignment::Provisioned(configuration),
-            [arm.clone()].into(),
+            [control_group.clone()].into(),
         );
         tokio::spawn(
             Server::builder()
                 .add_service(ControllerLinkServer::new(ingress))
                 .serve_with_incoming(TcpListenerStream::new(listener)),
         );
-        assert_assigned_configuration(&endpoint, &credential, &arm, configuration_id).await?;
+        assert_assigned_configuration(&endpoint, &credential, &control_group, configuration_id)
+            .await?;
         let instance = ControllerInstanceId([1; 16]);
         assert_invalid_attachments(
             &endpoint,
             &credential,
-            &arm,
+            &control_group,
             configuration_id,
             old_attachment,
             &accepted,
@@ -839,7 +843,7 @@ mod tests {
             endpoint.clone(),
             &credential,
             instance,
-            vec![arm.clone()],
+            vec![control_group.clone()],
             configuration_id,
         )
         .await?;
@@ -851,7 +855,7 @@ mod tests {
             endpoint.clone(),
             &credential,
             replacement,
-            vec![arm.clone()],
+            vec![control_group.clone()],
             configuration_id,
         )
         .await;
@@ -869,7 +873,7 @@ mod tests {
             endpoint,
             &credential,
             replacement,
-            vec![arm],
+            vec![control_group],
             configuration_id,
         )
         .await?;
@@ -879,10 +883,10 @@ mod tests {
 
     #[tokio::test]
     async fn portable_controller_serves_feedback_and_commands_over_grpc() -> anyhow::Result<()> {
-        use hebbian_contracts::{ArmMode, Command, Event};
+        use hebbian_contracts::{Command, ControlGroupMode, Event};
         use hebbian_rua_controller::{
             config::ControllerConfig,
-            controller_session::run_arm_session,
+            controller_session::run_control_group_session,
             controller_transport::{
                 ControllerAnswer, ControllerMessage, ControllerRequest, ControllerRequestId,
             },
@@ -891,16 +895,16 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr()?))?;
-        let arm_name = String::from("arm");
+        let control_group_name = String::from("arm");
         let credential = uuid::Uuid::new_v4().to_string();
         let temporary = tempfile::tempdir()?;
-        let configuration = test_configuration(&arm_name, temporary.path())?;
+        let configuration = test_configuration(&control_group_name, temporary.path())?;
         let configuration_id = configuration.id;
         let instance = ControllerInstanceId([3; 16]);
         let (ingress, accepted) = ControllerIngress::new(
             credential.clone(),
             ControllerAssignment::Provisioned(configuration),
-            [arm_name.clone()].into(),
+            [control_group_name.clone()].into(),
         );
         let server = tokio::spawn(
             Server::builder()
@@ -911,7 +915,7 @@ mod tests {
             endpoint,
             &credential,
             instance,
-            vec![arm_name.clone()],
+            vec![control_group_name.clone()],
             configuration_id,
         )
         .await?;
@@ -922,7 +926,7 @@ mod tests {
                 "../../server-core/tests/support/two_joint_config.json"
             ))?;
             let plant = NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
-            run_arm_session(socket, instance, arm_name, config, plant)
+            run_control_group_session(socket, instance, control_group_name, config, plant)
         });
         let exchange = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             assert!(matches!(
@@ -934,7 +938,7 @@ mod tests {
                 instance,
                 &ControllerMessage::Request {
                     request_id,
-                    arm: "arm".into(),
+                    control_group: "arm".into(),
                     request: ControllerRequest::Submit {
                         command: Box::new(Command::Enable),
                         fencing_token: 0,
@@ -952,7 +956,7 @@ mod tests {
                     } if id == request_id => submitted = true,
                     ControllerMessage::Event(event) => {
                         holding |= matches!(
-                            *event.event, Event::State(sample) if sample.mode == ArmMode::Holding
+                            *event.event, Event::State(sample) if sample.mode == ControlGroupMode::Holding
                         );
                     }
                     ControllerMessage::Ready(_)

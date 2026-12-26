@@ -160,26 +160,31 @@ fn media_executable(directory: &Path) -> PathBuf {
     path
 }
 
-fn wait_for_arm(address: SocketAddr, condition: impl Fn(&Value) -> bool) -> Value {
+fn wait_for_control_group(address: SocketAddr, condition: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let arm = get_json(address, "/state")["arms"][0].clone();
-        if condition(&arm) {
-            return arm;
+        let control_group = get_json(address, "/state")["control_groups"][0].clone();
+        if condition(&control_group) {
+            return control_group;
         }
-        assert!(Instant::now() < deadline, "arm did not transition: {arm}");
+        assert!(
+            Instant::now() < deadline,
+            "control group did not transition: {control_group}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
-fn has_interlock(arm: &Value, kind: &str) -> bool {
-    arm["interlocks"]
+fn has_interlock(control_group: &Value, kind: &str) -> bool {
+    control_group["interlocks"]
         .as_array()
         .is_some_and(|interlocks| interlocks.iter().any(|interlock| interlock["kind"] == kind))
 }
 
-fn no_interlocks(arm: &Value) -> bool {
-    arm["interlocks"].as_array().is_some_and(Vec::is_empty)
+fn no_interlocks(control_group: &Value) -> bool {
+    control_group["interlocks"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
 }
 
 fn submit_command(address: SocketAddr, command: &Value, expected_revision: Option<u64>) -> Value {
@@ -191,7 +196,7 @@ fn submit_command(address: SocketAddr, command: &Value, expected_revision: Optio
         &json!({
             "operation_id": operation_id,
             "server_instance_id": instance["id"],
-            "arm": "arm", "command": command,
+            "control_group": "arm", "command": command,
             "expected_revision": expected_revision
         }),
     );
@@ -269,9 +274,11 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
             },
         )
         .unwrap();
-    let arms = BTreeMap::from([("arm".to_owned(), link.handle())]);
-    mounted.attach_arms(&arms);
-    server.job_runtime().attach_arms(arms, authority);
+    let control_groups = BTreeMap::from([("arm".to_owned(), link.handle())]);
+    mounted.attach_control_groups(&control_groups);
+    server
+        .job_runtime()
+        .attach_control_groups(control_groups, authority);
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let loop_shutdown_requested = Arc::clone(&shutdown_requested);
     let plant_failed = Arc::new(AtomicBool::new(false));
@@ -364,7 +371,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
 
     let (status, state) = get(address, "/state");
     assert_eq!(status, 200);
-    assert!(state.contains("\"arms\""), "{state}");
+    assert!(state.contains("\"control_groups\""), "{state}");
     for event in [
         json!({"type": "run_started", "task": "stack"}),
         json!({"type": "notes_update", "notes": ["red first"]}),
@@ -385,17 +392,17 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     assert_eq!(enabled["status"], "accepted", "{enabled}");
     loop {
         let state = get_json(address, "/state");
-        if state["arms"][0]["mode"] == "holding" {
+        if state["control_groups"][0]["mode"] == "holding" {
             break;
         }
         assert!(
             started.elapsed() < Duration::from_secs(5),
-            "arm did not hold: {state}"
+            "control group did not hold: {state}"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    let arm = wait_for_arm(address, no_interlocks);
-    assert_eq!(arm["revision"], 0);
+    let control_group = wait_for_control_group(address, no_interlocks);
+    assert_eq!(control_group["revision"], 0);
 
     assert!(
         started.elapsed() < Duration::from_secs(5),
@@ -414,7 +421,7 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         &json!({
             "request_id": request_id, "server_instance_id": instance["id"],
             "purpose": "Interrupt a recording job with controller loss",
-            "program": {"kind": "source", "job": {"steps": [{"arms": {"arm": {
+            "program": {"kind": "source", "job": {"steps": [{"control_groups": {"arm": {
                 "kind": "move",
                 "goal": {"kind":"joints", "joints":[1.5,-1.5]},
                 "max_joint_speed":0.2
@@ -422,14 +429,16 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
         }),
     );
     assert_eq!(status, 200, "{accepted}");
-    wait_for_arm(address, |arm| arm["mode"] == "moving");
-    let revision_before_disconnect = get_json(address, "/state")["arms"][0]["revision"]
+    wait_for_control_group(address, |control_group| control_group["mode"] == "moving");
+    let revision_before_disconnect = get_json(address, "/state")["control_groups"][0]["revision"]
         .as_u64()
         .unwrap();
     bus_down.store(true, Ordering::Relaxed);
-    let arm = wait_for_arm(address, |arm| has_interlock(arm, "arm_disconnected"));
+    let control_group = wait_for_control_group(address, |control_group| {
+        has_interlock(control_group, "control_group_disconnected")
+    });
     assert_eq!(
-        arm["revision"].as_u64(),
+        control_group["revision"].as_u64(),
         Some(revision_before_disconnect + 1)
     );
     let run = get_json(address, &format!("/job-runs/{request_id}/completion"));
@@ -438,34 +447,38 @@ fn server_control_and_recording_never_wait_on_an_unreachable_livekit() {
     assert_eq!(refused["status"], "refused", "{refused}");
     assert_eq!(get_json(address, "/recordings")["active"], json!(recording));
     bus_down.store(false, Ordering::Relaxed);
-    wait_for_arm(address, no_interlocks);
+    wait_for_control_group(address, no_interlocks);
     assert_eq!(releases.load(Ordering::Relaxed), 0);
     assert_eq!(recovery_enables.load(Ordering::Relaxed), 0);
     assert_eq!(get_json(address, "/recordings")["active"], json!(recording));
 
     bus_down.store(true, Ordering::Relaxed);
-    wait_for_arm(address, |arm| has_interlock(arm, "arm_disconnected"));
+    wait_for_control_group(address, |control_group| {
+        has_interlock(control_group, "control_group_disconnected")
+    });
     torque_off.store(true, Ordering::Relaxed);
     bus_down.store(false, Ordering::Relaxed);
     // WHY: Recovery approval is raised before the disconnect interlock is cleared.
-    wait_for_arm(address, |arm| {
-        !has_interlock(arm, "arm_disconnected")
-            && arm["interlocks"].as_array().is_some_and(|interlocks| {
-                interlocks.iter().any(|interlock| {
-                    interlock["kind"] == "recovery_approval_required"
-                        && interlock["motors"] == json!(["2"])
+    wait_for_control_group(address, |control_group| {
+        !has_interlock(control_group, "control_group_disconnected")
+            && control_group["interlocks"]
+                .as_array()
+                .is_some_and(|interlocks| {
+                    interlocks.iter().any(|interlock| {
+                        interlock["kind"] == "recovery_approval_required"
+                            && interlock["motors"] == json!(["2"])
+                    })
                 })
-            })
     });
     assert_eq!(recovery_enables.load(Ordering::Relaxed), 0);
     let approved = submit_command(address, &json!({"kind":"approve_recovery"}), None);
     assert_eq!(approved["status"], "accepted", "{approved}");
-    wait_for_arm(address, no_interlocks);
+    wait_for_control_group(address, no_interlocks);
     assert_eq!(recovery_enables.load(Ordering::Relaxed), 1);
     assert_eq!(releases.load(Ordering::Relaxed), 0);
 
     plant_failed.store(true, Ordering::Relaxed);
-    wait_for_arm(address, |arm| arm["mode"] == "faulted");
+    wait_for_control_group(address, |control_group| control_group["mode"] == "faulted");
     plant_failed.store(false, Ordering::Relaxed);
     assert_eq!(get_json(address, "/recordings")["active"], json!(recording));
     server_runtime

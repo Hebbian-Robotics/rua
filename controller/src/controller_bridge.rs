@@ -1,22 +1,25 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvError, Sender};
 
-use hebbian_contracts::{ArmRecord, CommandRecord, RejectionReason};
+use hebbian_contracts::{CommandRecord, ControlGroupRecord, RejectionReason};
 
-use crate::arm::Rejection;
-use crate::arm_requests::{ArmHandle, ArmInbox, ArmRequest, GroupRequest, SingleArmRequest};
+use crate::control_group::Rejection;
+use crate::control_group_requests::{
+    ControlGroupHandle, ControlGroupInbox, ControlGroupRequest, GroupRequest,
+    SingleControlGroupRequest,
+};
 use crate::controller_transport::{
     ControllerAnswer, ControllerInstanceId, ControllerMessage, ControllerRequest,
     ControllerRequestId,
 };
 
-pub struct ServerArm {
-    inbox: ArmInbox,
+pub struct ServerControlGroup {
+    inbox: ControlGroupInbox,
 }
 
-impl ServerArm {
+impl ServerControlGroup {
     #[cfg(any(test, feature = "host"))]
-    pub(crate) fn new(inbox: ArmInbox) -> Self {
+    pub(crate) fn new(inbox: ControlGroupInbox) -> Self {
         Self { inbox }
     }
 
@@ -39,15 +42,20 @@ impl ServerArm {
     #[must_use]
     pub fn next_request(&self) -> Option<(ControllerRequest, PendingServerAnswer)> {
         self.inbox.next().map(|request| match request {
-            ArmRequest::Single(SingleArmRequest::ControlHandoffReadiness { reply }) => (
+            ControlGroupRequest::Single(SingleControlGroupRequest::ControlHandoffReadiness {
+                reply,
+            }) => (
                 ControllerRequest::ControlHandoffReadiness,
                 PendingServerAnswer(PendingServerAnswerKind::Readiness(reply)),
             ),
-            ArmRequest::Single(SingleArmRequest::CancelCommand { command_id, reply }) => (
+            ControlGroupRequest::Single(SingleControlGroupRequest::CancelCommand {
+                command_id,
+                reply,
+            }) => (
                 ControllerRequest::CancelCommand { command_id },
                 PendingServerAnswer(PendingServerAnswerKind::CancelCommand(reply)),
             ),
-            ArmRequest::Single(SingleArmRequest::Submit {
+            ControlGroupRequest::Single(SingleControlGroupRequest::Submit {
                 command,
                 fencing_token,
                 trace_context,
@@ -61,7 +69,7 @@ impl ServerArm {
                 },
                 PendingServerAnswer(PendingServerAnswerKind::Submit(reply)),
             ),
-            ArmRequest::Group(GroupRequest::ActionStep {
+            ControlGroupRequest::Group(GroupRequest::ActionStep {
                 actions,
                 fencing_tokens,
                 trace_context,
@@ -84,7 +92,7 @@ const MAXIMUM_IN_FLIGHT_REQUESTS: usize = 128;
 // INVARIANT: The server's handoffs persist across controller instances. Only a fresh,
 // verified controller may activate them; disconnect fences and drains them.
 pub struct ServerSession {
-    arms: BTreeMap<String, ServerArm>,
+    control_groups: BTreeMap<String, ServerControlGroup>,
     active: Option<ActiveServerSession>,
     used_instances: HashSet<ControllerInstanceId>,
 }
@@ -96,18 +104,18 @@ struct ActiveServerSession {
 }
 
 struct PendingRequest {
-    arms: Vec<String>,
+    control_groups: Vec<String>,
     answer: PendingServerAnswer,
 }
 
 impl ServerSession {
     #[must_use]
-    pub fn new(arms: BTreeMap<String, ServerArm>) -> Self {
-        for arm in arms.values() {
-            arm.suspend();
+    pub fn new(control_groups: BTreeMap<String, ServerControlGroup>) -> Self {
+        for control_group in control_groups.values() {
+            control_group.suspend();
         }
         Self {
-            arms,
+            control_groups,
             active: None,
             used_instances: HashSet::new(),
         }
@@ -125,8 +133,8 @@ impl ServerSession {
             next_request: 0,
             pending: HashMap::new(),
         });
-        for arm in self.arms.values() {
-            arm.resume();
+        for control_group in self.control_groups.values() {
+            control_group.resume();
         }
         Ok(())
     }
@@ -143,36 +151,38 @@ impl ServerSession {
         if active.pending.len() >= MAXIMUM_IN_FLIGHT_REQUESTS {
             return None;
         }
-        let (arm, (request, answer)) = self
-            .arms
-            .iter()
-            .find_map(|(name, arm)| arm.next_request().map(|request| (name, request)))?;
+        let (control_group, (request, answer)) =
+            self.control_groups
+                .iter()
+                .find_map(|(name, control_group)| {
+                    control_group.next_request().map(|request| (name, request))
+                })?;
         let request_id = ControllerRequestId(active.next_request);
         active.next_request = active
             .next_request
             .checked_add(1)
             .expect("controller request IDs exhausted");
-        let record_arms = match &request {
+        let record_control_groups = match &request {
             ControllerRequest::ActionStep { actions, .. } => actions
                 .iter()
                 .flat_map(|action| {
-                    std::iter::repeat_n(action.arm().to_owned(), action.record_count())
+                    std::iter::repeat_n(action.control_group().to_owned(), action.record_count())
                 })
                 .collect(),
             ControllerRequest::ControlHandoffReadiness
             | ControllerRequest::CancelCommand { .. }
-            | ControllerRequest::Submit { .. } => vec![arm.clone()],
+            | ControllerRequest::Submit { .. } => vec![control_group.clone()],
         };
         active.pending.insert(
             request_id,
             PendingRequest {
-                arms: record_arms,
+                control_groups: record_control_groups,
                 answer,
             },
         );
         Some(ControllerMessage::Request {
             request_id,
-            arm: arm.clone(),
+            control_group: control_group.clone(),
             request,
         })
     }
@@ -194,19 +204,19 @@ impl ServerSession {
         };
         match (&waiter.answer.0, &answer) {
             (PendingServerAnswerKind::Submit(_), ControllerAnswer::Submitted(record))
-                if waiter.arms.len() == 1 =>
+                if waiter.control_groups.len() == 1 =>
             {
-                remember_record(&waiter.arms[0], record);
+                remember_record(&waiter.control_groups[0], record);
             }
             (PendingServerAnswerKind::ActionStep(_), ControllerAnswer::ActionStep(records))
-                if records.len() == waiter.arms.len()
+                if records.len() == waiter.control_groups.len()
                     && records
                         .iter()
-                        .zip(&waiter.arms)
-                        .all(|(record, arm)| &record.arm == arm) =>
+                        .zip(&waiter.control_groups)
+                        .all(|(record, control_group)| &record.control_group == control_group) =>
             {
                 for record in records {
-                    remember_record(&record.arm, &record.record);
+                    remember_record(&record.control_group, &record.record);
                 }
             }
             (
@@ -222,8 +232,8 @@ impl ServerSession {
     }
 
     pub(crate) fn suspend(&self) {
-        for arm in self.arms.values() {
-            arm.suspend();
+        for control_group in self.control_groups.values() {
+            control_group.suspend();
         }
     }
 
@@ -245,8 +255,10 @@ pub struct PendingServerAnswer(PendingServerAnswerKind);
 enum PendingServerAnswerKind {
     Readiness(Sender<Result<bool, Rejection>>),
     CancelCommand(Sender<Result<(), Rejection>>),
-    Submit(crate::arm_requests::CommandReply<Result<CommandRecord, Rejection>>),
-    ActionStep(crate::arm_requests::CommandReply<Result<Vec<ArmRecord>, Rejection>>),
+    Submit(crate::control_group_requests::CommandReply<Result<CommandRecord, Rejection>>),
+    ActionStep(
+        crate::control_group_requests::CommandReply<Result<Vec<ControlGroupRecord>, Rejection>>,
+    ),
 }
 
 impl PendingServerAnswer {
@@ -301,12 +313,12 @@ impl PendingServerAnswerKind {
 }
 
 #[derive(Clone)]
-pub struct LoopArm {
-    handle: ArmHandle,
+pub struct LoopControlGroup {
+    handle: ControlGroupHandle,
 }
 
-impl LoopArm {
-    pub(crate) fn new(handle: ArmHandle) -> Self {
+impl LoopControlGroup {
+    pub(crate) fn new(handle: ControlGroupHandle) -> Self {
         Self { handle }
     }
 
@@ -356,7 +368,7 @@ enum PendingLoopAnswerKind {
     Readiness(Receiver<Result<bool, Rejection>>),
     CancelCommand(Receiver<Result<(), Rejection>>),
     Submit(Receiver<Result<CommandRecord, Rejection>>),
-    ActionStep(Receiver<Result<Vec<ArmRecord>, Rejection>>),
+    ActionStep(Receiver<Result<Vec<ControlGroupRecord>, Rejection>>),
 }
 
 impl PendingLoopAnswer {
@@ -397,18 +409,20 @@ mod tests {
     use hebbian_contracts::Command;
 
     use super::*;
-    use crate::arm_requests::arm_channel;
+    use crate::control_group_requests::control_group_channel;
 
     #[test]
     fn a_single_arm_step_delivers_the_controller_refusal_to_its_waiter() {
-        let (handle, inbox) = arm_channel();
-        let mut session =
-            ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
+        let (handle, inbox) = control_group_channel();
+        let mut session = ServerSession::new(BTreeMap::from([(
+            "arm".into(),
+            ServerControlGroup::new(inbox),
+        )]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();
         let reply = handle
             .action_step_unawaited(
-                vec![crate::action_step::PreparedArmAction::gripper(
+                vec![crate::action_step::PreparedControlGroupAction::gripper(
                     "arm".into(),
                     crate::action_step::PreparedGripper {
                         angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
@@ -428,27 +442,29 @@ mod tests {
             panic!("expected one prepared action step")
         };
         assert_eq!(actions.len(), 1);
-        assert_eq!(actions[0].arm(), "arm");
+        assert_eq!(actions[0].control_group(), "arm");
         assert!(session.answer(
             instance,
             request_id,
             ControllerAnswer::Refused {
-                reason: RejectionReason::ArmBusy,
-                detail: "arm is busy".into(),
+                reason: RejectionReason::ControlGroupBusy,
+                detail: "control group is busy".into(),
             },
             |_, _| panic!("a refusal has no record"),
         ));
         assert_eq!(
             reply.recv().unwrap().unwrap_err().reason,
-            RejectionReason::ArmBusy
+            RejectionReason::ControlGroupBusy
         );
     }
 
     #[test]
     fn reconnect_fences_unsent_commands_and_rejects_old_instance_answers() {
-        let (handle, inbox) = arm_channel();
-        let mut session =
-            ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
+        let (handle, inbox) = control_group_channel();
+        let mut session = ServerSession::new(BTreeMap::from([(
+            "arm".into(),
+            ServerControlGroup::new(inbox),
+        )]));
         let first = ControllerInstanceId([1; 16]);
         let second = ControllerInstanceId([2; 16]);
         session.activate(first).unwrap();
@@ -492,9 +508,11 @@ mod tests {
 
     #[test]
     fn an_invalid_answer_does_not_record_a_refusal_for_an_in_flight_command() {
-        let (handle, inbox) = arm_channel();
-        let mut session =
-            ServerSession::new(BTreeMap::from([("arm".into(), ServerArm::new(inbox))]));
+        let (handle, inbox) = control_group_channel();
+        let mut session = ServerSession::new(BTreeMap::from([(
+            "arm".into(),
+            ServerControlGroup::new(inbox),
+        )]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();
         let waiting = handle.submit_unawaited(Command::Enable, 0, None).unwrap();

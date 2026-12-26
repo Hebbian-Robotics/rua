@@ -37,7 +37,7 @@ pub fn urdf_joint_limits(urdf: &Path, joint_names: &[String]) -> anyhow::Result<
 fn policy_config(
     profile: &RobotProfile,
     policy: &PolicySettings,
-    arm: &str,
+    control_group: &str,
 ) -> anyhow::Result<PolicyConfig> {
     let onnx = policy
         .onnx
@@ -58,7 +58,7 @@ fn policy_config(
         preview_lag_seconds: policy.preview_lag_seconds,
         stall_seconds: policy.stall_seconds,
         onnx: std::fs::canonicalize(onnx)?.display().to_string(),
-        tool_link: profile.arm_tool_frame(arm),
+        tool_link: profile.tool_frame_for_group(control_group),
         position_tolerance_meters: policy.position_tolerance_meters,
         orientation_tolerance_radians: policy.orientation_tolerance_radians,
     })
@@ -80,67 +80,84 @@ fn simulation_model_config(profile: &RobotProfile) -> Option<SimulationModelConf
 
 pub fn controller_config(
     profile: &RobotProfile,
-    arm: &str,
+    control_group: &str,
     joint_limits: JointLimitSource,
     calibration_root: &Path,
 ) -> anyhow::Result<ControllerConfig> {
     ControllerConfig::try_from(controller_config_input(
         profile,
-        arm,
+        control_group,
         joint_limits,
         calibration_root,
     )?)
-    .with_context(|| format!("The config for arm {arm} of {}", profile.name))
+    .with_context(|| {
+        format!(
+            "The config for control group {control_group} of {}",
+            profile.name
+        )
+    })
 }
 
 fn backend_config(
     profile: &RobotProfile,
-    arm: &str,
+    control_group: &str,
     calibration_root: &Path,
 ) -> anyhow::Result<Option<hebbian_contracts::BackendConfig>> {
     match &profile.driver {
         Driver::Simulator => Ok(None),
         Driver::Backend(backends) => Ok(Some(
-            backends.get(arm).context("Missing arm backend")?.clone(),
+            backends
+                .get(control_group)
+                .context("Missing control group backend")?
+                .clone(),
         )),
         Driver::Feetech(settings) => {
             let force = profile
                 .gripper
                 .as_ref()
                 .map(|gripper| gripper.force_fraction);
-            hebbian_rua_so101::config::calibrated_backend(force, settings, arm, calibration_root)
-                .map(Some)
+            hebbian_rua_so101::config::calibrated_backend(
+                force,
+                settings,
+                control_group,
+                calibration_root,
+            )
+            .map(Some)
         }
     }
 }
 
-fn arm_joint_limits(
+fn control_group_joint_limits(
     profile: &RobotProfile,
-    arm: &str,
+    control_group: &str,
     joint_limits: JointLimitSource,
     calibration_root: &Path,
 ) -> anyhow::Result<Vec<(f64, f64)>> {
     match (joint_limits, profile.feetech()) {
         (JointLimitSource::Calibration, Some(settings)) => {
-            calibrated_joint_limits(settings, arm, calibration_root)
+            calibrated_joint_limits(settings, control_group, calibration_root)
         }
-        _ => urdf_joint_limits(&profile.urdf, &profile.arm_joint_names(arm)),
+        _ => urdf_joint_limits(&profile.urdf, &profile.motion_joint_names(control_group)),
     }
 }
 
 pub fn controller_config_input(
     profile: &RobotProfile,
-    arm: &str,
+    control_group: &str,
     joint_limits: JointLimitSource,
     calibration_root: &Path,
 ) -> anyhow::Result<ControllerConfigInput> {
     ensure!(
-        profile.arms.iter().any(|known| known == arm),
-        "Profile {} has no arm {arm}",
+        profile
+            .control_groups
+            .iter()
+            .any(|known| known == control_group),
+        "Profile {} has no control group {control_group}",
         profile.name
     );
-    let limits = arm_joint_limits(profile, arm, joint_limits, calibration_root)?;
-    let backend = backend_config(profile, arm, calibration_root)?;
+    let limits =
+        control_group_joint_limits(profile, control_group, joint_limits, calibration_root)?;
+    let backend = backend_config(profile, control_group, calibration_root)?;
     let uses_hardware = backend.is_some();
     let config = ControllerConfigInput {
         urdf: std::fs::canonicalize(&profile.urdf)
@@ -148,7 +165,7 @@ pub fn controller_config_input(
             .display()
             .to_string(),
         driven_joints: profile
-            .arm_joint_names(arm)
+            .motion_joint_names(control_group)
             .into_iter()
             .chain(profile.gripper.as_ref().map(|_| "gripper".to_owned()))
             .collect(),
@@ -174,16 +191,16 @@ pub fn controller_config_input(
             poll_seconds: profile.guard.poll_seconds,
             hold_limit_seconds: profile.guard.hold_limit_seconds,
         }),
-        tool_link: Some(profile.arm_tool_frame(arm)),
+        tool_link: Some(profile.tool_frame_for_group(control_group)),
         jaw_yaw_roll_joint: profile
             .jaw_yaw_roll_joint
             .as_ref()
-            .map(|joint| profile.urdf_name(arm, joint)),
-        base_pose: profile.base_poses.get(arm).copied(),
+            .map(|joint| profile.urdf_name(control_group, joint)),
+        base_pose: profile.base_poses.get(control_group).copied(),
         policy: profile
             .policy
             .as_ref()
-            .map(|policy| policy_config(profile, policy, arm))
+            .map(|policy| policy_config(profile, policy, control_group))
             .transpose()?,
         gripper: profile.gripper.as_ref().map(|gripper| GripperLimits {
             closed_radians: gripper.closed_position_radians,

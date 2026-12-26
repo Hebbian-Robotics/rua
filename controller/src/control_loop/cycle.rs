@@ -38,13 +38,13 @@ impl GripperEffect {
 }
 
 impl Loop<'_> {
-    pub(super) fn reject_inter_arm(
+    pub(super) fn reject_inter_group(
         &mut self,
         outputs: &mut CycleOutputs,
         feedback: &Feedback,
         detail: String,
     ) {
-        outputs.trip = Some(self.prepare_trip(Trip::InterArm(detail), feedback));
+        outputs.trip = Some(self.prepare_trip(Trip::InterGroup(detail), feedback));
         self.next_command.clone_from(&feedback.positions);
         if matches!(&outputs.gripper, GripperEffect::Write(_))
             && let Some(measured) = feedback.gripper_angle
@@ -52,7 +52,7 @@ impl Loop<'_> {
         {
             jaw.hold(measured);
             outputs.gripper =
-                GripperEffect::Refused("The arm tripped before the gripper write".into());
+                GripperEffect::Refused("The control group tripped before the gripper write".into());
         }
         outputs.motion = MotionOutput::None;
     }
@@ -112,8 +112,9 @@ impl Loop<'_> {
                     && let Some(jaw) = &mut self.gripper
                 {
                     jaw.hold(measured);
-                    gripper =
-                        GripperEffect::Refused("The arm tripped before the gripper write".into());
+                    gripper = GripperEffect::Refused(
+                        "The control group tripped before the gripper write".into(),
+                    );
                 }
                 MotionOutput::None
             }
@@ -138,14 +139,14 @@ impl Loop<'_> {
             }
             return Ok(GripperEffect::Idle);
         };
-        if self.arm().take_gripper_stop() {
+        if self.control_group().take_gripper_stop() {
             // INVARIANT: The record already ended stopped; the jaw holds where it is.
             self.gripper_command = None;
             if let Some(jaw) = &mut self.gripper {
                 jaw.hold(measured);
             }
         }
-        let new_target = self.arm().take_gripper_target();
+        let new_target = self.control_group().take_gripper_target();
         if let Some((command_id, gripper_target)) = new_target {
             if let Some(jaw) = &mut self.gripper {
                 jaw.set_target(
@@ -162,7 +163,7 @@ impl Loop<'_> {
         let proposed_command = jaw.step(measured, interval)?;
         let target = jaw.target();
         // WHY: Check only this cycle's smoothed travel, rather than scanning the
-        // entire opening in one motor cycle. Recheck at the current arm pose
+        // entire opening in one motor cycle. Recheck at the current control group pose
         // while arm and jaw move together.
         let command = match self.safe_jaw_target(proposed_command, measured, feedback) {
             Ok(command) => command,

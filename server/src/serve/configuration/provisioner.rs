@@ -4,7 +4,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::{ControllerDeploymentMode, ControllerProvisioning, ProvisionedArm};
+use hebbian_contracts::{
+    ControllerDeploymentMode, ControllerProvisioning, ProvisionedControlGroup,
+};
 use hebbian_rua_server::controller_pairing::PairingIssuer;
 use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
@@ -13,11 +15,12 @@ use hebbian_rua_server::web::WebSettings;
 use server_access::new_room_name;
 use sha2::{Digest, Sha256};
 
-use super::arms::{
-    ArmPlant, ArmProfiles, ArmResolutionInput, RegisteredArmBuilder, SimulatorTimeouts,
-    configured_arm, validate_controller_arms,
+use super::control_groups::{
+    ControlGroupPlant, ControlGroupProfiles, ControlGroupResolutionInput,
+    RegisteredControlGroupBuilder, SimulatorTimeouts, configured_control_group,
+    validate_controller_control_groups,
 };
-use crate::controller_setup::{ConfiguredArm, DEFAULT_STAND_IN_LAG_SECONDS};
+use crate::controller_setup::{ConfiguredControlGroup, DEFAULT_STAND_IN_LAG_SECONDS};
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
 use crate::run::{ApiDeployment, ControllerDeployment, ControllerGroup};
 
@@ -44,18 +47,18 @@ struct ExclusiveControllerResources {
     pairing_file: Option<PathBuf>,
     pairing_identity: Option<FileIdentity>,
     local_adapters: BTreeSet<String>,
-    simulator_arms: Vec<String>,
+    simulator_control_groups: Vec<String>,
     simulator_camera: bool,
 }
 
-pub(super) enum ArmDefinitionSource<'a> {
-    Provisioned(&'a BTreeMap<hebbian_contracts::Identifier, ProvisionedArm>),
+pub(super) enum ControlGroupDefinitionSource<'a> {
+    Provisioned(&'a BTreeMap<hebbian_contracts::Identifier, ProvisionedControlGroup>),
     Discovered(&'a RobotProfile),
 }
 
 pub(super) struct Template {
     pub(super) deployment: ApiDeployment,
-    pub(super) hardware_registered_arms: Option<RegisteredArmBuilder>,
+    pub(super) hardware_registered_control_groups: Option<RegisteredControlGroupBuilder>,
 }
 
 pub(super) struct Directories {
@@ -90,52 +93,52 @@ impl Provisioner {
         &self.profile_directory
     }
 
-    pub(super) fn preview_arms_without_claiming_resources(
+    pub(super) fn preview_control_groups_without_claiming_resources(
         &self,
         name: &str,
         provisioning: &ControllerProvisioning,
-    ) -> anyhow::Result<Vec<ConfiguredArm>> {
+    ) -> anyhow::Result<Vec<ConfiguredControlGroup>> {
         provisioning
             .validate()
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("Controller {name}"))?;
-        let (arms, _) = self.prepare_arms(
+        let (control_groups, _) = self.prepare_control_groups(
             name,
             provisioning,
-            &ArmDefinitionSource::Provisioned(&provisioning.arms),
+            &ControlGroupDefinitionSource::Provisioned(&provisioning.control_groups),
         )?;
-        Ok(arms)
+        Ok(control_groups)
     }
 
-    fn prepare_arms(
+    fn prepare_control_groups(
         &self,
         name: &str,
         provisioning: &ControllerProvisioning,
-        arms: &ArmDefinitionSource<'_>,
-    ) -> anyhow::Result<(Vec<ConfiguredArm>, RegisteredArmBuilder)> {
-        profile::validate_arm_names([name]).context("Invalid controller name")?;
-        let plant = ArmPlant::of(&provisioning.deployment, &self.simulator);
+        control_groups: &ControlGroupDefinitionSource<'_>,
+    ) -> anyhow::Result<(Vec<ConfiguredControlGroup>, RegisteredControlGroupBuilder)> {
+        profile::validate_control_group_names([name]).context("Invalid controller name")?;
+        let plant = ControlGroupPlant::of(&provisioning.deployment, &self.simulator);
         // CONSTRAINT: Trace directories are keyed by controller name, not storage ID.
         let trace_directory = isolated_directory(&self.trace_root, name)?;
         // INVARIANT: A rejected simulator cannot overwrite another controller's files.
         let directory = isolated_directory(&self.work_directory.join("controllers"), name)?;
-        let registered = RegisteredArmBuilder {
+        let registered = RegisteredControlGroupBuilder {
             profile_directory: self.profile_directory.clone(),
             trace_directory: trace_directory.clone(),
             registry_directory_override: None,
             plant: plant.clone(),
         };
         let configured = self
-            .arms(
+            .control_groups(
                 name,
-                arms,
+                control_groups,
                 &plant,
                 &registered,
                 &directory,
                 &trace_directory,
             )
             .with_context(|| format!("Controller {name}"))?;
-        validate_controller_arms(name, &configured)?;
+        validate_controller_control_groups(name, &configured)?;
         Ok((configured, registered))
     }
 
@@ -151,15 +154,16 @@ impl Provisioner {
         &self,
         name: &str,
         provisioning: &ControllerProvisioning,
-        arms: &ArmDefinitionSource<'_>,
+        control_groups: &ControlGroupDefinitionSource<'_>,
     ) -> anyhow::Result<Template> {
-        if let ArmDefinitionSource::Provisioned(_) = arms {
+        if let ControlGroupDefinitionSource::Provisioned(_) = control_groups {
             provisioning
                 .validate()
                 .map_err(anyhow::Error::msg)
                 .with_context(|| format!("Controller {name}"))?;
         }
-        let (configured, registered) = self.prepare_arms(name, provisioning, arms)?;
+        let (configured, registered) =
+            self.prepare_control_groups(name, provisioning, control_groups)?;
         let storage_id = provisioning
             .storage_id
             .as_ref()
@@ -179,7 +183,7 @@ impl Provisioner {
             self.deployment(name, &provisioning.deployment, &configured, &mut resources)?;
         let group = ControllerGroup {
             name: name.to_owned(),
-            arms: configured,
+            control_groups: configured,
             deployment,
         };
         resources.simulator_camera = group.runs_simulator() && self.simulator_camera_free(name);
@@ -190,74 +194,78 @@ impl Provisioner {
             media_address,
             resources.simulator_camera,
         )?;
-        self.hold(name, resources, &mut deployment.group.arms)?;
+        self.hold(name, resources, &mut deployment.group.control_groups)?;
         Ok(Template {
             deployment,
-            hardware_registered_arms: registered.plant.drives_hardware().then_some(registered),
+            hardware_registered_control_groups: registered
+                .plant
+                .drives_hardware()
+                .then_some(registered),
         })
     }
 
-    fn arms(
+    fn control_groups(
         &self,
         name: &str,
-        arms: &ArmDefinitionSource<'_>,
-        plant: &ArmPlant,
-        registered: &RegisteredArmBuilder,
+        control_groups: &ControlGroupDefinitionSource<'_>,
+        plant: &ControlGroupPlant,
+        registered: &RegisteredControlGroupBuilder,
         directory: &Path,
         trace_directory: &Path,
-    ) -> anyhow::Result<Vec<ConfiguredArm>> {
-        let configured = |arm_name: &str, arm: &ArmResolutionInput, discovered| {
-            configured_arm(
-                arm_name,
-                arm,
-                plant,
-                &ArmProfiles {
-                    profile_directory: &self.profile_directory,
-                    relative_profile_base_directory: &self.files_directory,
-                    discovered,
-                },
-                directory,
-                trace_directory,
-            )
-            .with_context(|| format!("Controller {name}, arm {arm_name}"))
-        };
-        match arms {
-            ArmDefinitionSource::Discovered(profile) => profile
-                .arms
+    ) -> anyhow::Result<Vec<ConfiguredControlGroup>> {
+        let configured =
+            |control_group_name: &str, control_group: &ControlGroupResolutionInput, discovered| {
+                configured_control_group(
+                    control_group_name,
+                    control_group,
+                    plant,
+                    &ControlGroupProfiles {
+                        profile_directory: &self.profile_directory,
+                        relative_profile_base_directory: &self.files_directory,
+                        discovered,
+                    },
+                    directory,
+                    trace_directory,
+                )
+                .with_context(|| format!("Controller {name}, control group {control_group_name}"))
+            };
+        match control_groups {
+            ControlGroupDefinitionSource::Discovered(profile) => profile
+                .control_groups
                 .iter()
-                .map(|arm_name| {
-                    let arm = ArmResolutionInput {
+                .map(|control_group_name| {
+                    let control_group = ControlGroupResolutionInput {
                         profile: "auto".into(),
-                        profile_arm: arm_name.clone(),
+                        profile_control_group: control_group_name.clone(),
                         so101_serial: None,
                         base_pose: None,
                         mirror_so101_serial: None,
                         so101_config_directory: None,
                     };
-                    configured(arm_name, &arm, Some(*profile))
+                    configured(control_group_name, &control_group, Some(*profile))
                 })
                 .collect(),
-            ArmDefinitionSource::Provisioned(arms) => arms
+            ControlGroupDefinitionSource::Provisioned(control_groups) => control_groups
                 .iter()
-                .map(|(arm_name, arm)| match arm {
-                    ProvisionedArm::Registered { serial, base_pose } => {
-                        registered.build(arm_name.as_str(), serial, *base_pose, directory)
+                .map(|(control_group_name, control_group)| match control_group {
+                    ProvisionedControlGroup::Registered { serial, base_pose } => {
+                        registered.build(control_group_name.as_str(), serial, *base_pose, directory)
                     }
-                    ProvisionedArm::Profile {
+                    ProvisionedControlGroup::Profile {
                         profile,
-                        profile_arm,
+                        profile_control_group,
                         mirror_serial,
                         base_pose,
                     } => {
-                        let arm = ArmResolutionInput {
+                        let control_group = ControlGroupResolutionInput {
                             profile: profile.clone(),
-                            profile_arm: profile_arm.clone(),
+                            profile_control_group: profile_control_group.clone(),
                             so101_serial: None,
                             base_pose: *base_pose,
                             mirror_so101_serial: mirror_serial.as_ref().map(ToString::to_string),
                             so101_config_directory: None,
                         };
-                        configured(arm_name.as_str(), &arm, None)
+                        configured(control_group_name.as_str(), &control_group, None)
                     }
                 })
                 .collect(),
@@ -270,9 +278,10 @@ impl Provisioner {
         provisioning: &ControllerProvisioning,
         storage_id: &str,
         media_address: SocketAddr,
-        arms: &[ConfiguredArm],
+        control_groups: &[ConfiguredControlGroup],
     ) -> anyhow::Result<ExclusiveControllerResources> {
-        profile::validate_arm_names([storage_id]).context("Invalid controller storage ID")?;
+        profile::validate_control_group_names([storage_id])
+            .context("Invalid controller storage ID")?;
         ensure!(
             provisioning.media_address.is_none()
                 || (media_address.ip().is_loopback() && media_address.port() != 0),
@@ -285,16 +294,16 @@ impl Provisioner {
         };
         match &provisioning.deployment {
             ControllerDeploymentMode::Hardware => {
-                resources.local_adapters = arms
+                resources.local_adapters = control_groups
                     .iter()
-                    .filter_map(|arm| arm.adapter_serial.as_ref())
+                    .filter_map(|control_group| control_group.adapter_serial.as_ref())
                     .map(|serial| serial.as_str().to_ascii_lowercase())
                     .collect();
             }
             ControllerDeploymentMode::Simulator => {
-                resources.simulator_arms = arms
+                resources.simulator_control_groups = control_groups
                     .iter()
-                    .map(|arm| arm.name.as_str().to_owned())
+                    .map(|control_group| control_group.name.as_str().to_owned())
                     .collect();
             }
             ControllerDeploymentMode::StandIn => {}
@@ -322,7 +331,7 @@ impl Provisioner {
         &self,
         name: &str,
         resources: ExclusiveControllerResources,
-        arms: &mut [ConfiguredArm],
+        control_groups: &mut [ConfiguredControlGroup],
     ) -> anyhow::Result<()> {
         let mut exclusive_resources = self.exclusive_resources_lock();
         ensure!(
@@ -351,11 +360,11 @@ impl Provisioner {
             } else if !held.local_adapters.is_disjoint(&resources.local_adapters) {
                 Some("USB adapter")
             } else if held
-                .simulator_arms
+                .simulator_control_groups
                 .iter()
-                .any(|arm| resources.simulator_arms.contains(arm))
+                .any(|control_group| resources.simulator_control_groups.contains(control_group))
             {
-                Some("simulator arm name")
+                Some("simulator control group name")
             } else {
                 None
             };
@@ -363,50 +372,50 @@ impl Provisioner {
                 anyhow::bail!("Controller {name} uses the same {resource} as controller {other}");
             }
         }
-        if !resources.simulator_arms.is_empty() {
-            for arm in arms {
+        if !resources.simulator_control_groups.is_empty() {
+            for control_group in control_groups {
                 let destination = self
                     .work_directory
-                    .join(format!("{}.json", arm.name.as_str()));
-                std::fs::rename(&arm.config_path, &destination)?;
-                arm.config_path = destination;
+                    .join(format!("{}.json", control_group.name.as_str()));
+                std::fs::rename(&control_group.config_path, &destination)?;
+                control_group.config_path = destination;
             }
         }
         exclusive_resources.insert(name.to_owned(), resources);
-        self.publish_simulator_arms(&exclusive_resources)
+        self.publish_simulator_control_groups(&exclusive_resources)
     }
 
     pub(super) fn release(&self, name: &str) {
         let mut exclusive_resources = self.exclusive_resources_lock();
         if exclusive_resources.remove(name).is_some()
-            && let Err(error) = self.publish_simulator_arms(&exclusive_resources)
+            && let Err(error) = self.publish_simulator_control_groups(&exclusive_resources)
         {
-            tracing::warn!(%error, "Could not update the simulator arm list");
+            tracing::warn!(%error, "Could not update the simulator control group list");
         }
     }
 
-    // CONSTRAINT: The simulator serves one plant socket per arm in the work
-    // directory, so it reads every simulator controller's arms from one list.
-    fn publish_simulator_arms(
+    // CONSTRAINT: The simulator serves one plant socket per control group in the work
+    // directory, so it reads every simulator controller's control groups from one list.
+    fn publish_simulator_control_groups(
         &self,
         exclusive_resources: &BTreeMap<String, ExclusiveControllerResources>,
     ) -> anyhow::Result<()> {
-        let arms: Vec<&str> = exclusive_resources
+        let control_groups: Vec<&str> = exclusive_resources
             .values()
-            .flat_map(|resources| &resources.simulator_arms)
+            .flat_map(|resources| &resources.simulator_control_groups)
             .map(String::as_str)
             .collect();
-        if arms.is_empty() {
-            return crate::serve::clear_simulator_arms(&self.work_directory);
+        if control_groups.is_empty() {
+            return crate::serve::clear_simulator_control_groups(&self.work_directory);
         }
-        crate::serve::publish_simulator_arm_names(&self.work_directory, &arms)
+        crate::serve::publish_simulator_control_group_names(&self.work_directory, &control_groups)
     }
 
     fn deployment(
         &self,
         controller: &str,
         mode: &ControllerDeploymentMode,
-        arms: &[ConfiguredArm],
+        control_groups: &[ConfiguredControlGroup],
         resources: &mut ExclusiveControllerResources,
     ) -> anyhow::Result<ControllerDeployment> {
         let plant = match mode {
@@ -452,11 +461,11 @@ impl Provisioner {
                         activation: None,
                         address: *address,
                         credential,
-                        usb_serials: arms
+                        usb_serials: control_groups
                             .iter()
-                            .filter_map(|arm| {
-                                arm.adapter_serial.as_ref().map(|serial| {
-                                    (arm.name.as_str().to_owned(), serial.to_string())
+                            .filter_map(|control_group| {
+                                control_group.adapter_serial.as_ref().map(|serial| {
+                                    (control_group.name.as_str().to_owned(), serial.to_string())
                                 })
                             })
                             .collect(),

@@ -1,4 +1,4 @@
-mod arms;
+mod control_groups;
 mod management;
 mod provisioner;
 pub(crate) use provisioner::controller_credential;
@@ -19,10 +19,10 @@ use hebbian_rua_server::profile::{self, RobotProfile};
 use hebbian_rua_server::web::{MediaCapabilities, WebSettings};
 use serde::Deserialize;
 
-use self::arms::SimulatorTimeouts;
-use self::provisioner::{ArmDefinitionSource, Provisioner};
+use self::control_groups::SimulatorTimeouts;
+use self::provisioner::{ControlGroupDefinitionSource, Provisioner};
 use self::store::Store;
-use super::{WorkDirectory, apply_camera_overrides, clear_simulator_arms};
+use super::{WorkDirectory, apply_camera_overrides, clear_simulator_control_groups};
 use crate::commands::ServeArguments;
 use crate::run::{Admission, ControllerSource, run_supervised};
 
@@ -63,7 +63,7 @@ fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration
 fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> {
     for key in [
         "controllers",
-        "arms",
+        "control_groups",
         "shared_cameras",
         "api_groups",
         "cameras",
@@ -71,7 +71,7 @@ fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> 
     ] {
         if document.get(key).is_some() {
             anyhow::bail!(
-                "server.json no longer describes controllers, arms or cameras; remove {key}. \
+                "server.json no longer describes controllers, control_groups or cameras; remove {key}. \
                  Provision each controller as a record in the configuration store: write \
                  controllers/NAME.json in --configuration-directory, or run \
                  `rua operator controllers apply` against a managed server. \
@@ -83,7 +83,7 @@ fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> 
 }
 
 // WHY: An unmanaged server runs the records in its configuration directory, or
-// the USB arm it discovers when it has none. Nobody edits them over HTTP.
+// the USB control group it discovers when it has none. Nobody edits them over HTTP.
 struct LocalControllers {
     provisioner: Provisioner,
     records: LocalRecords,
@@ -119,11 +119,17 @@ impl ControllerSource for LocalControllers {
         controller: &str,
         provisioning: &ControllerProvisioning,
     ) -> anyhow::Result<Admission> {
-        let arms = match &self.records {
-            LocalRecords::Store(_) => ArmDefinitionSource::Provisioned(&provisioning.arms),
-            LocalRecords::Discovered { profile, .. } => ArmDefinitionSource::Discovered(profile),
+        let control_groups = match &self.records {
+            LocalRecords::Store(_) => {
+                ControlGroupDefinitionSource::Provisioned(&provisioning.control_groups)
+            }
+            LocalRecords::Discovered { profile, .. } => {
+                ControlGroupDefinitionSource::Discovered(profile)
+            }
         };
-        let template = self.provisioner.template(controller, provisioning, &arms)?;
+        let template = self
+            .provisioner
+            .template(controller, provisioning, &control_groups)?;
         Ok(Admission {
             deployment: template.deployment,
             revision: None,
@@ -148,7 +154,7 @@ fn discovered_provisioning(
     );
     ControllerProvisioning {
         deployment: ControllerDeploymentMode::Hardware,
-        arms: BTreeMap::new(),
+        control_groups: BTreeMap::new(),
         storage_id: None,
         media_address: None,
         camera_publish_issuer: CameraPublishIssuer::default(),
@@ -218,9 +224,10 @@ pub(crate) fn check_setup(
         }
         let name = record.controller.as_str();
         let provisioning = &record.provisioning;
-        let arms = provisioner.preview_arms_without_claiming_resources(name, provisioning)?;
+        let control_groups =
+            provisioner.preview_control_groups_without_claiming_resources(name, provisioning)?;
         let target = management::defaults(
-            &arms,
+            &control_groups,
             provisioning
                 .cameras
                 .keys()
@@ -263,7 +270,7 @@ pub(super) fn serve(
     let capabilities = MediaCapabilities::resolve(web)?;
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
     let directory = work_directory.path();
-    clear_simulator_arms(directory)?;
+    clear_simulator_control_groups(directory)?;
     let provisioner = provisioner(&arguments, web, &settings, files_directory, directory)?;
     match (store, token) {
         (Some(store), Some(token)) => management::start(

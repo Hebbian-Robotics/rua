@@ -150,11 +150,11 @@ async fn large_trace_archives_accept_new_segments_and_preserve_retries()
     let spool = tempfile::tempdir()?;
     let store = Arc::new(LocalFileSystem::new_with_prefix(objects.path())?);
     let archive = RecordingArchive::new(store, "staging/left")?.traces();
-    let full_arm = objects.path().join("staging/left/traces/arm");
-    std::fs::create_dir_all(&full_arm)?;
+    let full_control_group = objects.path().join("staging/left/traces/arm");
+    std::fs::create_dir_all(&full_control_group)?;
     let existing = "a".repeat(64);
     let incoming = "b".repeat(64);
-    std::fs::File::create(full_arm.join(format!("controller-{existing}-trace.jsonl")))?
+    std::fs::File::create(full_control_group.join(format!("controller-{existing}-trace.jsonl")))?
         .set_len(1024 * 1024 * 1024)?;
     let segment = spool.path().join("controller-trace.jsonl");
     std::fs::write(&segment, b"{\"cycle\":1}\n")?;

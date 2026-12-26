@@ -116,19 +116,19 @@ impl JobRuntime {
         }
     }
 
-    pub fn arm_capabilities(
+    pub fn control_group_capabilities(
         &self,
-    ) -> Result<BTreeMap<String, hebbian_contracts::RobotArmCapabilities>, JobError> {
-        use hebbian_contracts::RobotArmCapabilities;
+    ) -> Result<BTreeMap<String, hebbian_contracts::RobotControlGroupCapabilities>, JobError> {
+        use hebbian_contracts::RobotControlGroupCapabilities;
         let links = &self.assigned_control_groups()?.links;
         Ok(self
             .compilation_targets()?
             .iter()
-            .map(|(arm, target)| {
+            .map(|(control_group, target)| {
                 (
-                    arm.clone(),
-                    RobotArmCapabilities {
-                        joint_names: links[arm].config().server_joint_names().to_vec(),
+                    control_group.clone(),
+                    RobotControlGroupCapabilities {
+                        joint_names: links[control_group].config().server_joint_names().to_vec(),
                         joint_count: target.joint_count,
                         supports_joint_moves: target.control_mode.supports_joint_moves(),
                         supports_pose_moves: target.control_mode.supports_pose_moves(),
@@ -140,10 +140,11 @@ impl JobRuntime {
     }
 
     pub fn compilation_targets(&self) -> Result<&BTreeMap<String, CompilationTarget>, JobError> {
-        let arms = &self.assigned_control_groups()?.links;
+        let control_groups = &self.assigned_control_groups()?.links;
         self.compilation_targets
             .get_or_init(|| {
-                super::compiled_jobs::server_targets(arms).map_err(|error| error.to_string())
+                super::compiled_jobs::server_targets(control_groups)
+                    .map_err(|error| error.to_string())
             })
             .as_ref()
             .map_err(|detail| JobError::Internal(detail.clone()))

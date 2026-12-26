@@ -23,7 +23,7 @@ use orientation::{orientation_summary, pose_orientation_quaternion, xyzw};
 use std::sync::Arc;
 const NO_MOVEMENT_JOINT_RADIANS: f64 = 1e-6;
 
-use crate::arm::{Rejection, rejection};
+use crate::control_group::{Rejection, rejection};
 
 pub struct Planner {
     solver: IkSolver,
@@ -39,7 +39,7 @@ pub struct Planner {
 }
 
 impl Planner {
-    pub fn for_arm(config: &ControllerConfig) -> anyhow::Result<Option<Self>> {
+    pub fn for_control_group(config: &ControllerConfig) -> anyhow::Result<Option<Self>> {
         if config.tool_link.is_none() {
             return Ok(None);
         }
@@ -55,8 +55,8 @@ impl Planner {
             return Ok(None);
         }
         let robot = robot.context("A tool link loads the robot model")?;
-        let solver =
-            crate::ik::solver_for_arm(config, robot)?.context("A tool link gives a pose solver")?;
+        let solver = crate::ik::solver_for_control_group(config, robot)?
+            .context("A tool link gives a pose solver")?;
         let joint_names = config
             .driven_joints
             .get(..config.joint_count)
@@ -81,7 +81,7 @@ impl Planner {
         &self.solver
     }
 
-    // ROBOT-SAFETY: Cut a colliding segment short at its last clear sample and discard subsequent waypoints. Refuse a start the arm cannot safely leave.
+    // ROBOT-SAFETY: Cut a colliding segment short at its last clear sample and discard subsequent waypoints. Refuse a start the control group cannot safely leave.
     pub fn plan(
         &self,
         start: &[f64],
@@ -511,17 +511,17 @@ fn shortfall_cause(reason: IkFailure) -> &'static str {
         IkFailure::AtJointLimit => "a joint stops at its limit short of the pose",
         IkFailure::Stalled => "the search stalled short of the pose",
         IkFailure::IterationLimit => "the search ran out of iterations",
-        IkFailure::OutOfReach => "the pose is beyond the arm's reach",
+        IkFailure::OutOfReach => "the pose is beyond the control group's reach",
     }
 }
 
-// WHY: Models ignored bare advice; stating the shortfall and where the arm goes instead,
+// WHY: Models ignored bare advice; stating the shortfall and where the control group goes instead,
 // in the millimetres and degrees they work in, first makes the advice read as its fix.
 fn limited_summary(reason: IkFailure, best: &IkPose, advice: &str) -> String {
     let [x, y, z] = best.tool_position.map(|meters| meters * 1000.0);
     format!(
         "The solver did not reach the target: the closest pose it found is {:.1} mm and {:.1} \
-         degrees away ({}), with the tool at [{x:.1}, {y:.1}, {z:.1}] mm, and the arm moves \
+         degrees away ({}), with the tool at [{x:.1}, {y:.1}, {z:.1}] mm, and the control_group moves \
          there instead. {advice}",
         best.position_error_meters * 1000.0,
         best.orientation_error_radians.to_degrees(),
@@ -532,7 +532,7 @@ fn limited_summary(reason: IkFailure, best: &IkPose, advice: &str) -> String {
 fn not_reached(reason: IkFailure, best: &IkPose) -> String {
     format!(
         "No joints move the tool toward the pose: {}; the closest is {:.1} mm and {:.1} degrees \
-         away; arm has not moved",
+         away; control_group has not moved",
         shortfall_cause(reason),
         best.position_error_meters * 1000.0,
         best.orientation_error_radians.to_degrees()

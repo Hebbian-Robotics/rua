@@ -76,7 +76,7 @@ impl Store {
                     .context("Set --configuration-directory for durable local configuration")?;
                 std::fs::create_dir_all(directory)?;
                 let directory = directory.canonicalize()?;
-                drop_arm_device_names(&directory)?;
+                drop_control_group_device_names(&directory)?;
                 Ok(Self::Local(directory))
             }
             Err(error) => Err(error.into()),
@@ -106,27 +106,29 @@ impl Store {
             let before = configuration.clone();
             // WHY: Preserve operator exclusions on restart. Only a newly provisioned
             // device should enter the selection automatically.
-            configuration
-                .arms
-                .retain(|name, binding| match initial.arms.get(name) {
-                    Some(arm) => binding.serial.is_none() || binding.serial == arm.serial,
+            configuration.control_groups.retain(|name, binding| {
+                match initial.control_groups.get(name) {
+                    Some(control_group) => {
+                        binding.serial.is_none() || binding.serial == control_group.serial
+                    }
                     None => {
                         binding.serial.is_some()
                             && !initial
-                                .arms
+                                .control_groups
                                 .values()
-                                .any(|arm| arm.serial == binding.serial)
-                            && !previous.arms.contains_key(name)
+                                .any(|control_group| control_group.serial == binding.serial)
+                            && !previous.control_groups.contains_key(name)
                     }
-                });
-            for (name, binding) in &initial.arms {
+                }
+            });
+            for (name, binding) in &initial.control_groups {
                 if previous
-                    .arms
+                    .control_groups
                     .get(name)
                     .is_none_or(|old| old.serial != binding.serial)
                 {
                     configuration
-                        .arms
+                        .control_groups
                         .entry(name.clone())
                         .or_insert_with(|| binding.clone());
                 }
@@ -143,8 +145,9 @@ impl Store {
                 }
             }
             for camera in configuration.cameras.values_mut() {
-                if let Some(hebbian_contracts::CameraPlacement::Wrist { arm }) = &camera.placement
-                    && !configuration.arms.contains_key(arm)
+                if let Some(hebbian_contracts::CameraPlacement::Wrist { arm: control_group }) =
+                    &camera.placement
+                    && !configuration.control_groups.contains_key(control_group)
                 {
                     camera.placement = None;
                 }
@@ -456,9 +459,9 @@ fn latest_camera_revision(directory: &Path, id: &CameraId) -> Result<Option<u64>
     Ok(latest)
 }
 
-// WHY: Arms were once named twice, by key and by `device`. Stored revisions
+// WHY: Control groups were once named twice, by key and by `device`. Stored revisions
 // are rewritten once so every reader sees only the current shape.
-fn drop_arm_device_names(directory: &Path) -> Result<()> {
+fn drop_control_group_device_names(directory: &Path) -> Result<()> {
     for entry in std::fs::read_dir(directory)? {
         let path = entry?.path();
         if path.extension().is_none_or(|extension| extension != "json") || !path.is_file() {
@@ -467,18 +470,18 @@ fn drop_arm_device_names(directory: &Path) -> Result<()> {
         let mut stored: serde_json::Value = crate::tools::read_json(&path)?;
         let mut changed = false;
         for key in ["configuration", "verified_configuration"] {
-            let Some(arms) = stored
+            let Some(control_groups) = stored
                 .get_mut(key)
-                .and_then(|configuration| configuration.get_mut("arms"))
+                .and_then(|configuration| configuration.get_mut("control_groups"))
                 .and_then(serde_json::Value::as_object_mut)
             else {
                 continue;
             };
-            for arm in arms
+            for control_group in control_groups
                 .values_mut()
                 .filter_map(serde_json::Value::as_object_mut)
             {
-                changed |= arm.remove("device").is_some();
+                changed |= control_group.remove("device").is_some();
             }
         }
         if changed {
@@ -766,19 +769,19 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store = Store::Local(directory.path().to_owned());
         let original = serde_json::from_value(serde_json::json!({
-            "arms":{"left":{}, "right":{}}, "cameras":{"old":{}}
+            "control_groups":{"left":{}, "right":{}}, "cameras":{"old":{}}
         }))?;
         let first = store.load_or_initialize("pair", &original)?;
-        let selected = serde_json::from_value(serde_json::json!({"arms":{"left":{}}}))?;
+        let selected = serde_json::from_value(serde_json::json!({"control_groups":{"left":{}}}))?;
         store.commit("pair", first.revision, &selected, None)?;
         let expanded: GroupConfiguration = serde_json::from_value(serde_json::json!({
-            "arms":{"left":{}, "right":{}, "extra":{}}, "cameras":{"old":{}, "new":{}}
+            "control_groups":{"left":{}, "right":{}, "extra":{}}, "cameras":{"old":{}, "new":{}}
         }))?;
         let next = store.load_or_initialize("pair", &expanded)?;
         assert_eq!(
             next.configuration,
             serde_json::from_value(serde_json::json!({
-                "arms":{"left":{}, "extra":{}}, "cameras":{"new":{}}
+                "control_groups":{"left":{}, "extra":{}}, "cameras":{"new":{}}
             }))?
         );
         assert_eq!(store.load_or_initialize("pair", &expanded)?, next);
@@ -790,7 +793,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let store = Store::Local(directory.path().to_owned());
         let original: GroupConfiguration =
-            serde_json::from_value(serde_json::json!({"arms":{"left":{}}}))?;
+            serde_json::from_value(serde_json::json!({"control_groups":{"left":{}}}))?;
         let first = store.load_or_initialize("pair", &original)?;
         store.verify("pair", first.revision, None)?;
         let mut changed = original.clone();

@@ -43,18 +43,18 @@ async function jobRun() {
 
 try {
   serverConnection.start();
-  const arm = await waitFor(() =>
+  const control_group = await waitFor(() =>
     serverConnection.isConnected()
-      ? serverConnection.getState()?.arms[0]
+      ? serverConnection.getState()?.control_groups[0]
       : undefined,
   );
-  assert.ok(arm.measured_joints);
-  const [firstJoint, ...otherJoints] = arm.measured_joints;
+  assert.ok(control_group.measured_joints);
+  const [firstJoint, ...otherJoints] = control_group.measured_joints;
   assert.ok(firstJoint !== undefined);
   await serverConnection.connectToRobot(false);
   const cancellation = new AbortController();
   const motion = serverConnection.sendCommand(
-    arm.arm,
+    control_group.control_group,
     {
       kind: "move_to_joints",
       joints: [firstJoint + 0.2, ...otherJoints],
@@ -71,7 +71,9 @@ try {
     const run = await jobRun();
     const measured = serverConnection
       .getState()
-      ?.arms.find((entry) => entry.arm === arm.arm)?.measured_joints?.[0];
+      ?.control_groups.find(
+        (entry) => entry.control_group === control_group.control_group,
+      )?.measured_joints?.[0];
     return run?.phase.state === "running" &&
       measured !== undefined &&
       Math.abs(measured - firstJoint) > 0.005

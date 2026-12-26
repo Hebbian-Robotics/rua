@@ -2,8 +2,8 @@ use std::{process::Stdio, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use hebbian_contracts::{
-    ArmState, Robot, RobotSelectionFailure, RobotState, RobotWanted, RoomAccess, SnapshotName,
-    select_robot,
+    ControlGroupState, Robot, RobotSelectionFailure, RobotState, RobotWanted, RoomAccess,
+    SnapshotName, select_robot,
 };
 use reqwest::{Client, StatusCode, Url, header};
 use tokio::{io::AsyncWriteExt, process::Command, time::Instant};
@@ -54,11 +54,11 @@ pub(crate) async fn check(
     let state_url = endpoint(server, &["state"])?;
     let initial_state = read_state(&client, &state_url)
         .await
-        .context("Server did not return arm state")?;
+        .context("Server did not return control group state")?;
     println!("Server: responding");
 
-    let (arms, snapshot, livekit) = tokio::join!(
-        check_arm_feedback(&client, &state_url, &initial_state),
+    let (control_groups, snapshot, livekit) = tokio::join!(
+        check_control_group_feedback(&client, &state_url, &initial_state),
         async {
             let camera = camera?;
             let result = check_camera(&client, server, &camera).await;
@@ -66,7 +66,7 @@ pub(crate) async fn check(
         },
         check_livekit(&client, server),
     );
-    let arms_ready = report("Arm feedback", arms);
+    let control_groups_ready = report("Control group feedback", control_groups);
     let camera_ready = snapshot
         .is_none_or(|(camera, result)| report(&format!("Camera {}", camera.as_str()), result));
     let livekit_ready = report(
@@ -74,7 +74,7 @@ pub(crate) async fn check(
         livekit.and_then(|status| status.report(require_livekit_video)),
     );
     ensure!(
-        arms_ready && camera_ready && livekit_ready,
+        control_groups_ready && camera_ready && livekit_ready,
         "Server checks failed"
     );
     Ok(())
@@ -138,27 +138,30 @@ async fn read_state(client: &Client, state_url: &Url) -> Result<RobotState> {
         .await?)
 }
 
-async fn check_arm_feedback(
+async fn check_control_group_feedback(
     client: &Client,
     state_url: &Url,
     initial: &RobotState,
 ) -> Result<String> {
-    if initial.arms.is_empty() {
-        anyhow::bail!("No arms reported");
+    if initial.control_groups.is_empty() {
+        anyhow::bail!("No control groups reported");
     }
     let deadline = Instant::now() + FEEDBACK_WINDOW;
     loop {
         tokio::time::sleep_until((Instant::now() + FEEDBACK_INTERVAL).min(deadline)).await;
         let current = read_state(client, state_url).await?;
-        let mut modes = Vec::with_capacity(initial.arms.len());
+        let mut modes = Vec::with_capacity(initial.control_groups.len());
         let mut unavailable = Vec::new();
-        for arm in &initial.arms {
-            let sample = current.arms.iter().find(|sample| sample.arm == arm.arm);
+        for control_group in &initial.control_groups {
+            let sample = current
+                .control_groups
+                .iter()
+                .find(|sample| sample.control_group == control_group.control_group);
             if let Some(sample) = sample {
                 ensure!(
                     !sample.mode.refuses_everything(),
                     "{} is {:?} ({})",
-                    sample.arm,
+                    sample.control_group,
                     sample.mode,
                     sample
                         .fault
@@ -166,12 +169,12 @@ async fn check_arm_feedback(
                         .or(sample.active_trip.as_deref())
                         .unwrap_or("No diagnostic detail")
                 );
-                if feedback_advanced(arm, sample) {
-                    modes.push(format!("{} ({:?})", sample.arm, sample.mode));
+                if feedback_advanced(control_group, sample) {
+                    modes.push(format!("{} ({:?})", sample.control_group, sample.mode));
                     continue;
                 }
             }
-            unavailable.push(arm.arm.as_str());
+            unavailable.push(control_group.control_group.as_str());
         }
         if unavailable.is_empty() {
             return Ok(format!("fresh for {}", modes.join(", ")));
@@ -182,7 +185,7 @@ async fn check_arm_feedback(
     }
 }
 
-fn feedback_advanced(initial: &ArmState, current: &ArmState) -> bool {
+fn feedback_advanced(initial: &ControlGroupState, current: &ControlGroupState) -> bool {
     !current.measured_joints.is_empty()
         && current.sampled_unix_nano.is_some_and(|timestamp| {
             initial

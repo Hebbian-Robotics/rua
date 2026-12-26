@@ -683,26 +683,26 @@ pre {
   opacity: 0.65;
 }
 
-.arm-control {
+.group-control {
   display: grid;
   gap: 10px;
   padding: 14px 18px;
   border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
-.arm-control-heading {
+.group-control-heading {
   display: flex;
   justify-content: space-between;
   gap: 10px;
   align-items: baseline;
 }
-.arm-control-heading span,
-.arm-control p {
+.group-control-heading span,
+.group-control p {
   margin: 0;
   color: var(--muted);
 }
 
-.arm-control-direct-disable {
+.group-control-direct-disable {
   display: grid;
   justify-items: start;
   gap: 6px;

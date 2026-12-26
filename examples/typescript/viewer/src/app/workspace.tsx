@@ -27,13 +27,13 @@ import {
   CameraView,
 } from "../features/cameras/live-cameras.js";
 import { useMediaStatus } from "../features/cameras/use-media-status.js";
-import { ArmControl } from "../features/control/arm-control.js";
 import { controlModeLockReason } from "../features/control/control-mode.js";
 import {
   ControllerConnectionStatus,
   ControllerRecovery,
   useControllerGroups,
 } from "../features/control/controller-recovery.js";
+import { GroupControl } from "../features/control/group-control.js";
 import { ManualControl } from "../features/control/manual-control.js";
 import { HistoryPanel } from "../features/history/history-panel.js";
 import {
@@ -50,7 +50,7 @@ import { SettingsPage } from "../features/settings/settings-page.js";
 import type { useViewerPreferences } from "../features/settings/use-viewer-preferences.js";
 import { LiveTelemetry } from "../features/telemetry/joint-charts.js";
 import { viewerFeedback } from "../live-feedback.js";
-import { armControl } from "../manual-jobs.js";
+import { groupControl } from "../manual-jobs.js";
 import { isRunActive, type RunRequest } from "../run-logic.js";
 import { formatMotionDetail } from "../shared/measurements.js";
 import {
@@ -75,20 +75,22 @@ const noSeek = (): void => {};
 function RecoveryControls({ state }: { state: RobotState | null }) {
   const [messages, setMessages] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<string | null>(null);
-  async function recover(armName: string): Promise<void> {
-    const arm = state?.arms.find((candidate) => candidate.arm === armName);
-    if (arm?.mode !== "faulted") return;
-    const fresh = viewerFeedback.hasRecentSample(armName, 1_000);
+  async function recover(controlGroupName: string): Promise<void> {
+    const control_group = state?.control_groups.find(
+      (candidate) => candidate.control_group === controlGroupName,
+    );
+    if (control_group?.mode !== "faulted") return;
+    const fresh = viewerFeedback.hasRecentSample(controlGroupName, 1_000);
     if (!fresh || pending !== null) return;
-    setMessages((previous) => ({ ...previous, [armName]: "" }));
-    setPending(armName);
+    setMessages((previous) => ({ ...previous, [controlGroupName]: "" }));
+    setPending(controlGroupName);
     try {
-      const answer = await armControl(armName).clearFault();
+      const answer = await groupControl(controlGroupName).clearFault();
       if (answer.status === "refused") throw new Error(answer.detail);
     } catch (error: unknown) {
       setMessages((previous) => ({
         ...previous,
-        [armName]: `Could not clear fault: ${errorMessage(error)}`,
+        [controlGroupName]: `Could not clear fault: ${errorMessage(error)}`,
       }));
     } finally {
       setPending(null);
@@ -96,36 +98,40 @@ function RecoveryControls({ state }: { state: RobotState | null }) {
   }
   return (
     <div className="recovery">
-      {state?.arms.map((arm) => {
-        const fresh = viewerFeedback.hasRecentSample(arm.arm, 1_000);
-        const issue = arm.fault || arm.active_trip;
-        const error = messages[arm.arm];
+      {state?.control_groups.map((control_group) => {
+        const fresh = viewerFeedback.hasRecentSample(
+          control_group.control_group,
+          1_000,
+        );
+        const issue = control_group.fault || control_group.active_trip;
+        const error = messages[control_group.control_group];
         return (
-          (issue || error || arm.mode === "faulted") && (
+          (issue || error || control_group.mode === "faulted") && (
             <Alert
-              key={arm.arm}
+              key={control_group.control_group}
               role="status"
               variant="destructive"
               className="flex flex-wrap items-center gap-3"
             >
-              {(issue || arm.mode === "faulted") && (
+              {(issue || control_group.mode === "faulted") && (
                 <p className="m-0">
-                  {arm.arm}: {formatMotionDetail(issue || "Arm faulted.")}{" "}
+                  {control_group.control_group}:{" "}
+                  {formatMotionDetail(issue || "Control group faulted.")}{" "}
                   {fresh
                     ? "Address the reported fault before clearing it."
-                    : "Check the arm’s power and controller connection. Wait for live feedback before clearing the fault."}
+                    : "Check the control group’s power and controller connection. Wait for live feedback before clearing the fault."}
                 </p>
               )}
               {error && <p className="m-0">{formatMotionDetail(error)}</p>}
-              {arm.mode === "faulted" && (
+              {control_group.mode === "faulted" && (
                 <Button
                   variant="outline"
                   disabled={pending !== null || !fresh}
-                  onClick={() => void recover(arm.arm)}
+                  onClick={() => void recover(control_group.control_group)}
                 >
-                  {pending === arm.arm
+                  {pending === control_group.control_group
                     ? "Checking…"
-                    : `Clear fault: ${arm.arm}`}
+                    : `Clear fault: ${control_group.control_group}`}
                 </Button>
               )}
             </Alert>
@@ -187,7 +193,7 @@ export function WorkspaceApp({
       ? "manual"
       : "agent";
   });
-  const [selectedArm, setSelectedArm] = useState("");
+  const [selectedControlGroup, setSelectedControlGroup] = useState("");
   const [telemetryOpen, setTelemetryOpen] = useState(false);
   const { serverState, connected } = useServerState();
   const robotSession = useRobotSession(record);
@@ -207,7 +213,8 @@ export function WorkspaceApp({
   const [clearedActivityRunId, setClearedActivityRunId] = useState<
     string | null
   >(null);
-  const [changingArmPower, setChangingArmPower] = useState(false);
+  const [changingControlGroupPower, setChangingControlGroupPower] =
+    useState(false);
   const [stoppingRun, setStoppingRun] = useState(false);
   const { preferences, updatePreferences, colorScheme } = viewerPreferences;
   const agentUrl = globalThis.location.origin;
@@ -215,14 +222,17 @@ export function WorkspaceApp({
   const { run, setRun } = agent;
   const runActive = isRunActive(run);
   const controlModeLocked = controlModeLockReason(
-    connected ? (serverState?.arms ?? []) : [],
+    connected ? (serverState?.control_groups ?? []) : [],
     startingRun || runActive,
-    changingArmPower,
+    changingControlGroupPower,
   );
-  const armNames = serverState?.arms.map((arm) => arm.arm) ?? [];
-  const armName = armNames.includes(selectedArm)
-    ? selectedArm
-    : (armNames[0] ?? "");
+  const controlGroupNames =
+    serverState?.control_groups.map(
+      (control_group) => control_group.control_group,
+    ) ?? [];
+  const controlGroupName = controlGroupNames.includes(selectedControlGroup)
+    ? selectedControlGroup
+    : (controlGroupNames[0] ?? "");
   const cameraNames = useMemo(
     () => cameras.feeds.map((feed) => feed.name),
     [cameras.feeds],
@@ -276,11 +286,11 @@ export function WorkspaceApp({
     }
   }, [connected, setProjection]);
 
-  function selectArm(name: string): void {
-    if (changingArmPower) return;
+  function selectControlGroup(name: string): void {
+    if (changingControlGroupPower) return;
     setTarget(null);
     setProjection(null);
-    setSelectedArm(name);
+    setSelectedControlGroup(name);
   }
 
   function selectControlMode(value: unknown): void {
@@ -289,10 +299,10 @@ export function WorkspaceApp({
       value === controlMode ||
       controlModeLockReason(
         serverConnection.isConnected()
-          ? (serverConnection.getState()?.arms ?? [])
+          ? (serverConnection.getState()?.control_groups ?? [])
           : [],
         startingRun || runActive,
-        changingArmPower,
+        changingControlGroupPower,
       )
     )
       return;
@@ -312,9 +322,12 @@ export function WorkspaceApp({
     setStartingRun(true);
     setRunError("");
     try {
-      const runArms = request.arms ?? [request.arm];
-      const useMotionLimits = serverState?.arms.some(
-        ({ arm, controller }) => runArms.includes(arm) && controller === "ik",
+      const runControlGroups = request.control_groups ?? [
+        request.control_group,
+      ];
+      const useMotionLimits = serverState?.control_groups.some(
+        ({ control_group, controller }) =>
+          runControlGroups.includes(control_group) && controller === "ik",
       );
       setRun(
         await agentApi.startRun(
@@ -365,23 +378,23 @@ export function WorkspaceApp({
           {statusIndicator}
         </>
       }
-      armControls={(stopControl, stopFeedback) => (
+      groupControls={(stopControl, stopFeedback) => (
         <>
           <SessionControls
             recordingPolicy={recordingPolicy}
             robotSession={robotSession}
             serverConnected={connected}
-            robotBusy={changingArmPower}
+            robotBusy={changingControlGroupPower}
           />
-          <ArmControl
+          <GroupControl
             stopControl={stopControl}
             stopFeedback={stopFeedback}
             robotSession={robotSession}
             serverState={connected ? serverState : null}
-            armName={armName}
-            onSelectArm={selectArm}
+            controlGroupName={controlGroupName}
+            onSelectControlGroup={selectControlGroup}
             runActive={startingRun || runActive}
-            onPowerTransition={setChangingArmPower}
+            onPowerTransition={setChangingControlGroupPower}
           />
         </>
       )}
@@ -389,8 +402,9 @@ export function WorkspaceApp({
       <ControllerRecovery groups={controllerGroups} />
       {connected && serverState && !viewerFeedback.receivingState() && (
         <Alert role="status" variant="destructive">
-          The viewer stopped receiving arm updates. Check your network and the
-          viewer terminal. Wait for live updates before sending commands.
+          The viewer stopped receiving control_group updates. Check your network
+          and the viewer terminal. Wait for live updates before sending
+          commands.
         </Alert>
       )}
       <RecoveryControls state={connected ? serverState : null} />
@@ -517,16 +531,19 @@ export function WorkspaceApp({
             <RobotScene
               colorScheme={colorScheme}
               jointNames={serverState?.joint_names ?? []}
-              arms={
-                serverState?.arms.map((arm) => ({
-                  arm: arm.arm,
-                  basePose: arm.base_pose,
-                  measuredJoints: arm.measured_joints,
-                  commandedJoints: arm.commanded_joints,
+              control_groups={
+                serverState?.control_groups.map((control_group) => ({
+                  control_group: control_group.control_group,
+                  basePose: control_group.base_pose,
+                  measuredJoints: control_group.measured_joints,
+                  commandedJoints: control_group.commanded_joints,
                   destinationJoints:
-                    commandPlan(arm.active_command)?.destination_joints ?? null,
-                  destinationLimited: commandWasLimited(arm.active_command),
-                  gripperOpening: arm.gripper_opening,
+                    commandPlan(control_group.active_command)
+                      ?.destination_joints ?? null,
+                  destinationLimited: commandWasLimited(
+                    control_group.active_command,
+                  ),
+                  gripperOpening: control_group.gripper_opening,
                 })) ?? []
               }
               showTarget={preferences.showTargetJoints}
@@ -555,7 +572,7 @@ export function WorkspaceApp({
                 <legend>
                   Control mode{" "}
                   <span className="font-normal text-xs text-muted-foreground">
-                    (disable arm before changing)
+                    (disable control_group before changing)
                   </span>
                 </legend>
                 <div className="control-mode-toggle">
@@ -586,7 +603,7 @@ export function WorkspaceApp({
                 className="m-0 text-xs text-muted-foreground"
               >
                 {controlModeLocked ??
-                  "Choose a control mode, then enable the arm."}
+                  "Choose a control mode, then enable the control group."}
               </p>
             </div>
             <div hidden={controlMode !== "agent"}>
@@ -595,9 +612,9 @@ export function WorkspaceApp({
                 startingRun={startingRun}
                 onStartRun={startRun}
                 runError={runError}
-                armName={armName}
-                onRequestEnable={selectArm}
-                armSelectionLocked={changingArmPower}
+                controlGroupName={controlGroupName}
+                onRequestEnable={selectControlGroup}
+                controlGroupSelectionLocked={changingControlGroupPower}
                 modelSelection={preferences.agentModelSelection}
                 onModelSelectionChange={(agentModelSelection) =>
                   updatePreferences({ ...preferences, agentModelSelection })
@@ -641,10 +658,10 @@ export function WorkspaceApp({
                 </p>
               ) : (
                 <ManualControl
-                  key={armName}
+                  key={controlGroupName}
                   motionLimits={preferences.motionLimits}
-                  armName={armName}
-                  changingArmPower={changingArmPower}
+                  controlGroupName={controlGroupName}
+                  changingControlGroupPower={changingControlGroupPower}
                   active={controlMode === "manual"}
                   serverState={serverState}
                   target={target}
@@ -678,7 +695,8 @@ export function WorkspaceApp({
         </details>
         <details className="run-diagnostics">
           <summary id="workspace-activity" className="workspace-jump-target">
-            Run details <span>Plan, notes, arm actions and trace</span>
+            Run details{" "}
+            <span>Plan, notes, control_group actions and trace</span>
           </summary>
           <RunPanels
             traceOnly
@@ -700,7 +718,9 @@ export function WorkspaceApp({
           focusOnMount={navigatedWithinViewer.current}
           preferences={preferences}
           update={updatePreferences}
-          arms={connected ? (serverState?.arms ?? null) : null}
+          control_groups={
+            connected ? (serverState?.control_groups ?? null) : null
+          }
           agent={agent}
           section={settingsSection}
         />

@@ -1,4 +1,4 @@
-"""Socket transport for a simulator implementing one server arm."""
+"""Socket transport for a simulator implementing one server control group."""
 
 import socket
 import time
@@ -17,7 +17,7 @@ class PlantDisconnected(ConnectionError):
 
 
 class PlantConnection:
-    """Exchange plant messages with one server arm over a Unix socket."""
+    """Exchange plant messages with one server control group over a Unix socket."""
 
     def __init__(
         self,
@@ -33,15 +33,19 @@ class PlantConnection:
     def connect(
         cls,
         socket_directory: Path,
-        arm: str,
+        control_group: str,
         *,
         timeout_seconds: float = 60.0,
         step_timeout_seconds: float = DEFAULT_STEP_TIMEOUT_SECONDS,
     ) -> "PlantConnection":
-        """Connect to an arm's plant socket, waiting for the server to listen."""
-        if not arm or Path(arm).name != arm or arm in {".", ".."}:
-            raise ValueError("Arm must be a single nonempty socket name")
-        path = socket_directory / f"{arm}.plant.sock"
+        """Connect to a control group's plant socket, waiting for the server to listen."""
+        if (
+            not control_group
+            or Path(control_group).name != control_group
+            or control_group in {".", ".."}
+        ):
+            raise ValueError("Control group must be a single nonempty socket name")
+        path = socket_directory / f"{control_group}.plant.sock"
         deadline = time.monotonic() + timeout_seconds
         while True:
             stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -47,26 +47,26 @@ pub struct McpDisconnectRobotArguments {
     pub connection_id: String,
 }
 
-/// Arguments for a tool that needs a connection and acts on one arm.
+/// Arguments for a tool that needs a connection and acts on one control group.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct McpConnectedArmArguments {
+pub struct McpConnectedControlGroupArguments {
     /// A robot id returned by `list_robots`.
     pub robot_id: String,
     /// The `connection_id` returned by `connect_robot`.
     pub connection_id: String,
-    /// An arm name from `list_robots`.
-    pub arm: String,
+    /// A control group name from `list_robots`.
+    pub control_group: String,
 }
 
-/// Arguments for a tool that works without a connection and acts on one arm.
+/// Arguments for a tool that works without a connection and acts on one control group.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct McpArmArguments {
+pub struct McpControlGroupArguments {
     /// A robot id returned by `list_robots`.
     pub robot_id: String,
-    /// An arm name from `list_robots`.
-    pub arm: String,
+    /// A control group name from `list_robots`.
+    pub control_group: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -74,8 +74,8 @@ pub struct McpArmArguments {
 pub struct McpPreviewPoseArguments {
     /// A robot id returned by `list_robots`.
     pub robot_id: String,
-    /// An arm name from `list_robots`.
-    pub arm: String,
+    /// A control group name from `list_robots`.
+    pub control_group: String,
     #[schemars(length(min = 1))]
     pub poses: Vec<ModelPreviewCandidate>,
 }
@@ -94,7 +94,7 @@ pub struct McpJobTarget {
 pub struct McpJobRunArguments {
     /// A robot id returned by `list_robots`.
     pub robot_id: String,
-    /// The `job_run_id` returned by `run_job` or `rehome_arm`.
+    /// The `job_run_id` returned by `run_job` or `rehome_control_group`.
     pub job_run_id: String,
 }
 
@@ -102,10 +102,10 @@ pub struct McpJobRunArguments {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpToolEffect {
     ReadsOnly,
-    /// Changes something without moving or powering an arm.
+    /// Changes something without moving or powering an control group.
     ChangesConnection,
     MakesSafe,
-    MovesOrPowersArm,
+    MovesOrPowersControlGroup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,21 +114,21 @@ pub enum McpTool {
     ObserveRobot,
     ConnectRobot,
     DisconnectRobot,
-    PowerOnArm,
-    PowerOffArm,
+    PowerOnControlGroup,
+    PowerOffControlGroup,
     PreviewPose,
     RunJob,
     GetJob,
     CancelJob,
-    RehomeArm,
-    StopArm,
+    RehomeControlGroup,
+    StopControlGroup,
 }
 
 /// The arguments and configuration of the MCP job tool.
 #[must_use]
 pub fn mcp_job_configuration() -> JobToolConfiguration {
     JobToolConfiguration {
-        scope: JobScope::AnyArm,
+        scope: JobScope::AnyControlGroup,
         ..JobToolConfiguration::default()
     }
 }
@@ -162,14 +162,14 @@ impl McpTool {
         Self::ObserveRobot,
         Self::ConnectRobot,
         Self::DisconnectRobot,
-        Self::PowerOnArm,
-        Self::PowerOffArm,
+        Self::PowerOnControlGroup,
+        Self::PowerOffControlGroup,
         Self::PreviewPose,
         Self::RunJob,
         Self::GetJob,
         Self::CancelJob,
-        Self::RehomeArm,
-        Self::StopArm,
+        Self::RehomeControlGroup,
+        Self::StopControlGroup,
     ];
 
     #[must_use]
@@ -179,14 +179,14 @@ impl McpTool {
             Self::ObserveRobot => "observe_robot",
             Self::ConnectRobot => "connect_robot",
             Self::DisconnectRobot => "disconnect_robot",
-            Self::PowerOnArm => "power_on_arm",
-            Self::PowerOffArm => "power_off_arm",
+            Self::PowerOnControlGroup => "power_on_control_group",
+            Self::PowerOffControlGroup => "power_off_control_group",
             Self::PreviewPose => "preview_pose",
             Self::RunJob => "run_job",
             Self::GetJob => "get_job",
             Self::CancelJob => "cancel_job",
-            Self::RehomeArm => "rehome_arm",
-            Self::StopArm => "stop_arm",
+            Self::RehomeControlGroup => "rehome_control_group",
+            Self::StopControlGroup => "stop_control_group",
         }
     }
 
@@ -202,14 +202,14 @@ impl McpTool {
             Self::ObserveRobot => "Observe a robot",
             Self::ConnectRobot => "Connect to a robot",
             Self::DisconnectRobot => "Disconnect from a robot",
-            Self::PowerOnArm => "Power on an arm",
-            Self::PowerOffArm => "Power off an arm",
+            Self::PowerOnControlGroup => "Power on a control group",
+            Self::PowerOffControlGroup => "Power off a control group",
             Self::PreviewPose => "Preview poses",
-            Self::RunJob => "Move arms",
+            Self::RunJob => "Move control groups",
             Self::GetJob => "Check a job",
             Self::CancelJob => "Cancel a job",
-            Self::RehomeArm => "Return an arm home",
-            Self::StopArm => "Stop an arm",
+            Self::RehomeControlGroup => "Return a control group home",
+            Self::StopControlGroup => "Stop a control group",
         }
     }
 
@@ -220,28 +220,29 @@ impl McpTool {
                 McpToolEffect::ReadsOnly
             }
             Self::ConnectRobot | Self::DisconnectRobot => McpToolEffect::ChangesConnection,
-            Self::CancelJob | Self::StopArm => McpToolEffect::MakesSafe,
-            Self::PowerOnArm | Self::PowerOffArm | Self::RunJob | Self::RehomeArm => {
-                McpToolEffect::MovesOrPowersArm
-            }
+            Self::CancelJob | Self::StopControlGroup => McpToolEffect::MakesSafe,
+            Self::PowerOnControlGroup
+            | Self::PowerOffControlGroup
+            | Self::RunJob
+            | Self::RehomeControlGroup => McpToolEffect::MovesOrPowersControlGroup,
         }
     }
 
     #[must_use]
     pub fn description(self) -> String {
         match self {
-            Self::ListRobots => "List the robots this account can use, with each robot's id, arms, cameras and readiness. Offline robots are included.".into(),
-            Self::ObserveRobot => "Get one robot's current arm state and camera images without moving it. Optionally wait up to 10 seconds before observing.".into(),
-            Self::ConnectRobot => "Connect to a robot before powering on or moving its arms. Returns a connection_id for the other tools. Everyone connected shares one session, which ends after 30 minutes without use. Call this once, then reuse the connection_id.".into(),
-            Self::DisconnectRobot => "Disconnect when the work is done. Power off the arms first: disconnecting leaves a powered arm holding its position. The session continues while anyone else is connected.".into(),
-            Self::PowerOnArm => "Power on an arm's motors. The arm holds its present position. Needs a clear workspace around the arm.".into(),
-            Self::PowerOffArm => "Stop the arm, return it to its rest pose, then power off its motors. The arm moves. If it cannot reach its rest pose it stays powered and this is refused. Works without a connection.".into(),
+            Self::ListRobots => "List the robots this account can use, with each robot's id, control groups, cameras and readiness. Offline robots are included.".into(),
+            Self::ObserveRobot => "Get one robot's current control group state and camera images without moving it. Optionally wait up to 10 seconds before observing.".into(),
+            Self::ConnectRobot => "Connect to a robot before powering on or moving its control groups. Returns a connection_id for the other tools. Everyone connected shares one session, which ends after 30 minutes without use. Call this once, then reuse the connection_id.".into(),
+            Self::DisconnectRobot => "Disconnect when the work is done. Power off the control groups first: disconnecting leaves a powered control group holding its position. The session continues while anyone else is connected.".into(),
+            Self::PowerOnControlGroup => "Power on a control group's motors. The control group holds its present position. Needs a clear workspace around the control group.".into(),
+            Self::PowerOffControlGroup => "Stop the control group, return it to its rest pose, then power off its motors. The control group moves. If it cannot reach its rest pose it stays powered and this is refused. Works without a connection.".into(),
             Self::PreviewPose => format!("{} Requires permission to control the robot.", RobotToolCapability::PreviewPose.description()),
             Self::RunJob => format!("{} Returns the result, or a job_run_id to pass to get_job if the job is still running after about 20 seconds. Never submit a job again to check on it.", RobotToolCapability::Job(mcp_job_configuration()).description()),
             Self::GetJob => "Get a job's progress or result. Waits up to about 20 seconds for a running job to finish.".into(),
-            Self::CancelJob => "Cancel a running job. Its arms stop and hold their position.".into(),
-            Self::RehomeArm => format!("{} Returns the result, or a job_run_id to pass to get_job if it is still running.", RobotToolCapability::Rehome.description()),
-            Self::StopArm => "Stop an arm's motion now and hold its position. The motors stay powered. Works without a connection.".into(),
+            Self::CancelJob => "Cancel a running job. Its control groups stop and hold their position.".into(),
+            Self::RehomeControlGroup => format!("{} Returns the result, or a job_run_id to pass to get_job if it is still running.", RobotToolCapability::Rehome.description()),
+            Self::StopControlGroup => "Stop a control group's motion now and hold its position. The motors stay powered. Works without a connection.".into(),
         }
     }
 
@@ -254,8 +255,12 @@ impl McpTool {
             Self::ObserveRobot => schema_for!(McpObserveRobotArguments),
             Self::ConnectRobot => schema_for!(McpConnectRobotArguments),
             Self::DisconnectRobot => schema_for!(McpDisconnectRobotArguments),
-            Self::PowerOnArm | Self::RehomeArm => schema_for!(McpConnectedArmArguments),
-            Self::PowerOffArm | Self::StopArm => schema_for!(McpArmArguments),
+            Self::PowerOnControlGroup | Self::RehomeControlGroup => {
+                schema_for!(McpConnectedControlGroupArguments)
+            }
+            Self::PowerOffControlGroup | Self::StopControlGroup => {
+                schema_for!(McpControlGroupArguments)
+            }
             Self::PreviewPose => schema_for!(McpPreviewPoseArguments),
             Self::GetJob | Self::CancelJob => schema_for!(McpJobRunArguments),
         })

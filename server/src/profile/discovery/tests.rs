@@ -78,7 +78,7 @@ fn profiles() -> PathBuf {
         .join("robots")
 }
 
-fn register_soft_gripper_arm(fixture: &RegistryFixture) -> std::path::PathBuf {
+fn register_soft_gripper_control_group(fixture: &RegistryFixture) -> std::path::PathBuf {
     let entry = fixture.register("ARM_A");
     std::fs::write(
         entry.join("setup.toml"),
@@ -101,7 +101,9 @@ open_position_radians = 1.2
     entry
 }
 
-fn select_arm_a(fixture: &RegistryFixture) -> hebbian_rua_so101::discovery::RegisteredController {
+fn select_control_group_a(
+    fixture: &RegistryFixture,
+) -> hebbian_rua_so101::discovery::RegisteredController {
     let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], &fixture.0).unwrap();
     select_controller(&matches, None).unwrap()
 }
@@ -109,7 +111,7 @@ fn select_arm_a(fixture: &RegistryFixture) -> hebbian_rua_so101::discovery::Regi
 #[test]
 fn native_setup_selects_model_and_preserves_arm_settings() {
     let fixture = RegistryFixture::new();
-    let entry = register_soft_gripper_arm(&fixture);
+    let entry = register_soft_gripper_control_group(&fixture);
     std::fs::write(
         fixture.0.join("camera-defaults.toml"),
         "[soft-gripper-camera]\nwrist = \"1234:abcd:TEAM_CAMERA\"\n",
@@ -125,7 +127,7 @@ fn native_setup_selects_model_and_preserves_arm_settings() {
             .usb_cameras
             .is_empty()
     );
-    let selected = select_arm_a(&fixture);
+    let selected = select_control_group_a(&fixture);
     let profile = load_registered_profile(&selected, &profiles()).unwrap();
     assert_eq!(profile.usb_cameras["wrist"], "1234:abcd:TEAM_CAMERA");
     std::fs::write(
@@ -149,9 +151,12 @@ fn native_setup_selects_model_and_preserves_arm_settings() {
     std::fs::remove_file(entry.join("cameras.toml")).unwrap();
     assert_eq!(profile.guard.heartbeat_timeout_seconds, 3.0);
     let settings = profile.feetech().unwrap();
-    assert_eq!(profile.arms, ["arm"]);
+    assert_eq!(profile.control_groups, ["arm"]);
     assert_eq!(settings.ports["arm"], "/dev/a");
-    assert_eq!(settings.calibration_ids["arm"].as_str(), "so101_ARM_A");
+    assert_eq!(
+        settings.calibration_ids["arm"].as_str(),
+        "so101_CONTROL_GROUP_A"
+    );
     assert_eq!(settings.joint_signs[1].as_integer(), -1);
     assert_eq!(settings.joint_offsets_radians[4], 0.5);
     assert_eq!(profile.gripper.unwrap().closed_position_radians, -0.7);
@@ -380,10 +385,10 @@ fn native_setup_routes_scrambled_calibration_to_the_physical_joints() {
 }
 
 #[test]
-fn registered_supply_is_explicit_and_scoped_to_one_arm() {
+fn registered_supply_is_explicit_and_scoped_to_one_control_group() {
     let fixture = RegistryFixture::new();
-    let entry = register_soft_gripper_arm(&fixture);
-    let selected = select_arm_a(&fixture);
+    let entry = register_soft_gripper_control_group(&fixture);
+    let selected = select_control_group_a(&fixture);
     let limits = || {
         let profile = load_registered_profile(&selected, &profiles()).unwrap();
         let settings = profile.feetech().unwrap();

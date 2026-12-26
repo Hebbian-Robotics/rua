@@ -4,7 +4,7 @@ extends = "so101-description"
 # Commands still must recover inward; a profile that sets none allows no leeway.
 joint_limit_recovery_tolerance_radians = 0.03490658503988659
 self_collision_check = true
-arms = ["arm"]
+control_groups = ["arm"]
 robot_assembly = { manifest = "../model/robot-assemblies.toml", variant = "stock" }
 urdf_naming = "plain"
 jaw_yaw_roll_joint = "wrist_roll"

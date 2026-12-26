@@ -36,7 +36,7 @@ function LiveJobRun() {
   if (!jobRun) return null;
   return (
     <section aria-label="Job progress">
-      <h3>Job run · {jobRun.arms.join(", ")}</h3>
+      <h3>Job run · {jobRun.control_groups.join(", ")}</h3>
       <p>
         {jobRun.phase.state === "stopped"
           ? `Stopped: ${jobRun.phase.failure.detail}`
@@ -56,13 +56,13 @@ function LiveJobRun() {
           const records = jobRun.steps[index];
           const status = records
             ? records
-                .map(({ arm, record }) => {
+                .map(({ control_group, record }) => {
                   const plan = commandPlan(record);
                   if (plan?.pose_limited)
-                    return `${arm}: limited: ${plan.pose_limited.advice}`;
+                    return `${control_group}: limited: ${plan.pose_limited.advice}`;
                   if (plan?.path_limited)
-                    return `${arm}: limited: ${plan.path_limited.reason}`;
-                  return `${arm}: ${
+                    return `${control_group}: limited: ${plan.path_limited.reason}`;
+                  return `${control_group}: ${
                     commandResult(record)?.outcome.replaceAll("_", " ") ??
                     "interrupted"
                   }`;
@@ -78,19 +78,20 @@ function LiveJobRun() {
                   jobRun.phase.state === "canceled"
                 ? "not executed"
                 : "pending";
-          const action = Object.entries(step.arms)
-            .map(([arm, armAction]) => {
-              if (armAction.kind === "rehome") return `${arm}: Return home`;
+          const action = Object.entries(step.control_groups)
+            .map(([control_group, controlGroupAction]) => {
+              if (controlGroupAction.kind === "rehome")
+                return `${control_group}: Return home`;
               const move =
-                armAction.kind === "move"
-                  ? armAction.goal.kind === "pose"
+                controlGroupAction.kind === "move"
+                  ? controlGroupAction.goal.kind === "pose"
                     ? "Move to pose"
                     : "Move joints"
                   : "";
-              return `${arm}: ${[
+              return `${control_group}: ${[
                 move,
-                armAction.gripper_opening != null
-                  ? `Gripper ${(armAction.gripper_opening * 100).toFixed(0)}%`
+                controlGroupAction.gripper_opening != null
+                  ? `Gripper ${(controlGroupAction.gripper_opening * 100).toFixed(0)}%`
                   : "",
               ]
                 .filter(Boolean)
@@ -236,8 +237,8 @@ function RunRequestDetails({ run }: { run: Run }) {
             ["Reasoning effort", request.settings.reasoningEffort],
             ["Inference mode", request.settings.inferenceMode],
             [
-              request.arms ? "Arms" : "Arm",
-              request.arms?.join(", ") ?? request.arm,
+              request.control_groups ? "ControlGroups" : "ControlGroup",
+              request.control_groups?.join(", ") ?? request.control_group,
             ],
             ["Cameras", request.cameras.join(", ") || "None"],
           ].map(([label, value]) => (
@@ -477,7 +478,7 @@ export const RunPanels = memo(function RunPanels({
       )}
       {showRunDetails && (
         <div className="run-content">
-          <section aria-label="Plan and arm actions">
+          <section aria-label="Plan and control group actions">
             {live && hasRunContents && <LiveJobRun />}
             {memory && <RunMemory memory={memory} showTask={false} />}
           </section>

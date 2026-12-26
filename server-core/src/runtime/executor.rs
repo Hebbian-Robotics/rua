@@ -3,10 +3,10 @@ use std::sync::Arc;
 use tracing::Instrument as _;
 
 use hebbian_contracts::{
-    ArmMode, ArmRecord, CommandOutcome, CommandRecord, CompiledStep, ExecutionFailure,
-    JobContinuation, JobRun, JobRunPhase, RejectionReason,
+    CommandOutcome, CommandRecord, CompiledStep, ControlGroupMode, ControlGroupRecord,
+    ExecutionFailure, JobContinuation, JobRun, JobRunPhase, RejectionReason,
 };
-use hebbian_rua_controller::action_step::PreparedArmAction;
+use hebbian_rua_controller::action_step::PreparedControlGroupAction;
 use hebbian_rua_controller::control_link::{LinkHandle, SubmissionAuthority};
 use hebbian_rua_controller::motion_authority::{
     ControlGroupGate, GenerationTicket, MotionAuthority,
@@ -29,7 +29,7 @@ fn prepare_step(
     links: &BTreeMap<String, LinkHandle>,
     commands: &CompiledStep,
     source_step: usize,
-) -> Result<Vec<PreparedArmAction>, ExecutionFailure> {
+) -> Result<Vec<PreparedControlGroupAction>, ExecutionFailure> {
     let preparation_failed = |error: super::step_preparation::StepLoweringError| {
         let (reason, detail, stop_required_waypoint_indices) = match error.cause {
             ActionPreparationError::Rejected(rejection) => {
@@ -43,14 +43,14 @@ fn prepare_step(
         };
         ExecutionFailure::Preparation {
             step: source_step,
-            arm: error.arm,
+            control_group: error.control_group,
             reason,
             detail,
             stop_required_waypoint_indices,
         }
     };
     let (snapshot, context) =
-        super::step_preparation::capture_step_snapshot(links, commands.arms())
+        super::step_preparation::capture_step_snapshot(links, commands.control_groups())
             .map_err(preparation_failed)?;
     super::step_preparation::lower_compiled_step(commands, &snapshot, &context)
         .map_err(preparation_failed)
@@ -79,7 +79,7 @@ async fn submit_step(
     source: PreparationSource,
     progress: &ExecutionProgress,
     cancellation: watch::Receiver<bool>,
-) -> Result<Vec<ArmRecord>, ExecutionFailure> {
+) -> Result<Vec<ControlGroupRecord>, ExecutionFailure> {
     let source_step = source.step;
     let (actions, source, preparation_seconds) = tokio::task::spawn_blocking({
         let admission = Arc::clone(&admission);
@@ -138,14 +138,14 @@ async fn submit_step(
 // consumes a permit issued after the intent commits.
 struct PersistedDispatchIntent {
     step: usize,
-    actions: Vec<PreparedArmAction>,
+    actions: Vec<PreparedControlGroupAction>,
 }
 
 async fn persist_dispatch_intent(
     admission: &ExecutionAdmission,
     progress: &ExecutionProgress,
     step: usize,
-    actions: Vec<PreparedArmAction>,
+    actions: Vec<PreparedControlGroupAction>,
 ) -> Result<PersistedDispatchIntent, ExecutionFailure> {
     let mut checkpoint = progress.subscribe().borrow().clone();
     if checkpoint.phase != (JobRunPhase::Preparing { step }) {
@@ -178,34 +178,36 @@ async fn admit_prepared_step(
     admission: Arc<ExecutionAdmission>,
     dispatch: PersistedDispatchIntent,
     cancellation: watch::Receiver<bool>,
-) -> Result<Vec<ArmRecord>, ExecutionFailure> {
+) -> Result<Vec<ControlGroupRecord>, ExecutionFailure> {
     let PersistedDispatchIntent {
         step: source_step,
         actions,
     } = dispatch;
     let first = actions
         .first()
-        .and_then(|action| admission.links.get(action.arm()))
+        .and_then(|action| admission.links.get(action.control_group()))
         .ok_or_else(|| ExecutionFailure::Runtime {
             step: source_step,
-            detail: "A prepared step needs an arm".into(),
+            detail: "A prepared step needs a control group".into(),
         })?;
     let mut fencing_tokens = BTreeMap::new();
     for action in &actions {
-        let link = admission
-            .links
-            .get(action.arm())
-            .ok_or_else(|| ExecutionFailure::Runtime {
+        let link = admission.links.get(action.control_group()).ok_or_else(|| {
+            ExecutionFailure::Runtime {
                 step: source_step,
-                detail: format!("No arm named {}", action.arm()),
-            })?;
+                detail: format!("No control group named {}", action.control_group()),
+            }
+        })?;
         let token = link.fencing_token(&admission.reservation).ok_or_else(|| {
             ExecutionFailure::Authority {
                 step: source_step,
-                detail: format!("Missing arm reservation for {}", action.arm()),
+                detail: format!(
+                    "Missing control group reservation for {}",
+                    action.control_group()
+                ),
             }
         })?;
-        fencing_tokens.insert(action.arm().to_owned(), token);
+        fencing_tokens.insert(action.control_group().to_owned(), token);
     }
     let first = first.clone();
     let owner = admission.owner.clone();
@@ -256,14 +258,14 @@ async fn execute_job(
     let links = &admission.links;
     let barriers = &artifact.compilation.compiled.steps;
     let execution_updates = progress.subscribe();
-    let (job_run_id, arms) = {
+    let (job_run_id, control_groups) = {
         let record = execution_updates.borrow();
-        (record.id.clone(), record.arms.clone())
+        (record.id.clone(), record.control_groups.clone())
     };
     let (notifications, updates) = watch::channel(());
     let mut watchers = tokio::task::JoinSet::new();
-    for arm in &arms {
-        let mut changes = links[arm].changes();
+    for control_group in &control_groups {
+        let mut changes = links[control_group].changes();
         let notifications = notifications.clone();
         watchers.spawn(async move {
             while changes.changed().await.is_ok() {
@@ -333,13 +335,20 @@ async fn execute_job(
             if advance == StepAdvance::End {
                 break;
             }
-            wait.for_holding(&arms, source_step + 1).await?;
+            wait.for_holding(&control_groups, source_step + 1).await?;
         }
         Ok::<(), ExecutionFailure>(())
     }
     .await;
     if let Err(failure) = result {
-        settle_stopped_job(&admission, progress, &arms, failure, interrupted_records).await;
+        settle_stopped_job(
+            &admission,
+            progress,
+            &control_groups,
+            failure,
+            interrupted_records,
+        )
+        .await;
     }
 }
 
@@ -347,7 +356,7 @@ async fn persist_step_receipts(
     admission: &ExecutionAdmission,
     progress: &ExecutionProgress,
     step: usize,
-    records: &[ArmRecord],
+    records: &[ControlGroupRecord],
 ) -> Result<(), ExecutionFailure> {
     let mut running = progress.subscribe().borrow().clone();
     running.phase = JobRunPhase::Running { step };
@@ -375,9 +384,9 @@ async fn persist_step_receipts(
 async fn settle_stopped_job(
     admission: &ExecutionAdmission,
     progress: &ExecutionProgress,
-    arms: &[String],
+    control_groups: &[String],
     failure: ExecutionFailure,
-    mut interrupted_records: Vec<ArmRecord>,
+    mut interrupted_records: Vec<ControlGroupRecord>,
 ) {
     let cancellation_step = if let ExecutionFailure::Cancellation { step, .. } = &failure {
         Some(*step)
@@ -414,13 +423,13 @@ async fn settle_stopped_job(
             }
         }
     };
-    let (stopped, ()) = tokio::join!(stop_job_motion(admission, arms), persist_stopping);
+    let (stopped, ()) = tokio::join!(stop_job_motion(admission, control_groups), persist_stopping);
     settle_interrupted_records(admission, &mut interrupted_records).await;
-    for arm in interrupted_records
+    for control_group in interrupted_records
         .iter_mut()
         .filter(|entry| entry.record.is_pending())
     {
-        arm.record.phase = hebbian_contracts::CommandPhase::OutcomeUnknown {
+        control_group.record.phase = hebbian_contracts::CommandPhase::OutcomeUnknown {
             finished_unix_nano: hebbian_contracts::UnixNanos::now(),
             detail: Some("Controller did not confirm the final command outcome".into()),
         };
@@ -480,14 +489,14 @@ fn admission_lost(step: usize) -> ExecutionFailure {
 enum ExecutionUpdate {
     StepFinished {
         step: usize,
-        records: Vec<ArmRecord>,
+        records: Vec<ControlGroupRecord>,
         step_count: usize,
         commands: CompiledStep,
         authority: ExecutionAuthority,
     },
     Stopped {
         phase: JobRunPhase,
-        interrupted_records: Vec<ArmRecord>,
+        interrupted_records: Vec<ControlGroupRecord>,
     },
 }
 
@@ -565,7 +574,7 @@ async fn update_execution(
         tracing::error!(%error, "Cannot persist job state");
         if let Some(step) = finished_step {
             // INVARIANT: Keep the finished command records for the stopped
-            // outcome, and leave the run active until its arms settle.
+            // outcome, and leave the run active until its control groups settle.
             snapshot.phase = JobRunPhase::Running { step };
             admission
                 .owner
@@ -596,13 +605,13 @@ async fn update_execution(
     Ok(result)
 }
 
-async fn stop_job_motion(admission: &ExecutionAdmission, arms: &[String]) -> bool {
-    // INVARIANT: Keep these arms reserved while their stops settle.
-    let mut settling_arms = tokio::task::JoinSet::new();
-    for (arm, generation) in arms.iter().zip(admission.reservation.iter()) {
-        let link = admission.links[arm].clone();
+async fn stop_job_motion(admission: &ExecutionAdmission, control_groups: &[String]) -> bool {
+    // INVARIANT: Keep these control groups reserved while their stops settle.
+    let mut settling_control_groups = tokio::task::JoinSet::new();
+    for (control_group, generation) in control_groups.iter().zip(admission.reservation.iter()) {
+        let link = admission.links[control_group].clone();
         if let Some(reply) = link.stop_run(generation) {
-            settling_arms.spawn(async move {
+            settling_control_groups.spawn(async move {
                 matches!(
                     tokio::time::timeout(Duration::from_secs(2), reply).await,
                     Ok(Ok(Ok(_)))
@@ -610,8 +619,9 @@ async fn stop_job_motion(admission: &ExecutionAdmission, arms: &[String]) -> boo
             });
         }
     }
-    let confirmations = settling_arms.join_all().await;
-    confirmations.len() == arms.len() && confirmations.into_iter().all(|confirmed| confirmed)
+    let confirmations = settling_control_groups.join_all().await;
+    confirmations.len() == control_groups.len()
+        && confirmations.into_iter().all(|confirmed| confirmed)
 }
 
 fn check_execution_cancellation(
@@ -678,16 +688,17 @@ impl ExecutionWait<'_> {
 
     async fn for_holding(
         &mut self,
-        arms: &[String],
+        control_groups: &[String],
         source_step: usize,
     ) -> Result<(), ExecutionFailure> {
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             self.admission.camera_checks.require(source_step)?;
             let authority = execution_authority(self.admission, &self.cancellation);
-            let settled = arms
-                .iter()
-                .all(|arm| self.admission.links[arm].current_mode() == Some(ArmMode::Holding));
+            let settled = control_groups.iter().all(|control_group| {
+                self.admission.links[control_group].current_mode()
+                    == Some(ControlGroupMode::Holding)
+            });
             match holding_status(source_step, authority, settled, Instant::now(), deadline)? {
                 WaitDecision::Ready => return Ok(()),
                 WaitDecision::Pending => {}
@@ -701,16 +712,16 @@ impl ExecutionWait<'_> {
 
     async fn for_step(
         &mut self,
-        mut records: Vec<ArmRecord>,
+        mut records: Vec<ControlGroupRecord>,
         source_step: usize,
-    ) -> Result<Vec<ArmRecord>, (ExecutionFailure, Vec<ArmRecord>)> {
+    ) -> Result<Vec<ControlGroupRecord>, (ExecutionFailure, Vec<ControlGroupRecord>)> {
         let mut completions = tokio::task::JoinSet::new();
         for (index, record) in records
             .iter()
             .enumerate()
             .filter(|(_, entry)| entry.record.is_pending())
         {
-            let link = self.admission.links[&record.arm].clone();
+            let link = self.admission.links[&record.control_group].clone();
             let command_id = record.record.command_id.clone();
             completions.spawn(async move { (index, link.await_completion(command_id).await) });
         }
@@ -741,7 +752,10 @@ impl ExecutionWait<'_> {
     }
 }
 
-async fn settle_interrupted_records(admission: &ExecutionAdmission, records: &mut [ArmRecord]) {
+async fn settle_interrupted_records(
+    admission: &ExecutionAdmission,
+    records: &mut [ControlGroupRecord],
+) {
     // WHY: An immediate stop fences the run before the controller acknowledges it.
     let mut pending = tokio::task::JoinSet::new();
     for (index, record) in records
@@ -749,7 +763,7 @@ async fn settle_interrupted_records(admission: &ExecutionAdmission, records: &mu
         .enumerate()
         .filter(|(_, entry)| entry.record.is_pending())
     {
-        let link = admission.links[&record.arm].clone();
+        let link = admission.links[&record.control_group].clone();
         let command_id = record.record.command_id.clone();
         pending.spawn(async move {
             let outcome =
@@ -795,7 +809,7 @@ impl ExecutionAuthority {
             Self::Cancelled => Err(cancelled_execution(step)),
             Self::Lost => Err(ExecutionFailure::Authority {
                 step,
-                detail: "A stop, controller interruption, or safety interlock changed an arm's execution authority".into(),
+                detail: "A stop, controller interruption, or safety interlock changed a control group's execution authority".into(),
             }),
         }
     }
@@ -819,7 +833,7 @@ fn holding_status(
     } else if now >= deadline {
         Err(ExecutionFailure::Execution {
             step,
-            detail: "Arms did not report holding before the next step".into(),
+            detail: "Control groups did not report holding before the next step".into(),
         })
     } else {
         Ok(WaitDecision::Pending)
@@ -829,7 +843,7 @@ fn holding_status(
 fn step_status(
     step: usize,
     authority: ExecutionAuthority,
-    records: &[ArmRecord],
+    records: &[ControlGroupRecord],
 ) -> Result<WaitDecision, ExecutionFailure> {
     authority.require(step)?;
     if records.is_empty() {
@@ -845,7 +859,10 @@ fn step_status(
         let detail = if failed.record.was_limited() {
             "A motion was limited before reaching the requested target; see the step result for details".to_owned()
         } else if let Some(reason) = failed.record.detail().filter(|detail| !detail.is_empty()) {
-            format!("{} ({}): {reason}", failed.arm, failed.record.label)
+            format!(
+                "{} ({}): {reason}",
+                failed.control_group, failed.record.label
+            )
         } else {
             "A command in the step did not reach its requested target".to_owned()
         };
@@ -868,7 +885,7 @@ pub fn command_allows_next_step(record: &CommandRecord) -> bool {
 // Returns whether another step should be submitted.
 fn finish_step(
     job_run: &mut JobRun,
-    records: Vec<ArmRecord>,
+    records: Vec<ControlGroupRecord>,
     step_count: usize,
     commands: &CompiledStep,
 ) -> StepAdvance {
@@ -880,7 +897,7 @@ fn finish_step(
     }
     let limited_joints = records.iter().any(|record| {
         commands
-            .requested_joints(&record.arm)
+            .requested_joints(&record.control_group)
             .is_some_and(|requested| {
                 record.record.destination_joints().is_some_and(|target| {
                     target.len() != requested.len()
@@ -965,28 +982,33 @@ pub(super) fn run_compiled_job(
         artifact,
         expected_revisions,
     };
-    let arms = execution.artifact.compilation.compiled.arms.clone();
+    let control_groups = execution
+        .artifact
+        .compilation
+        .compiled
+        .control_groups
+        .clone();
     if uncertain_prior
-        && arms
+        && control_groups
             .iter()
-            .any(|arm| !execution.expected_revisions.contains_key(arm))
+            .any(|control_group| !execution.expected_revisions.contains_key(control_group))
     {
         return Err(ExecutionRefusal::FreshRevisionsRequired);
     }
-    validate_execution_groups(&links, &arms, &mut execution.expected_revisions)?;
+    validate_execution_groups(&links, &control_groups, &mut execution.expected_revisions)?;
     let record = JobRun {
         id,
         compilation_id: Some(execution.artifact.compilation.compilation_id.clone()),
-        arms: arms.clone(),
+        control_groups: control_groups.clone(),
         requested_steps: execution.artifact.compilation.source.steps.clone(),
         phase: JobRunPhase::Preparing { step: 0 },
         continuation,
         steps: vec![],
     };
     let cancellation_receiver = cancellation.subscribe();
-    let group_generations = arms
+    let group_generations = control_groups
         .iter()
-        .map(|arm| generations[arm].clone())
+        .map(|control_group| generations[control_group].clone())
         .collect::<Vec<_>>();
     let reservation = reserve_execution(&motion_authority, &group_generations)?;
     let admission = Arc::new(ExecutionAdmission {
@@ -998,7 +1020,7 @@ pub(super) fn run_compiled_job(
         gates: execution
             .expected_revisions
             .iter()
-            .map(|(arm, revision)| links[arm].gate(Some(*revision)))
+            .map(|(control_group, revision)| links[control_group].gate(Some(*revision)))
             .collect(),
         links,
         reservation,
@@ -1026,22 +1048,22 @@ pub(super) fn validate_execution_groups(
     group_ids: &[String],
     expected_revisions: &mut BTreeMap<String, u64>,
 ) -> Result<(), ExecutionRefusal> {
-    for group_id in group_ids {
+    for synchronized_move_id in group_ids {
         let link = links
-            .get(group_id)
-            .ok_or_else(|| ExecutionRefusal::UnknownArm(group_id.clone()))?;
-        if link.current_mode() == Some(ArmMode::Moving) {
-            return Err(ExecutionRefusal::ArmBusy);
+            .get(synchronized_move_id)
+            .ok_or_else(|| ExecutionRefusal::UnknownControlGroup(synchronized_move_id.clone()))?;
+        if link.current_mode() == Some(ControlGroupMode::Moving) {
+            return Err(ExecutionRefusal::ControlGroupBusy);
         }
         let (interlocks, revision) = link.interlocks();
         if let Some(interlock) = interlocks.first() {
             return Err(ExecutionRefusal::Interlocked(interlock.clone()));
         }
         expected_revisions
-            .entry(group_id.clone())
+            .entry(synchronized_move_id.clone())
             .or_insert(revision);
     }
-    expected_revisions.retain(|group_id, _| group_ids.contains(group_id));
+    expected_revisions.retain(|synchronized_move_id, _| group_ids.contains(synchronized_move_id));
     Ok(())
 }
 
@@ -1090,7 +1112,14 @@ impl Drop for RunLease {
                 step,
                 detail: "The execution worker ended unexpectedly; the step may have acted".into(),
             };
-            settle_stopped_job(&admission, &progress, &snapshot.arms, failure, Vec::new()).await;
+            settle_stopped_job(
+                &admission,
+                &progress,
+                &snapshot.control_groups,
+                failure,
+                Vec::new(),
+            )
+            .await;
         });
     }
 }
@@ -1154,9 +1183,9 @@ fn continuation_lineage(prior: &JobRun) -> Result<(JobContinuation, bool), Execu
                 | ExecutionFailure::Authority { .. }
                 | ExecutionFailure::Runtime { .. },
         }
-    ) || prior.steps.iter().flatten().any(|arm| {
+    ) || prior.steps.iter().flatten().any(|control_group| {
         matches!(
-            arm.record.phase,
+            control_group.record.phase,
             hebbian_contracts::CommandPhase::OutcomeUnknown { .. }
         )
     });
@@ -1181,7 +1210,7 @@ mod tests {
     use hebbian_rua_controller::action_step::PreparedGripper;
     use hebbian_rua_controller::control_link::Link;
 
-    fn reserve_test_arm(
+    fn reserve_test_control_group(
         handle: &LinkHandle,
         motion_authority: &MotionAuthority,
     ) -> Arc<[GenerationTicket]> {
@@ -1189,7 +1218,7 @@ mod tests {
         motion_authority.reserve_run(&generations).unwrap()
     }
 
-    fn admission_for_one_arm(
+    fn admission_for_one_control_group(
         handle: &LinkHandle,
         motion_authority: &Arc<MotionAuthority>,
         directory: &tempfile::TempDir,
@@ -1209,7 +1238,7 @@ mod tests {
             ),
             links: BTreeMap::from([("arm".into(), handle.clone())]),
             gates: vec![handle.gate(Some(0))],
-            reservation: reserve_test_arm(handle, motion_authority),
+            reservation: reserve_test_control_group(handle, motion_authority),
         })
     }
 
@@ -1220,7 +1249,7 @@ mod tests {
         let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
         let handle = link.handle();
         let directory = tempfile::tempdir().unwrap();
-        let admission = admission_for_one_arm(&handle, &authority, &directory);
+        let admission = admission_for_one_control_group(&handle, &authority, &directory);
         let (run, _) = pending_sequence_step();
         let progress = ActiveExecution::new(run).progress();
         let mut updates = progress.subscribe();
@@ -1255,7 +1284,7 @@ mod tests {
                 failure: ExecutionFailure::AdmissionUnknown { step: 0, .. },
             }
         ));
-        let retry = reserve_test_arm(&handle, &authority);
+        let retry = reserve_test_control_group(&handle, &authority);
         authority.release_run(&retry);
         drop(admission);
         link.close();
@@ -1267,7 +1296,7 @@ mod tests {
         let authority = Arc::new(MotionAuthority::new());
         let (link, endpoint) = Link::new(&config, Arc::clone(&authority)).unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let admission = admission_for_one_arm(&link.handle(), &authority, &directory);
+        let admission = admission_for_one_control_group(&link.handle(), &authority, &directory);
         let (mut run, _) = pending_sequence_step();
         let id = uuid::Uuid::new_v4().to_string();
         run.id.clone_from(&id);
@@ -1341,9 +1370,9 @@ mod tests {
         let motion_authority = Arc::new(MotionAuthority::new());
         let (link, _endpoint) = Link::new(&config, Arc::clone(&motion_authority)).unwrap();
         let handle = link.handle();
-        let arms = vec!["arm".into()];
+        let control_groups = vec!["arm".into()];
         let directory = tempfile::tempdir().unwrap();
-        let admission = admission_for_one_arm(&handle, &motion_authority, &directory);
+        let admission = admission_for_one_control_group(&handle, &motion_authority, &directory);
         let (cancel_sender, cancellation) = watch::channel(false);
         let (notification_sender, updates) = watch::channel(());
         let mut wait = ExecutionWait {
@@ -1352,7 +1381,7 @@ mod tests {
             cancellation,
             updates,
         };
-        let holding = wait.for_holding(&arms, 0);
+        let holding = wait.for_holding(&control_groups, 0);
         tokio::pin!(holding);
         tokio::select! {
             biased;
@@ -1377,8 +1406,8 @@ mod tests {
         let (link, _endpoint) = Link::new(&config, Arc::clone(&motion_authority)).unwrap();
         let handle = link.handle();
         let directory = tempfile::tempdir().unwrap();
-        let admission = admission_for_one_arm(&handle, &motion_authority, &directory);
-        let prepared = vec![PreparedArmAction::gripper(
+        let admission = admission_for_one_control_group(&handle, &motion_authority, &directory);
+        let prepared = vec![PreparedControlGroupAction::gripper(
             "arm".into(),
             PreparedGripper {
                 angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
@@ -1432,7 +1461,7 @@ mod tests {
                 failure: ExecutionFailure::AdmissionUnknown { step: 0, .. }
             }
         ));
-        assert_eq!(recovered.steps, Vec::<Vec<ArmRecord>>::new());
+        assert_eq!(recovered.steps, Vec::<Vec<ControlGroupRecord>>::new());
         let _stop = handle.interrupt_async(None).unwrap();
         let (_cancel, cancellation) = watch::channel(false);
         let result = admit_prepared_step(admission, dispatch, cancellation).await;
@@ -1441,7 +1470,7 @@ mod tests {
                 result,
                 Err(ExecutionFailure::Admission {
                     step: 0,
-                    reason: RejectionReason::ArmBusy,
+                    reason: RejectionReason::ControlGroupBusy,
                     ..
                 })
             ),
@@ -1459,16 +1488,19 @@ mod tests {
 
         let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let motion_authority = Arc::new(MotionAuthority::new());
-        let (link, server_arm) = Link::for_server(&config, Arc::clone(&motion_authority)).unwrap();
-        let mut session = ServerSession::new(BTreeMap::from([("arm".into(), server_arm)]));
+        let (link, server_control_group) =
+            Link::for_server(&config, Arc::clone(&motion_authority)).unwrap();
+        let mut session =
+            ServerSession::new(BTreeMap::from([("arm".into(), server_control_group)]));
         let instance = ControllerInstanceId([1; 16]);
         session.activate(instance).unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let admission = admission_for_one_arm(&link.handle(), &motion_authority, &directory);
+        let admission =
+            admission_for_one_control_group(&link.handle(), &motion_authority, &directory);
         let gripper_step = |gripper_opening| {
             hebbian_contracts::JobStep::single(
                 "arm",
-                hebbian_contracts::ArmCommand::Gripper {
+                hebbian_contracts::ControlGroupCommand::Gripper {
                     gripper_opening,
                     max_joint_speed: None,
                 },
@@ -1476,7 +1508,7 @@ mod tests {
         };
 
         for controller_refuses in [true, false] {
-            let prepared = vec![PreparedArmAction::gripper(
+            let prepared = vec![PreparedControlGroupAction::gripper(
                 "arm".into(),
                 PreparedGripper {
                     angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
@@ -1515,7 +1547,7 @@ mod tests {
                     instance,
                     request_id,
                     ControllerAnswer::Refused {
-                        reason: RejectionReason::ArmBusy,
+                        reason: RejectionReason::ControlGroupBusy,
                         detail: "The controller refused the step".into(),
                     },
                     |_, _| panic!("a refusal has no command records"),
@@ -1529,7 +1561,7 @@ mod tests {
                 id: "prior".into(),
                 compilation_id: Some("compiled".into()),
                 continuation: None,
-                arms: vec!["arm".into()],
+                control_groups: vec!["arm".into()],
                 requested_steps: vec![gripper_step(0.5), gripper_step(0.8)],
                 steps: Vec::new(),
                 phase: JobRunPhase::Stopped { failure },
@@ -1555,8 +1587,8 @@ mod tests {
             Err(ExecutionRefusal::PriorRunning)
         );
         parent.phase = JobRunPhase::Completed;
-        parent.steps.push(vec![ArmRecord {
-            arm: "arm".into(),
+        parent.steps.push(vec![ControlGroupRecord {
+            control_group: "arm".into(),
             record,
         }]);
         parent.continuation = Some(JobContinuation {
@@ -1576,14 +1608,14 @@ mod tests {
     }
 
     #[test]
-    fn independent_arms_keep_their_own_sequences() {
+    fn independent_control_groups_keep_their_own_sequences() {
         let mut registry = ExecutionRegistry::default();
-        let new_job_run = |id: &str, arm: &str| {
+        let new_job_run = |id: &str, control_group: &str| {
             ActiveExecution::new(JobRun {
                 continuation: None,
                 compilation_id: Some("compilation".into()),
                 id: id.into(),
-                arms: vec![arm.into()],
+                control_groups: vec![control_group.into()],
                 requested_steps: vec![],
                 phase: JobRunPhase::Running { step: 0 },
                 steps: vec![],
@@ -1617,14 +1649,14 @@ mod tests {
             },
             achieved: None,
         };
-        let records = vec![ArmRecord {
-            arm: "arm".into(),
+        let records = vec![ControlGroupRecord {
+            control_group: "arm".into(),
             record: command,
         }];
         assert!(matches!(
             step_status(7, ExecutionAuthority::Current, &records),
             Err(ExecutionFailure::Execution { step: 7, detail })
-                if detail == "arm (move_to_pose): Loop deadline missed: 204ms"
+                if detail == "control group (move_to_pose): Loop deadline missed: 204ms"
         ));
     }
 
@@ -1633,7 +1665,7 @@ mod tests {
             continuation: None,
             compilation_id: Some("compilation".into()),
             id: "s".into(),
-            arms: vec!["arm".into()],
+            control_groups: vec!["arm".into()],
             requested_steps: vec![],
             phase: JobRunPhase::Running { step: 0 },
             steps: vec![],
@@ -1655,19 +1687,24 @@ mod tests {
     #[test]
     fn a_job_advances_only_when_an_authorized_step_reaches_its_target() {
         let (mut job_run, mut command) = pending_sequence_step();
-        let step = CompiledStep::SingleArm {
-            arm: "arm".into(),
+        let step = CompiledStep::SingleControlGroup {
+            control_group: "arm".into(),
             controller_group: None,
-            op: hebbian_contracts::CompiledSingleArmOp::Rehome,
+            op: hebbian_contracts::CompiledSingleControlGroupOp::Rehome,
         };
-        let arm_records = |record: CommandRecord| {
-            vec![ArmRecord {
-                arm: "arm".into(),
+        let control_group_records = |record: CommandRecord| {
+            vec![ControlGroupRecord {
+                control_group: "arm".into(),
                 record,
             }]
         };
         assert_eq!(
-            finish_step(&mut job_run, arm_records(command.clone()), 3, &step,),
+            finish_step(
+                &mut job_run,
+                control_group_records(command.clone()),
+                3,
+                &step,
+            ),
             StepAdvance::End
         );
         assert!(matches!(job_run.phase, JobRunPhase::Running { step: 0 }));
@@ -1683,7 +1720,12 @@ mod tests {
             achieved: None,
         };
         assert_eq!(
-            finish_step(&mut job_run, arm_records(command.clone()), 3, &step,),
+            finish_step(
+                &mut job_run,
+                control_group_records(command.clone()),
+                3,
+                &step,
+            ),
             StepAdvance::Continue
         );
         assert_eq!(job_run.phase, JobRunPhase::Preparing { step: 1 });
@@ -1691,7 +1733,7 @@ mod tests {
         let mut after_authority_loss = job_run.clone();
         let late_completion = ExecutionUpdate::StepFinished {
             step: 1,
-            records: arm_records(command.clone()),
+            records: control_group_records(command.clone()),
             step_count: 3,
             commands: step.clone(),
             authority: ExecutionAuthority::Lost,
@@ -1716,7 +1758,7 @@ mod tests {
                 reason: "Surface guard".into(),
             }),
             pose_limited: None,
-            group_id: None,
+            synchronized_move_id: None,
         };
         command.phase = CommandPhase::OutcomeUnknown {
             finished_unix_nano: hebbian_contracts::UnixNanos(1_000_000_000),
@@ -1725,7 +1767,7 @@ mod tests {
         for (scenario, record) in [("unknown outcome", command), ("limited move", limited)] {
             let mut execution = job_run.clone();
             assert_eq!(
-                finish_step(&mut execution, arm_records(record), 3, &step,),
+                finish_step(&mut execution, control_group_records(record), 3, &step,),
                 StepAdvance::End,
                 "{scenario}"
             );

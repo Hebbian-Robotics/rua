@@ -2,7 +2,7 @@
 use crate::{Error, JobRunHandle, Result, RuaClient};
 use hebbian_contracts::{JobInput, JobProgram, JobRunPhase, JointSpeed, LivePose};
 
-/// A job that retains one arm between gestures. Finish or cancel it before leaving.
+/// A job that retains one control group between gestures. Finish or cancel it before leaving.
 pub struct InteractiveJob {
     pub run: JobRunHandle,
     client: RuaClient,
@@ -10,21 +10,21 @@ pub struct InteractiveJob {
 }
 
 impl RuaClient {
-    /// Reserve a holding arm without moving it.
+    /// Reserve a holding control group without moving it.
     ///
     /// # Errors
-    /// Returns a refusal if the arm is busy or the observation is stale.
+    /// Returns a refusal if the control group is busy or the observation is stale.
     pub async fn start_interactive_job(
         &self,
-        arm: &str,
+        control_group: &str,
         expected_revision: u64,
         max_joint_speed: Option<JointSpeed>,
     ) -> Result<InteractiveJob> {
         self.start_interactive_job_with(
-            arm,
+            control_group,
             max_joint_speed,
             crate::JobSubmissionOptions {
-                expected_revisions: [(arm.to_owned(), expected_revision)].into(),
+                expected_revisions: [(control_group.to_owned(), expected_revision)].into(),
                 ..Default::default()
             },
         )
@@ -34,17 +34,17 @@ impl RuaClient {
     /// Start interactive input with job metadata, revision and camera requirements.
     ///
     /// # Errors
-    /// Returns a refusal if the arm or its required cameras are unavailable.
+    /// Returns a refusal if the control group or its required cameras are unavailable.
     pub async fn start_interactive_job_with(
         &self,
-        arm: &str,
+        control_group: &str,
         max_joint_speed: Option<JointSpeed>,
         options: crate::JobSubmissionOptions,
     ) -> Result<InteractiveJob> {
         let run = self
             .start_program(
                 JobProgram::Interactive {
-                    arm: arm.to_owned(),
+                    control_group: control_group.to_owned(),
                     max_joint_speed,
                 },
                 "Interactive control".into(),
@@ -84,7 +84,7 @@ impl InteractiveJob {
         self.send(Some(target)).await
     }
 
-    /// Brake and wait for a hold while retaining the arm.
+    /// Brake and wait for a hold while retaining the control group.
     ///
     /// # Errors
     /// Returns an error if the hold cannot be confirmed.

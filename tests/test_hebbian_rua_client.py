@@ -12,12 +12,12 @@ import pytest
 from hebbian_rua import InteractiveJob
 from hebbian_rua.bindings import _native
 from hebbian_rua.client.contract.server_api import (
-    ArmMode,
     CommandCompletion,
     CommandOutcomeUnknown,
     CommandRecord,
     CommandRefused,
     ControlAction,
+    ControlGroupMode,
     FinishedCommand,
     IkFailure,
     JobJointsGoal,
@@ -37,7 +37,7 @@ from hebbian_rua.client.rua_client import (
     RuaClient,
 )
 from hebbian_rua.client.server_types import CameraUnavailable
-from tests.fixture_server import ARM, running_server
+from tests.fixture_server import CONTROL_GROUP, running_server
 from tests.fixture_server_http import ROBOT_LISTING, ROBOT_PREFIX
 
 
@@ -68,13 +68,13 @@ def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
                 RuaClient(running.server) as client,
                 client.session(record=False),
             ):
-                arm = client.arm(ARM)
-                assert (await arm.enable()).completed
-                state = await arm.state()
-                assert state.mode == ArmMode.holding
+                control_group = client.control_group(CONTROL_GROUP)
+                assert (await control_group.enable()).completed
+                state = await control_group.state()
+                assert state.mode == ControlGroupMode.holding
                 joints = list(state.measured_joints)
                 joints[0] += 0.02
-                moved = await arm.run_job(
+                moved = await control_group.run_job(
                     [JobMove(goal=JobJointsGoal(joints=joints))],
                     purpose="Verify joint motion",
                 )
@@ -82,7 +82,7 @@ def test_enable_move_and_stop_round_trip(server_binary: Path) -> None:
                 record = moved.steps[0][0].record
                 assert record.phase.kind == "finished"
                 assert record.phase.completion.outcome is KnownCommandOutcome.completed
-                assert (await arm.stop()).completed
+                assert (await control_group.stop()).completed
 
         asyncio.run(exercise())
 
@@ -161,7 +161,7 @@ def test_command_result_reports_plan_limits_independently_of_completion() -> Non
             destination_position=None,
             destination_quaternion=None,
             joint_speed=1.0,
-            group_id=None,
+            synchronized_move_id=None,
             path_limited=None,
             pose_limited=None,
         ),

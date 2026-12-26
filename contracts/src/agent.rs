@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    ArmCommand, DEGREES_PER_RADIAN, JobStep, METRES_PER_MILLIMETRE, MILLIMETRES_PER_METRE,
+    ControlGroupCommand, DEGREES_PER_RADIAN, JobStep, METRES_PER_MILLIMETRE, MILLIMETRES_PER_METRE,
     PreviewPose, RADIANS_PER_DEGREE,
 };
 use std::collections::BTreeSet;
@@ -23,10 +23,10 @@ pub enum JobAction {
 
 #[derive(Debug, Clone)]
 pub enum JobScope {
-    SingleArm,
-    NamedArms(Vec<String>),
-    /// The server checks the arm names, for a tool that serves several robots.
-    AnyArm,
+    SingleControlGroup,
+    NamedControlGroups(Vec<String>),
+    /// The server checks the control group names, for a tool that serves several robots.
+    AnyControlGroup,
 }
 
 #[derive(Debug, Clone)]
@@ -38,7 +38,7 @@ pub struct JobToolConfiguration {
 impl Default for JobToolConfiguration {
     fn default() -> Self {
         Self {
-            scope: JobScope::SingleArm,
+            scope: JobScope::SingleControlGroup,
             actions: BTreeSet::from([JobAction::Pose, JobAction::Joints, JobAction::Gripper]),
         }
     }
@@ -46,17 +46,19 @@ impl Default for JobToolConfiguration {
 
 impl JobToolConfiguration {
     /// # Errors
-    /// No action is enabled, or named arms are empty, blank, or repeated.
+    /// No action is enabled, or named control groups are empty, blank, or repeated.
     pub fn validate(&self) -> Result<(), String> {
         if self.actions.is_empty() {
             return Err("A job needs at least one available action".into());
         }
-        if let JobScope::NamedArms(arms) = &self.scope
-            && (arms.is_empty()
-                || arms.iter().any(String::is_empty)
-                || arms.iter().collect::<BTreeSet<_>>().len() != arms.len())
+        if let JobScope::NamedControlGroups(control_groups) = &self.scope
+            && (control_groups.is_empty()
+                || control_groups.iter().any(String::is_empty)
+                || control_groups.iter().collect::<BTreeSet<_>>().len() != control_groups.len())
         {
-            return Err("Named-arm jobs need nonempty, unique arm names".into());
+            return Err(
+                "Named-control group jobs need nonempty, unique control group names".into(),
+            );
         }
         Ok(())
     }
@@ -64,10 +66,10 @@ impl JobToolConfiguration {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SingleArmJobArguments {
+pub struct SingleControlGroupJobArguments {
     pub purpose: String,
     #[schemars(length(min = 1))]
-    pub steps: Vec<ArmCommand>,
+    pub steps: Vec<ControlGroupCommand>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -255,7 +257,7 @@ impl ModelOutcome {
 pub struct ModelResponseFields {
     pub state: &'static [&'static str],
     pub server_context: &'static [&'static str],
-    pub arm: &'static [&'static str],
+    pub control_group: &'static [&'static str],
     pub diagnostic: &'static [&'static str],
     pub earlier_step: &'static [&'static str],
 }
@@ -264,8 +266,8 @@ pub struct ModelResponseFields {
 pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     state: &["robot", "joint_names", "max_joint_speed", "surface_guard"],
     server_context: &["description"],
-    arm: &[
-        "arm",
+    control_group: &[
+        "control_group",
         "fixed_joint_origins",
         "mode",
         "fault",
@@ -281,7 +283,7 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
     diagnostic: &[
         "id",
         "command_id",
-        "group_id",
+        "synchronized_move_id",
         "stream_command_id",
         "job_run_id",
         "checkpoints",
@@ -531,10 +533,10 @@ fn adapt(value: &mut Value) {
                             "Peak speed in degrees per second; clamped to the profile maximum.",
                         ),
                         "max_joint_acceleration" => Some(
-                            "Joint acceleration cap in degrees per second squared; defaults to the arm profile.",
+                            "Joint acceleration cap in degrees per second squared; defaults to the control group profile.",
                         ),
                         "max_joint_jerk" => Some(
-                            "Joint jerk cap in degrees per second cubed; defaults to the arm profile.",
+                            "Joint jerk cap in degrees per second cubed; defaults to the control group profile.",
                         ),
                         _ => None,
                     };
@@ -591,10 +593,10 @@ fn job_description(configuration: &JobToolConfiguration) -> String {
         description.push_str("A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. ");
         if matches!(
             configuration.scope,
-            JobScope::NamedArms(_) | JobScope::AnyArm
+            JobScope::NamedControlGroups(_) | JobScope::AnyControlGroup
         ) {
             description.push_str(
-                "Waypoints, timing, and per-move acceleration or jerk require a single-arm step. ",
+                "Waypoints, timing, and per-move acceleration or jerk require a single-group step. ",
             );
         }
         if has_gripper {
@@ -645,8 +647,8 @@ impl RobotToolCapability {
         match self {
             Self::Job(configuration) => job_description(configuration),
             Self::PreviewPose => "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the job path or clearance from workspace objects.".into(),
-            Self::Rehome => "Open the gripper at its current position, then return this arm to the joint pose and gripper opening recorded when it was enabled.".into(),
-            Self::Stop => "Stop this arm's motion and hold position; this does not disable the motors or end the agent run.".into(),
+            Self::Rehome => "Open the gripper at its current position, then return this control group to the joint pose and gripper opening recorded when it was enabled.".into(),
+            Self::Stop => "Stop this control group's motion and hold position; this does not disable the motors or end the agent run.".into(),
             Self::Observe => "Observe without moving. source=current (default) gets fresh state and camera images; source=last_job_run retrieves sampled images from the latest job to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.".into(),
         }
     }
@@ -658,11 +660,11 @@ pub fn robot_tool_context() -> Value {
     json!({
         "frames": "Positions are in the server world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
         "orientation": format!("Approach points from palm toward fingertips: down (world -Z), forward (world +X), or a world vector. Jaw yaw describes the closing axis about minus approach; for down, 0 degrees closes along world X and 90 along world Y. Zero uses projected world +X, switching to +Y when the absolute normalized approach X exceeds {}. Quaternions are [x, y, z, w]. Pose moves require orientation; preview can choose it.", crate::JAW_REFERENCE_SWITCH_APPROACH_X),
-        "motion": "A move passes through optional waypoints in order and settles at its goal. A waypoint gripper_opening starts at that waypoint. For one planned arm per step, optional at_seconds sets an earliest reference arrival from the start of that step. Time every waypoint and the goal in strictly increasing order. Motion limits can make each section take longer, and the next step starts after settling. A pose goal is solved to joints; the arm follows a joint-space path, not necessarily a straight Cartesian line. Use separate approach, descend and lift steps when clearance requires them. Tool position is the configured tool-frame origin, not the lowest point of the fingers or camera.",
+        "motion": "A move passes through optional waypoints in order and settles at its goal. A waypoint gripper_opening starts at that waypoint. For one planned control group per step, optional at_seconds sets an earliest reference arrival from the start of that step. Time every waypoint and the goal in strictly increasing order. Motion limits can make each section take longer, and the next step starts after settling. A pose goal is solved to joints; the control group follows a joint-space path, not necessarily a straight Cartesian line. Use separate approach, descend and lift steps when clearance requires them. Tool position is the configured tool-frame origin, not the lowest point of the fingers or camera.",
         "surface_guard": "The configured surface height is a nominal or measured table plane. Leeway permits modeled geometry below that plane; it does not lower the table. The guard checks the lowest moving geometry, not just the tool frame, and permits recovery upward from below its limit.",
-        "gripper": "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the arm and gripper and overrides the speed in the goal.",
-        "outcomes": "A completed move with goal_status limited finished at an adjusted target; jobs stop on pose or path limits. A stopped_short outcome means the arm settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
-        "limitations": "Model guards can check self-collision and a horizontal surface. Grouped moves also check modeled clearance among participating arms. These checks do not detect workspace objects or establish physical clearance. The solver's projected pose is not necessarily the globally closest pose. Camera frames are not hardware-synchronized; retrieval timestamps are not exposure timestamps. Camera extrinsics, table plane and tool-to-fingertip offsets may be unverified."
+        "gripper": "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the control group and gripper and overrides the speed in the goal.",
+        "outcomes": "A completed move with goal_status limited finished at an adjusted target; jobs stop on pose or path limits. A stopped_short outcome means the control group settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
+        "limitations": "Model guards can check self-collision and a horizontal surface. Grouped moves also check modeled clearance among participating control groups. These checks do not detect workspace objects or establish physical clearance. The solver's projected pose is not necessarily the globally closest pose. Camera frames are not hardware-synchronized; retrieval timestamps are not exposure timestamps. Camera extrinsics, table plane and tool-to-fingertip offsets may be unverified."
     })
 }
 
@@ -717,17 +719,17 @@ fn select_goal_variants(goal: &mut Value, configuration: &JobToolConfiguration) 
     };
 }
 
-/// Compose the model's job schema without exposing unused actions or arm selectors.
+/// Compose the model's job schema without exposing unused actions or control group selectors.
 ///
 /// # Errors
 /// The configuration is invalid or the generated server schema lacks a selected action.
 pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, String> {
     configuration.validate()?;
-    let source = model_arguments::<ArmCommand>();
+    let source = model_arguments::<ControlGroupCommand>();
     let variants = inline_schema(&source, &source["$defs"]);
     let mut action = variants["oneOf"]
         .as_array()
-        .ok_or("arm action variants")?
+        .ok_or("control group action variants")?
         .iter()
         .find(|variant| variant["properties"].get("goal").is_some())
         .ok_or("move action")?
@@ -785,16 +787,16 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
         .collect();
     action["anyOf"] = json!(required_actions);
     let step = match &configuration.scope {
-        JobScope::SingleArm => action,
-        JobScope::NamedArms(arms) => json!({
-            "type": "object", "additionalProperties": false, "required": ["arms"],
-            "properties": {"arms": {"type": "object", "minProperties": 1, "additionalProperties": false,
-                "properties": arms.iter().map(|arm| (arm.clone(), action.clone())).collect::<serde_json::Map<_,_>>()}}
+        JobScope::SingleControlGroup => action,
+        JobScope::NamedControlGroups(control_groups) => json!({
+            "type": "object", "additionalProperties": false, "required": ["control_groups"],
+            "properties": {"control_groups": {"type": "object", "minProperties": 1, "additionalProperties": false,
+                "properties": control_groups.iter().map(|control_group| (control_group.clone(), action.clone())).collect::<serde_json::Map<_,_>>()}}
         }),
-        JobScope::AnyArm => json!({
-            "type": "object", "additionalProperties": false, "required": ["arms"],
-            "properties": {"arms": {"type": "object", "minProperties": 1, "additionalProperties": action,
-                "description": "The action for each arm, keyed by arm name."}}
+        JobScope::AnyControlGroup => json!({
+            "type": "object", "additionalProperties": false, "required": ["control_groups"],
+            "properties": {"control_groups": {"type": "object", "minProperties": 1, "additionalProperties": action,
+                "description": "The action for each control group, keyed by control group name."}}
         }),
     };
     Ok(
@@ -813,10 +815,10 @@ pub fn tag_job_actions(steps: &mut serde_json::Value) {
     };
     for step in steps {
         let actions = match step
-            .get_mut("arms")
+            .get_mut("control_groups")
             .and_then(serde_json::Value::as_object_mut)
         {
-            Some(arms) => arms.values_mut().collect::<Vec<_>>(),
+            Some(control_groups) => control_groups.values_mut().collect::<Vec<_>>(),
             None => vec![step],
         };
         for action in actions {
@@ -840,30 +842,30 @@ pub fn tag_job_actions(steps: &mut serde_json::Value) {
 /// Parse a specialized interface into the general server step representation.
 ///
 /// # Errors
-/// The arguments use an unavailable arm/action, omit an action, or are malformed.
+/// The arguments use an unavailable control group/action, omit an action, or are malformed.
 pub fn parse_job_tool_arguments(
     mut arguments: Value,
     configuration: &JobToolConfiguration,
-    selected_arm: &str,
+    selected_control_group: &str,
 ) -> Result<JobArguments, String> {
     configuration.validate()?;
     if let Some(steps) = arguments.get_mut("steps") {
         tag_job_actions(steps);
     }
     let job = match &configuration.scope {
-        JobScope::SingleArm => {
-            let arguments = serde_json::from_value::<SingleArmJobArguments>(arguments)
+        JobScope::SingleControlGroup => {
+            let arguments = serde_json::from_value::<SingleControlGroupJobArguments>(arguments)
                 .map_err(|error| error.to_string())?;
             JobArguments {
                 purpose: arguments.purpose,
                 steps: arguments
                     .steps
                     .into_iter()
-                    .map(|action| JobStep::single(selected_arm, action))
+                    .map(|action| JobStep::single(selected_control_group, action))
                     .collect(),
             }
         }
-        JobScope::NamedArms(_) | JobScope::AnyArm => {
+        JobScope::NamedControlGroups(_) | JobScope::AnyControlGroup => {
             serde_json::from_value::<JobArguments>(arguments).map_err(|error| error.to_string())?
         }
     };
@@ -875,19 +877,21 @@ pub fn parse_job_tool_arguments(
         return Err("A job needs at least one step".into());
     }
     for step in steps {
-        if step.arms.is_empty() {
-            return Err("A step needs at least one arm".into());
+        if step.control_groups.is_empty() {
+            return Err("A step needs at least one control group".into());
         }
-        for (arm, action) in &step.arms {
-            if let JobScope::NamedArms(arms) = &configuration.scope
-                && !arms.contains(arm)
+        for (control_group, action) in &step.control_groups {
+            if let JobScope::NamedControlGroups(control_groups) = &configuration.scope
+                && !control_groups.contains(control_group)
             {
-                return Err(format!("Arm {arm} is not available in this job"));
+                return Err(format!(
+                    "Control group {control_group} is not available in this job"
+                ));
             }
-            if matches!(action, crate::ArmCommand::Rehome) {
+            if matches!(action, crate::ControlGroupCommand::Rehome) {
                 return Err("Use the dedicated rehome tool to restore the saved pose".into());
             }
-            if let crate::ArmCommand::Move { waypoints, .. } = action {
+            if let crate::ControlGroupCommand::Move { waypoints, .. } = action {
                 for point in waypoints {
                     let capability = match point.at {
                         crate::MoveGoal::Joints { .. } => JobAction::Joints,
@@ -926,26 +930,26 @@ mod sequence_configuration_tests {
     #[test]
     fn sequence_description_matches_available_actions_and_scope() {
         let single = RobotToolCapability::Job(JobToolConfiguration {
-            scope: JobScope::SingleArm,
+            scope: JobScope::SingleControlGroup,
             actions: BTreeSet::from([JobAction::Pose]),
         })
         .definition()
         .unwrap();
         assert!(single.description.contains("without stopping"));
         assert!(!single.description.contains("gripper_opening"));
-        assert!(!single.description.contains("single-arm step"));
+        assert!(!single.description.contains("single-group step"));
 
         let named = RobotToolCapability::Job(JobToolConfiguration {
-            scope: JobScope::NamedArms(vec!["left".into(), "right".into()]),
+            scope: JobScope::NamedControlGroups(vec!["left".into(), "right".into()]),
             actions: BTreeSet::from([JobAction::Joints, JobAction::Gripper]),
         })
         .definition()
         .unwrap();
-        assert!(named.description.contains("single-arm step"));
+        assert!(named.description.contains("single-group step"));
         assert!(named.description.contains("gripper_opening"));
 
         let gripper_only = RobotToolCapability::Job(JobToolConfiguration {
-            scope: JobScope::SingleArm,
+            scope: JobScope::SingleControlGroup,
             actions: BTreeSet::from([JobAction::Gripper]),
         })
         .definition()
@@ -965,11 +969,11 @@ mod sequence_configuration_tests {
             json!({"kind": "move", "max_joint_speed": 0.5}),
             json!({"kind": "gripper"}),
         ] {
-            let error = serde_json::from_value::<ArmCommand>(action).unwrap_err();
+            let error = serde_json::from_value::<ControlGroupCommand>(action).unwrap_err();
             assert!(error.to_string().contains("missing field"), "{error}");
         }
         assert!(
-            serde_json::from_value::<ArmCommand>(
+            serde_json::from_value::<ControlGroupCommand>(
                 json!({"kind": "gripper", "gripper_opening": 0.5})
             )
             .is_ok()
@@ -979,12 +983,12 @@ mod sequence_configuration_tests {
     #[test]
     fn a_single_arm_pose_gripper_interface_has_no_joint_or_arm_choices_and_rejects_them() {
         let configuration = JobToolConfiguration {
-            scope: JobScope::SingleArm,
+            scope: JobScope::SingleControlGroup,
             actions: BTreeSet::from([JobAction::Pose, JobAction::Gripper]),
         };
         let schema = job_tool_schema(&configuration).unwrap();
         let fields = &schema["properties"]["steps"]["items"]["properties"];
-        assert!(fields.get("arms").is_none());
+        assert!(fields.get("control_groups").is_none());
         assert!(fields["goal"]["properties"].get("joints_degrees").is_none());
         assert!(fields["goal"]["properties"].get("position_mm").is_some());
         assert!(fields.get("gripper_opening").is_some());
@@ -994,10 +998,13 @@ mod sequence_configuration_tests {
             "follower",
         )
         .unwrap();
-        assert_eq!(job.steps[0].arms["follower"].gripper_opening(), Some(0.5));
+        assert_eq!(
+            job.steps[0].control_groups["follower"].gripper_opening(),
+            Some(0.5)
+        );
         for unavailable in [
             json!({"purpose": "Check motion", "steps": [{"goal": {"kind": "joints", "joints": [0.0]}}]}),
-            json!({"purpose": "Check motion", "steps": [{"arms": {"right": {"gripper_opening": 0.5}}}]}),
+            json!({"purpose": "Check motion", "steps": [{"control_groups": {"right": {"gripper_opening": 0.5}}}]}),
             json!({"purpose": "Check motion", "steps": [{}]}),
         ] {
             assert!(parse_job_tool_arguments(unavailable, &configuration, "follower").is_err());
@@ -1007,26 +1014,33 @@ mod sequence_configuration_tests {
     #[test]
     fn named_arm_gripper_sequences_select_only_configured_arms_and_capabilities() {
         let configuration = JobToolConfiguration {
-            scope: JobScope::NamedArms(vec!["left".into(), "right".into()]),
+            scope: JobScope::NamedControlGroups(vec!["left".into(), "right".into()]),
             actions: BTreeSet::from([JobAction::Gripper]),
         };
         let schema = job_tool_schema(&configuration).unwrap();
-        let arm_fields =
-            &schema["properties"]["steps"]["items"]["properties"]["arms"]["properties"];
-        assert!(arm_fields["left"]["properties"].get("goal").is_none());
+        let control_group_fields =
+            &schema["properties"]["steps"]["items"]["properties"]["control_groups"]["properties"];
+        assert!(
+            control_group_fields["left"]["properties"]
+                .get("goal")
+                .is_none()
+        );
         let job = parse_job_tool_arguments(
-            json!({"purpose": "Check motion", "steps": [{"arms": {
+            json!({"purpose": "Check motion", "steps": [{"control_groups": {
                 "left": {"gripper_opening": 0.2}, "right": {"gripper_opening": 0.8}
             }}]}),
             &configuration,
             "left",
         )
         .unwrap();
-        assert_eq!(job.steps[0].arms.len(), 2);
-        assert_eq!(job.steps[0].arms["right"].gripper_opening(), Some(0.8));
+        assert_eq!(job.steps[0].control_groups.len(), 2);
+        assert_eq!(
+            job.steps[0].control_groups["right"].gripper_opening(),
+            Some(0.8)
+        );
         assert!(
             parse_job_tool_arguments(
-                json!({"purpose": "Check motion", "steps": [{"arms": {"other": {"gripper_opening": 0.5}}}]}),
+                json!({"purpose": "Check motion", "steps": [{"control_groups": {"other": {"gripper_opening": 0.5}}}]}),
                 &configuration,
                 "left"
             )
@@ -1034,7 +1048,7 @@ mod sequence_configuration_tests {
         );
         assert!(
             JobToolConfiguration {
-                scope: JobScope::NamedArms(vec![]),
+                scope: JobScope::NamedControlGroups(vec![]),
                 ..configuration
             }
             .validate()

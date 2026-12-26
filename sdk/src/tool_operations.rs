@@ -11,10 +11,10 @@ pub(crate) enum ToolOperation {
         poses: Vec<PreviewPose>,
     },
     Stop {
-        arm: String,
+        control_group: String,
     },
     Rehome {
-        arm: String,
+        control_group: String,
     },
     Observe {
         source: ObservationSource,

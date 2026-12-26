@@ -262,7 +262,7 @@ mod tests {
     fn provisioning() -> ControllerProvisioning {
         serde_json::from_value(serde_json::json!({
             "deployment": {"mode": "stand_in"},
-            "arms": {"left": {"source": "profile", "profile": "so101", "profile_arm": "arm"}}
+            "control_groups": {"left": {"source": "profile", "profile": "so101", "profile_control_group": "arm"}}
         }))
         .expect("valid provisioning")
     }

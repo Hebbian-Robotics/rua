@@ -64,7 +64,7 @@ const ROBOT_ID: &str = "00000000-0000-4000-8000-0000000000aa";
 async fn start_router(robot: Router) -> Result<String, Box<dyn std::error::Error>> {
     let listed = json!([{
         "id": ROBOT_ID, "workspace_id": "lab", "alias": null, "location_name": null,
-        "arms": [], "cameras": null, "readiness": "ready", "reservation": "available",
+        "control_groups": [], "cameras": null, "readiness": "ready", "reservation": "available",
         "can_control": true
     }]);
     let app = Router::new()
@@ -202,7 +202,7 @@ fn rotation_test_snapshot() -> Event {
                     "joint_names": [],
                     "jaw_closing_axis": "y",
                     "max_joint_speed": 1.0,
-                    "arms": []
+                    "control_groups": []
                 }
             }]
         })

@@ -566,7 +566,7 @@ impl MotionSupervisor {
             ensure!(
                 self.pending_waypoint_seconds <= self.waypoint_feedback_lag_seconds
                     && (self.confirm_waypoint(unconfirmed, measured) || !crossing),
-                "Arm missed pass-through waypoint {unconfirmed}"
+                "Control group missed pass-through waypoint {unconfirmed}"
             );
         }
 
@@ -583,7 +583,7 @@ impl MotionSupervisor {
             if !had_pending_crossing && !self.confirm_waypoint(index, measured) {
                 ensure!(
                     self.waypoint_feedback_lag_seconds > 0.0,
-                    "Arm missed pass-through waypoint {index}"
+                    "Control group missed pass-through waypoint {index}"
                 );
             }
             self.segment_index += 1;
@@ -1138,7 +1138,7 @@ mod tests {
         let failure = (0..200).find_map(|_| motion.step(&[0.0], 0.01).err());
         assert!(matches!(
             failure,
-            Some(Trip::Trajectory(detail)) if detail == "Arm missed pass-through waypoint 0"
+            Some(Trip::Trajectory(detail)) if detail == "Control group missed pass-through waypoint 0"
         ));
         assert_eq!(motion.new_checkpoints(0), []);
         assert!(motion.reference().positions[0] < 0.6);

@@ -125,7 +125,7 @@ impl RecordingArchive {
     // CONSTRAINT: ROS JointState velocities and efforts are each empty or one per joint.
     pub fn joint_states(
         &self,
-        arm: &str,
+        control_group: &str,
         timestamp: u64,
         names: &[String],
         positions: &[f64],
@@ -133,10 +133,17 @@ impl RecordingArchive {
         efforts: &[f64],
     ) -> Result<(), RecorderError> {
         self.write(
-            &format!("/{arm}/joint_states"),
+            &format!("/{control_group}/joint_states"),
             "cdr",
             timestamp,
-            &joint_state::encode(timestamp, arm, names, positions, velocities, efforts)?,
+            &joint_state::encode(
+                timestamp,
+                control_group,
+                names,
+                positions,
+                velocities,
+                efforts,
+            )?,
             Payload::JointState,
         )
     }
@@ -184,7 +191,7 @@ impl RecordingArchive {
     pub fn metadata(&self, room: &str) -> Result<(), RecorderError> {
         self.json("/recording/metadata", &json!({
             "room": room,
-            "timestampSource": "video: publisher capture time or arrival; arm frames: controller emission; run telemetry: server receipt; server snapshots: recorder arrival",
+            "timestampSource": "video: publisher capture time or arrival; control group frames: controller emission; run telemetry: server receipt; server snapshots: recorder arrival",
             "stateSamplingHz": 10,
             "limitations": [
                 "Server telemetry resumes only while the server retains the requested event range",

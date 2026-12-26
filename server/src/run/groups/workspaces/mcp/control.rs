@@ -1,12 +1,12 @@
 use hebbian_contracts::{
-    ArmCommand, ArmRecord, CommandAnswer, CommandOutcome, CommandSubmissionRequest, ConnectRequest,
-    ControlCommand, DisconnectRequest, Job, JobOperator, JobProgram, JobRun, JobRunPhase, JobStep,
-    JobTraceContext, McpArmArguments, McpConnectRobotArguments, McpConnectedArmArguments,
-    McpDisconnectRobotArguments, McpJobRunArguments, McpJobTarget, McpPreviewPoseArguments,
-    OperationCompletion, OperatorRole, PosePreviewBatchRequest, PosePreviewBatchResponse,
-    PosePreviewCandidate, RobotSession, ServerInstance, SessionConnection, SubmitJobRunRequest,
-    concise_response, mcp_job_configuration, normalize_robot_tool_arguments,
-    parse_job_tool_arguments,
+    CommandAnswer, CommandOutcome, CommandSubmissionRequest, ConnectRequest, ControlCommand,
+    ControlGroupCommand, ControlGroupRecord, DisconnectRequest, Job, JobOperator, JobProgram,
+    JobRun, JobRunPhase, JobStep, JobTraceContext, McpConnectRobotArguments,
+    McpConnectedControlGroupArguments, McpControlGroupArguments, McpDisconnectRobotArguments,
+    McpJobRunArguments, McpJobTarget, McpPreviewPoseArguments, OperationCompletion, OperatorRole,
+    PosePreviewBatchRequest, PosePreviewBatchResponse, PosePreviewCandidate, RobotSession,
+    ServerInstance, SessionConnection, SubmitJobRunRequest, concise_response,
+    mcp_job_configuration, normalize_robot_tool_arguments, parse_job_tool_arguments,
 };
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Serialize;
@@ -43,14 +43,15 @@ fn normalized(
 }
 
 fn parse_job_run_id(id: &str) -> Result<Uuid, ToolRefusal> {
-    Uuid::parse_str(id)
-        .map_err(|_| ToolRefusal("job_run_id must be one returned by run_job or rehome_arm".into()))
+    Uuid::parse_str(id).map_err(|_| {
+        ToolRefusal("job_run_id must be one returned by run_job or rehome_control_group".into())
+    })
 }
 
-fn command_result(records: &[ArmRecord]) -> Result<CallToolResult, ToolRefusal> {
+fn command_result(records: &[ControlGroupRecord]) -> Result<CallToolResult, ToolRefusal> {
     let completed = records
         .iter()
-        .all(|arm| arm.record.outcome() == Some(CommandOutcome::Completed));
+        .all(|control_group| control_group.record.outcome() == Some(CommandOutcome::Completed));
     let content = model_content(&json!({ "records": records }))?;
     Ok(if completed {
         CallToolResult::success(content)
@@ -144,7 +145,7 @@ impl RobotToolServer {
     async fn run_command(
         &self,
         caller: &Caller,
-        target: McpArmArguments,
+        target: McpControlGroupArguments,
         connection_id: Option<&str>,
         command: ControlCommand,
     ) -> Result<CallToolResult, ToolRefusal> {
@@ -154,7 +155,7 @@ impl RobotToolServer {
         let request = CommandSubmissionRequest {
             operation_id: operation_id.clone(),
             server_instance_id: instance.id.clone(),
-            arm: target.arm,
+            control_group: target.control_group,
             command,
             expected_revision: None,
             trace_context: None,
@@ -177,7 +178,7 @@ impl RobotToolServer {
                 completion.map_or_else(
                     || {
                         Ok(CallToolResult::success(vec![ContentBlock::text(
-                            "The command was accepted but has not finished. Call observe_robot to check the arm before doing anything else.",
+                            "The command was accepted but has not finished. Call observe_robot to check the control group before doing anything else.",
                         )]))
                     },
                     |completion| command_result(&completion.records),
@@ -189,11 +190,11 @@ impl RobotToolServer {
     pub(super) async fn power_on(
         &self,
         caller: &Caller,
-        arguments: McpConnectedArmArguments,
+        arguments: McpConnectedControlGroupArguments,
     ) -> Result<CallToolResult, ToolRefusal> {
-        let target = McpArmArguments {
+        let target = McpControlGroupArguments {
             robot_id: arguments.robot_id,
-            arm: arguments.arm,
+            control_group: arguments.control_group,
         };
         self.run_command(
             caller,
@@ -209,7 +210,7 @@ impl RobotToolServer {
     pub(super) async fn make_safe(
         &self,
         caller: &Caller,
-        target: McpArmArguments,
+        target: McpControlGroupArguments,
         command: ControlCommand,
     ) -> Result<CallToolResult, ToolRefusal> {
         self.run_command(caller, target, None, command).await
@@ -223,7 +224,7 @@ impl RobotToolServer {
         let arguments: McpPreviewPoseArguments = parse_arguments(normalized(arguments)?)?;
         let robot_id = parse_robot_id(&arguments.robot_id)?;
         let request = PosePreviewBatchRequest {
-            arm: arguments.arm,
+            control_group: arguments.control_group,
             poses: arguments
                 .poses
                 .into_iter()
@@ -276,7 +277,7 @@ impl RobotToolServer {
     pub(super) async fn rehome(
         &self,
         caller: &Caller,
-        arguments: McpConnectedArmArguments,
+        arguments: McpConnectedControlGroupArguments,
         job_trace: Option<JobTraceContext>,
     ) -> Result<CallToolResult, ToolRefusal> {
         let target = McpJobTarget {
@@ -284,10 +285,13 @@ impl RobotToolServer {
             connection_id: arguments.connection_id,
         };
         let job = Job {
-            steps: vec![JobStep::single(&arguments.arm, ArmCommand::Rehome)],
+            steps: vec![JobStep::single(
+                &arguments.control_group,
+                ControlGroupCommand::Rehome,
+            )],
         };
         let job_run = JobSubmission {
-            purpose: "Return the arm home".into(),
+            purpose: "Return the control group home".into(),
             job,
             trace: job_trace,
         };

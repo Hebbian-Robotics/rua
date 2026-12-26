@@ -25,7 +25,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 
 use crate::recording::{RecordingConfiguration, RecordingManager, SharedRecordingNotice};
-use crate::web_types::{Refusal, ServedArms, refusal};
+use crate::web_types::{Refusal, ServedControlGroups, refusal};
 use hebbian_contracts::{
     CameraInvite, CameraInviteRequest, CameraName, CameraPublishRequest, ServerCapabilities,
     SharedCameraAccess,
@@ -742,7 +742,7 @@ fn publishing_room(access: &Access, name: &str) -> Result<String, Refusal> {
         Some(grant) if grant.camera.role.publishes() => Ok(grant.camera.room.clone()),
         Some(_) => Err(refusal(
             StatusCode::FORBIDDEN,
-            "This arm can only view the shared camera",
+            "This control group can only view the shared camera",
         )),
         None => Ok(access.room.clone()),
     }
@@ -788,7 +788,7 @@ async fn create_camera_invite(
 pub struct Mounted {
     pub recording: RecordingManager,
     pub recording_library: recordings::RecordingLibrary,
-    pub arms: ServedArms,
+    pub control_groups: ServedControlGroups,
     camera_proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
     shared_camera_grants: Arc<SharedCameraGrants>,
     publisher_revocation: Option<(Credentials, tokio::runtime::Handle)>,
@@ -903,8 +903,8 @@ impl Mounted {
         }
     }
 
-    pub fn attach_arms(&self, arms: &BTreeMap<String, LinkHandle>) {
-        let _ = self.arms.set(arms.clone());
+    pub fn attach_control_groups(&self, control_groups: &BTreeMap<String, LinkHandle>) {
+        let _ = self.control_groups.set(control_groups.clone());
     }
 }
 
@@ -982,7 +982,7 @@ pub fn mount_with_telemetry(
     // WHY: The manager spawns its recording announcer, so it needs the server's runtime.
     let _runtime = runtime.enter();
     let manager = RecordingManager::new(recording, telemetry, controller_available);
-    let arms = ServedArms::default();
+    let control_groups = ServedControlGroups::default();
     let recording_manager = manager.clone();
     let upload_manager = manager.clone();
     let recording_library = recording_library
@@ -1005,7 +1005,7 @@ pub fn mount_with_telemetry(
     let router =
         live_camera_routes(
             access,
-            arms.clone(),
+            control_groups.clone(),
             proxy.clone(),
             settings.disable_camera_forwarding,
             assignment,
@@ -1036,7 +1036,7 @@ pub fn mount_with_telemetry(
         Mounted {
             recording: manager,
             recording_library,
-            arms,
+            control_groups,
             camera_proxy: proxy,
             shared_camera_grants,
             publisher_revocation,
@@ -1046,7 +1046,7 @@ pub fn mount_with_telemetry(
 
 fn live_camera_routes(
     access: Arc<Access>,
-    arms: ServedArms,
+    control_groups: ServedControlGroups,
     proxy: Option<Arc<crate::camera_proxy::CameraProxy>>,
     disable_camera_forwarding: bool,
     assignment: Option<AssignmentCheck>,
@@ -1061,10 +1061,16 @@ fn live_camera_routes(
         )
         .with_state(access);
     let camera_routes = if disable_camera_forwarding {
-        grants.merge(crate::camera_proxy::observation_router(arms, None))
+        grants.merge(crate::camera_proxy::observation_router(
+            control_groups,
+            None,
+        ))
     } else {
         grants
-            .merge(crate::camera_proxy::observation_router(arms, proxy.clone()))
+            .merge(crate::camera_proxy::observation_router(
+                control_groups,
+                proxy.clone(),
+            ))
             .merge(crate::camera_proxy::router(proxy))
     };
     // INVARIANT: Only a current assignment may issue new grants or expose live captures.

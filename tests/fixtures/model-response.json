@@ -126,7 +126,7 @@
         "accepted_unix_nano": "1000000000",
         "checkpoints": [],
         "command": {
-          "group_id": null,
+          "synchronized_move_id": null,
           "joint_speed": 1.0,
           "kind": "move",
           "path_limited": null,
@@ -161,7 +161,7 @@
         "accepted_unix_nano": "1000000000",
         "checkpoints": [],
         "command": {
-          "group_id": null,
+          "synchronized_move_id": null,
           "joint_speed": 1.0,
           "kind": "move",
           "path_limited": {
@@ -192,7 +192,7 @@
         "accepted_unix_nano": "1000000000",
         "checkpoints": [],
         "command": {
-          "group_id": null,
+          "synchronized_move_id": null,
           "joint_speed": 1.0,
           "kind": "move",
           "path_limited": null,
@@ -221,7 +221,7 @@
         "accepted_unix_nano": "1000000000",
         "checkpoints": [],
         "command": {
-          "group_id": null,
+          "synchronized_move_id": null,
           "joint_speed": 1.0,
           "kind": "move",
           "path_limited": null,

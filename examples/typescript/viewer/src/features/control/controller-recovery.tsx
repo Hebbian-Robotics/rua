@@ -157,8 +157,8 @@ function ControllerGroupRecovery({
         {status.phase === "waiting_for_guard"
           ? "Waiting for the safety guard to release the connection."
           : status.guard_released
-            ? "The previous controller and any guard have exited. Motor torque cannot be confirmed until the arm is checked."
-            : "The safety guard may be supervising the arm. Motor torque cannot be confirmed."}
+            ? "The previous controller and any guard have exited. Motor torque cannot be confirmed until the control group is checked."
+            : "The safety guard may be supervising the control group. Motor torque cannot be confirmed."}
       </p>
       {report && (
         <p className="m-0">Latest controller or guard report: {report}</p>
@@ -172,7 +172,7 @@ function ControllerGroupRecovery({
               checked={supported}
               onChange={(event) => setSupported(event.currentTarget.checked)}
             />
-            I have supported the arms in {group}.
+            I have supported the control_groups in {group}.
           </label>
           <Button
             variant="outline"
@@ -183,7 +183,7 @@ function ControllerGroupRecovery({
             {reconnect.isPending ? "Requesting…" : `Reconnect ${group}`}
           </Button>
           <p className="m-0">
-            If the arm still cannot reconnect, check its power and USB
+            If the control_group still cannot reconnect, check its power and USB
             connection. After supporting it, power cycle it if needed.
           </p>
         </>

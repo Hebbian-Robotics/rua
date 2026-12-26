@@ -4,9 +4,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
-use crate::wire::{AssignedArm, ControllerModel};
+use crate::wire::{AssignedControlGroup, ControllerModel};
 
-impl AssignedArm {
+impl AssignedControlGroup {
     pub fn expected_model_digest(&self) -> anyhow::Result<[u8; 32]> {
         self.model_digest
             .as_slice()
@@ -95,21 +95,21 @@ pub fn install_assets(
     let mut input: ControllerConfigInput = serde_json::from_slice(config_json)?;
     ensure!(
         input.urdf == "model.urdf" && paths.contains(Path::new("model.urdf")),
-        "Assigned arm is missing its URDF"
+        "Assigned control group is missing its URDF"
     );
     let urdf = assets_directory.join("model.urdf");
     let model = urdf_rs::read_file(&urdf)?;
     for mesh in mesh_paths(&model) {
         ensure!(
             paths.contains(relative_asset(mesh)?),
-            "Assigned arm is missing a URDF mesh"
+            "Assigned control group is missing a URDF mesh"
         );
     }
     input.urdf = urdf.to_string_lossy().into_owned();
     if let Some(policy) = &mut input.policy {
         ensure!(
             policy.onnx == "policy.onnx" && paths.contains(Path::new("policy.onnx")),
-            "Assigned arm is missing its policy model"
+            "Assigned control group is missing its policy model"
         );
         policy.onnx = assets_directory
             .join("policy.onnx")

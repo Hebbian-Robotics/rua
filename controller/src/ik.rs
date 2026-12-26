@@ -5,7 +5,7 @@ pub use hebbian_robot_geometry::ik::{
 };
 
 #[cfg(feature = "host")]
-pub(crate) fn solver_for_arm(
+pub(crate) fn solver_for_control_group(
     config: &ControllerConfig,
     robot: &Robot,
 ) -> anyhow::Result<Option<IkSolver>> {

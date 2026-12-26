@@ -54,7 +54,7 @@ pub(super) fn run(
 ) -> anyhow::Result<()> {
     ensure!(
         target.endpoint.uri().scheme_str() == Some("https"),
-        "Fetching arm configuration requires HTTPS"
+        "Fetching control group configuration requires HTTPS"
     );
     let address = socket::socket_path(directory)?;
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
@@ -114,8 +114,8 @@ async fn connect(
         fetch_controller_manifest(channel.clone(), &target.credential, CONFIGURATION_LIMIT).await?;
     let id = validate_assignment(&configuration)?;
     let mut cached = BTreeSet::new();
-    for arm in &configuration.arms {
-        let digest = arm.expected_model_digest()?;
+    for control_group in &configuration.control_groups {
+        let digest = control_group.expected_model_digest()?;
         if cached.insert(digest) {
             cached_controller_model(
                 channel,
@@ -133,9 +133,9 @@ async fn connect(
         &target.credential,
         instance,
         configuration
-            .arms
+            .control_groups
             .iter()
-            .map(|arm| arm.name.clone())
+            .map(|control_group| control_group.name.clone())
             .collect(),
         id,
         crate::host_identity::local_board_serial().map(|serial| serial.to_string()),

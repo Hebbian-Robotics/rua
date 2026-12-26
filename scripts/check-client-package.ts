@@ -58,15 +58,15 @@ if (apiUrl) {
   const connection = await connectRobot(apiUrl);
   try {
     const state = await connection.state();
-    assert.equal(state.arms.length, 1);
-    assert.equal(state.arms[0].mode, "holding");
+    assert.equal(state.control_groups.length, 1);
+    assert.equal(state.control_groups[0].mode, "holding");
     const observation = await connection.captureObservation({
       required_cameras: ["sim_overview"],
-      wait: { arm: state.arms[0].arm, timeout_milliseconds: 5000 },
+      wait: { control_group: state.control_groups[0].control_group, timeout_milliseconds: 5000 },
     });
     assert.equal(observation.status, "observation_captured");
-    assert.equal(observation.state.arms[0].mode, "holding");
-    assert.deepEqual(observation.state.arms[0].interlocks, []);
+    assert.equal(observation.state.control_groups[0].mode, "holding");
+    assert.deepEqual(observation.state.control_groups[0].interlocks, []);
     const jpeg = Buffer.from(observation.cameras.sim_overview.jpeg_base64, "base64");
     assert.equal(jpeg.readUInt16BE(0), 0xffd8);
     assert.equal(await connection.recordingEnabled(), false);

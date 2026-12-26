@@ -36,7 +36,7 @@ test("parses the API, robot, camera and model flags with a hyphenated task after
   expect(apiUrl).toBe("http://server:8792");
   expect(robot).toBe("bench");
   expect(config).toMatchObject({
-    arm: "follower",
+    control_group: "follower",
     task: "--pick up the cube",
     cameras: ["chest", "wrist_l", "phone_a"],
     provider: "openai",
@@ -149,7 +149,7 @@ test("bad input is refused with a message", () => {
   ).toThrow(/unknown option.*--take-over/i);
   expect(() =>
     parseCommandLine(["--provider", "openai", "--model", "gpt-example"], {}),
-  ).toThrow("Pass <task> or <arm> <task>");
+  ).toThrow("Pass <task> or <control group> <task>");
   expect(() =>
     parseCommandLine(
       [
@@ -157,14 +157,16 @@ test("bad input is refused with a message", () => {
         "openai",
         "--model",
         "gpt-example",
-        "--arm",
+        "--control-group",
         "left",
         "right",
         "Wave",
       ],
       {},
     ),
-  ).toThrow("Choose the arm either with --arm or before the task");
+  ).toThrow(
+    "Choose the control group either with --control-group or before the task",
+  );
   expect(() =>
     parseCommandLine(["--provider", "mistral", "a", "t"], {}),
   ).toThrow(/--provider.*mistral/);

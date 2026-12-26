@@ -367,7 +367,7 @@ impl RobotSession {
                 self.origin.clone(),
             ))
         });
-        // WHY: Arm requests can use the current token while it is valid.
+        // WHY: Control group requests can use the current token while it is valid.
         if remaining_seconds > 0 {
             return Ok(session.access_token);
         }

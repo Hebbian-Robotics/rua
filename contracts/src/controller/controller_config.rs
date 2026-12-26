@@ -60,7 +60,7 @@ pub struct MotionLimits {
     pub jerk_limit: f64,
     pub settled_error_radians: f64,
     pub settle_dwell_seconds: f64,
-    /// After the reference stops, how long the arm may take to come within
+    /// After the reference stops, how long the control group may take to come within
     /// `settled_error_radians` before the move ends as stopped short.
     pub settle_timeout_seconds: f64,
 }
@@ -75,7 +75,7 @@ impl MotionLimits {
     }
 }
 
-/// How the guard process watches the arm if the controller stops: the timings of
+/// How the guard process watches the control group if the controller stops: the timings of
 /// the profile's `guard` section.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -84,13 +84,13 @@ pub struct GuardConfig {
     pub heartbeat_timeout_seconds: f64,
     /// How often the guard checks a hold it supervises.
     pub poll_seconds: f64,
-    /// A supervised hold ends after this long, so an abandoned arm is never
+    /// A supervised hold ends after this long, so an abandoned control group is never
     /// energized forever.
     pub hold_limit_seconds: f64,
 }
 
-/// What enabling checks: the arm must not move while it is checked and while torque
-/// goes on, so a bumped or backdriven arm is refused rather than held in a new place.
+/// What enabling checks: the control group must not move while it is checked and while torque
+/// goes on, so a bumped or backdriven control group is refused rather than held in a new place.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EnableChecks {
@@ -120,7 +120,7 @@ pub struct PolicyConfig {
     pub preview_lag_seconds: f64,
     pub onnx: String,
     /// A joint whose target the policy holds at the full lead while it moves no faster than
-    /// the settled speed for longer than this has stalled, and the arm trips.
+    /// the settled speed for longer than this has stalled, and the control group trips.
     pub stall_seconds: f64,
     /// The URDF link whose pose the policy tracks.
     pub tool_link: String,
@@ -129,7 +129,7 @@ pub struct PolicyConfig {
     pub orientation_tolerance_radians: f64,
 }
 
-/// An external simulator stands in for the arm: it connects to the arm's plant
+/// An external simulator connects to the control group's plant
 /// socket (`NAME.plant.sock` in the socket directory) and drives time. See
 /// `sim_plant.rs`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -137,7 +137,7 @@ pub struct PolicyConfig {
 pub struct SimPlantConfig {
     /// How long the controller waits for the simulator to connect at startup.
     pub connect_timeout_seconds: f64,
-    /// How long a simulator may take to answer one step before the arm trips.
+    /// How long a simulator may take to answer one step before the control group trips.
     pub reply_timeout_seconds: f64,
     /// Whether simulated time follows the wall clock (the default, which the
     /// server's own timeouts assume), or runs as fast as the simulator replies,
@@ -150,7 +150,7 @@ fn default_real_time() -> bool {
     true
 }
 
-/// A fixed placement of an arm's base: a position, and a turn about the world's
+/// A fixed placement of a control group's base: a position, and a turn about the world's
 /// vertical axis.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -188,7 +188,7 @@ pub struct BackendConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ControllerConfigInput {
-    /// The robot description, and the joints the controller drives: the arm's in
+    /// The robot description, and the joints the controller drives: the control group's in
     /// order, then the gripper's when it has one.
     pub urdf: String,
     pub driven_joints: Vec<String>,
@@ -220,7 +220,7 @@ pub struct ControllerConfigInput {
     /// preserving the tool approach. Absent when the robot has no such model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jaw_yaw_roll_joint: Option<String>,
-    /// Where the arm's URDF root sits in the server's world frame; inverse
+    /// Where the control group's URDF root sits in the server's world frame; inverse
     /// kinematics takes and gives tool poses in that frame. `None` when the two
     /// frames are the same.
     #[serde(default)]
@@ -228,7 +228,7 @@ pub struct ControllerConfigInput {
     /// `None` when no policy is loaded; pose goals are then refused.
     #[serde(default)]
     pub policy: Option<PolicyConfig>,
-    /// `None` when the arm has no gripper; gripper goals are then refused.
+    /// `None` when the control group has no gripper; gripper goals are then refused.
     #[serde(default)]
     pub gripper: Option<GripperLimits>,
     /// Where each run writes its cycle trace; always on, this is the only setting.
@@ -264,14 +264,14 @@ pub struct ControllerConfigInput {
     pub server: Option<RobotSetupDescription>,
 }
 
-/// What clients are told about the robot, the same for every arm.
+/// What clients are told about the robot, the same for every control group.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RobotSetupDescription {
     pub robot: String,
     /// Layout, frames and orientation hints for a model.
     pub description: String,
-    /// The arm's joints, without any arm prefix, in order.
+    /// The control group's joints, without any control group prefix, in order.
     pub joint_names: Vec<String>,
 }
 

@@ -230,7 +230,7 @@ mod tests {
         let robot = |id: &str, alias: &str| {
             serde_json::json!({
                 "id": id, "workspace_id": "lab", "alias": alias, "location_name": null,
-                "arms": [], "cameras": null, "readiness": "ready",
+                "control_groups": [], "cameras": null, "readiness": "ready",
                 "reservation": "available", "can_control": true
             })
         };

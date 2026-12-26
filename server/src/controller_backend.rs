@@ -18,7 +18,9 @@ use hebbian_rua_so101::driver::{
 use crate::timing::bus_timing_json;
 
 mod setup;
-pub(crate) use setup::{ControllerArm, HardwareGroup, PlantOptions, PlantStartup, ReadyArms};
+pub(crate) use setup::{
+    ControllerControlGroup, HardwareGroup, PlantOptions, PlantStartup, ReadyControlGroups,
+};
 
 pub(crate) trait ControllerPlant: Plant {
     fn bus_timing(&self) -> Option<serde_json::Value> {

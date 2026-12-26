@@ -14,8 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ArmRecord, GripperOpening, JointSpeed, ObservationFrame, PoseOrientation, PoseProjection,
-    RejectionReason, Waypoint,
+    ControlGroupRecord, GripperOpening, JointSpeed, ObservationFrame, PoseOrientation,
+    PoseProjection, RejectionReason, Waypoint,
 };
 
 /// A one-time code for enrolling a controller.
@@ -25,57 +25,57 @@ pub struct ControllerPairingCode {
     pub code: String,
 }
 
-/// An immediate control for one arm.
+/// An immediate control for one control group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ControlCommand {
     /// Preflight, then power the motors holding their present pose.
     #[schemars(title = "EnableControl")]
     Enable,
-    /// Approve recovery after inspecting and supporting the arm.
+    /// Approve recovery after inspecting and supporting the control group.
     #[schemars(title = "ApproveRecoveryControl")]
     ApproveRecovery,
-    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// Stop, return to the rest pose, then turn torque off. If the control group cannot
     /// reach its rest pose, it stays powered and the command is refused.
     #[schemars(title = "DisableControl")]
     Disable {
-        /// Turn torque off where the arm is. An unsupported arm will fall.
+        /// Turn torque off where the control group is. An unsupported control group will fall.
         #[serde(default)]
         immediately: bool,
     },
-    /// End the active motion with outcome stopped and hold where the arm is.
+    /// End the active motion with outcome stopped and hold where the control group is.
     #[schemars(title = "StopControl")]
     Stop,
-    /// Acknowledge a fault; the arm is already disabled.
+    /// Acknowledge a fault; the control group is already disabled.
     #[schemars(title = "ClearFaultControl")]
     ClearFault,
 }
 
-/// A command for one arm.
+/// A command for one control group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RobotCommand {
     /// Preflight, then power the motors holding their present pose.
     #[schemars(title = "EnableCommand")]
     Enable,
-    /// Approve recovery after inspecting and supporting the arm.
+    /// Approve recovery after inspecting and supporting the control group.
     #[schemars(title = "ApproveRecoveryCommand")]
     ApproveRecovery,
-    /// Stop, return to the rest pose, then turn torque off. If the arm cannot
+    /// Stop, return to the rest pose, then turn torque off. If the control group cannot
     /// reach its rest pose, it stays powered and the command is refused.
     #[schemars(title = "DisableCommand")]
     Disable {
-        /// Turn torque off where the arm is. An unsupported arm will fall.
+        /// Turn torque off where the control group is. An unsupported control group will fall.
         #[serde(default)]
         immediately: bool,
     },
-    /// End the active motion with outcome stopped and hold where the arm is.
+    /// End the active motion with outcome stopped and hold where the control group is.
     #[schemars(title = "StopCommand")]
     Stop,
-    /// Acknowledge a fault; the arm is already disabled.
+    /// Acknowledge a fault; the control group is already disabled.
     #[schemars(title = "ClearFaultCommand")]
     ClearFault,
-    /// Return to the joint pose and gripper opening saved when the arm was enabled.
+    /// Return to the joint pose and gripper opening saved when the control group was enabled.
     #[schemars(title = "RehomeCommand")]
     Rehome,
     /// Move to joint angles, one per joint in the state's order.
@@ -85,11 +85,11 @@ pub enum RobotCommand {
         /// Peak joint speed in rad/s; clamped to the profile's maximum.
         #[serde(default)]
         max_joint_speed: Option<JointSpeed>,
-        /// Joint acceleration cap in rad/s²; defaults to the arm profile.
+        /// Joint acceleration cap in rad/s²; defaults to the control group profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
         max_joint_acceleration: Option<f64>,
-        /// Joint jerk cap in rad/s³; defaults to the arm profile.
+        /// Joint jerk cap in rad/s³; defaults to the control group profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
         max_joint_jerk: Option<f64>,
@@ -101,21 +101,21 @@ pub enum RobotCommand {
         orientation: PoseOrientation,
         #[serde(default)]
         max_joint_speed: Option<JointSpeed>,
-        /// Joint acceleration cap in rad/s²; defaults to the arm profile.
+        /// Joint acceleration cap in rad/s²; defaults to the control group profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
         max_joint_acceleration: Option<f64>,
-        /// Joint jerk cap in rad/s³; defaults to the arm profile.
+        /// Joint jerk cap in rad/s³; defaults to the control group profile.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
         max_joint_jerk: Option<f64>,
     },
-    /// Open or close the gripper, 0 closed to 1 open, whether the arm is holding
+    /// Open or close the gripper, 0 closed to 1 open, whether the control group is holding
     /// or moving. It completes on arrival or on contact.
     #[schemars(title = "ServerSetGripperCommand")]
     SetGripper {
         opening: GripperOpening,
-        /// Peak gripper speed in rad/s; uses the arm default and maximum.
+        /// Peak gripper speed in rad/s; uses the control group default and maximum.
         #[serde(default)]
         max_joint_speed: Option<JointSpeed>,
     },
@@ -174,7 +174,7 @@ pub enum JobInput {
     Finish,
 }
 
-/// Submit one arm command with a client-generated operation identifier.
+/// Submit one control group command with a client-generated operation identifier.
 /// The server uses the identifier to recognize retries of the same submission.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -183,7 +183,7 @@ pub struct CommandSubmissionRequest {
     pub operation_id: String,
     /// The server instance the caller observed when creating this request.
     pub server_instance_id: String,
-    pub arm: String,
+    pub control_group: String,
     pub command: ControlCommand,
     #[serde(default)]
     pub expected_revision: Option<u64>,
@@ -191,25 +191,25 @@ pub struct CommandSubmissionRequest {
     pub trace_context: Option<crate::TraceContext>,
 }
 
-/// Move several arms together: every target is planned before any arm moves,
-/// one refusal refuses all, and when one arm ends without completing the others
-/// stop and hold. Grouped moves check modeled clearance among participating arms.
+/// Move several control groups together: every target is planned before any control group moves,
+/// one refusal refuses all, and when one control group ends without completing the others
+/// stop and hold. Grouped moves check modeled clearance among participating control groups.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MoveArmsCommand {
-    #[schemars(schema_with = "nonempty_arm_goals")]
+pub struct MoveControlGroupsCommand {
+    #[schemars(schema_with = "nonempty_control_group_goals")]
     pub goals: BTreeMap<String, Waypoint>,
     #[serde(default)]
     pub max_joint_speed: Option<JointSpeed>,
 }
 
-fn nonempty_arm_goals(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+fn nonempty_control_group_goals(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let mut schema = <BTreeMap<String, Waypoint>>::json_schema(generator);
     schema.insert("minProperties".into(), 1.into());
     schema
 }
 
-/// Where the arm's controller would take the tool toward a pose, without moving.
+/// Where the group's controller would take the tool toward a pose, without moving.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewPose {
@@ -220,21 +220,21 @@ pub struct PreviewPose {
     /// Requested peak joint speed in rad/s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_joint_speed: Option<JointSpeed>,
-    /// Joint acceleration cap in rad/s²; defaults to the arm profile.
+    /// Joint acceleration cap in rad/s²; defaults to the control group profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
     pub max_joint_acceleration: Option<f64>,
-    /// Joint jerk cap in rad/s³; defaults to the arm profile.
+    /// Joint jerk cap in rad/s³; defaults to the control group profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("exclusiveMinimum" = 0.0, "x-omit-when-none" = true))]
     pub max_joint_jerk: Option<f64>,
 }
 
-/// Independent pose candidates for one arm; identifiers are supplied by the caller.
+/// Independent pose candidates for one control group; identifiers are supplied by the caller.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PosePreviewBatchRequest {
-    pub arm: String,
+    pub control_group: String,
     /// At least one independent candidate.
     #[schemars(length(min = 1))]
     pub poses: Vec<PosePreviewCandidate>,
@@ -264,13 +264,13 @@ pub struct PosePreviewCandidateResult {
     pub answer: PreviewAnswer,
 }
 
-/// How a command was answered: accepted with its records (one per arm for
-/// `move_arms`), or refused, in which case nothing moved.
+/// How a command was answered: accepted with its records (one per control group for
+/// `move_control_groups`), or refused, in which case nothing moved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum CommandAnswer {
     #[schemars(title = "CommandAccepted")]
-    Accepted { records: Vec<ArmRecord> },
+    Accepted { records: Vec<ControlGroupRecord> },
     #[schemars(title = "CommandRefused")]
     Refused {
         reason: RejectionReason,
@@ -284,10 +284,10 @@ pub enum CommandAnswer {
 pub enum OperationStatus {
     Pending,
     Active {
-        records: Vec<ArmRecord>,
+        records: Vec<ControlGroupRecord>,
     },
     Finished {
-        records: Vec<ArmRecord>,
+        records: Vec<ControlGroupRecord>,
     },
     Refused {
         reason: RejectionReason,
@@ -302,7 +302,7 @@ pub enum OperationStatus {
 /// A terminal operation outcome and the event sequence of the state that reflects it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OperationCompletion {
-    pub records: Vec<ArmRecord>,
+    pub records: Vec<ControlGroupRecord>,
     /// Decimal server event sequence.
     pub state_sequence: String,
 }
@@ -311,14 +311,14 @@ pub struct OperationCompletion {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ObservationRequest {
-    /// With no arm selection, include every arm.
+    /// With no control group selection, include every control group.
     #[serde(default)]
-    pub arms: Vec<String>,
+    pub control_groups: Vec<String>,
     #[serde(default)]
     pub required_cameras: Vec<crate::SnapshotName>,
     #[serde(default)]
     pub optional_cameras: Vec<crate::SnapshotName>,
-    /// Wait for a selected arm and required cameras to recover.
+    /// Wait for a selected control group and required cameras to recover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<ObservationWait>,
 }
@@ -326,7 +326,7 @@ pub struct ObservationRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ObservationWait {
-    pub arm: String,
+    pub control_group: String,
     /// The maximum total wait, including camera capture.
     #[schemars(range(min = 1, max = 5000))]
     pub timeout_milliseconds: u32,
@@ -340,18 +340,18 @@ pub enum ObservationAnswer {
         cameras: BTreeMap<String, ObservationFrame>,
         missing_optional_cameras: Vec<String>,
     },
-    ObservationArmDisconnected {
-        arm: String,
+    ObservationControlGroupDisconnected {
+        control_group: String,
     },
     ObservationRevisionChanged {
-        arm: String,
+        control_group: String,
     },
     ObservationRequiredCameraUnavailable {
         camera: String,
     },
     ObservationRecoveryEnded {
-        arm: String,
-        mode: crate::ArmMode,
+        control_group: String,
+        mode: crate::ControlGroupMode,
     },
     ObservationWaitTimedOut,
 }
@@ -378,7 +378,7 @@ mod motion_value_tests {
         let mut submission = serde_json::json!({
             "operation_id": "operation",
             "server_instance_id": "server",
-            "arm": "arm",
+            "control_group": "arm",
             "command": {"kind": "stop"},
         });
         let request =

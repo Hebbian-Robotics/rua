@@ -65,7 +65,7 @@ def test_unpowered_actuators_release_and_powered_commands_restore_torque(
             </body>
           </worldbody>
           <actuator>
-            <position name="arm_servo" joint="arm" kp="100" kv="5"/>
+            <position name="control_group_servo" joint="arm" kp="100" kv="5"/>
             <position name="gripper_servo" joint="gripper" kp="100" kv="5"/>
           </actuator>
         </mujoco>
@@ -77,9 +77,9 @@ def test_unpowered_actuators_release_and_powered_commands_restore_torque(
             model,
             data,
             "arm",
-            plant.PlantArm(
+            plant.PlantControlGroup(
                 ["arm"],
-                ["arm_servo"],
+                ["control_group_servo"],
                 gripper_joint="gripper",
                 gripper_actuator="gripper_servo",
                 command_delay_seconds=0.01,

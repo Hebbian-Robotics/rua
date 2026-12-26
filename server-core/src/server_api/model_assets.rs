@@ -9,9 +9,13 @@ use super::http_state::ServerHttpState;
 
 pub(super) async fn read_model_asset(
     State(server_state): State<Arc<ServerHttpState>>,
-    UrlPath((arm, asset)): UrlPath<(String, String)>,
+    UrlPath((control_group, asset)): UrlPath<(String, String)>,
 ) -> Response {
-    let Some(link) = server_state.runtime.arms().and_then(|arms| arms.get(&arm)) else {
+    let Some(link) = server_state
+        .runtime
+        .control_groups()
+        .and_then(|control_groups| control_groups.get(&control_group))
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let urdf = link.config().urdf.clone();
@@ -69,7 +73,7 @@ mod tests {
     fn serves_the_control_model_and_its_referenced_meshes_without_exposing_other_files() {
         let directory = std::env::temp_dir().join(format!(
             "model-assets-{}",
-            hebbian_rua_controller::arm::new_identifier()
+            hebbian_rua_controller::control_group::new_identifier()
         ));
         std::fs::create_dir_all(directory.join("meshes")).unwrap();
         let urdf = directory.join("selected.urdf");

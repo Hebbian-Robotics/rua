@@ -1,6 +1,6 @@
 use super::{Runner, ShutdownReturn, WRITE_PERMIT};
-use crate::arm::Now;
 use crate::config::ControllerConfig;
+use crate::control_group::Now;
 use crate::limits::{Trip, check_effort, max_joint_deviation};
 use crate::motion_values::MeasuredPositions;
 use crate::plant::{Feedback, Plant};
@@ -87,7 +87,7 @@ impl<P: Plant> Runner<'_, P> {
         if let Err(error) = config.recovery_limits().clamp(initial_positions.as_slice()) {
             return Err(match error {
                 RecoveryRefusal::OutsideRecovery { .. } => anyhow::anyhow!(
-                    "{error}; move the arm inside its limits by hand before enabling"
+                    "{error}; move the control group inside its limits by hand before enabling"
                 ),
                 error @ (RecoveryRefusal::WrongJointCount { .. }
                 | RecoveryRefusal::NotFinite { .. }) => anyhow::anyhow!(error),
@@ -160,7 +160,7 @@ impl<P: Plant> Runner<'_, P> {
             EnableDecision::Confirmed => {
                 self.state.power_up(&fresh.positions, fresh.gripper_angle);
                 self.state
-                    .arm()
+                    .control_group()
                     .enabled(&fresh.positions, fresh.gripper_angle, now);
             }
         }
@@ -170,12 +170,12 @@ impl<P: Plant> Runner<'_, P> {
 
     pub(in crate::control_loop) fn fail_enable(&mut self, reason: &str, now: Now) {
         self.startup_hold = None;
-        // INVARIANT: A refused preflight leaves the arm disabled; release what the
+        // INVARIANT: A refused preflight leaves the control group disabled; release what the
         // attempt may have left on.
         let detail = format!("Enable failed: {reason}");
         match self.plant.release(&WRITE_PERMIT) {
-            Ok(()) => self.state.arm().failed(&detail, now),
-            Err(failure) => self.state.arm().enter_fault(
+            Ok(()) => self.state.control_group().failed(&detail, now),
+            Err(failure) => self.state.control_group().enter_fault(
                 &detail,
                 &[format!("Could not confirm torque release: {failure:#}")],
                 now,
@@ -187,27 +187,27 @@ impl<P: Plant> Runner<'_, P> {
         match self.plant.release(&WRITE_PERMIT) {
             Ok(()) => {
                 self.state.power_down();
-                self.state.arm().released(&[], now);
+                self.state.control_group().released(&[], now);
             }
             Err(failure) => {
-                // ROBOT-SAFETY: Failed torque-off leaves motor power unconfirmed; fault the arm
+                // ROBOT-SAFETY: Failed torque-off leaves motor power unconfirmed; fault the control group
                 // and record the trip so shutdown or disable never looks like a clean release.
                 let detail = format!("Could not confirm torque release: {failure:#}");
                 self.report.trip.get_or_insert_with(|| detail.clone());
                 (self.publish_log)(LoggedEvent::tripped(detail.clone()));
                 self.state.power_down();
-                self.state.arm().enter_fault(&detail, &[], now);
+                self.state.control_group().enter_fault(&detail, &[], now);
             }
         }
     }
 
-    // ROBOT-SAFETY: On shutdown, with nothing left to carry out: return to where the arm
+    // ROBOT-SAFETY: On shutdown, with nothing left to carry out: return to where the control group
     // rested unpowered, then release.
     pub(super) fn shutdown_step(&mut self, now: Now) -> bool {
-        if !self.state.arm().shutdown_requested() || !self.state.powered() {
+        if !self.state.control_group().shutdown_requested() || !self.state.powered() {
             return false;
         }
-        let poses = self.state.arm().poses().cloned();
+        let poses = self.state.control_group().poses().cloned();
         let Some(poses) = poses else {
             self.release(now);
             return true;
@@ -219,16 +219,16 @@ impl<P: Plant> Runner<'_, P> {
             return true;
         }
         self.state.shutdown_return = ShutdownReturn::Attempted;
-        self.state.arm().allow_shutdown_return();
+        self.state.control_group().allow_shutdown_return();
         let motion = self
             .config
             .recovery_limits()
             .clamp(&poses.rest)
             .map_err(anyhow::Error::from)
-            .and_then(|home_target| self.state.arm().shutdown_return_plan(home_target))
+            .and_then(|home_target| self.state.control_group().shutdown_return_plan(home_target))
             .and_then(|plan| self.state.start_motion(plan));
         match motion {
-            Ok(()) => self.state.arm().begin_moving(),
+            Ok(()) => self.state.control_group().begin_moving(),
             Err(_) => self.release(now),
         }
         false

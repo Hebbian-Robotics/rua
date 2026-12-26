@@ -16,17 +16,17 @@ use crate::target::Target;
 
 #[derive(Parser)]
 #[command(
-    name = "arms",
-    bin_name = "rua arms",
-    about = "Discover robots and the arms assigned to your workspaces"
+    name = "control-groups",
+    bin_name = "rua control-groups",
+    about = "Discover robots and the control groups assigned to your workspaces"
 )]
-struct HostedArms {
+struct HostedControlGroups {
     #[command(subcommand)]
-    command: ArmsCommand,
+    command: ControlGroupsCommand,
 }
 
 #[derive(Subcommand)]
-enum ArmsCommand {
+enum ControlGroupsCommand {
     /// List the robots you can use, with your aliases.
     Robots {
         /// Only robots in this workspace, by name or ID.
@@ -44,7 +44,7 @@ enum ArmsCommand {
         #[arg(long, env = "RUA_API_URL")]
         api_url: Option<String>,
     },
-    /// List your workspaces' arms and the robots that serve them.
+    /// List your workspaces' control groups and the robots that serve them.
     List {
         /// Only this workspace, by name or ID.
         #[arg(long)]
@@ -56,23 +56,24 @@ enum ArmsCommand {
 }
 
 pub(super) async fn run(arguments: impl IntoIterator<Item = OsString>) -> ExitCode {
-    let parsed = HostedArms::command()
+    let parsed = HostedControlGroups::command()
         .no_binary_name(true)
         .get_matches_from(arguments);
-    run_arms_matches(&parsed).await
+    run_control_groups_matches(&parsed).await
 }
 
-pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
-    let arguments = HostedArms::from_arg_matches(parsed).unwrap_or_else(|error| error.exit());
+pub(super) async fn run_control_groups_matches(parsed: &clap::ArgMatches) -> ExitCode {
+    let arguments =
+        HostedControlGroups::from_arg_matches(parsed).unwrap_or_else(|error| error.exit());
     let result: Result<_, Failure> = async {
         let api_url = match &arguments.command {
-            ArmsCommand::List { api_url, .. }
-            | ArmsCommand::Robots { api_url, .. }
-            | ArmsCommand::Alias { api_url, .. } => api_url.as_deref(),
+            ControlGroupsCommand::List { api_url, .. }
+            | ControlGroupsCommand::Robots { api_url, .. }
+            | ControlGroupsCommand::Alias { api_url, .. } => api_url.as_deref(),
         };
         let target = Target::resolve(api_url, None).await?;
         crate::target::with_api(&target.api_url, async |api| match arguments.command {
-            ArmsCommand::Robots { workspace, .. } => {
+            ControlGroupsCommand::Robots { workspace, .. } => {
                 let mut robots = api.list_robots().await?;
                 if let Some(workspace) = workspace {
                     let workspace = resolve_workspace(api, &workspace).await?.to_string();
@@ -80,22 +81,24 @@ pub(super) async fn run_arms_matches(parsed: &clap::ArgMatches) -> ExitCode {
                 }
                 json_value(&robots)
             }
-            ArmsCommand::Alias { robot, alias, .. } => {
+            ControlGroupsCommand::Alias { robot, alias, .. } => {
                 let robot = crate::target::find_robot(api, Some(&robot)).await?;
                 json_value(
                     &api.set_robot_alias(&robot.id, &SetRobotAliasRequest { alias })
                         .await?,
                 )
             }
-            ArmsCommand::List { workspace, .. } => {
-                let arms = match workspace {
+            ControlGroupsCommand::List { workspace, .. } => {
+                let control_groups = match workspace {
                     Some(workspace) => {
                         let workspace_id = resolve_workspace(api, &workspace).await?.to_string();
-                        api.list_workspace_arms(&workspace_id).await?.arms
+                        api.list_workspace_control_groups(&workspace_id)
+                            .await?
+                            .control_groups
                     }
-                    None => api.list_workspace_assignments().await?.arms,
+                    None => api.list_workspace_assignments().await?.control_groups,
                 };
-                json_value(&arms)
+                json_value(&control_groups)
             }
         })
         .await
@@ -323,8 +326,8 @@ pub(super) async fn run_auth_matches(parsed: &clap::ArgMatches) -> ExitCode {
 
 fn print_result(result: Result<serde_json::Value, Failure>) -> ExitCode {
     match result {
-        Ok(arms) => {
-            println!("{}", print_compactable(arms, true));
+        Ok(control_groups) => {
+            println!("{}", print_compactable(control_groups, true));
             ExitCode::SUCCESS
         }
         Err(failure) => {
@@ -338,8 +341,8 @@ pub(super) fn auth_command() -> clap::Command {
     HostedAuth::command()
 }
 
-pub(super) fn arms_command() -> clap::Command {
-    HostedArms::command()
+pub(super) fn control_groups_command() -> clap::Command {
+    HostedControlGroups::command()
 }
 
 #[derive(Parser)]
@@ -358,8 +361,11 @@ enum WorkspacesCommand {
     List,
     /// Create a workspace.
     Create { name: String },
-    /// Assign an arm to a workspace by name or ID.
-    AssignArm { workspace: String, arm_id: String },
+    /// Assign a control group to a workspace by name or ID.
+    AssignControlGroup {
+        workspace: String,
+        control_group_id: String,
+    },
     /// Invite an email on an instance that supports email invitations.
     Invite { workspace: String, email: String },
     /// Grant workspace access to an identity provider subject.
@@ -400,10 +406,15 @@ async fn run_workspace_command(arguments: HostedWorkspaces) -> Result<Value, Fai
                 None,
                 json!(hebbian_rua::contracts::CreateWorkspaceRequest { name }),
             ),
-            WorkspacesCommand::AssignArm { workspace, arm_id } => (
+            WorkspacesCommand::AssignControlGroup {
+                workspace,
+                control_group_id,
+            } => (
                 Some(workspace),
-                Some("arms"),
-                json!(hebbian_rua::contracts::AssignWorkspaceArmRequest { arm_id }),
+                Some("control-groups"),
+                json!(hebbian_rua::contracts::AssignWorkspaceControlGroupRequest {
+                    control_group_id
+                }),
             ),
             WorkspacesCommand::Invite { workspace, email } => (
                 Some(workspace),

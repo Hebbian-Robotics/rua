@@ -8,7 +8,9 @@ use ort::session::Session;
 use ort::value::Tensor;
 
 use crate::plant::Feedback;
-use crate::policy::{ArmLayout, LearnedPolicy, PolicyDefinition, ProfileLayout, TargetLeadLaw};
+use crate::policy::{
+    ControlGroupLayout, LearnedPolicy, PolicyDefinition, ProfileLayout, TargetLeadLaw,
+};
 
 // CONSTRAINT: The checkpoint's input and output vectors use this exact order.
 pub(crate) const JOINT_NAMES: [&str; 5] = [
@@ -113,13 +115,17 @@ struct HardwareBinding {
 impl HardwareBinding {
     // CONSTRAINT: The policy's goals are poses of the robot tool frame of the URDF it was trained on;
     // refuse an arm configured with another URDF.
-    fn require_urdf(&self, arm_urdf: &Path, arm_urdf_sha256: &str) -> anyhow::Result<()> {
+    fn require_urdf(
+        &self,
+        control_group_urdf: &Path,
+        control_group_urdf_sha256: &str,
+    ) -> anyhow::Result<()> {
         ensure!(
-            self.robot_urdf_sha256 == arm_urdf_sha256,
-            "The policy model is released for {} (URDF sha256 {}), but the arm is configured with {} (sha256 {arm_urdf_sha256})",
+            self.robot_urdf_sha256 == control_group_urdf_sha256,
+            "The policy model is released for {} (URDF sha256 {}), but the arm is configured with {} (sha256 {control_group_urdf_sha256})",
             self.hardware,
             self.robot_urdf_sha256,
-            arm_urdf.display()
+            control_group_urdf.display()
         );
         Ok(())
     }
@@ -191,7 +197,7 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn load(onnx_path: &Path, arm_urdf: &Path) -> anyhow::Result<Self> {
+    pub fn load(onnx_path: &Path, control_group_urdf: &Path) -> anyhow::Result<Self> {
         let environment = runtime_environment()?;
         // WHY: This compact 50 Hz MLP runs faster and in full float32 on CPU MLAS without
         // platform auto-selection splitting it across mixed-precision accelerator partitions.
@@ -205,9 +211,11 @@ impl Policy {
             .with_context(|| format!("Cannot load the policy model {}", onnx_path.display()))?;
         let (action_mapping, observation_joint_offset) = Self::check_metadata(&session)?;
         if let Some(binding) = Self::hardware_binding(&session)? {
-            let arm_urdf_bytes = std::fs::read(arm_urdf)
-                .with_context(|| format!("Cannot read the URDF {}", arm_urdf.display()))?;
-            binding.require_urdf(arm_urdf, &sha256_hex(&arm_urdf_bytes))?;
+            let control_group_urdf_bytes =
+                std::fs::read(control_group_urdf).with_context(|| {
+                    format!("Cannot read the URDF {}", control_group_urdf.display())
+                })?;
+            binding.require_urdf(control_group_urdf, &sha256_hex(&control_group_urdf_bytes))?;
         }
         Ok(Self {
             session,
@@ -460,13 +468,15 @@ impl PolicyDefinition for So101PoseV1 {
 
     fn validate_profile(&self, layout: &ProfileLayout<'_>) -> anyhow::Result<()> {
         ensure!(
-            layout.arm_count == 1 && layout.joint_names == JOINT_NAMES && !layout.has_base_poses,
+            layout.control_group_count == 1
+                && layout.joint_names == JOINT_NAMES
+                && !layout.has_base_poses,
             "Policy so101_pose_v1 requires one SO-101 arm with its {JOINT_COUNT} joints and an untransformed base"
         );
         Ok(())
     }
 
-    fn validate_arm(&self, layout: &ArmLayout<'_>) -> anyhow::Result<()> {
+    fn validate_control_group(&self, layout: &ControlGroupLayout<'_>) -> anyhow::Result<()> {
         let joint_count = layout.joint_count;
         let frequency_hertz = layout.frequency_hertz;
         ensure!(
@@ -632,13 +642,13 @@ mod tests {
             hardware: "so101-soft-gripper-camera".into(),
             robot_urdf_sha256: sha256_hex(b"<robot name=\"soft\"/>"),
         };
-        let arm_urdf = Path::new("robot.urdf");
+        let control_group_urdf = Path::new("robot.urdf");
         binding
-            .require_urdf(arm_urdf, &sha256_hex(b"<robot name=\"soft\"/>"))
+            .require_urdf(control_group_urdf, &sha256_hex(b"<robot name=\"soft\"/>"))
             .unwrap();
         assert!(
             binding
-                .require_urdf(arm_urdf, &sha256_hex(b"<robot name=\"stock\"/>"))
+                .require_urdf(control_group_urdf, &sha256_hex(b"<robot name=\"stock\"/>"))
                 .is_err()
         );
     }
@@ -647,9 +657,9 @@ mod tests {
     fn the_so101_policy_refuses_another_profile_layout_or_base_frame() {
         let so101_joints: Vec<String> =
             super::JOINT_NAMES.iter().map(ToString::to_string).collect();
-        let layout = |arm_count, joint_names: &[String], has_base_poses| {
+        let layout = |control_group_count, joint_names: &[String], has_base_poses| {
             So101PoseV1.validate_profile(&ProfileLayout {
-                arm_count,
+                control_group_count,
                 joint_names,
                 has_base_poses,
             })

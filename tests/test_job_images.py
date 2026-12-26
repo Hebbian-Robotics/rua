@@ -15,7 +15,7 @@ from hebbian_rua.client.llm.types import (
     RobotToolCall,
 )
 from hebbian_rua.client.rua_client import RuaClient
-from tests.fixture_server import ARM, running_server
+from tests.fixture_server import CONTROL_GROUP, running_server
 from tests.fixture_server_http import ROBOT_LISTING, ROBOT_PREFIX
 
 
@@ -66,11 +66,11 @@ def test_missing_camera_does_not_change_job_outcome_or_drop_other_images(
             RuaClient(server_url) as server,
             server.session(record=False),
         ):
-            robot = RobotTools(server, ARM, cameras=["missing", "front"])
+            robot = RobotTools(server, CONTROL_GROUP, cameras=["missing", "front"])
             observation = await robot.observe()
             assert set(observation.cameras) == {"front"}
             assert "Optional cameras unavailable: missing" in observation.text
-            required = RobotTools(server, ARM, required_cameras=["missing"])
+            required = RobotTools(server, CONTROL_GROUP, required_cameras=["missing"])
             with pytest.raises(RequiredCameraUnavailable, match="missing"):
                 await required.observe()
             missing = await robot.execute_one(

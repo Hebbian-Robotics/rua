@@ -191,7 +191,7 @@ impl ContinuousPath {
                 ensure!(
                     extrema.min >= minimum - CONTINUITY_RADIANS
                         && extrema.max <= maximum + CONTINUITY_RADIANS,
-                    "Continuous section {section}: joint {joint} goes outside the arm's limits"
+                    "Continuous section {section}: joint {joint} goes outside the control group's limits"
                 );
             }
         }

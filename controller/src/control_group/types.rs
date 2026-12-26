@@ -1,7 +1,9 @@
 use std::time::Instant;
 
 use crate::motion_values::JointSpeed;
-use hebbian_contracts::{ArmMode, JawClosingAxis, PathLimited, PoseLimited, RejectionReason};
+use hebbian_contracts::{
+    ControlGroupMode, JawClosingAxis, PathLimited, PoseLimited, RejectionReason,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -89,7 +91,7 @@ impl Now {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SynchronizedMoveMembership {
     pub id: crate::motion_values::SynchronizedMoveId,
-    pub arms: Vec<String>,
+    pub control_groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,7 +173,7 @@ pub(super) enum ShutdownState {
     ReturningToRest,
 }
 
-pub(super) struct ArmFault {
+pub(super) struct ControlGroupFault {
     pub(super) detail: String,
     pub(super) entered_at: Instant,
 }
@@ -180,27 +182,27 @@ pub(super) enum PowerState {
     Disabled,
     Holding(Poses),
     Moving(Poses),
-    Faulted(ArmFault),
-    Disconnected(ArmFault),
+    Faulted(ControlGroupFault),
+    Disconnected(ControlGroupFault),
     Reconnected,
 }
 
 impl PowerState {
-    pub(super) fn mode(&self) -> ArmMode {
+    pub(super) fn mode(&self) -> ControlGroupMode {
         match self {
-            Self::Disabled => ArmMode::Disabled,
-            Self::Holding(_) => ArmMode::Holding,
-            Self::Moving(_) => ArmMode::Moving,
-            Self::Faulted(_) => ArmMode::Faulted,
-            Self::Disconnected(_) => ArmMode::Disconnected,
-            Self::Reconnected => ArmMode::Reconnected,
+            Self::Disabled => ControlGroupMode::Disabled,
+            Self::Holding(_) => ControlGroupMode::Holding,
+            Self::Moving(_) => ControlGroupMode::Moving,
+            Self::Faulted(_) => ControlGroupMode::Faulted,
+            Self::Disconnected(_) => ControlGroupMode::Disconnected,
+            Self::Reconnected => ControlGroupMode::Reconnected,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct Poses {
-    // ROBOT-SAFETY: Where the arm rested unpowered; shutdown returns there before releasing.
+    // ROBOT-SAFETY: Where the control group rested unpowered; shutdown returns there before releasing.
     pub rest: Vec<f64>,
     pub rest_gripper_angle: Option<f64>,
     pub hold: Vec<f64>,

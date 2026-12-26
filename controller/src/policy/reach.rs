@@ -1,4 +1,4 @@
-use crate::arm::ReachGoal;
+use crate::control_group::ReachGoal;
 use nalgebra::Isometry3;
 
 pub(crate) struct ActiveReach {

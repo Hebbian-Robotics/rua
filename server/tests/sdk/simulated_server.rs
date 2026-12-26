@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use hebbian_rua::{Error, RuaClient};
 use hebbian_rua_controller::control_link::Link;
-use hebbian_rua_controller::control_loop::{ArmSetup, run_arms};
+use hebbian_rua_controller::control_loop::{ControlGroupSetup, run_control_groups};
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_controller::plant::Plant;
 use hebbian_rua_core::runtime::JobRuntime;
@@ -18,7 +18,7 @@ use hebbian_rua_server::web::{self, WebSettings};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-pub const ARM: &str = "arm";
+pub const CONTROL_GROUP: &str = "arm";
 pub const REST: [f64; 5] = [0.0, -0.5, 0.5, 0.0, 0.0];
 pub const SIMULATED_ROBOT_ID: &str = "00000000-0000-4000-8000-00000000a11a";
 
@@ -28,7 +28,7 @@ fn robot_api(robot_routes: axum::Router) -> axum::Router {
         "workspace_id": "00000000-0000-4000-8000-000000000001",
         "alias": null,
         "location_name": null,
-        "arms": [],
+        "control_groups": [],
         "cameras": null,
         "readiness": "ready",
         "reservation": "available",
@@ -95,7 +95,7 @@ pub struct SimulatedServer {
 impl SimulatedServer {
     pub async fn start<P: Plant + Send + 'static>(
         profiles: &Path,
-        arm_names: &[&str],
+        control_group_names: &[&str],
         create_plant: impl Fn() -> P + Send + 'static,
         routes: axum::Router,
         media_address: Option<std::net::SocketAddr>,
@@ -110,19 +110,20 @@ impl SimulatedServer {
         write_calibration(&directory)?;
         let profile = load_robot_profile(profiles, "so101")?;
         let mut config =
-            controller_config(&profile, ARM, JointLimitSource::Urdf, &directory)?.into_input();
+            controller_config(&profile, CONTROL_GROUP, JointLimitSource::Urdf, &directory)?
+                .into_input();
         config.backend = None;
         config.guard = None;
         config.enable_checks = None;
         let trace_directory = directory.join("traces");
         config.trace_directory = trace_directory.to_string_lossy().into_owned();
         let shared_motion_authority = Arc::new(MotionAuthority::new());
-        let links = arm_names
+        let links = control_group_names
             .iter()
             .enumerate()
             .map(|(position, name)| {
                 let mut config = config.clone();
-                if arm_names.len() > 1 {
+                if control_group_names.len() > 1 {
                     config.base_pose = Some(hebbian_rua::contracts::BasePose {
                         position_meters: [0.0, f64::from(u32::try_from(position)?), 0.0],
                         yaw_radians: 0.0,
@@ -167,18 +168,21 @@ impl SimulatedServer {
             .map(|(name, _, link, _)| (name.clone(), link.handle()))
             .collect();
         mounted.attach_job_cameras(&job_runtime);
-        mounted.attach_arms(&handles);
-        job_runtime.attach_arms(handles, shared_motion_authority);
+        mounted.attach_control_groups(&handles);
+        job_runtime.attach_control_groups(handles, shared_motion_authority);
         let shutdown = Arc::new(AtomicBool::new(false));
         let loop_shutdown = Arc::clone(&shutdown);
         let loop_thread = std::thread::spawn(move || {
             let (mut setups, links): (Vec<_>, Vec<_>) = links
                 .into_iter()
                 .map(|(name, config, link, endpoint)| {
-                    (ArmSetup::new(name, config, create_plant(), endpoint), link)
+                    (
+                        ControlGroupSetup::new(name, config, create_plant(), endpoint),
+                        link,
+                    )
                 })
                 .unzip();
-            run_arms(&mut setups, Some(Duration::from_secs(120)), &loop_shutdown);
+            run_control_groups(&mut setups, Some(Duration::from_secs(120)), &loop_shutdown);
             for link in links {
                 link.close();
             }
@@ -213,11 +217,16 @@ impl SimulatedServer {
         .map_err(|_| Error::Timeout("the simulated server's first snapshot"))?
     }
 
-    // CONSTRAINT: The server refuses commands until every arm has reported feedback.
+    // CONSTRAINT: The server refuses commands until every control group has reported feedback.
     pub async fn connect(&self) -> Result<RuaClient, Error> {
         let server = RuaClient::connect(&self.url).await?;
         server
-            .wait_for_state(|state| state.arms.iter().all(|arm| arm.sampled_unix_nano.is_some()))
+            .wait_for_state(|state| {
+                state
+                    .control_groups
+                    .iter()
+                    .all(|control_group| control_group.sampled_unix_nano.is_some())
+            })
             .await?;
         Ok(server)
     }

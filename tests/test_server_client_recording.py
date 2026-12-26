@@ -14,7 +14,7 @@ from hebbian_rua import (
     RobotToolResult,
 )
 from hebbian_rua.client.contract.server_api import (
-    ArmMode,
+    ControlGroupMode,
     HistoryMatches,
     HistoryQuery,
     Job,
@@ -27,7 +27,7 @@ from hebbian_rua.client.contract.server_api import (
 )
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
-    ARM,
+    CONTROL_GROUP,
     MUJOCO_PROFILE,
     RunningServer,
     robot_url,
@@ -253,19 +253,28 @@ def test_recording_continues_during_a_job(server: RunningServer) -> None:
         async with RuaClient(server.server) as client:
             state = await client.wait_for_state(
                 lambda state: all(
-                    arm.sampled_unix_nano is not None for arm in state.arms
+                    control_group.sampled_unix_nano is not None
+                    for control_group in state.control_groups
                 )
             )
             async with client.session() as session:
                 name = session.recording
-                if state.arms[0].mode is ArmMode.disabled:
-                    assert (await client.arm(ARM).enable()).completed
-                joints = (await client.arm(ARM).state()).measured_joints
+                if state.control_groups[0].mode is ControlGroupMode.disabled:
+                    assert (
+                        await client.control_group(CONTROL_GROUP).enable()
+                    ).completed
+                joints = (
+                    await client.control_group(CONTROL_GROUP).state()
+                ).measured_joints
                 execution = await client.start_job_execution(
                     Job(
                         steps=[
                             JobStep(
-                                arms={ARM: JobMove(goal=JobJointsGoal(joints=joints))}
+                                control_groups={
+                                    CONTROL_GROUP: JobMove(
+                                        goal=JobJointsGoal(joints=joints)
+                                    )
+                                }
                             )
                         ],
                     ),
@@ -332,14 +341,19 @@ def test_disabling_the_arm_leaves_the_session_open(server: RunningServer) -> Non
         async with RuaClient(server.server) as client:
             state = await client.wait_for_state(
                 lambda state: all(
-                    arm.sampled_unix_nano is not None for arm in state.arms
+                    control_group.sampled_unix_nano is not None
+                    for control_group in state.control_groups
                 )
             )
             async with client.session() as session:
-                if state.arms[0].mode is ArmMode.disabled:
-                    assert (await client.arm(ARM).enable()).completed
-                assert (await client.arm(ARM).disable()).completed
-                assert (await client.arm(ARM).state()).mode is ArmMode.disabled
+                if state.control_groups[0].mode is ControlGroupMode.disabled:
+                    assert (
+                        await client.control_group(CONTROL_GROUP).enable()
+                    ).completed
+                assert (await client.control_group(CONTROL_GROUP).disable()).completed
+                assert (
+                    await client.control_group(CONTROL_GROUP).state()
+                ).mode is ControlGroupMode.disabled
                 status = (await client.recording_status()).root
                 assert status.state == "recording"
                 assert status.name == session.recording

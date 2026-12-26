@@ -156,7 +156,7 @@ exec "$(dirname "$0")/media" "$@"
     };
     Ok(HttpListener::start("127.0.0.1:0", |runtime, bound| {
         let job_runtime = hebbian_rua_core::runtime::JobRuntime::new(runtime, Arc::default());
-        job_runtime.attach_arms(BTreeMap::from([("left".into(), handle)]), authority);
+        job_runtime.attach_control_groups(BTreeMap::from([("left".into(), handle)]), authority);
         let scope = HttpScope::new(job_runtime, vec![], Arc::new(LiveRunStore::default()));
         let controller =
             web::ControllerScope::new("left", ["left".to_owned(), "right".to_owned()].into());
@@ -344,10 +344,10 @@ async fn unreachable_livekit_and_server_reconnect_preserve_recording()
     let (link, link_endpoint) = Link::new(&config, Arc::clone(&authority))?;
     let mut link_endpoint = Some(link_endpoint);
     let server = start_server("127.0.0.1:0".into()).await?;
-    let arm_links = BTreeMap::from([("left".into(), link.handle())]);
+    let control_group_links = BTreeMap::from([("left".into(), link.handle())]);
     server
         .job_runtime()
-        .attach_arms(arm_links.clone(), Arc::clone(&authority));
+        .attach_control_groups(control_group_links.clone(), Arc::clone(&authority));
     let shutdown_requested = Arc::new(AtomicBool::new(false));
     let loop_shutdown_requested = Arc::clone(&shutdown_requested);
     let loop_thread = std::thread::spawn(move || {
@@ -376,7 +376,7 @@ async fn unreachable_livekit_and_server_reconnect_preserve_recording()
         .kill_on_drop(true)
         .spawn()?;
     wait_for_recorded_message(&mut child, &recording, "/server/state", |_, state| {
-        state["arms"][0]["sampled_unix_nano"].is_string()
+        state["control_groups"][0]["sampled_unix_nano"].is_string()
     })
     .await?;
     send_run_history(server.local_address()).await?;
@@ -399,7 +399,9 @@ async fn unreachable_livekit_and_server_reconnect_preserve_recording()
     tokio::task::spawn_blocking(move || server.close()).await?;
     let restarted_at = hebbian_contracts::unix_nanoseconds();
     let server = start_server(address).await?;
-    server.job_runtime().attach_arms(arm_links, authority);
+    server
+        .job_runtime()
+        .attach_control_groups(control_group_links, authority);
     wait_for_recorded_message(&mut child, &recording, "/server/state", |timestamp, _| {
         timestamp > restarted_at
     })

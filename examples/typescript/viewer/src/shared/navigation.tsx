@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge.js";
 import { Button } from "@/components/ui/button.js";
 import { Tooltip } from "@/components/ui/tooltip.js";
 import { errorMessage } from "../errors.js";
-import { armControl } from "../manual-jobs.js";
+import { groupControl } from "../manual-jobs.js";
 import { useServerState } from "../use-server-state.js";
 import "./navigation.css";
 
@@ -68,7 +68,10 @@ type ViewerShellProps = {
   current: string;
   navigationLinks?: readonly ViewerNavigationLink[];
   statusIndicator?: ReactNode;
-  armControls?: (stopControl: ReactNode, stopFeedback: ReactNode) => ReactNode;
+  groupControls?: (
+    stopControl: ReactNode,
+    stopFeedback: ReactNode,
+  ) => ReactNode;
   children: ReactNode;
 };
 
@@ -76,7 +79,7 @@ export function ViewerShell({
   current,
   navigationLinks = workspaceNavigationLinks,
   statusIndicator,
-  armControls,
+  groupControls,
   children,
 }: ViewerShellProps) {
   return (
@@ -86,7 +89,7 @@ export function ViewerShell({
           current={current}
           navigationLinks={navigationLinks}
           statusIndicator={statusIndicator}
-          armControls={armControls}
+          groupControls={groupControls}
         />
         <div className="viewer-content flex min-w-0 flex-1 flex-col">
           <div className="flex-1">{children}</div>
@@ -101,8 +104,8 @@ function ViewerNavigation({
   current,
   navigationLinks,
   statusIndicator,
-  armControls,
-}: Pick<ViewerShellProps, "current" | "statusIndicator" | "armControls"> & {
+  groupControls,
+}: Pick<ViewerShellProps, "current" | "statusIndicator" | "groupControls"> & {
   navigationLinks: readonly ViewerNavigationLink[];
 }) {
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
@@ -110,23 +113,23 @@ function ViewerNavigation({
   useEffect(() => {
     let highlightTimeout: number | undefined;
     let highlightedButton: HTMLElement | null = null;
-    function revealArmControls(event: MouseEvent) {
+    function revealControlGroupControls(event: MouseEvent) {
       if (!(event.target instanceof Element)) return;
       const trigger = event.target.closest(
-        'a[href="#enable-arm"], [data-reveal-enable-arm]',
+        'a[href="#enable-control-group"], [data-reveal-enable-control-group]',
       );
       if (!trigger) return;
       event.preventDefault();
       setSidebarExpanded(true);
       requestAnimationFrame(() => {
-        const enableButton = document.getElementById("enable-arm");
+        const enableButton = document.getElementById("enable-control-group");
         if (!enableButton) return;
         highlightedButton?.removeAttribute("data-highlighted");
         window.clearTimeout(highlightTimeout);
         highlightedButton = enableButton;
         enableButton.setAttribute("data-highlighted", "");
         for (const container of [
-          enableButton.closest(".viewer-arm-controls"),
+          enableButton.closest(".viewer-group-controls"),
           enableButton.closest(".viewer-navigation"),
         ]) {
           if (!(container instanceof HTMLElement)) continue;
@@ -145,9 +148,9 @@ function ViewerNavigation({
         }, 4000);
       });
     }
-    document.addEventListener("click", revealArmControls);
+    document.addEventListener("click", revealControlGroupControls);
     return () => {
-      document.removeEventListener("click", revealArmControls);
+      document.removeEventListener("click", revealControlGroupControls);
       window.clearTimeout(highlightTimeout);
       highlightedButton?.removeAttribute("data-highlighted");
     };
@@ -175,43 +178,48 @@ function ViewerNavigation({
     const timeout = window.setTimeout(() => setStopMessage(""), 5000);
     return () => window.clearTimeout(timeout);
   }, [stopMessage, stopPending, stopFailed]);
-  async function stopArms(): Promise<void> {
+  async function stopControlGroups(): Promise<void> {
     if (!connected || !serverState || stopPending) return;
     setStopPending(true);
     setStopFailed(false);
-    setStopMessage("Stopping arms…");
+    setStopMessage("Stopping control groups…");
     const results = await Promise.allSettled(
-      serverState.arms.map((arm) => armControl(arm.arm).stop()),
+      serverState.control_groups.map((control_group) =>
+        groupControl(control_group.control_group).stop(),
+      ),
     );
     const failures = results.flatMap((result, index) =>
       result.status === "rejected"
         ? [
-            `${serverState.arms[index]?.arm ?? "Arm"}: ${errorMessage(result.reason)}`,
+            `${serverState.control_groups[index]?.control_group ?? "ControlGroup"}: ${errorMessage(result.reason)}`,
           ]
         : result.value.status === "refused"
-          ? [`${serverState.arms[index]?.arm ?? "Arm"}: ${result.value.detail}`]
+          ? [
+              `${serverState.control_groups[index]?.control_group ?? "ControlGroup"}: ${result.value.detail}`,
+            ]
           : [],
     );
     setStopFailed(failures.length > 0);
     setStopPending(false);
     setStopMessage(failures.length ? failures.join(" · ") : "Stop requested.");
   }
-  const stopDisabled = stopPending || !connected || !serverState?.arms.length;
+  const stopDisabled =
+    stopPending || !connected || !serverState?.control_groups.length;
   const stopControl = (
     <Tooltip
-      text="Stop all connected arms"
+      text="Stop all connected control groups"
       disabled={stopDisabled}
       className="viewer-stop-tooltip"
     >
       <Button
         variant="stop"
-        aria-label="Stop arms"
+        aria-label="Stop control groups"
         className="viewer-stop-button"
         disabled={stopDisabled}
-        onClick={() => void stopArms()}
+        onClick={() => void stopControlGroups()}
       >
         <SquareIcon aria-hidden="true" className="fill-current" />
-        <span className="viewer-nav-label">Stop arms</span>
+        <span className="viewer-nav-label">Stop control_groups</span>
       </Button>
     </Tooltip>
   );
@@ -284,10 +292,10 @@ function ViewerNavigation({
           </Badge>
         </div>
         {statusIndicator}
-        {armControls && (
+        {groupControls && (
           <>
-            <div className="viewer-arm-controls" hidden={!sidebarExpanded}>
-              {armControls(
+            <div className="viewer-group-controls" hidden={!sidebarExpanded}>
+              {groupControls(
                 stopControl,
                 <StopFeedback message={stopMessage} failed={stopFailed} />,
               )}
@@ -297,18 +305,18 @@ function ViewerNavigation({
                 type="button"
                 variant="outline"
                 className="viewer-arm-expand"
-                aria-label="Expand arm controls"
-                title="Expand arm controls"
+                aria-label="Expand group controls"
+                title="Expand group controls"
                 onClick={() => setSidebarExpanded(true)}
               >
-                <span aria-hidden="true">Arm</span>
+                <span aria-hidden="true">ControlGroup</span>
               </Button>
             )}
           </>
         )}
-        {(!armControls || !sidebarExpanded) && stopControl}
+        {(!groupControls || !sidebarExpanded) && stopControl}
       </div>
-      {(!armControls || !sidebarExpanded) && (
+      {(!groupControls || !sidebarExpanded) && (
         <StopFeedback message={stopMessage} failed={stopFailed} floating />
       )}
     </header>

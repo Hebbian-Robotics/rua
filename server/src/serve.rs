@@ -13,9 +13,9 @@ use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
 use hebbian_rua_server::web::WebSettings;
 
 use crate::commands::ServeArguments;
-use crate::controller_setup::ConfiguredArm;
+use crate::controller_setup::ConfiguredControlGroup;
 
-const SIMULATOR_ARMS_FILE: &str = ".simulator-arms.json";
+const SIMULATOR_CONTROL_GROUPS_FILE: &str = ".simulator-control-groups.json";
 
 enum WorkDirectory {
     Temporary(tempfile::TempDir),
@@ -63,22 +63,22 @@ impl WorkDirectory {
 impl Drop for WorkDirectory {
     fn drop(&mut self) {
         if let Self::Requested { path, lock } = self {
-            let _ = std::fs::remove_file(path.join(SIMULATOR_ARMS_FILE));
+            let _ = std::fs::remove_file(path.join(SIMULATOR_CONTROL_GROUPS_FILE));
             // INVARIANT: Release immediately even if a child has forked and has yet to exec.
             let _ = lock.unlock();
         }
     }
 }
 
-fn write_arm_config(
-    arm: &str,
+fn write_control_group_config(
+    control_group: &str,
     directory: &Path,
     input: ControllerConfigInput,
     uses_local_hardware: bool,
-) -> anyhow::Result<ConfiguredArm> {
-    let name = arm.parse()?;
+) -> anyhow::Result<ConfiguredControlGroup> {
+    let name = control_group.parse()?;
     let config = ControllerConfig::try_from(input)
-        .with_context(|| format!("Invalid config for arm {arm}"))?;
+        .with_context(|| format!("Invalid config for control group {control_group}"))?;
     if uses_local_hardware
         || config
             .backend
@@ -86,15 +86,15 @@ fn write_arm_config(
             .is_some_and(|backend| backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME)
     {
         crate::controller_backend::validate_backend(&config)
-            .with_context(|| format!("Invalid config for arm {arm}"))?;
+            .with_context(|| format!("Invalid config for control group {control_group}"))?;
     }
-    let config_path = directory.join(format!("{arm}.json"));
+    let config_path = directory.join(format!("{control_group}.json"));
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut staged, &config)?;
     staged
         .persist(&config_path)
         .with_context(|| format!("Cannot write {}", config_path.display()))?;
-    Ok(ConfiguredArm {
+    Ok(ConfiguredControlGroup {
         name,
         config,
         config_path,
@@ -102,21 +102,21 @@ fn write_arm_config(
     })
 }
 
-fn clear_simulator_arms(directory: &Path) -> anyhow::Result<()> {
-    match std::fs::remove_file(directory.join(SIMULATOR_ARMS_FILE)) {
+fn clear_simulator_control_groups(directory: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(directory.join(SIMULATOR_CONTROL_GROUPS_FILE)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).context("Cannot clear the previous simulator arm list"),
+        Err(error) => Err(error).context("Cannot clear the previous simulator control group list"),
     }
 }
 
-fn publish_simulator_arm_names(directory: &Path, names: &[&str]) -> anyhow::Result<()> {
+fn publish_simulator_control_group_names(directory: &Path, names: &[&str]) -> anyhow::Result<()> {
     let mut manifest = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut manifest, &names)?;
-    manifest.persist(directory.join(SIMULATOR_ARMS_FILE))?;
+    manifest.persist(directory.join(SIMULATOR_CONTROL_GROUPS_FILE))?;
     tracing::info!(
         socket_directory = %directory.display(),
-        arms = ?names,
+        control_groups = ?names,
         "Simulator plant sockets are ready"
     );
     Ok(())

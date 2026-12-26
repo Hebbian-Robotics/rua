@@ -32,9 +32,12 @@ function createCommand(): Command {
     .description(
       "Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.",
     )
-    .usage("[options] [--] [<arm>] <task>")
+    .usage("[options] [--] [<control group>] <task>")
     .allowExcessArguments()
-    .option("--arm <name>", "Arm name. Defaults to the server's sole arm.")
+    .option(
+      "--control-group <name>",
+      "Control group name. Defaults to the server's sole control group.",
+    )
     .option(
       "--api-url <url>",
       `RUA API URL. Defaults to RUA_API_URL or ${DEFAULT_RUA_URL}.`,
@@ -79,7 +82,7 @@ function createCommand(): Command {
 }
 
 interface CommandOptions {
-  arm?: string;
+  control_group?: string;
   apiUrl?: string;
   robot?: string;
   camera?: string;
@@ -114,14 +117,20 @@ export function parseCommandLine(
     throw error;
   }
   const values = command.opts<CommandOptions>();
-  const [armOrTask, taskForNamedArm, ...extra] = command.args;
-  if (armOrTask === undefined || extra.length > 0)
-    throw new Error("Pass <task> or <arm> <task>");
-  if (values.arm !== undefined && taskForNamedArm !== undefined)
-    throw new Error("Choose the arm either with --arm or before the task");
-  const arm =
-    values.arm ?? (taskForNamedArm === undefined ? undefined : armOrTask);
-  const task = taskForNamedArm ?? armOrTask;
+  const [controlGroupOrTask, taskForNamedControlGroup, ...extra] = command.args;
+  if (controlGroupOrTask === undefined || extra.length > 0)
+    throw new Error("Pass <task> or <control group> <task>");
+  if (
+    values.control_group !== undefined &&
+    taskForNamedControlGroup !== undefined
+  )
+    throw new Error(
+      "Choose the control group either with --control-group or before the task",
+    );
+  const control_group =
+    values.control_group ??
+    (taskForNamedControlGroup === undefined ? undefined : controlGroupOrTask);
+  const task = taskForNamedControlGroup ?? controlGroupOrTask;
   if (!task.trim()) throw new Error("Pass a nonempty task");
   const { provider } = values;
   const model =
@@ -137,7 +146,7 @@ export function parseCommandLine(
     apiUrl: values.apiUrl ?? environment["RUA_API_URL"] ?? DEFAULT_RUA_URL,
     robot: values.robot ?? environment["RUA_ROBOT"],
     config: {
-      ...(arm === undefined ? {} : { arm }),
+      ...(control_group === undefined ? {} : { control_group }),
       task,
       cameras: cameraNames(values.camera),
       provider,

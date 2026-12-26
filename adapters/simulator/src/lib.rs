@@ -1,4 +1,4 @@
-// INVARIANT: Read step replies at the next cycle’s start so every arm sharing a scene can submit its step before the simulator advances the common physics.
+// INVARIANT: Read step replies at the next cycle’s start so every control group sharing a scene can submit its step before the simulator advances the common physics.
 
 pub mod fixed_feedback;
 
@@ -67,7 +67,7 @@ impl SocketPlant {
         );
         ensure!(
             hello.joint_names == driven_joints,
-            "The simulator serves joints {:?}, but this arm drives {driven_joints:?}",
+            "The simulator serves joints {:?}, but this control group drives {driven_joints:?}",
             hello.joint_names
         );
         let has_gripper = driven_joints.len() == joint_count + 1;
@@ -165,7 +165,7 @@ fn check_state(state: &SimState, joint_count: usize, has_gripper: bool) -> anyho
     );
     ensure!(
         state.gripper_angle.is_some() == has_gripper,
-        "The simulator's gripper does not match the arm's"
+        "The simulator's gripper does not match the control group's"
     );
     ensure!(
         state
@@ -237,7 +237,10 @@ impl Plant for SocketPlant {
     }
 
     fn command_gripper(&mut self, _permit: &PlantWritePermit, angle: f64) -> anyhow::Result<()> {
-        ensure!(self.gripper_target.is_some(), "This arm has no gripper");
+        ensure!(
+            self.gripper_target.is_some(),
+            "This control group has no gripper"
+        );
         self.gripper_target = Some(angle);
         Ok(())
     }
@@ -261,7 +264,7 @@ impl Plant for SocketPlant {
     }
 
     fn advance(&mut self, _permit: &PlantWritePermit, seconds: f64) -> anyhow::Result<()> {
-        // WHY: An arm whose loop has ended is not read any more; take its last reply
+        // WHY: A control group whose loop has ended is not read any more; take its last reply
         // before the next step so the simulator is not left waiting.
         if self.awaiting_reply {
             self.read_feedback()?;

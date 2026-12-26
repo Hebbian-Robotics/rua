@@ -13,7 +13,7 @@ ROBOT_LISTING = [
         "workspace_id": "33333333-3333-4333-8333-333333333333",
         "alias": None,
         "location_name": None,
-        "arms": [],
+        "control_groups": [],
         "cameras": None,
         "readiness": "ready",
         "reservation": "available",
@@ -45,10 +45,12 @@ def command_record(
     }
 
 
-def record_frame(arm: str, seq: int, record: dict[str, Any]) -> dict[str, Any]:
+def record_frame(
+    control_group: str, seq: int, record: dict[str, Any]
+) -> dict[str, Any]:
     return {
         "kind": "frame",
-        "arm": arm,
+        "control_group": control_group,
         "frame": {
             "seq": seq,
             "emitted_unix_nano": "1",
@@ -59,7 +61,7 @@ def record_frame(arm: str, seq: int, record: dict[str, Any]) -> dict[str, Any]:
 
 def state_message(
     *,
-    arm: str = "follower",
+    control_group: str = "follower",
     mode: str = "holding",
     sampled_at: float | None = None,
     active: str | None = None,
@@ -69,12 +71,12 @@ def state_message(
     return {
         "kind": "state",
         "state": {
-            "arms": [
+            "control_groups": [
                 {
                     "active_command": None
                     if active is None
                     else command_record(active),
-                    "arm": arm,
+                    "control_group": control_group,
                     "commanded_joints": None,
                     "controller": "ik",
                     "fault": None,

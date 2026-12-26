@@ -4,8 +4,8 @@ use std::time::Instant;
 use super::admission::RETAINED_RECORDS;
 use super::*;
 use hebbian_contracts::{
-    ArmMode, Command, CommandOutcome, CommandRecord, CornerPlan, Event, GoalStatus, JawClosingAxis,
-    RejectionReason, Segment,
+    Command, CommandOutcome, CommandRecord, ControlGroupMode, CornerPlan, Event, GoalStatus,
+    JawClosingAxis, RejectionReason, Segment,
 };
 
 fn limits() -> Limits {
@@ -32,10 +32,10 @@ fn limits() -> Limits {
     }
 }
 
-fn core() -> (ArmCore, Arc<Mutex<Vec<Event>>>) {
+fn core() -> (ControlGroupCore, Arc<Mutex<Vec<Event>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
-    let core = ArmCore::new(limits(), move |event| {
+    let core = ControlGroupCore::new(limits(), move |event| {
         sink.lock().unwrap().push(event.into());
     });
     (core, events)
@@ -87,11 +87,11 @@ fn mv_planned(from: [f64; 2], to: [f64; 2]) -> Command {
     }
 }
 
-fn observe(core: &mut ArmCore, seconds: f64, fault: Option<&str>) {
+fn observe(core: &mut ControlGroupCore, seconds: f64, fault: Option<&str>) {
     core.observe(at(seconds), &[0.0, 0.0], None, fault);
 }
 
-fn enabled_core() -> (ArmCore, Arc<Mutex<Vec<Event>>>) {
+fn enabled_core() -> (ControlGroupCore, Arc<Mutex<Vec<Event>>>) {
     let (mut core, events) = core();
     let record = core.submit(Command::Enable, at(1.0)).unwrap();
     let job = core.next_job().unwrap();
@@ -106,7 +106,7 @@ fn reason(result: Result<CommandRecord, Rejection>) -> RejectionReason {
 }
 
 #[test]
-fn a_disabled_arm_accepts_only_enable() {
+fn a_disabled_control_group_accepts_only_enable() {
     let (mut core, _) = core();
     assert_eq!(
         reason(core.submit(mv([0.0, 0.0], [0.1, 0.0]), at(0.0))),
@@ -119,14 +119,14 @@ fn a_disabled_arm_accepts_only_enable() {
     assert!(core.submit(Command::Enable, at(0.0)).is_ok());
     assert_eq!(
         reason(core.submit(Command::Enable, at(0.0))),
-        RejectionReason::ArmBusy
+        RejectionReason::ControlGroupBusy
     );
 }
 
 #[test]
 fn enabling_holds_the_present_pose_and_completes_its_record() {
     let (core, events) = enabled_core();
-    assert_eq!(core.mode(), ArmMode::Holding);
+    assert_eq!(core.mode(), ControlGroupMode::Holding);
     assert_eq!(core.poses().unwrap().hold, vec![0.0, 0.0]);
     let finished = core.last_finished().unwrap();
     assert_eq!(finished.label, "enable");
@@ -134,7 +134,7 @@ fn enabling_holds_the_present_pose_and_completes_its_record() {
     assert!(events.lock().unwrap().iter().any(|event| matches!(
         event,
         Event::Mode {
-            mode: ArmMode::Holding,
+            mode: ControlGroupMode::Holding,
             ..
         }
     )));
@@ -148,12 +148,12 @@ fn a_move_is_queued_with_its_target_and_refused_while_another_is_active() {
     assert_eq!(record_speed(&record), 1.0);
     assert_eq!(
         reason(core.submit(mv([0.0, 0.0], [0.1, 0.0]), at(2.0))),
-        RejectionReason::ArmBusy
+        RejectionReason::ControlGroupBusy
     );
     let job = core.next_job().unwrap();
-    assert!(matches!(job, ArmTask::Move { .. }));
+    assert!(matches!(job, ControlGroupTask::Move { .. }));
     core.begin_moving();
-    assert_eq!(core.mode(), ArmMode::Moving);
+    assert_eq!(core.mode(), ControlGroupMode::Moving);
     assert_eq!(core.active_command_id(), Some(record.command_id.as_str()));
 }
 
@@ -161,7 +161,7 @@ fn a_move_is_queued_with_its_target_and_refused_while_another_is_active() {
 fn a_plan_from_another_pose_starts_from_where_the_arm_holds() {
     let (mut core, _) = enabled_core();
     core.submit(mv([0.3, 1e-7], [0.5, 0.0]), at(2.0)).unwrap();
-    let Some(ArmTask::Move { plan, .. }) = core.next_job() else {
+    let Some(ControlGroupTask::Move { plan, .. }) = core.next_job() else {
         panic!("no move queued");
     };
     assert_eq!(
@@ -230,7 +230,7 @@ fn a_completed_move_records_how_close_the_arm_ended_to_its_target() {
     assert_eq!(finished.goal_status(), Some(GoalStatus::Reached));
     let achieved = finished.achieved().unwrap();
     assert!((achieved.joint_error_radians.unwrap() - 0.01).abs() < 1e-12);
-    assert_eq!(core.mode(), ArmMode::Holding);
+    assert_eq!(core.mode(), ControlGroupMode::Holding);
     assert_eq!(core.poses().unwrap().hold, vec![0.5, 0.0]);
     assert_eq!(core.active_command_id(), None);
 }
@@ -392,7 +392,7 @@ fn a_disconnected_motion_has_an_unknown_outcome() {
     core.next_job().unwrap();
     core.begin_moving();
     core.bus_lost("Bus stopped answering", &[], at(3.0));
-    assert_eq!(core.mode(), ArmMode::Disconnected);
+    assert_eq!(core.mode(), ControlGroupMode::Disconnected);
     assert_eq!(
         core.record(&record.command_id).unwrap().outcome(),
         Some(CommandOutcome::Interrupted)
@@ -409,7 +409,7 @@ fn a_hard_fault_releases_and_refuses_everything_until_cleared_on_fresh_healthy_f
     core.next_job().unwrap();
     core.begin_moving();
     core.enter_fault("Feedback unavailable", &[], at(3.0));
-    assert_eq!(core.mode(), ArmMode::Faulted);
+    assert_eq!(core.mode(), ControlGroupMode::Faulted);
     assert_eq!(
         core.record(&record.command_id).unwrap().outcome(),
         Some(CommandOutcome::Faulted)
@@ -444,7 +444,7 @@ fn a_hard_fault_releases_and_refuses_everything_until_cleared_on_fresh_healthy_f
     );
     observe(&mut core, 3.4, None);
     assert!(core.submit(Command::ClearFault, at(3.5)).is_ok());
-    assert_eq!(core.mode(), ArmMode::Disabled);
+    assert_eq!(core.mode(), ControlGroupMode::Disabled);
     assert_eq!(core.fault(), None);
 }
 
@@ -463,7 +463,7 @@ fn releasing_ends_the_jaw_command_and_forgets_the_poses() {
     let release = core.submit(Command::Disable, at(2.0)).unwrap();
     core.next_job().unwrap();
     core.released(&[], at(2.1));
-    assert_eq!(core.mode(), ArmMode::Disabled);
+    assert_eq!(core.mode(), ControlGroupMode::Disabled);
     assert_eq!(core.poses(), None);
     assert_eq!(
         core.record(&gripper.command_id).unwrap().outcome(),
@@ -527,7 +527,7 @@ fn shutdown_refuses_new_commands_and_stops_what_is_running() {
     assert!(core.stop_requested());
     assert_eq!(
         reason(core.submit(mv([0.0, 0.0], [0.1, 0.0]), at(2.6))),
-        RejectionReason::ArmBusy
+        RejectionReason::ControlGroupBusy
     );
     core.motion_ended(CommandOutcome::Stopped, None, &[0.1, 0.0], at(2.7));
     assert_eq!(
@@ -579,7 +579,7 @@ fn a_move_replaces_a_settling_one_from_the_measured_joints_and_reports_it_supers
     core.begin_moving();
     assert_eq!(
         reason(core.submit(mv([0.0, 0.0], [0.1, 0.0]), at(2.5))),
-        RejectionReason::ArmBusy
+        RejectionReason::ControlGroupBusy
     );
     core.observe(at(3.0), &[0.45, 0.0], None, None);
     core.set_settling(true);
@@ -591,7 +591,7 @@ fn a_move_replaces_a_settling_one_from_the_measured_joints_and_reports_it_supers
     assert!((joint_errors[0] - 0.05).abs() < 1e-12 && joint_errors[1] == 0.0);
     assert!(core.take_supersede());
     core.superseded_motion_ended(&[0.45, 0.0]);
-    let Some(ArmTask::Move { plan, .. }) = core.next_job() else {
+    let Some(ControlGroupTask::Move { plan, .. }) = core.next_job() else {
         panic!("the replacement is queued");
     };
     assert_eq!(plan.segments[0].corners[0], vec![0.45, 0.0]);
@@ -622,7 +622,7 @@ fn stopping_a_replacement_cancels_it_and_releases_the_superseded_motion() {
     assert!(core.take_supersede());
     core.superseded_motion_ended(&[0.45, 0.0]);
     assert!(core.next_job().is_none());
-    assert_eq!(core.mode(), ArmMode::Holding);
+    assert_eq!(core.mode(), ControlGroupMode::Holding);
 }
 
 #[test]
@@ -635,7 +635,7 @@ fn a_fault_finishes_a_replacement_that_has_not_started() {
     core.set_settling(true);
     let replacement = core.submit(mv([0.5, 0.0], [0.0, 0.3]), at(3.0)).unwrap();
     core.enter_fault("lost torque", &[], at(3.1));
-    assert_eq!(core.mode(), ArmMode::Faulted);
+    assert_eq!(core.mode(), ControlGroupMode::Faulted);
     assert_eq!(
         core.record(&replacement.command_id).unwrap().outcome(),
         Some(CommandOutcome::Stopped)
@@ -737,7 +737,7 @@ fn malformed_motion_plans_are_refused_without_occupying_the_motion_channel() {
             reason(core.submit(command, at(2.0))),
             RejectionReason::InvalidTarget
         );
-        assert_eq!(core.mode(), ArmMode::Holding);
+        assert_eq!(core.mode(), ControlGroupMode::Holding);
         assert!(core.next_job().is_none());
     }
     assert!(core.submit(mv([0.0, 0.0], [0.1, 0.0]), at(3.0)).is_ok());
@@ -786,17 +786,17 @@ proptest::proptest! {
                     7 => { core.enter_fault("generated motor fault", &[], now); }
                     8 => { core.set_settling(true); }
                     9 => {
-                        if core.mode() == ArmMode::Moving {
+                        if core.mode() == ControlGroupMode::Moving {
                             core.motion_ended(CommandOutcome::Completed, None, &[0.0, 0.0], now);
                         }
                     }
                     _ => {
                         if let Some(job) = core.next_job() {
                             match job {
-                                ArmTask::Enable { .. } => core.enabled(&[0.0, 0.0], None, now),
-                                ArmTask::Release { .. } => core.released(&[], now),
-                                ArmTask::Move { .. } | ArmTask::Reach { .. } | ArmTask::Stream { .. } => core.begin_moving(),
-                                ArmTask::ApproveRecovery { .. } => core.failed("not awaiting approval", now),
+                                ControlGroupTask::Enable { .. } => core.enabled(&[0.0, 0.0], None, now),
+                                ControlGroupTask::Release { .. } => core.released(&[], now),
+                                ControlGroupTask::Move { .. } | ControlGroupTask::Reach { .. } | ControlGroupTask::Stream { .. } => core.begin_moving(),
+                                ControlGroupTask::ApproveRecovery { .. } => core.failed("not awaiting approval", now),
                             }
                         }
                     }
@@ -851,7 +851,7 @@ fn only_the_measured_start_may_use_the_joint_recovery_tolerance() {
     let (mut core, _) = enabled_core();
     core.set_hold(&[2.02, 0.0]);
     assert!(core.submit(mv([0.0, 0.0], [1.5, 0.0]), at(2.0)).is_ok());
-    let Some(ArmTask::Move { plan, .. }) = core.next_job() else {
+    let Some(ControlGroupTask::Move { plan, .. }) = core.next_job() else {
         panic!("An inward recovery move was admitted");
     };
     assert_eq!(plan.initial_corner(), &[2.02, 0.0]);

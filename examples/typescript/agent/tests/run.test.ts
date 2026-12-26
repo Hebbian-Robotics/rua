@@ -13,7 +13,7 @@ import {
 } from "./server-harness.js";
 
 const loopConfig: LoopConfig = {
-  arm: "follower",
+  control_group: "follower",
   task: "Touch the block",
   cameras: ["cam"],
   provider: "anthropic",
@@ -38,7 +38,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("a task with no arm name uses the server's sole arm", async () => {
+test("a task with no control group name uses the server's sole control group", async () => {
   const commandLine = parseCommandLine(
     [
       "--provider",
@@ -75,33 +75,39 @@ test("a task with no arm name uses the server's sole arm", async () => {
   });
   expect(lines.length).toBeGreaterThan(0);
   expect(server.eventsOfType("run_started")).toMatchObject([
-    { arm: "follower", task: "Touch the block", model: "claude-fable-5-2" },
+    {
+      control_group: "follower",
+      task: "Touch the block",
+      model: "claude-fable-5-2",
+    },
   ]);
 });
 
-test("a task with no arm name on a multi-arm server requires selection", async () => {
-  server.armNames = ["left", "right"];
-  const { arm: _arm, ...unnamedConfig } = config;
+test("a task with no control group name on a multi-group server requires selection", async () => {
+  server.controlGroupNames = ["left", "right"];
+  const { control_group: _control_group, ...unnamedConfig } = config;
   const outcome = await server.run(runAgent(unnamedConfig));
   expect(outcome).toMatchObject({
     kind: "failed",
-    reason: "Select an arm from: left, right",
+    reason: "Select a control group from: left, right",
   });
 });
 
-test("one viewer agent task submits both named arms in a coordinated step", async () => {
-  server.armNames = ["left", "right", "spare"];
+test("one viewer agent task submits both named control groups in a coordinated step", async () => {
+  server.controlGroupNames = ["left", "right", "spare"];
   const outcome = await server.run(
     runAgent(
-      { ...config, arm: "left", arms: ["left", "right"] },
+      { ...config, control_group: "left", control_groups: ["left", "right"] },
       {
         openConversation: () =>
           new ScriptedConversation([
             turn([
               "run_job",
               {
-                purpose: "Try an unselected arm",
-                steps: [{ arms: { spare: { gripper_opening: 0.4 } } }],
+                purpose: "Try an unselected control group",
+                steps: [
+                  { control_groups: { spare: { gripper_opening: 0.4 } } },
+                ],
               },
             ]),
             turn([
@@ -110,7 +116,7 @@ test("one viewer agent task submits both named arms in a coordinated step", asyn
                 purpose: "Open both grippers together",
                 steps: [
                   {
-                    arms: {
+                    control_groups: {
                       left: { gripper_opening: 0.4 },
                       right: { gripper_opening: 0.4 },
                     },
@@ -131,7 +137,7 @@ test("one viewer agent task submits both named arms in a coordinated step", asyn
         job: {
           steps: [
             {
-              arms: {
+              control_groups: {
                 left: { gripper_opening: 0.4 },
                 right: { gripper_opening: 0.4 },
               },

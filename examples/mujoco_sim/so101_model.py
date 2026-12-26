@@ -73,7 +73,7 @@ def prepare_so101_mujoco_model(pin: So101MujocoModelPin) -> Path:
     return pin.model_path
 
 
-def simulated_arm_model(profile_urdf: Path) -> tuple[Path, str]:
+def simulated_control_group_model(profile_urdf: Path) -> tuple[Path, str]:
     pin = So101MujocoModelPin.load()
     simulated_urdf = ASSET_DIRECTORY / pin.urdf
     configured_urdf = REPOSITORY_ROOT / profile_urdf

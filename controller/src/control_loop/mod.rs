@@ -2,7 +2,7 @@ mod activity;
 mod cycle;
 mod diagnostics;
 mod group;
-mod inter_arm;
+mod inter_group;
 mod recovery;
 mod request_admission;
 mod runner;
@@ -14,7 +14,7 @@ mod tests;
 
 use diagnostics::FeedbackState;
 use group::{ActiveGroup, confirm_group_writes, form_groups, settle_groups, step_groups};
-use inter_arm::InterArmGuard;
+use inter_group::InterGroupGuard;
 pub use runner::PlantWritePermit;
 use runner::{Begun, Flow, PendingCycle, PreparedCycle, Runner, runner_for};
 
@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use hdrhistogram::Histogram;
 
-use crate::arm::{ArmCore, Now};
-use crate::arm_requests::{ArmRequest, SingleArmRequest};
 use crate::config::ControllerConfig;
+use crate::control_group::{ControlGroupCore, Now};
+use crate::control_group_requests::{ControlGroupRequest, SingleControlGroupRequest};
 use crate::controller_endpoint::ControllerEndpoint;
 use crate::cycle::CycleTimer;
 use crate::plant::{Pacing, Plant};
@@ -36,13 +36,13 @@ use crate::trace::TraceSummary;
 use hebbian_contracts::Command;
 #[cfg(test)]
 pub(crate) use request_admission::apply_single_request;
-use request_admission::{GroupClearanceWorker, apply_arm_request};
+use request_admission::{GroupClearanceWorker, apply_control_group_request};
 
 // CONSTRAINT: Cycle times are recorded in microseconds up to a minute, to three
 // significant digits: a fixed few kilobytes however long the loop runs.
 pub(super) const LONGEST_RECORDED_CYCLE_MICROSECONDS: u64 = 60_000_000;
 const CYCLE_TIME_SIGNIFICANT_DIGITS: u8 = 3;
-// CONSTRAINT: Bound per-arm admissions per cycle so a request flood cannot stretch the control deadline.
+// CONSTRAINT: Bound per-group admissions per cycle so a request flood cannot stretch the control deadline.
 const MAXIMUM_REQUESTS_PER_CYCLE: usize = 64;
 pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -126,25 +126,25 @@ pub fn run(
     ) {
         Ok(runner) => run_runners(vec![runner], run_for, shutdown_requested, None)
             .pop()
-            .expect("one arm, one report"),
+            .expect("one control group, one report"),
         Err(report) => *report,
     }
 }
 
-// ROBOT-SAFETY: Run one connected arm with no local trace spool. A lost connection ends the
+// ROBOT-SAFETY: Run one connected control group with no local trace spool. A lost connection ends the
 // loop without commanding a return to rest.
-pub(crate) fn run_connected_arm(
-    arm: &mut ArmSetup<impl Plant>,
+pub(crate) fn run_connected_control_group(
+    control_group: &mut ControlGroupSetup<impl Plant>,
     shutdown_requested: &AtomicBool,
     disconnected: &AtomicBool,
 ) -> Report {
     match runner_for(
-        &arm.name,
-        &mut arm.plant,
-        &mut arm.endpoint,
-        &arm.config,
+        &control_group.name,
+        &mut control_group.plant,
+        &mut control_group.endpoint,
+        &control_group.config,
         None,
-        arm.trajectory_tracking,
+        control_group.trajectory_tracking,
     ) {
         Ok(runner) => run_runners(vec![runner], None, shutdown_requested, Some(disconnected))
             .pop()
@@ -160,7 +160,7 @@ pub enum TrajectoryTracking {
     SlowOnLag,
 }
 
-pub struct ArmSetup<P: Plant> {
+pub struct ControlGroupSetup<P: Plant> {
     pub name: String,
     pub config: ControllerConfig,
     plant: P,
@@ -169,7 +169,7 @@ pub struct ArmSetup<P: Plant> {
     powered_at_start: bool,
 }
 
-impl<P: Plant> ArmSetup<P> {
+impl<P: Plant> ControlGroupSetup<P> {
     pub fn new(
         name: String,
         config: ControllerConfig,
@@ -239,14 +239,14 @@ impl<P: Plant> ArmSetup<P> {
 }
 
 pub fn validate_group_frequency<'a>(
-    arms: impl IntoIterator<Item = (&'a str, &'a ControllerConfig)>,
+    control_groups: impl IntoIterator<Item = (&'a str, &'a ControllerConfig)>,
 ) -> anyhow::Result<()> {
-    let mut arms = arms.into_iter();
-    if let Some((first_name, first)) = arms.next() {
-        for (name, config) in arms {
+    let mut control_groups = control_groups.into_iter();
+    if let Some((first_name, first)) = control_groups.next() {
+        for (name, config) in control_groups {
             ensure!(
                 (config.frequency_hertz - first.frequency_hertz).abs() <= f64::EPSILON,
-                "Arms in one controller must share a control frequency: {first_name} uses {} Hz, {name} uses {} Hz",
+                "Control groups in one controller must share a control frequency: {first_name} uses {} Hz, {name} uses {} Hz",
                 first.frequency_hertz,
                 config.frequency_hertz
             );
@@ -256,27 +256,30 @@ pub fn validate_group_frequency<'a>(
 }
 
 pub fn validate_group_pacing<'a>(
-    arms: impl IntoIterator<Item = (&'a str, Pacing)>,
+    control_groups: impl IntoIterator<Item = (&'a str, Pacing)>,
 ) -> anyhow::Result<()> {
-    let mut arms = arms.into_iter();
-    if let Some((first_name, first_pacing)) = arms.next() {
-        for (name, pacing) in arms {
+    let mut control_groups = control_groups.into_iter();
+    if let Some((first_name, first_pacing)) = control_groups.next() {
+        for (name, pacing) in control_groups {
             ensure!(
                 pacing == first_pacing,
-                "Arms in one controller must share a pacing mode: {first_name} uses {first_pacing:?}, {name} uses {pacing:?}"
+                "Control groups in one controller must share a pacing mode: {first_name} uses {first_pacing:?}, {name} uses {pacing:?}"
             );
         }
     }
     Ok(())
 }
 
-// INVARIANT: Read every arm before stepping shared group trajectories once, then command every arm. All members must share a frequency and compatible pacing.
-pub fn run_arms<P: Plant>(
-    arms: &mut [ArmSetup<P>],
+// INVARIANT: Read every control_group before stepping shared group trajectories once, then command every control_group. All members must share a frequency and compatible pacing.
+pub fn run_control_groups<P: Plant>(
+    control_groups: &mut [ControlGroupSetup<P>],
     run_for: Option<Duration>,
     shutdown_requested: &AtomicBool,
 ) -> Vec<(String, Report)> {
-    let names: Vec<String> = arms.iter().map(|arm| arm.name.clone()).collect();
+    let names: Vec<String> = control_groups
+        .iter()
+        .map(|control_group| control_group.name.clone())
+        .collect();
     let failed = |reason: String| -> Vec<(String, Report)> {
         names
             .iter()
@@ -288,35 +291,38 @@ pub fn run_arms<P: Plant>(
             .collect()
     };
     if let Err(error) = validate_group_frequency(
-        arms.iter().map(|arm| (arm.name.as_str(), &arm.config)),
+        control_groups
+            .iter()
+            .map(|control_group| (control_group.name.as_str(), &control_group.config)),
     )
     .and_then(|()| {
         validate_group_pacing(
-            arms.iter()
-                .map(|arm| (arm.name.as_str(), arm.plant.pacing())),
+            control_groups
+                .iter()
+                .map(|control_group| (control_group.name.as_str(), control_group.plant.pacing())),
         )
     }) {
         return failed(error.to_string());
     }
-    let arm_count = arms.len();
+    let control_group_count = control_groups.len();
     let mut runners = Vec::new();
-    for arm in arms.iter_mut() {
-        let trace_directory = arm.config.arm_trace_directory(&arm.name, arm_count);
+    for control_group in control_groups.iter_mut() {
+        let trace_directory = control_group
+            .config
+            .control_group_trace_directory(&control_group.name, control_group_count);
         match runner_for(
-            &arm.name,
-            &mut arm.plant,
-            &mut arm.endpoint,
-            &arm.config,
+            &control_group.name,
+            &mut control_group.plant,
+            &mut control_group.endpoint,
+            &control_group.config,
             Some(&trace_directory),
-            arm.trajectory_tracking,
+            control_group.trajectory_tracking,
         ) {
-            Ok(runner) => runners.push((runner, arm.powered_at_start)),
+            Ok(runner) => runners.push((runner, control_group.powered_at_start)),
             Err(report) => {
-                return failed(
-                    report
-                        .trip
-                        .unwrap_or_else(|| format!("Arm {} did not start", arm.name)),
-                );
+                return failed(report.trip.unwrap_or_else(|| {
+                    format!("Control group {} did not start", control_group.name)
+                }));
             }
         }
     }
@@ -327,11 +333,11 @@ pub fn run_arms<P: Plant>(
             && let Err(error) = runner.adopt_startup_hold(&mut || {
                 started
                     .iter_mut()
-                    .try_for_each(|(arm, _)| arm.startup_heartbeat())
+                    .try_for_each(|(control_group, _)| control_group.startup_heartbeat())
             })
         {
             return failed(format!(
-                "Arm {} could not start supervision: {error:#}",
+                "Control group {} could not start supervision: {error:#}",
                 runner.name
             ));
         }
@@ -345,11 +351,11 @@ pub fn run_arms<P: Plant>(
 
 fn admission_cores<'a, P: Plant>(
     runners: &'a mut [Runner<'_, P>],
-) -> BTreeMap<&'a str, &'a mut ArmCore> {
+) -> BTreeMap<&'a str, &'a mut ControlGroupCore> {
     runners
         .iter_mut()
         .map(|runner| {
-            let core = runner.state.arm();
+            let core = runner.state.control_group();
             if let Some(collision) = &mut core.group_collision {
                 collision.gripper_angle = runner.feedback.gripper_angle;
             }
@@ -358,23 +364,23 @@ fn admission_cores<'a, P: Plant>(
         .collect()
 }
 
-// CONSTRAINT: Apply what the arms' readers have asked since the last cycle, answering each.
+// CONSTRAINT: Apply what the control groups' readers have asked since the last cycle, answering each.
 // Missing requests wait for the next cycle. The batch yields at its time budget
-// or 64 requests per arm, whichever comes first. Round-robin admission
-// resumes at the next arm so one busy inbox cannot starve another. An individual
+// or 64 requests per control group, whichever comes first. Round-robin admission
+// resumes at the next control group so one busy inbox cannot starve another. An individual
 // request is not preemptible; its work must still fit the control budget.
 fn serve_requests<P: Plant>(
     runners: &mut [Runner<'_, P>],
     budget: Duration,
-    next_request_arm: &mut usize,
+    next_request_control_group: &mut usize,
     clearance: &mut GroupClearanceWorker,
 ) {
     let began = Instant::now();
     let mut consecutive_empty_inboxes = 0;
     'requests: for _ in 0..MAXIMUM_REQUESTS_PER_CYCLE {
         for _ in 0..runners.len() {
-            let index = *next_request_arm;
-            *next_request_arm = (index + 1) % runners.len();
+            let index = *next_request_control_group;
+            *next_request_control_group = (index + 1) % runners.len();
             let Some(request) = runners[index].inbox.next() else {
                 consecutive_empty_inboxes += 1;
                 if consecutive_empty_inboxes == runners.len() {
@@ -384,16 +390,16 @@ fn serve_requests<P: Plant>(
             };
             consecutive_empty_inboxes = 0;
             match request {
-                ArmRequest::Single(SingleArmRequest::ControlHandoffReadiness { reply })
-                    if clearance.pending_for(&runners[index].name) =>
-                {
+                ControlGroupRequest::Single(
+                    SingleControlGroupRequest::ControlHandoffReadiness { reply },
+                ) if clearance.pending_for(&runners[index].name) => {
                     let _ = reply.send(Ok(false));
                 }
-                ArmRequest::Single(request) => {
+                ControlGroupRequest::Single(request) => {
                     clearance.invalidate(Some(&runners[index].name));
-                    apply_arm_request(request, runners[index].state.arm());
+                    apply_control_group_request(request, runners[index].state.control_group());
                 }
-                ArmRequest::Group(request) => {
+                ControlGroupRequest::Group(request) => {
                     clearance.apply(request, admission_cores(runners));
                 }
             }
@@ -405,9 +411,12 @@ fn serve_requests<P: Plant>(
     clearance.finish(|| admission_cores(runners));
 }
 
-fn shutdown_every_arm<P: Plant>(runners: &mut [Runner<'_, P>]) {
+fn shutdown_every_control_group<P: Plant>(runners: &mut [Runner<'_, P>]) {
     for runner in runners {
-        let _ = runner.state.arm().submit(Command::Shutdown, Now::current());
+        let _ = runner
+            .state
+            .control_group()
+            .submit(Command::Shutdown, Now::current());
     }
 }
 
@@ -417,7 +426,7 @@ fn run_runners<P: Plant>(
     shutdown_requested: &AtomicBool,
     disconnected: Option<&AtomicBool>,
 ) -> Vec<Report> {
-    let mut guard = InterArmGuard::for_runners(&runners);
+    let mut guard = InterGroupGuard::for_runners(&runners);
     run_runner_cycles(
         &mut runners,
         run_for,
@@ -460,7 +469,7 @@ fn run_runner_cycles<P: Plant>(
     run_for: Option<Duration>,
     shutdown_requested: &AtomicBool,
     disconnected: Option<&AtomicBool>,
-    mut check: Option<&mut InterArmGuard>,
+    mut check: Option<&mut InterGroupGuard>,
 ) {
     let Some(first) = runners.first() else {
         return;
@@ -477,7 +486,7 @@ fn run_runner_cycles<P: Plant>(
     let pacing = first.pacing();
     let mut timer = CycleTimer::start(nominal_cycle, deadline);
     let mut groups: Vec<ActiveGroup> = Vec::new();
-    let mut next_request_arm = 0;
+    let mut next_request_control_group = 0;
     let mut clearance = GroupClearanceWorker::new();
     let mut ended = vec![false; runners.len()];
     // WHY: Kept across cycles so a cycle allocates nothing for them.
@@ -506,14 +515,14 @@ fn run_runner_cycles<P: Plant>(
         if signal_deadline.is_none() && shutdown_requested.load(Ordering::Relaxed) {
             signal_deadline = Some(Instant::now() + SHUTDOWN_TIMEOUT);
             clearance.invalidate(None);
-            shutdown_every_arm(runners);
+            shutdown_every_control_group(runners);
         }
         let requests_began = Instant::now();
         // WHY: Reserve the bulk of the cycle for feedback, safety checks and writes.
         serve_requests(
             runners,
             nominal_cycle / 10,
-            &mut next_request_arm,
+            &mut next_request_control_group,
             &mut clearance,
         );
         let requests_seconds = requests_began.elapsed().as_secs_f64();
@@ -548,8 +557,8 @@ fn run_runner_cycles<P: Plant>(
         for (index, runner) in runners.iter_mut().enumerate() {
             if ended[index] {
                 runner.fresh_feedback = false;
-                // CONSTRAINT: A simulator shared with arms still running waits for this
-                // arm's step too; an arm that is done keeps time moving.
+                // CONSTRAINT: A simulator shared with control groups still running waits for this
+                // control group's step too; a control group that is done keeps time moving.
                 let _ = runner.advance_plant(nominal_cycle.as_secs_f64());
                 begun.push(None);
                 continue;
@@ -676,9 +685,13 @@ mod connected_shutdown_tests {
         let plant = NoPhysicsStandIn::at(vec![0.0, 0.0], 0.02);
         let (_returned, samples) = std::sync::mpsc::channel();
         let (_handle, endpoint) = ControllerEndpoint::channel(samples, |_| {}, |_| {});
-        let mut arm = ArmSetup::new("arm".into(), config, plant, endpoint);
+        let mut control_group = ControlGroupSetup::new("arm".into(), config, plant, endpoint);
 
-        let report = run_connected_arm(&mut arm, &AtomicBool::new(true), &AtomicBool::new(true));
+        let report = run_connected_control_group(
+            &mut control_group,
+            &AtomicBool::new(true),
+            &AtomicBool::new(true),
+        );
         assert_eq!(
             report.trip.as_deref(),
             Some("Controller shutdown incomplete: torque release was not confirmed")

@@ -11,7 +11,7 @@ use hebbian_contracts::{
     RobotAlias, RobotCorrectionRequest, RobotDescription, RobotSession, RobotState, RoomAccess,
     RunEvent, RunSpansRequest, ServerCapabilities, ServerInstance, ServerVersion,
     SessionConnection, SessionMatches, SessionQuery, SetRobotAliasRequest, SubmitJobRunRequest,
-    TraceFile, WorkspaceArms, WorkspaceAssignments, WorkspaceMemberships,
+    TraceFile, WorkspaceAssignments, WorkspaceControlGroups, WorkspaceMemberships,
 };
 use reqwest::{Method, Response};
 
@@ -51,7 +51,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Submit an individual arm command.
+    /// Submit an individual control group command.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -253,7 +253,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Issue short-lived camera-only access to the arm’s room through local access or an authenticated gateway.
+    /// Issue short-lived camera-only access to the control group’s room through local access or an authenticated gateway.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -265,7 +265,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Capture selected arm state and camera frames under the same observation revisions.
+    /// Capture selected control group state and camera frames under the same observation revisions.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -292,7 +292,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Wait for a terminal operation and the event sequence of its reflected arm state. Returns null if still waiting.
+    /// Wait for a terminal operation and the event sequence of its reflected control group state. Returns null if still waiting.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -308,7 +308,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Preview independent pose candidates for one arm in input order.
+    /// Preview independent pose candidates for one control group in input order.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -347,7 +347,7 @@ impl RuaClient {
             .await?)
     }
 
-    /// Describe configured arms, supported motions, grippers, and cameras.
+    /// Describe configured control groups, supported motions, grippers, and cameras.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -669,7 +669,7 @@ impl RuaApi {
             .await?)
     }
 
-    /// Robots that share a board, an arm's USB controller or a registered camera with this robot, after corrections.
+    /// Robots that share a board, a control group's USB controller or a registered camera with this robot, after corrections.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -746,7 +746,7 @@ impl RuaApi {
             .await?)
     }
 
-    /// List all visible workspace memberships and assigned arms together, including workspaces without arms.
+    /// List all visible workspace memberships and assigned control groups together, including workspaces without control groups.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
@@ -762,15 +762,18 @@ impl RuaApi {
             .await?)
     }
 
-    /// List the workspace's arms and the robots that serve them.
+    /// List the workspace's control groups and the robots that serve them.
     ///
     /// # Errors
     /// [`crate::Error::Http`] with the service's status, or [`crate::Error::Connection`].
-    pub async fn list_workspace_arms(&self, workspace_id: &str) -> Result<WorkspaceArms> {
+    pub async fn list_workspace_control_groups(
+        &self,
+        workspace_id: &str,
+    ) -> Result<WorkspaceControlGroups> {
         Ok(self
             .request(
                 Method::GET,
-                &["v1", "workspaces", workspace_id, "arms"],
+                &["v1", "workspaces", workspace_id, "control-groups"],
                 None::<&()>,
             )
             .await?

@@ -11,7 +11,7 @@ from openai import AsyncOpenAI
 
 from hebbian_rua import RobotTools, RuaClient
 from hebbian_rua.client.contract.server_api import (
-    ArmMode,
+    ControlGroupMode,
     JobJointsGoal,
     JobMove,
     JobRun,
@@ -19,14 +19,14 @@ from hebbian_rua.client.contract.server_api import (
 )
 from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.llm.openai import OpenAIRobotTools
-from hebbian_rua.client.rua_client import Arm
+from hebbian_rua.client.rua_client import ControlGroup
 from hebbian_rua.client.server_types import CommandResult
 
 CLI_HELP = """Inspect Blocks: yes/no questions about blocks on the table.
 
-Arrange some blocks, then type a yes/no question. The model drives the arm to
-inspect the scene with the wrist camera, decides, and the arm nods (yes) or
-shakes its head (no) with fixed gestures. The arm rehomes and disables between
+Arrange some blocks, then type a yes/no question. The model drives the control_group to
+inspect the scene with the wrist camera, decides, and the control_group nods (yes) or
+shakes its head (no) with fixed gestures. The control_group rehomes and disables between
 questions, so start it resting on the table.
 
     uv run --project examples/python examples/applications/inspect-blocks/inspect_blocks.py --camera wrist
@@ -34,14 +34,16 @@ questions, so start it resting on the table.
 
 GESTURE_SPEED = 0.8  # rad/s; the profile caps all motion anyway
 # Gripper 22 cm forward, 14 cm up, tilted ~30 degrees below horizontal, facing the
-# user. Chosen so the nod keeps 0.77 rad from the wrist limit on this arm.
+# user. Chosen so the nod keeps 0.77 rad from the wrist limit on this control_group.
 PRESENT_JOINTS = [0.0, -1.341, 0.926, 0.955, 0.049]
 NOD_RADIANS = 0.3  # wrist_flex swing
 SHAKE_RADIANS = 0.35  # shoulder_pan swing
 RUNS = Path(__file__).with_name("runs")  # frames and moves per question
 ANSWER = re.compile(r"ANSWER:\s*(YES|NO)\b", re.IGNORECASE)
 
-DEFAULT_WORKSPACE = "the bluish-green Seeed Studio mat directly in front of the arm"
+DEFAULT_WORKSPACE = (
+    "the bluish-green Seeed Studio mat directly in front of the control group"
+)
 
 INSTRUCTIONS = """You are a yes/no oracle. The user has arranged blocks on the
 workspace and asked a question about them. The workspace is {workspace}. Every
@@ -49,7 +51,7 @@ question is only about objects resting on the workspace: ignore everything else 
 camera sees, such as the desk beyond the workspace, the floor, furniture, devices,
 cables and the robot itself. An object counts only if it rests on the workspace.
 
-Inspect before answering: move the arm so the wrist camera covers the whole
+Inspect before answering: move the control_group so the wrist camera covers the whole
 workspace, for example lift to about 15-20 cm above it and look from the left, centre
 and right of the reachable area. Find the workspace edges in the images and look
 closer wherever you are unsure. From above, blocks stacked on each other look like
@@ -125,7 +127,7 @@ def save_frames(observation: Mapping[str, Any], prefix: Path) -> None:
         prefix.with_name(f"{prefix.name}-{index}.jpg").write_bytes(jpeg)
 
 
-async def gesture(moving: Arm, answer: str) -> None:
+async def gesture(moving: ControlGroup, answer: str) -> None:
     joint, swing = (3, NOD_RADIANS) if answer == "YES" else (0, SHAKE_RADIANS)
     poses = [PRESENT_JOINTS]
     for _ in range(3):
@@ -165,20 +167,24 @@ async def ask(
     question: str,
     camera_name: str,
 ) -> None:
-    arm_name = await server.resolve_arm_name()
-    arm = server.arm(arm_name, required_cameras=(camera_name,))
-    if (await arm.state()).mode != ArmMode.holding:
-        await expect(arm.enable())  # the rest pose becomes the rehome target
+    control_group_name = await server.resolve_control_group_name()
+    control_group = server.control_group(
+        control_group_name, required_cameras=(camera_name,)
+    )
+    if (await control_group.state()).mode != ControlGroupMode.holding:
+        await expect(control_group.enable())  # the rest pose becomes the rehome target
     try:
-        robot = RobotTools(server, arm_name, [camera_name])
+        robot = RobotTools(server, control_group_name, [camera_name])
         answer, text = await inspect_and_decide(
             client, robot, model, workspace, question
         )
         print(f"\n{text.strip()}\n")
         if answer:
-            await gesture(arm, answer)
+            await gesture(control_group, answer)
     finally:
-        await expect(arm.disable())  # returns to the rest pose on the table first
+        await expect(
+            control_group.disable()
+        )  # returns to the rest pose on the table first
 
 
 command_line = App(help=CLI_HELP, version_flags=())

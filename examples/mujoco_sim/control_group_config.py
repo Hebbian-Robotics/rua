@@ -6,8 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from hebbian_rua.client.contract.server_api import BasePose
 from hebbian_rua.client.contract.wire_types import FiniteFloat
 
-ArmName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")]
-ARM_NAMES = TypeAdapter(list[ArmName])
+ControlGroupName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")]
+CONTROL_GROUP_NAMES = TypeAdapter(list[ControlGroupName])
 
 
 class SimulationModel(BaseModel):
@@ -31,7 +31,7 @@ class PlantTimeouts(BaseModel):
     reply_timeout_seconds: Annotated[FiniteFloat, Field(gt=0)]
 
 
-class ArmConfig(BaseModel):
+class ControlGroupConfig(BaseModel):
     # The fixture consumes the server's resolved fields alongside other controller settings.
     model_config = ConfigDict(extra="ignore")
 
@@ -50,17 +50,17 @@ class ArmConfig(BaseModel):
     sim_plant: PlantTimeouts | None = None
 
 
-def load_server_arms(socket_directory: Path) -> dict[str, ArmConfig]:
-    manifest = socket_directory / ".simulator-arms.json"
+def load_server_control_groups(socket_directory: Path) -> dict[str, ControlGroupConfig]:
+    manifest = socket_directory / ".simulator-control-groups.json"
     if not manifest.is_file():
         raise FileNotFoundError(
             f"{manifest} is missing. Start the server with a simulator profile first."
         )
-    names = ARM_NAMES.validate_json(manifest.read_bytes())
+    names = CONTROL_GROUP_NAMES.validate_json(manifest.read_bytes())
     if not names or len(set(names)) != len(names):
         raise ValueError(f"{manifest} must list distinct simulator arms")
     return {
-        name: ArmConfig.model_validate_json(
+        name: ControlGroupConfig.model_validate_json(
             (socket_directory / f"{name}.json").read_bytes()
         )
         for name in names
