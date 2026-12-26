@@ -389,6 +389,7 @@ pub struct CompilationTarget {
 pub enum ArmControlMode {
     PlannedIk,
     LearnedPolicy,
+    GripperOnly,
     ObservationOnly,
 }
 

@@ -406,6 +406,7 @@ export type ArmCommandSchemaType = z.infer<typeof armCommandSchema>;
 export const armControlModeSchema = z.enum([
   "planned_ik",
   "learned_policy",
+  "gripper_only",
   "observation_only",
 ]);
 
