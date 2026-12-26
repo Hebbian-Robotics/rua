@@ -91,11 +91,18 @@ def test_draining_server_rejects_new_work_and_keeps_program_outcomes(
             original = client.post("/job-runs", json=request)
             assert original.status_code == 404, original.text
 
+            def server_is_draining() -> bool:
+                response = client.post("/jobs/compile", json={})
+                if response.status_code != 503:
+                    return False
+                assert response.headers.get("connection") == "close"
+                return True
+
             os.kill(child, signal.SIGSTOP)
             try:
                 running_server.process.terminate()
                 wait_until(
-                    lambda: client.post("/jobs/compile", json={}).status_code == 503,
+                    server_is_draining,
                     timeout=3,
                     message="server kept accepting compilation requests during shutdown",
                 )
