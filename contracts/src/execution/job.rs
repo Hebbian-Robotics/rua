@@ -388,6 +388,13 @@ pub struct CompilationTarget {
     pub has_gripper: bool,
 }
 
+impl CompilationTarget {
+    #[must_use]
+    pub fn supports_gripper_moves(&self) -> bool {
+        self.has_gripper && self.control_mode != MotionStrategy::ObservationOnly
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MotionStrategy {

@@ -3368,9 +3368,18 @@ export type RevokeAccountTokenResponseSchemaType = z.infer<
 >;
 
 export const robotControlGroupCapabilitiesSchema = z.object({
-  has_gripper: z.boolean(),
+  has_gripper: z
+    .boolean()
+    .describe(
+      "A gripper may report an opening even when its driver is read-only.",
+    ),
   joint_count: z.int().min(0),
   joint_names: z.array(z.string()),
+  supports_gripper_moves: z
+    .boolean()
+    .describe(
+      "Whether jobs can command the gripper when the group is enabled.",
+    ),
   supports_joint_moves: z.boolean(),
   supports_pose_moves: z.boolean(),
 });

@@ -239,6 +239,7 @@ async fn state_lists_the_control_group_and_no_holder() -> TestResult {
     assert_eq!(configured_control_group.joint_count, 5);
     assert!(configured_control_group.supports_joint_moves);
     assert!(configured_control_group.supports_pose_moves);
+    assert!(configured_control_group.supports_gripper_moves);
     assert!(configured_control_group.has_gripper);
     drop(client);
     Ok(())

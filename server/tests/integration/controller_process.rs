@@ -1245,6 +1245,7 @@ async fn verify_observation_only_job_refusal(
     let capabilities = &description.control_groups["arm"];
     assert!(!capabilities.supports_joint_moves);
     assert!(!capabilities.supports_pose_moves);
+    assert!(!capabilities.supports_gripper_moves);
     assert!(capabilities.has_gripper);
 
     for command in [
@@ -1351,6 +1352,7 @@ async fn verify_rotary_joint(
     assert_eq!(capabilities.joint_names, ["rotation"]);
     assert!(capabilities.supports_joint_moves);
     assert!(!capabilities.supports_pose_moves);
+    assert!(!capabilities.supports_gripper_moves);
     assert!(!capabilities.has_gripper);
     assert_eq!(initial.controller, ControllerKind::Joints);
     assert_eq!(initial.measured_joints, [0.0]);

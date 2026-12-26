@@ -343,7 +343,7 @@ fn check_action(
             }
         }
     }
-    if requires_gripper && target.is_some_and(|target| !target.has_gripper) {
+    if requires_gripper && target.is_some_and(|target| !target.supports_gripper_moves()) {
         report("This control group has no gripper");
     }
 }

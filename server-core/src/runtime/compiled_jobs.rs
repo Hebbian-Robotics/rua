@@ -497,6 +497,10 @@ mod tests {
             assert!(!mode.supports_joint_moves());
             assert!(!mode.supports_pose_moves());
             assert_eq!(
+                targets["left"].supports_gripper_moves(),
+                access == PlantAccess::Commandable
+            );
+            assert_eq!(
                 hebbian_rua_compiler::compile(&job, &targets).is_ok(),
                 access == PlantAccess::Commandable
             );

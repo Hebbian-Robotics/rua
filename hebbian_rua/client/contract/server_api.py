@@ -1936,9 +1936,20 @@ class RobotControlGroupCapabilities(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    has_gripper: bool
+    has_gripper: Annotated[
+        bool,
+        Field(
+            description="A gripper may report an opening even when its driver is read-only."
+        ),
+    ]
     joint_count: Annotated[int, Field(ge=0)]
     joint_names: list[str]
+    supports_gripper_moves: Annotated[
+        bool,
+        Field(
+            description="Whether jobs can command the gripper when the group is enabled."
+        ),
+    ]
     supports_joint_moves: bool
     supports_pose_moves: bool
 
