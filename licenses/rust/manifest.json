@@ -145,10 +145,10 @@
   },
   {
     "name": "libwebrtc",
-    "version": "0.5.0",
+    "version": "0.5.2",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -261,10 +261,10 @@
   },
   {
     "name": "livekit-net",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "c0de3bc4c1c129b1e5a420f80bbffa0b4595396c",
-    "directory": "sources/livekit-c0de3bc4c1c1",
+    "commit": "7c1db582186a030c9a766fa8b9fb3d05fd403124",
+    "directory": "sources/livekit-7c1db582186a",
     "files": [
       "LICENSE",
       "NOTICE"
@@ -606,10 +606,10 @@
   },
   {
     "name": "webrtc-sys",
-    "version": "0.4.0",
+    "version": "0.4.2",
     "repository": "https://github.com/livekit/rust-sdks",
-    "commit": "505e01afc625ccc18dd49ed6542d7afb8e74c772",
-    "directory": "sources/livekit-505e01afc625",
+    "commit": "3e9c6ef26537d11623a56729ffb56f42cccfe2a0",
+    "directory": "sources/livekit-3e9c6ef26537",
     "files": [
       "LICENSE",
       "NOTICE"

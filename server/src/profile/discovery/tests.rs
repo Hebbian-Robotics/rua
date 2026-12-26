@@ -151,7 +151,7 @@ fn native_setup_selects_model_and_preserves_arm_settings() {
     let settings = profile.feetech().unwrap();
     assert_eq!(profile.arms, ["arm"]);
     assert_eq!(settings.ports["arm"], "/dev/a");
-    assert_eq!(settings.calibration_ids["arm"], "so101_ARM_A");
+    assert_eq!(settings.calibration_ids["arm"].as_str(), "so101_ARM_A");
     assert_eq!(settings.joint_signs[1].as_integer(), -1);
     assert_eq!(settings.joint_offsets_radians[4], 0.5);
     assert_eq!(profile.gripper.unwrap().closed_position_radians, -0.7);
@@ -278,7 +278,8 @@ fn identical_calibration_is_reused_and_a_local_change_is_preserved() {
         install_calibration(&source, settings, "arm", &calibration_root).unwrap(),
         CalibrationInstallation::Unchanged(_)
     ));
-    let destination = so_follower_calibration_path(&calibration_root, "so101_ARM_A");
+    let destination =
+        so_follower_calibration_path(&calibration_root, &settings.calibration_ids["arm"]);
     let mut changed: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&destination).unwrap()).unwrap();
     changed["shoulder_pan"]["homing_offset"] = serde_json::json!(300);
