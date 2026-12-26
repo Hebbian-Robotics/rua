@@ -85,6 +85,7 @@ export {
 export type {
   JobAction,
   JobScope,
+  JobTarget,
   RobotToolCapability,
   RobotToolCatalogConfiguration,
   RobotToolName,

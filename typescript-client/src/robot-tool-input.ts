@@ -8,7 +8,13 @@ import {
 } from "./generated/api-schemas.js";
 import { robotToolInputUnits } from "./generated/robot-tools.js";
 import type { RobotToolCall } from "./robot-tool-types.js";
-import type { JobAction, JobScope, RobotToolName } from "./tool-catalog.js";
+import {
+  type JobAction,
+  type JobScope,
+  jobTargetFor,
+  type RobotToolName,
+  requiresControlGroup,
+} from "./tool-catalog.js";
 
 interface ToolInputContext {
   readonly controlGroup: string;
@@ -68,7 +74,8 @@ const runJobArguments = z
     purpose: z.string().trim().min(1),
   })
   .strict();
-const stopArguments = z.object({}).strict();
+const implicitTarget = z.object({}).strict();
+const namedTarget = z.object({ control_group: z.string() }).strict();
 
 function convertModelArgumentsToServerUnits(value: unknown): unknown {
   if (Array.isArray(value))
@@ -135,30 +142,87 @@ function addMovementKind(value: unknown): unknown {
 }
 
 function toolControlGroup(
+  tool: "preview_pose" | "rehome" | "stop",
   args: Record<string, unknown>,
   context: ToolInputContext,
 ): string {
-  return context.jobScope.kind === "single"
-    ? context.controlGroup
-    : z.string().parse(args["control_group"]);
+  const explicit = requiresControlGroup(context.jobScope, tool);
+  const controlGroup = explicit
+    ? namedTarget.parse(args).control_group
+    : context.controlGroup;
+  if (!explicit) implicitTarget.parse(args);
+  const target = jobTargetFor(
+    context.jobScope,
+    context.jobActions,
+    controlGroup,
+  );
+  if (!target.tools[tool])
+    throw new Error(`${tool} is not available for ${controlGroup}`);
+  return controlGroup;
 }
 
-// WHY: Scope the normalized operation so tool aliases cannot disagree about which control groups they control.
-function targetedControlGroups(call: ParsedRobotToolCall): string[] {
-  return match(call)
-    .with(
-      { kind: "preview" },
-      { kind: "rehome" },
-      { kind: "stop" },
-      ({ controlGroup }) => [controlGroup],
+function parseJobAction(
+  rawAction: unknown,
+  controlGroup: string,
+  context: ToolInputContext,
+): Exclude<z.infer<typeof controlGroupCommandSchema>, { kind: "rehome" }> {
+  const raw = argumentsObject.parse(rawAction);
+  const action = controlGroupCommandSchema.parse({
+    ...raw,
+    kind: raw["kind"] ?? ("goal" in raw ? "move" : "gripper"),
+    ...(Array.isArray(raw["waypoints"])
+      ? {
+          waypoints: raw["waypoints"].map((value: unknown) => {
+            const point = argumentsObject.parse(value);
+            return { ...point, at: addMovementKind(point["at"]) };
+          }),
+        }
+      : {}),
+    ...("goal" in raw ? { goal: addMovementKind(raw["goal"]) } : {}),
+  });
+  if (action.kind === "rehome")
+    throw new Error("Use the dedicated rehome tool to restore the saved pose");
+  const { actions, jointNames, supportsPlannedMoves } = jobTargetFor(
+    context.jobScope,
+    context.jobActions,
+    controlGroup,
+  );
+  if (
+    !actions.has("gripper") &&
+    (action.gripper_opening != null ||
+      (action.kind === "move" &&
+        action.waypoints.some((point) => point.gripper_opening != null)))
+  )
+    throw new Error(`Gripper motion is not available for ${controlGroup}`);
+  if (action.kind === "gripper") return action;
+  if (
+    !supportsPlannedMoves &&
+    (action.waypoints.length > 0 ||
+      action.at_seconds != null ||
+      action.max_joint_acceleration != null ||
+      action.max_joint_jerk != null)
+  )
+    throw new Error(
+      `Waypoints, timing, acceleration and jerk require a planned move for ${controlGroup}`,
+    );
+  for (const goal of [
+    action.goal,
+    ...action.waypoints.map((point) => point.at),
+  ]) {
+    if (!actions.has(goal.kind))
+      throw new Error(
+        `${goal.kind} motion is not available for ${controlGroup}`,
+      );
+    if (
+      goal.kind === "joints" &&
+      jointNames !== undefined &&
+      goal.joints.length !== jointNames.length
     )
-    .with({ kind: "run_job" }, ({ job }) =>
-      job.steps.flatMap(({ control_groups: controlGroups }) =>
-        Object.keys(controlGroups),
-      ),
-    )
-    .with({ kind: "observe_robot" }, { kind: "invalid" }, () => [])
-    .exhaustive();
+      throw new Error(
+        `Control group ${controlGroup} expects one angle per joint (${jointNames.join(", ")})`,
+      );
+  }
+  return action;
 }
 
 export function parseRobotToolCall(
@@ -172,7 +236,7 @@ export function parseRobotToolCall(
     const toolName = context.availableToolNames.get(call.name);
     if (toolName === undefined)
       throw new Error(`Tool ${call.name} is not available`);
-    const parsed = match(toolName)
+    return match(toolName)
       .returnType<ParsedRobotToolCall>()
       .with("run_job", () => {
         const input = runJobArguments.parse(args);
@@ -189,47 +253,10 @@ export function parseRobotToolCall(
               throw new Error("A step needs at least one control group");
             return {
               control_groups: Object.fromEntries(
-                Object.entries(controlGroupActions).map(([name, rawAction]) => {
-                  const raw = argumentsObject.parse(rawAction);
-                  const action = controlGroupCommandSchema.parse({
-                    ...raw,
-                    kind: raw["kind"] ?? ("goal" in raw ? "move" : "gripper"),
-                    ...(Array.isArray(raw["waypoints"])
-                      ? {
-                          waypoints: raw["waypoints"].map((value: unknown) => {
-                            const point = argumentsObject.parse(value);
-                            return {
-                              ...point,
-                              at: addMovementKind(point["at"]),
-                            };
-                          }),
-                        }
-                      : {}),
-                    ...("goal" in raw
-                      ? { goal: addMovementKind(raw["goal"]) }
-                      : {}),
-                  });
-                  if (action.kind === "rehome")
-                    throw new Error(
-                      "Use the dedicated rehome tool to restore the saved pose",
-                    );
-                  if (
-                    ("goal" in action &&
-                      (!context.jobActions.has(action.goal.kind) ||
-                        action.waypoints?.some(
-                          (point) =>
-                            !context.jobActions.has(point.at.kind) ||
-                            (point.gripper_opening != null &&
-                              !context.jobActions.has("gripper")),
-                        ))) ||
-                    (action.gripper_opening != null &&
-                      !context.jobActions.has("gripper"))
-                  )
-                    throw new Error(
-                      "This action is not available in the configured job",
-                    );
-                  return [name, action];
-                }),
+                Object.entries(controlGroupActions).map(([name, rawAction]) => [
+                  name,
+                  parseJobAction(rawAction, name, context),
+                ]),
               ),
             };
           }),
@@ -237,6 +264,7 @@ export function parseRobotToolCall(
         return { kind: "run_job", call, job, purpose: input.purpose };
       })
       .with("preview_pose", () => {
+        const { poses: candidates, ...selection } = args;
         const poses = z
           .array(
             z
@@ -246,16 +274,12 @@ export function parseRobotToolCall(
               .strict(),
           )
           .min(1)
-          .parse(args["poses"]);
-        const controlGroup = toolControlGroup(args, context);
-        if (
-          Object.keys(args).some(
-            (key) =>
-              key !== "poses" &&
-              !(key === "control_group" && context.jobScope.kind === "named"),
-          )
-        )
-          throw new Error("Unexpected preview arguments");
+          .parse(candidates);
+        const controlGroup = toolControlGroup(
+          "preview_pose",
+          selection,
+          context,
+        );
         const request = posePreviewBatchRequestSchema
           .omit({
             poses: true,
@@ -272,15 +296,9 @@ export function parseRobotToolCall(
           ),
         };
       })
-      .with("stop", () => {
-        const controlGroup = toolControlGroup(args, context);
-        if (context.jobScope.kind === "single") stopArguments.parse(args);
-        else z.object({ control_group: z.string() }).strict().parse(args);
-        return { kind: "stop", call, controlGroup };
-      })
-      .with("rehome", () => {
-        stopArguments.parse(args);
-        return { kind: "rehome", call, controlGroup: context.controlGroup };
+      .with("stop", "rehome", (kind) => {
+        const controlGroup = toolControlGroup(kind, args, context);
+        return { kind, call, controlGroup };
       })
       .with("observe_robot", () => {
         const input = observeArguments.parse(args);
@@ -292,17 +310,6 @@ export function parseRobotToolCall(
         };
       })
       .exhaustive();
-    const scope = context.jobScope;
-    if (scope.kind === "named") {
-      const unselectedControlGroup = targetedControlGroups(parsed).find(
-        (controlGroup) => !scope.controlGroups.includes(controlGroup),
-      );
-      if (unselectedControlGroup !== undefined)
-        throw new Error(
-          `Control group ${unselectedControlGroup} is not available in this job`,
-        );
-    }
-    return parsed;
   } catch (error) {
     return {
       kind: "invalid",

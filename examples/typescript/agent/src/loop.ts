@@ -3,8 +3,10 @@ import type { BearerToken } from "hebbian-rua";
 import {
   type AgentTask,
   ControlGroupRecoveryEndedError,
-  filterJobActions,
+  type JobScope,
+  type JobTarget,
   newOperationId,
+  type RobotControlGroupCapabilitiesSchemaType,
   type RobotToolsOptions,
   type RuaClient,
   RuaConnectionError,
@@ -129,17 +131,39 @@ type ResolvedLoopConfig = LoopConfig & {
   controlGroups: readonly string[];
 };
 
-async function resolveSoleControlGroup(connection: RuaClient): Promise<string> {
-  const { control_groups: controlGroups } = await connection.state();
+function resolveSoleControlGroup(controlGroups: readonly string[]): string {
   const [soleControlGroup, ...otherControlGroups] = controlGroups;
   if (soleControlGroup === undefined)
     throw new Error("The server reports no control groups");
   if (otherControlGroups.length > 0) {
-    throw new Error(
-      `Choose a control group from ${controlGroups.map(({ control_group: controlGroup }) => controlGroup).join(", ")}`,
-    );
+    throw new Error(`Choose a control group from ${controlGroups.join(", ")}`);
   }
-  return soleControlGroup.control_group;
+  return soleControlGroup;
+}
+
+function agentJobScope(
+  capabilities: ReadonlyMap<string, RobotControlGroupCapabilitiesSchemaType>,
+  controlGroup: string,
+  controlGroups: readonly string[],
+): JobScope {
+  function targetFor(name: string): JobTarget {
+    const group = capabilities.get(name);
+    if (group === undefined)
+      throw new Error(`The server has no control group ${name}`);
+    // WHY: The reference agent uses Cartesian goals wherever pose motion is available.
+    return group.supports_pose_moves
+      ? { capabilities: group, actions: ["pose", "gripper"] }
+      : { capabilities: group };
+  }
+  return controlGroups.length === 1
+    ? { kind: "single", target: targetFor(controlGroup) }
+    : {
+        kind: "named",
+        controlGroups,
+        targets: Object.fromEntries(
+          controlGroups.map((name) => [name, targetFor(name)]),
+        ),
+      };
 }
 
 export function unsupportedRunMotionLimits({
@@ -196,10 +220,13 @@ async function driveTask(
 ): Promise<DriveResult> {
   const { connection } = endpoints;
   const taskId = task.id;
+  const capabilities = new Map(
+    Object.entries((await connection.describeRobot()).control_groups),
+  );
   const controlGroup =
     requested.controlGroup ??
     requested.controlGroups?.[0] ??
-    (await resolveSoleControlGroup(connection));
+    resolveSoleControlGroup([...capabilities.keys()]);
   const controlGroups = requested.controlGroups ?? [controlGroup];
   if (
     !controlGroups.includes(controlGroup) ||
@@ -208,6 +235,20 @@ async function driveTask(
     throw new Error(
       "Select distinct run control groups including the primary control group",
     );
+  const config: ResolvedLoopConfig = {
+    ...requested,
+    controlGroup,
+    controlGroups,
+  };
+  const usage = new RunUsage(taskId);
+  const robot = task.robotTools({
+    controlGroup: config.controlGroup,
+    jobScope: agentJobScope(capabilities, controlGroup, controlGroups),
+    cameras: config.cameras,
+    ...(config.motionLimits === undefined
+      ? {}
+      : { motionLimits: config.motionLimits }),
+  });
   if (controlGroups.length > 1) {
     const unavailable = unavailableRunControlGroups(
       await connection.state(),
@@ -218,29 +259,6 @@ async function driveTask(
         `Enable these control groups and wait for them to hold: ${unavailable.join(", ")}`,
       );
   }
-  const config: ResolvedLoopConfig = {
-    ...requested,
-    controlGroup,
-    controlGroups,
-  };
-  const usage = new RunUsage(taskId);
-  const robot = task
-    .robotTools({
-      controlGroup: config.controlGroup,
-      ...(config.controlGroups.length > 1
-        ? {
-            jobScope: {
-              kind: "named",
-              controlGroups: config.controlGroups,
-            } as const,
-          }
-        : {}),
-      cameras: config.cameras,
-      ...(config.motionLimits === undefined
-        ? {}
-        : { motionLimits: config.motionLimits }),
-    })
-    .mapTools(filterJobActions((action) => action !== "joints"));
   try {
     let cancelled = false;
     let incomplete = false;

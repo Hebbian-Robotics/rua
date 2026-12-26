@@ -1,5 +1,6 @@
 import type {
   JobRun,
+  RobotControlGroupCapabilitiesSchemaType,
   RobotSessionSchemaType,
   RobotToolCall,
   RobotToolResult,
@@ -53,6 +54,10 @@ export interface SentCommand {
 
 export class ScriptedServer {
   controlGroupNames = ["follower"];
+  readonly capabilities = new Map<
+    string,
+    RobotControlGroupCapabilitiesSchemaType
+  >();
   revision = 0;
   controlGroupMode = "holding";
   readonly controlGroupModes = new Map<string, string>();
@@ -108,15 +113,16 @@ export class ScriptedServer {
 
   async run<Result>(work: Promise<Result>): Promise<Result> {
     let finished = false;
-    const settled = work.finally(() => {
+    const markFinished = () => {
       finished = true;
-    });
+    };
+    void work.then(markFinished, markFinished);
     for (let pumps = 0; !finished; pumps += 1) {
       if (pumps > MAXIMUM_PUMPS) throw new Error("The loop did not finish");
       await new Promise<void>((resolve) => setImmediate(resolve));
       this.emitState();
     }
-    return settled;
+    return work;
   }
 
   eventsOfType(type: string): Record<string, unknown>[] {
@@ -139,6 +145,23 @@ export class ScriptedServer {
     const body = init?.body
       ? (JSON.parse(String(init.body)) as Record<string, unknown>)
       : {};
+    if (path === "/robot") {
+      const arm = {
+        joint_count: 5,
+        joint_names: ["pan", "lift", "elbow", "pitch", "roll"],
+        supports_joint_moves: true,
+        supports_pose_moves: true,
+        gripper_access: "commandable",
+      } satisfies RobotControlGroupCapabilitiesSchemaType;
+      return Response.json({
+        control_groups: Object.fromEntries(
+          this.controlGroupNames.map((name) => [
+            name,
+            this.capabilities.get(name) ?? arm,
+          ]),
+        ),
+      });
+    }
     if (path === "/events") {
       const stream = new ReadableStream<Uint8Array>({
         start: (controller) => {

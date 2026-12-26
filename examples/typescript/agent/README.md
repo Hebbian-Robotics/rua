@@ -70,6 +70,29 @@ tool results. Jobs submitted by tools carry the task and turn IDs. OpenAI and
 Gemini inputs include the previous-response reference when present. Claude
 inputs use the conversation and settings exposed by the thread SDK.
 
+## Choose control groups
+
+Use `--control-group <name>` for a single group. The agent selects the
+server's sole group when you omit the name. In the viewer you can select
+multiple groups. Enable each selected group and wait until it holds.
+
+The agent reads `connection.describeRobot()` before starting the model.
+It gives each group its own `run_job` actions and checks model calls against
+the same choices.
+
+- A five-joint SO-101 uses Cartesian pose goals and can preview poses.
+  The agent hides raw joint angles whenever pose motion is available.
+- A [one-joint turntable](../../rotary_joint/README.md) uses
+  `goal: { joints_degrees: [30] }` to turn to 30°. Its tool list omits
+  pose preview. Joint goals and waypoints need one absolute angle per
+  joint in the order listed in the tool schema.
+- Only groups whose `gripper_access` is `commandable` accept
+  `gripper_opening`. Selecting a read-only group stops the run before
+  the first model turn, even if that group reports gripper feedback.
+
+These choices apply independently in a mixed job. The server checks
+joint limits, coordinated motion and current readiness at submission.
+
 ## Use the loop in your own code
 
 [`runAgent`](src/run.ts) creates a client per task and closes it on exit.

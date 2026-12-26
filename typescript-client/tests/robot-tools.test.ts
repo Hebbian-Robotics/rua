@@ -4,6 +4,7 @@ import {
   allRobotToolCapabilities,
   angularDegrees,
   angularRadians,
+  createRobotToolCatalog,
   createRobotTools,
   createRuaClient,
   filterJobActions,
@@ -56,6 +57,96 @@ test("the named scope also applies to a tool whose control group is implicit", (
     kind: "invalid",
     error: expect.stringContaining("Control group spare is not available"),
   });
+});
+
+test("named jobs reserve rehome and planned move options for groups with joint control", () => {
+  const turntable = {
+    joint_count: 1,
+    joint_names: ["rotation"],
+    supports_joint_moves: true,
+    supports_pose_moves: false,
+    gripper_access: null,
+  };
+  const catalog = createRobotToolCatalog({
+    tools: ["run_job", "rehome"],
+    jobScope: {
+      kind: "named",
+      controlGroups: ["policy", "turntable", "jaw"],
+      targets: {
+        turntable: { capabilities: turntable },
+        policy: {
+          capabilities: {
+            ...turntable,
+            supports_joint_moves: false,
+            supports_pose_moves: true,
+          },
+        },
+        jaw: {
+          capabilities: {
+            ...turntable,
+            supports_joint_moves: false,
+            gripper_access: "commandable",
+          },
+        },
+      },
+    },
+  });
+  const context = {
+    controlGroup: "policy",
+    jobScope: catalog.jobScope,
+    jobActions: catalog.jobActions,
+    availableToolNames: new Map(catalog.tools.map(({ name }) => [name, name])),
+  };
+  const rehome = (controlGroup?: string) =>
+    parseRobotToolCall(
+      {
+        id: "home",
+        name: "rehome",
+        arguments:
+          controlGroup === undefined ? {} : { control_group: controlGroup },
+      },
+      context,
+    );
+  expect(
+    catalog.tools.find((tool) => tool.name === "rehome")?.parameters,
+  ).toMatchObject({
+    required: ["control_group"],
+    properties: { control_group: { enum: ["turntable"] } },
+  });
+  expect(rehome("turntable")).toMatchObject({
+    kind: "rehome",
+    controlGroup: "turntable",
+  });
+  for (const unavailable of [undefined, "jaw", "policy"])
+    expect(rehome(unavailable).kind).toBe("invalid");
+
+  const pose = {
+    position_mm: [120, 0, 100],
+    orientation: { quaternion: [0, 0, 0, 1] },
+  };
+  const runJob = (controlGroups: Record<string, unknown>) =>
+    parseRobotToolCall(
+      {
+        id: "move",
+        name: "run_job",
+        arguments: {
+          purpose: "Check available actions",
+          steps: [{ control_groups: controlGroups }],
+        },
+      },
+      context,
+    );
+  expect(runJob({ jaw: { gripper_opening: 0.5 } }).kind).toBe("run_job");
+  expect(runJob({ jaw: { goal: pose } }).kind).toBe("invalid");
+  expect(runJob({ policy: { goal: pose } }).kind).toBe("run_job");
+  for (const unsupported of [
+    { waypoints: [{ at: pose }] },
+    { at_seconds: 2 },
+    { gripper_opening: 0.5 },
+  ])
+    expect(runJob({ policy: { goal: pose, ...unsupported } }).kind).toBe(
+      "invalid",
+    );
 });
 
 test("timed sequences convert angles and retain waypoint and goal seconds", () => {

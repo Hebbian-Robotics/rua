@@ -276,7 +276,10 @@ Pass `expected_revision=revision` on execution. TypeScript's
 The default tools are `run_job`, `preview_pose`, `stop` and `observe_robot`.
 A single-arm job supports pose, joint and gripper actions, with
 [optional move timing](control-model.md#optional-move-timing).
-The reference agents add `finish` and omit joint actions. This filter
+The reference agents add `finish`. The
+[TypeScript agent](../examples/typescript/agent/README.md#choose-control-groups)
+uses pose goals where available and joint angles for joint-only groups.
+The Python example filters out joint actions across the job. Its filter
 updates both the advertised schema and the argument parser.
 
 ```python

@@ -245,6 +245,7 @@ function createRobotToolView(
     mapTools(transform) {
       const configuration = configurationFromCapabilities(
         transform(structuredClone(capabilities)),
+        catalog.jobScope,
       );
       const mappedOptions = { ...options, ...configuration };
       const mappedCatalog = createRobotToolCatalog(mappedOptions);

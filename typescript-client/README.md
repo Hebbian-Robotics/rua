@@ -110,7 +110,7 @@ a retained artifact; save its JSON for portable export and load it with
 ## Model-facing tools
 
 `createRobotTools` defaults to `run_job`, `preview_pose`, `observe_robot` and
-immediate `stop`. A single-arm job schema supplies the configured arm
+immediate `stop`. A single-group job schema supplies the configured group
 implicitly. You can use these defaults without a mapping.
 To restrict the model to pose and gripper actions:
 
@@ -125,9 +125,33 @@ order returned by the mapping. Filtering job actions regenerates both the schema
 and accepted arguments. The original view stays unchanged. Close the shared
 views only when finished using them.
 
-A custom transformation can change an `run_job` capability's `scope` to
-`{ kind: "named", controlGroups: ["left", "right"] }`. Named arms in a step are admitted
-together, including their grippers; steps run sequentially.
+A custom transformation can change a `run_job` capability's `scope` to
+`{ kind: "named", controlGroups: ["left", "right"] }`. The server admits the
+groups in each step together. Steps run sequentially.
+
+To tailor the TypeScript model tools to the server, supply a `JobTarget`
+for the single group or a `targets` entry for every named group. The
+[reference agent](../examples/typescript/agent/README.md#choose-control-groups)
+uses this option to keep Cartesian goals on an arm and joint angles on a
+turntable in the same job.
+
+```ts
+const { control_groups: groups } = await connection.describeRobot();
+const turntable = groups["turntable"];
+if (!turntable) throw new Error("Select a server with a turntable");
+const robot = createRobotTools({
+  connection,
+  controlGroup: "turntable",
+  jobScope: { kind: "single", target: { capabilities: turntable } },
+});
+```
+
+Each target's optional `actions` list further restricts the server's
+capabilities. The SDK applies the resulting actions and joint counts to
+both tool schemas and incoming model calls. Pose preview requires pose
+support and the optional `rehome` tool requires joint support. With named
+targets, both tools take an explicit `control_group`. Without target
+metadata, `rehome` still selects the primary group.
 
 To replace the default mapping, return a selection from
 `allRobotToolCapabilities()`, including standalone `rehome` when wanted. To restore the job preset,

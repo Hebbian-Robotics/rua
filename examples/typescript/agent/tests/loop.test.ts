@@ -13,6 +13,7 @@ import {
   GeminiInteractionError,
   OpenAIResponseError,
 } from "../src/providers/errors.js";
+import type { ToolSpec } from "../src/providers/types.js";
 import {
   type Received,
   ScriptedConversation,
@@ -49,6 +50,7 @@ async function runLoop(
 ) {
   const connection = createRuaClient("http://server");
   const conversation = new ScriptedConversation(steps);
+  const tools: ToolSpec[] = [];
   const output: { line: string; requestsSent: number }[] = [];
   try {
     const outcome = await server.run(
@@ -56,18 +58,167 @@ async function runLoop(
         { ...config, ...overrides },
         { connection, serverUrl: "http://server" },
         {
-          openConversation: () => conversation,
+          openConversation: (_observation, settings) => {
+            tools.push(...settings.tools);
+            return conversation;
+          },
           print: (line) =>
             output.push({ line, requestsSent: server.requests.length }),
           ...(signal ? { signal } : {}),
         },
       ),
     );
-    return { ...outcome, conversation, output };
+    return { ...outcome, conversation, output, tools };
   } finally {
     connection.close();
   }
 }
+
+const turntable = {
+  joint_count: 1,
+  joint_names: ["rotation"],
+  supports_joint_moves: true,
+  supports_pose_moves: false,
+  gripper_access: null,
+};
+
+test("a turntable exposes a one-angle job and submits the goal and waypoint in radians", async () => {
+  server.controlGroupNames = ["turntable"];
+  server.capabilities.set("turntable", turntable);
+  const { tools } = await runLoop(
+    [
+      turn([
+        "run_job",
+        {
+          purpose: "Rotate the platform",
+          steps: [
+            {
+              goal: { joints_degrees: [30] },
+              waypoints: [{ at: { joints_degrees: [15] } }],
+            },
+          ],
+        },
+      ]),
+      turn(["finish", { outcome: "succeeded", reason: "done" }]),
+    ],
+    { controlGroup: "turntable", task: "Rotate to 30 degrees" },
+  );
+  expect(tools.map((tool) => tool.name)).not.toContain("preview_pose");
+  const schema = tools.find(
+    (tool) => tool.name === "run_job",
+  )?.parametersSchema;
+  expect(JSON.stringify(schema)).not.toMatch(/position_mm|gripper_opening/);
+  for (const target of ["goal", "waypoints.items.properties.at"])
+    expect(schema).toHaveProperty(
+      `properties.steps.items.properties.${target}.properties.joints_degrees`,
+      expect.objectContaining({
+        minItems: 1,
+        maxItems: 1,
+        description: expect.stringContaining("rotation"),
+      }),
+    );
+  const [submission] = server.jobSubmissions.values();
+  expect(submission).toHaveProperty(
+    "program.job.steps.0.control_groups.turntable",
+    expect.objectContaining({
+      goal: { kind: "joints", joints: [Math.PI / 6] },
+      waypoints: [{ at: { kind: "joints", joints: [Math.PI / 12] } }],
+    }),
+  );
+});
+
+test("mixed jobs enforce the capabilities and joint count of each target", async () => {
+  server.controlGroupNames = ["arm", "turntable", "seven"];
+  server.capabilities.set("turntable", turntable);
+  server.capabilities.set("seven", {
+    ...turntable,
+    joint_count: 7,
+    joint_names: ["a", "b", "c", "d", "e", "f", "g"],
+  });
+  const pose = {
+    position_mm: [150, 0, 100],
+    orientation: { quaternion: [0, 0, 0, 1] },
+  };
+  const rotation = { joints_degrees: [30] };
+  const job = (controlGroups: Record<string, unknown>) =>
+    turn([
+      "run_job",
+      {
+        purpose: "Coordinate the groups",
+        steps: [{ control_groups: controlGroups }],
+      },
+    ]);
+  const { tools } = await runLoop(
+    [
+      job({ arm: { goal: { joints_degrees: [0, 0, 0, 0, 0] } } }),
+      job({ seven: { goal: rotation } }),
+      job({ turntable: { goal: pose } }),
+      job({ turntable: { goal: rotation, gripper_opening: 0.5 } }),
+      job({
+        turntable: {
+          goal: rotation,
+          waypoints: [{ at: rotation, gripper_opening: 0.5 }],
+        },
+      }),
+      job({
+        turntable: {
+          goal: rotation,
+          waypoints: [{ at: { joints_degrees: [5, 10] } }],
+        },
+      }),
+      turn(["preview_pose", { control_group: "turntable", poses: [{ pose }] }]),
+      job({
+        arm: { goal: pose, gripper_opening: 0.5 },
+        turntable: { goal: rotation },
+        seven: { goal: { joints_degrees: [0, 0, 0, 0, 0, 0, 0] } },
+      }),
+      turn(["finish", { outcome: "succeeded", reason: "done" }]),
+    ],
+    { controlGroup: "arm", controlGroups: server.controlGroupNames },
+  );
+  const parameters = (name: string) =>
+    tools.find((tool) => tool.name === name)?.parametersSchema;
+  expect(parameters("preview_pose")).toHaveProperty(
+    "properties.control_group.enum",
+    ["arm"],
+  );
+  const groups = "properties.steps.items.properties.control_groups.properties";
+  expect(parameters("run_job")).toHaveProperty(
+    `${groups}.seven.properties.goal.properties.joints_degrees`,
+    expect.objectContaining({ minItems: 7, maxItems: 7 }),
+  );
+  expect(parameters("run_job")).toHaveProperty(
+    `${groups}.arm.properties.goal.properties.position_mm`,
+  );
+  expect(server.requests).not.toContain("POST /pose_previews");
+  expect(server.jobSubmissions.size).toBe(1);
+  const [submission] = server.jobSubmissions.values();
+  expect(submission).toHaveProperty("program.job.steps.0.control_groups", {
+    arm: expect.objectContaining({
+      goal: expect.objectContaining({ kind: "pose" }),
+      gripper_opening: 0.5,
+    }),
+    turntable: expect.objectContaining({
+      goal: { kind: "joints", joints: [Math.PI / 6] },
+    }),
+    seven: expect.objectContaining({
+      goal: { kind: "joints", joints: [0, 0, 0, 0, 0, 0, 0] },
+    }),
+  });
+});
+
+test("a read-only group with gripper feedback cannot join a writable job", async () => {
+  server.controlGroupNames = ["follower", "observer"];
+  server.controlGroupModes.set("observer", "disabled");
+  server.capabilities.set("observer", {
+    ...turntable,
+    gripper_access: "observation_only",
+    supports_joint_moves: false,
+  });
+  await expect(
+    runLoop([], { controlGroups: server.controlGroupNames }),
+  ).rejects.toThrow("Control group observer has no available job actions");
+});
 
 test("Claude request telemetry is parented to the model turn without model content", async () => {
   vi.stubEnv("ANTHROPIC_BASE_URL", "http://claude.test");

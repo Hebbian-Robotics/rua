@@ -1,10 +1,21 @@
 import { z } from "zod";
+import type { RobotControlGroupCapabilitiesSchemaType } from "./generated/api-schemas.js";
 import { robotToolSpecifications } from "./generated/robot-tools.js";
 
 export type JobAction = "pose" | "joints" | "gripper";
+/** The selected group's entry from `describeRobot().control_groups` and any model restrictions. */
+export interface JobTarget {
+  readonly capabilities: RobotControlGroupCapabilitiesSchemaType;
+  /** Restrict this target further, in addition to global job action filters. */
+  readonly actions?: readonly JobAction[];
+}
 export type JobScope =
-  | { readonly kind: "single" }
-  | { readonly kind: "named"; readonly controlGroups: readonly string[] };
+  | { readonly kind: "single"; readonly target?: JobTarget }
+  | {
+      readonly kind: "named";
+      readonly controlGroups: readonly string[];
+      readonly targets?: Readonly<Record<string, JobTarget>>;
+    };
 export type RobotToolName =
   "run_job" | "preview_pose" | "rehome" | "stop" | "observe_robot";
 export interface RobotToolCatalogConfiguration {
@@ -29,23 +40,166 @@ function schemaObject(value: JsonValue | undefined): JsonObject {
   return value;
 }
 
+/** Resolve the same per-group permissions for tool schemas and submitted calls. */
+export function jobTargetFor(
+  scope: JobScope,
+  jobActions: ReadonlySet<JobAction>,
+  controlGroup?: string,
+) {
+  let target: JobTarget | undefined;
+  if (scope.kind === "single") target = scope.target;
+  else {
+    if (
+      controlGroup === undefined ||
+      !scope.controlGroups.includes(controlGroup)
+    )
+      throw new Error(
+        `Control group ${controlGroup} is not available in this job`,
+      );
+    if (scope.targets !== undefined) {
+      if (!Object.hasOwn(scope.targets, controlGroup))
+        throw new Error(
+          `Missing capabilities for control group ${controlGroup}`,
+        );
+      target = scope.targets[controlGroup];
+    }
+  }
+  const capabilities = target?.capabilities;
+  const supported = {
+    pose: capabilities === undefined || capabilities.supports_pose_moves,
+    joints: capabilities === undefined || capabilities.supports_joint_moves,
+    gripper:
+      capabilities === undefined ||
+      capabilities.gripper_access === "commandable",
+  } satisfies Record<JobAction, boolean>;
+  const actions = new Set(
+    [...jobActions].filter(
+      (action) =>
+        supported[action] && (target?.actions?.includes(action) ?? true),
+    ),
+  );
+  if (
+    actions.has("joints") &&
+    capabilities !== undefined &&
+    (capabilities.joint_count === 0 ||
+      capabilities.joint_names.length !== capabilities.joint_count)
+  )
+    throw new Error("The server reported an inconsistent joint count");
+  return {
+    actions,
+    jointNames: capabilities?.joint_names,
+    supportsPlannedMoves:
+      supported.joints && (actions.has("pose") || actions.has("joints")),
+    tools: {
+      run_job: actions.size > 0,
+      preview_pose: supported.pose,
+      rehome: supported.joints,
+      stop: supported.pose || supported.joints || supported.gripper,
+      observe_robot: true,
+    } satisfies Record<RobotToolName, boolean>,
+  };
+}
+
+/** Named jobs without target metadata historically rehome the primary control group. */
+export function requiresControlGroup(
+  scope: JobScope,
+  name: RobotToolName,
+): boolean {
+  return (
+    scope.kind === "named" &&
+    (name === "preview_pose" ||
+      name === "stop" ||
+      (name === "rehome" && scope.targets !== undefined))
+  );
+}
+
 function jobDescription(
-  actions: ReadonlySet<JobAction>,
+  targets: readonly ReturnType<typeof jobTargetFor>[],
   scope: JobScope,
 ): string {
-  const hasMotion = actions.has("pose") || actions.has("joints");
-  const hasGripper = actions.has("gripper");
+  const hasMotion = targets.some(
+    ({ actions }) => actions.has("pose") || actions.has("joints"),
+  );
+  const planned = targets.filter((target) => target.supportsPlannedMoves);
   let description = "Run steps in order, waiting for each to finish. ";
   if (!hasMotion)
     return `${description}A refusal or incomplete action ends the job; earlier steps may already have run. Contact does not confirm a grasp.`;
-  description +=
-    "A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. ";
-  if (scope.kind === "named")
+  if (planned.length > 0) {
     description +=
-      "Waypoints, timing, and per-move acceleration or jerk require a single-group step. ";
-  if (hasGripper)
-    description += "A waypoint gripper_opening starts at that crossing. ";
+      "A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. ";
+    if (scope.kind === "named")
+      description +=
+        "Waypoints, timing, and per-move acceleration or jerk require a single-group step. ";
+    if (planned.some(({ actions }) => actions.has("gripper")))
+      description += "A waypoint gripper_opening starts at that crossing. ";
+  }
   return `${description}A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.`;
+}
+
+function jobActionSchema(
+  template: JsonObject,
+  {
+    actions,
+    jointNames,
+    supportsPlannedMoves,
+  }: ReturnType<typeof jobTargetFor>,
+): JsonObject {
+  const action = structuredClone(template);
+  const properties = schemaObject(action["properties"]);
+  // WHY: The generated command description also lists actions outside the model's scope.
+  delete action["description"];
+  if (actions.has("pose") || actions.has("joints")) {
+    const selectConfigurations = (goal: JsonObject) => {
+      const variants = Array.isArray(goal["oneOf"]) ? goal["oneOf"] : [goal];
+      const available = variants.filter((variant) => {
+        const movementProperties = schemaObject(
+          schemaObject(variant)["properties"],
+        );
+        if (!("joints_degrees" in movementProperties))
+          return actions.has("pose");
+        if (jointNames !== undefined) {
+          const angles = schemaObject(movementProperties["joints_degrees"]);
+          angles["minItems"] = jointNames.length;
+          angles["maxItems"] = jointNames.length;
+          angles["description"] =
+            `Use absolute angles in degrees in the listed joint order (${jointNames.join(", ")}).`;
+        }
+        return actions.has("joints");
+      });
+      return available.length === 1
+        ? (available[0] ?? {})
+        : { oneOf: available };
+    };
+    properties["goal"] = selectConfigurations(schemaObject(properties["goal"]));
+    if (supportsPlannedMoves) {
+      const point = schemaObject(
+        schemaObject(schemaObject(properties["waypoints"])["items"])[
+          "properties"
+        ],
+      );
+      point["at"] = selectConfigurations(schemaObject(point["at"]));
+      if (!actions.has("gripper")) delete point["gripper_opening"];
+    }
+  } else {
+    delete properties["goal"];
+  }
+  if (!supportsPlannedMoves) {
+    delete properties["waypoints"];
+    delete properties["at_seconds"];
+    delete properties["max_joint_acceleration_degrees_per_second_squared"];
+    delete properties["max_joint_jerk_degrees_per_second_cubed"];
+  }
+  if (!actions.has("gripper")) delete properties["gripper_opening"];
+  const requirements = action["anyOf"];
+  if (Array.isArray(requirements))
+    action["anyOf"] = requirements.filter((requirement) => {
+      const required = schemaObject(requirement)["required"];
+      return (
+        Array.isArray(required) &&
+        required.every((name) => typeof name === "string" && name in properties)
+      );
+    });
+  return action;
 }
 
 /** The Rust catalog owns field definitions; composition selects their availability. */
@@ -55,27 +209,20 @@ export function createRobotToolCatalog(
   const defaults = configurationFromCapabilities(
     defaultRobotToolMapping(allRobotToolCapabilities()),
   );
-  const jobActions = new Set(
+  const configuredActions = new Set(
     configuration.jobActions ?? defaults.jobActions ?? [],
   );
   if (
-    [...jobActions].some(
+    [...configuredActions].some(
       (action) => !["pose", "joints", "gripper"].includes(action),
     )
   )
     throw new Error("Unknown job action");
-  const requestedScope = configuration.jobScope ??
-    defaults.jobScope ?? { kind: "single" };
-  const jobScope: JobScope =
-    requestedScope.kind === "named"
-      ? { kind: "named", controlGroups: [...requestedScope.controlGroups] }
-      : { kind: "single" };
+  const jobScope = structuredClone(configuration.jobScope ?? defaults.jobScope);
   const requestedToolNames = configuration.tools ?? defaults.tools;
   const toolNames = new Set(requestedToolNames);
   if (toolNames.size !== requestedToolNames.length)
     throw new Error("A tool appears more than once");
-  if (toolNames.has("run_job") && jobActions.size === 0)
-    throw new Error("A job needs at least one available action");
   if (
     jobScope.kind === "named" &&
     (jobScope.controlGroups.length === 0 ||
@@ -85,70 +232,47 @@ export function createRobotToolCatalog(
       new Set(jobScope.controlGroups).size !== jobScope.controlGroups.length)
   )
     throw new Error("Control group names must be nonempty and unique");
+  const singleTarget =
+    jobScope.kind === "single"
+      ? jobTargetFor(jobScope, configuredActions)
+      : undefined;
+  const namedTargets =
+    jobScope.kind === "named"
+      ? jobScope.controlGroups.map((name) => ({
+          name,
+          ...jobTargetFor(jobScope, configuredActions, name),
+        }))
+      : [];
+  const targets = singleTarget ? [singleTarget] : namedTargets;
+  if (toolNames.has("run_job")) {
+    if (singleTarget && !singleTarget.tools.run_job)
+      throw new Error(
+        "The selected control group has no available job actions",
+      );
+    const unavailable = namedTargets.find((target) => !target.tools.run_job);
+    if (unavailable)
+      throw new Error(
+        `Control group ${unavailable.name} has no available job actions`,
+      );
+  }
+  const jobActions = new Set(targets.flatMap(({ actions }) => [...actions]));
   const specificationsByName = new Map(
     robotToolSpecifications.map((tool) => [tool.name, tool]),
   );
-  const tools = [...toolNames].map((name) => {
+  const tools = [...toolNames].flatMap((name) => {
     const tool = specificationsByName.get(name);
     if (tool === undefined)
       throw new Error("Unknown tool in catalog configuration");
+    if (!targets.some((target) => target.tools[name])) return [];
     const parameters = jsonObjectSchema.parse(tool.parameters);
     if (tool.name === "run_job") {
       const steps = schemaObject(
         schemaObject(parameters["properties"])["steps"],
       );
-      const action = schemaObject(steps["items"]);
-      const properties = schemaObject(action["properties"]);
-      if (jobActions.has("pose") || jobActions.has("joints")) {
-        const selectConfigurations = (goal: JsonObject) => {
-          const variants = Array.isArray(goal["oneOf"])
-            ? goal["oneOf"]
-            : [goal];
-          const available = variants.filter((variant) => {
-            const movementProperties = schemaObject(
-              schemaObject(variant)["properties"],
-            );
-            return jobActions.has(
-              "joints_degrees" in movementProperties ? "joints" : "pose",
-            );
-          });
-          return available.length === 1
-            ? (available[0] ?? {})
-            : { oneOf: available };
-        };
-        properties["goal"] = selectConfigurations(
-          schemaObject(properties["goal"]),
-        );
-        const point = schemaObject(
-          schemaObject(schemaObject(properties["waypoints"])["items"])[
-            "properties"
-          ],
-        );
-        point["at"] = selectConfigurations(schemaObject(point["at"]));
-        if (!jobActions.has("gripper")) delete point["gripper_opening"];
+      const template = schemaObject(steps["items"]);
+      if (singleTarget) {
+        steps["items"] = jobActionSchema(template, singleTarget);
       } else {
-        delete properties["goal"];
-        delete properties["waypoints"];
-      }
-      if (!jobActions.has("gripper")) delete properties["gripper_opening"];
-      const requirements = action["anyOf"];
-      if (Array.isArray(requirements))
-        action["anyOf"] = requirements.filter((requirement: unknown) => {
-          if (
-            requirement === null ||
-            typeof requirement !== "object" ||
-            !("required" in requirement)
-          )
-            return false;
-          const required = requirement.required;
-          return (
-            Array.isArray(required) &&
-            required.every(
-              (name: unknown) => typeof name === "string" && name in properties,
-            )
-          );
-        });
-      if (jobScope.kind === "named") {
         steps["items"] = {
           type: "object",
           additionalProperties: false,
@@ -159,9 +283,9 @@ export function createRobotToolCatalog(
               additionalProperties: false,
               minProperties: 1,
               properties: Object.fromEntries(
-                jobScope.controlGroups.map((controlGroup) => [
-                  controlGroup,
-                  action,
+                namedTargets.map((target) => [
+                  target.name,
+                  jobActionSchema(template, target),
                 ]),
               ),
             },
@@ -169,34 +293,36 @@ export function createRobotToolCatalog(
         };
       }
     }
-    if (jobScope.kind === "named") {
+    if (requiresControlGroup(jobScope, name)) {
       const properties = schemaObject(parameters["properties"]);
-      if (tool.name === "preview_pose" || tool.name === "stop") {
-        properties["control_group"] = {
-          type: "string",
-          enum: [...jobScope.controlGroups],
-        };
-        const required = parameters["required"];
-        parameters["required"] = [
-          ...new Set([
-            ...(Array.isArray(required) ? required : []),
-            "control_group",
-          ]),
-        ];
-      }
+      properties["control_group"] = {
+        type: "string",
+        enum: namedTargets
+          .filter((target) => target.tools[name])
+          .map((target) => target.name),
+      };
+      const required = parameters["required"];
+      parameters["required"] = [
+        ...new Set([
+          ...(Array.isArray(required) ? required : []),
+          "control_group",
+        ]),
+      ];
     }
-    return {
-      ...tool,
-      description:
-        tool.name === "run_job"
-          ? jobDescription(jobActions, jobScope)
-          : tool.description,
-      name,
-      parameters,
-    };
+    return [
+      {
+        ...tool,
+        description:
+          tool.name === "run_job"
+            ? jobDescription(targets, jobScope)
+            : tool.description,
+        name,
+        parameters,
+      },
+    ];
   });
   const capabilities = robotToolCapabilities({
-    tools: [...toolNames],
+    tools: tools.map(({ name }) => name),
     jobActions: [...jobActions],
     jobScope,
   });
@@ -258,6 +384,7 @@ export function filterJobActions(
 
 export function configurationFromCapabilities(
   capabilities: readonly RobotToolCapability[],
+  fallbackScope: JobScope = { kind: "single" },
 ): Required<RobotToolCatalogConfiguration> {
   const sequence = capabilities.find((tool) => tool.name === "run_job");
   const names = capabilities.map((tool) => tool.name);
@@ -266,6 +393,6 @@ export function configurationFromCapabilities(
   return {
     tools: names,
     jobActions: sequence?.actions ?? [],
-    jobScope: sequence?.scope ?? { kind: "single" },
+    jobScope: sequence?.scope ?? fallbackScope,
   };
 }
