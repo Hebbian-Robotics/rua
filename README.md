@@ -61,6 +61,7 @@ discovers the skills when you open this checkout.
 | Connect to an arm already assigned to you | [Hebbian RUA Cloud Quickstart](docs/cloud-quickstart.md) for CLI sign-in, live feedback, and the viewer |
 | Set up and control your own SO-101 locally | [SO-101 quickstart](docs/getting-started.md) for calibration, manual control and running your first agent in the browser viewer |
 | Try RUA without a robot | [SO-101 MuJoCo quickstart](docs/simulation.md) for running RUA with one or two simulated arms |
+| Bring your own robot or simulator | [Robot integration guide](robots/README.md#adding-a-model) for profiles, external drivers and the LIBERO Panda example |
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
 | Connect to a robot | [Session guide](docs/sessions.md) for sharing control and a recording |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |

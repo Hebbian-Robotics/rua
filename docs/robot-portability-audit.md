@@ -178,7 +178,7 @@ converts stored data offline.
 3. **Joint-only control.** Run a rotary joint without a tool, jaw or gripper.
    Verify joint motion and refusal of pose commands. Test a seven-axis chain
    and shared-scene simulation before expanding geometry and units.
-4. **External adapters.** Follow the [adapter proposal](../robots/README.md#proposal-for-independently-distributed-hardware-adapters).
+4. **External adapters.** Follow the [adapter guide](../robots/README.md#independently-distributed-hardware-adapters).
    Install a second driver outside the checkout. Verify feedback loss,
    controller loss and driver loss independently under the
    [lifecycle rules](architecture.md#lifecycle-ownership). Keep powered
