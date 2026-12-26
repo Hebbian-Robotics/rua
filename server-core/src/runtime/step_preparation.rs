@@ -17,12 +17,16 @@ use hebbian_rua_controller::control_group::{Rejection, rejection};
 const FEEDBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub(super) fn fresh_sample(link: &LinkHandle) -> Result<Sample, Rejection> {
-    link.wait_for_fresh_sample(FEEDBACK_WAIT).ok_or_else(|| {
-        rejection(
-            RejectionReason::ControlGroupBusy,
-            "No fresh feedback from the control group",
-        )
-    })
+    // INVARIANT: A recent disconnected status can carry pre-outage positions.
+    // Maintenance uses that status, but planning needs a live measurement.
+    link.wait_for_fresh_sample(FEEDBACK_WAIT)
+        .filter(|sample| sample.mode != ControlGroupMode::Disconnected)
+        .ok_or_else(|| {
+            rejection(
+                RejectionReason::ControlGroupBusy,
+                "No fresh feedback from the control group",
+            )
+        })
 }
 
 pub(super) struct StepSnapshot {
@@ -627,6 +631,37 @@ mod tests {
         sample.gripper_angle = Some(0.25);
         sample.rest_gripper_angle = Some(0.4);
         sample
+    }
+
+    #[test]
+    fn disconnected_reports_remain_visible_to_maintenance_and_cannot_seed_job_steps() {
+        use hebbian_rua_controller::control_link::Link;
+        use hebbian_rua_controller::motion_authority::MotionAuthority;
+        use std::sync::Arc;
+
+        let (link, _endpoint) =
+            Link::new(&test_config(), Arc::new(MotionAuthority::new())).unwrap();
+        let links = BTreeMap::from([("arm".into(), link.handle())]);
+        let mut report = holding_sample(0.25);
+        link.publish_sample(report.clone());
+        assert!(capture_step_snapshot(&links, links.keys()).is_ok());
+
+        report.mode = ControlGroupMode::Disconnected;
+        report.hold_pose = None;
+        link.publish_sample(report);
+        let status = links["arm"].wait_for_fresh_sample(FEEDBACK_WAIT).unwrap();
+        assert_eq!(status.mode, ControlGroupMode::Disconnected);
+        let Err(failure) = capture_step_snapshot(&links, links.keys()) else {
+            panic!("Accepted retained joint angles for job preparation");
+        };
+        assert!(matches!(
+            failure.cause,
+            ActionPreparationError::Rejected(Rejection {
+                reason: RejectionReason::ControlGroupBusy,
+                ..
+            })
+        ));
+        link.close();
     }
 
     fn continuous_move() -> CompiledSingleControlGroupOp {

@@ -7,11 +7,17 @@ import tempfile
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
 from hebbian_rua import RuaClient
-from hebbian_rua.client.contract.server_api import ControlGroupMode
+from hebbian_rua.client.contract.server_api import (
+    ControlGroupMode,
+    PosePreviewCandidate,
+    PreviewPose,
+    RejectionReason,
+)
 from tests.fixture_server import (
     REPOSITORY_ROOT,
     ServerProcess,
@@ -56,6 +62,18 @@ async def verify_observations(
     assert controller is not None
     async with RuaClient(origin) as client, client.session(record=False) as session:
         group = client.control_group("bench")
+        # WHY: Both virtual joints rotate about the head's center. The same
+        # position-only preview exposes which measured angles seeded the solver.
+        candidate = PosePreviewCandidate(
+            id=str(uuid4()), pose=PreviewPose(position=[0.0, 0.0, 0.125])
+        )
+
+        async def verify_preview(expected_joints: list[float]) -> None:
+            [result] = (await group.preview_poses([candidate])).results
+            assert result.answer.status == "projected"
+            outcome = result.answer.projection.outcome
+            assert outcome.kind == "projected"
+            assert outcome.pose.joints == pytest.approx(expected_joints)
 
         async def same_session() -> None:
             current = await client.get_session()
@@ -83,6 +101,7 @@ async def verify_observations(
         assert not description.has_gripper
         assert not await lost_feedback()
         assert (await group.state()).measured_joints == [0.125, -0.25]
+        await verify_preview([0.125, -0.25])
         refused = await group.enable()
         assert not refused.completed
         assert refused.detail is not None
@@ -99,6 +118,10 @@ async def verify_observations(
             )
             assert controller_pid(server.process.pid) == controller
             await same_session()
+            [stale] = (await group.preview_poses([candidate])).results
+            assert stale.answer.status == "refused"
+            assert stale.answer.reason == RejectionReason.control_group_busy
+            assert "No fresh feedback" in stale.answer.detail
             (directory / "angles.json").write_text("[-0.5, 0.25]")
         finally:
             driver.send_signal(signal.SIGCONT)
@@ -109,6 +132,7 @@ async def verify_observations(
         [measured] = state.control_groups
         assert measured.measured_joints == [-0.5, 0.25]
         assert measured.commanded_joints is None
+        await verify_preview([-0.5, 0.25])
 
         driver.terminate()
         assert await asyncio.wait_for(driver.wait(), timeout=5) == 0
