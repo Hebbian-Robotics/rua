@@ -99,16 +99,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Refresh Homebrew
-        if: runner.os == 'macOS'
-        run: brew update
       - uses: ./.github/actions/setup-check-server
         with:
           install-python-sdk: 'false'
           install-media-tools: 'false'
-      - name: Install macOS wheel build dependencies
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg
+          install-ffmpeg: ${{ runner.os == 'macOS' }}
       - name: Build and smoke-test the standalone CLI
         run: bash scripts/build-standalone-cli.sh "$RUNNER_TEMP/standalone" "$RUNNER_TEMP/cli-wheel"
       - name: Upload the standalone CLI

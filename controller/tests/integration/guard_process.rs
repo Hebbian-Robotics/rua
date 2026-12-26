@@ -8,7 +8,6 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -18,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use hebbian_rua_controller::config::{ControllerConfig, GuardConfig};
 use hebbian_rua_controller::guard::{GuardedArm, guard};
 use hebbian_rua_controller::plant::Feedback;
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 
 const ROLE_VARIABLE: &str = "HEBBIAN_GUARD_PROCESS_TEST_ROLE";
 const DIRECTORY_VARIABLE: &str = "HEBBIAN_GUARD_PROCESS_TEST_DIRECTORY";
@@ -37,10 +38,7 @@ impl LockedBus {
             .create(true)
             .truncate(false)
             .open(directory.join("bus.lock"))?;
-        // SAFETY: `lock` is a live descriptor, and flock does not retain pointers.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        lock.try_lock()?;
         Ok(Self {
             _lock: lock,
             directory: directory.to_owned(),
@@ -74,8 +72,7 @@ impl GuardedArm for LockedBus {
 
 fn pause_simulated_controller(controller: &Child) {
     let controller_pid = i32::try_from(controller.id()).unwrap();
-    // SAFETY: this pid is the simulated controller spawned by this test.
-    assert_eq!(unsafe { libc::kill(controller_pid, libc::SIGSTOP) }, 0);
+    kill(Pid::from_raw(controller_pid), Signal::SIGSTOP).unwrap();
 }
 
 fn guard_configuration() -> ControllerConfig {

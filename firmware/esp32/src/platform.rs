@@ -146,15 +146,17 @@ impl AssetVolume {
             ..Default::default()
         };
         let mut handle = 0;
+        #[expect(unsafe_code, reason = "ESP-IDF wear-levelled FAT volume management")]
         // SAFETY: The mount settings and output handle live through this synchronous call.
-        sys::esp!(unsafe {
+        let mount_status = unsafe {
             sys::esp_vfs_fat_spiflash_mount_rw_wl(
                 c"/rua".as_ptr(),
                 c"rua".as_ptr(),
                 &mount,
                 &mut handle,
             )
-        })?;
+        };
+        sys::esp!(mount_status)?;
         let volume = Self(handle);
         let assets = Path::new(ASSET_DIRECTORY).join("assignment");
         if assets.exists() {
@@ -166,7 +168,10 @@ impl AssetVolume {
 
 impl Drop for AssetVolume {
     fn drop(&mut self) {
+        #[expect(unsafe_code, reason = "ESP-IDF wear-levelled FAT volume management")]
         // SAFETY: This handle belongs to the mounted volume and is released once here.
-        unsafe { sys::esp_vfs_fat_spiflash_unmount_rw_wl(c"/rua".as_ptr(), self.0) };
+        unsafe {
+            sys::esp_vfs_fat_spiflash_unmount_rw_wl(c"/rua".as_ptr(), self.0)
+        };
     }
 }

@@ -119,8 +119,8 @@ jobs:
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         run: |
-          brew update
-          brew install ffmpeg pkg-config protobuf
+          bash .github/actions/setup-check-server/ensure-macos-ffmpeg.sh
+          brew install pkg-config protobuf
           {
             echo 'CC=clang'
             echo 'CXX=clang++'
