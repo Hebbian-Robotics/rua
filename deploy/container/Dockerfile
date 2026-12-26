@@ -51,14 +51,14 @@ FROM snapshot AS libraries
 # The snapshot pins all transitive dependencies.
 # hadolint ignore=DL3008
 RUN apt-get update --error-on=any \
-    && apt-get install -y --no-install-recommends ca-certificates libturbojpeg libva-drm2 libx264-164 \
+    && apt-get install -y --no-install-recommends ca-certificates libva-drm2 libx264-164 \
     && install -d -o 1000 -g 1000 /var/lib/rua \
     && rm -rf /var/lib/apt/lists/*
 
 # Keep the architecture-specific loader and SONAME symlinks from Ubuntu.
 # TurboJPEG and udev can be loaded at runtime, outside the ELF dependencies.
 RUN set -eu; \
-    set -- libc6 libgcc-s1 libstdc++6 libturbojpeg libudev1 libcap2 libdrm2 libva2 libva-drm2 libx264-164; \
+    set -- libc6 libgcc-s1 libstdc++6 libudev1 libcap2 libdrm2 libva2 libva-drm2 libx264-164; \
     mkdir /runtime; \
     dpkg-query -L "$@" > /packages; \
     sed -nE '\|^/usr/lib(64)?/([^/]+-linux-gnu/)?[^/]+\.so\.[0-9.]+$|p' /packages > /libraries; \

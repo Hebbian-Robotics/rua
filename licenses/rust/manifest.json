@@ -49,8 +49,8 @@
     "name": "camera-capture-protocol",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -59,8 +59,8 @@
     "name": "camera-frame-store",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -69,8 +69,8 @@
     "name": "camera-media",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -79,8 +79,8 @@
     "name": "camera-recording",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -89,8 +89,8 @@
     "name": "cameras",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -180,8 +180,8 @@
     "name": "livekit-camera-frames",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -190,8 +190,8 @@
     "name": "livekit-camera-invite",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -200,8 +200,8 @@
     "name": "livekit-camera-publisher",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -210,8 +210,8 @@
     "name": "livekit-camera-recorder",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -220,8 +220,8 @@
     "name": "livekit-camera-room",
     "version": "0.1.0",
     "repository": "https://github.com/Hebbian-Robotics/livekit-cameras",
-    "commit": "0741f95b1d1abae2f76c396dcf36e0903b8fae9a",
-    "directory": "sources/livekit-cameras-0741f95b1d1a",
+    "commit": "95a7981b6339b25316710ca0f8c44e0f7c039e60",
+    "directory": "sources/livekit-cameras-95a7981b6339",
     "files": [
       "LICENSE"
     ]
@@ -592,6 +592,17 @@
     "directory": "sources/grpc-rust-d993440cf0f0",
     "files": [
       "LICENSE"
+    ]
+  },
+  {
+    "name": "turbojpeg-sys",
+    "version": "1.2.0",
+    "repository": "https://github.com/honzasp/rust-turbojpeg",
+    "commit": "05da705c6b6147baec1834a4c1f0de5e1df2614b",
+    "directory": "sources/rust-turbojpeg-05da705c6b61",
+    "files": [
+      "LICENSE",
+      "libjpeg-turbo-LICENSE.txt"
     ]
   },
   {

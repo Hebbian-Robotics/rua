@@ -29,8 +29,7 @@ connected arm first.
 ## Connect a USB camera
 
 1. [Build the media companion](install-from-source.md#build-the-media-companion)
-   and [configure LiveKit](#configure-livekit). On Linux, see the
-   [optional TurboJPEG runtime](#rua-configuration).
+   and [configure LiveKit](#configure-livekit).
 2. [Install FFmpeg](recording.md#install-ffmpeg) for recording, or pass
    `--no-recording`. Connect the cameras and [start the server](install-from-source.md#start-the-server).
 3. With the arm disabled, briefly cover the wrist lens and confirm that the
@@ -403,10 +402,8 @@ SDK clients use the robot server URL for cameras, observations, and job image hi
 See [source setup](install-from-source.md#build-the-media-companion) for
 the media build and server startup options.
 
-On Linux, the embedded camera worker automatically enables direct decoding for
-eligible MJPEG 4:2:2 frames when the TurboJPEG runtime is installed. Use
-`libturbojpeg0` on Debian or Raspberry Pi OS and `libturbojpeg` on Ubuntu.
-Without it, the worker uses the Rust decoder.
+On Linux, the camera worker bundles TurboJPEG for eligible MJPEG 4:2:2 frames.
+Unsupported frames and decode failures fall back to the Rust decoder.
 
 Each server start creates a new room unless you pass `--room NAME`.
 Give each running server a distinct room.

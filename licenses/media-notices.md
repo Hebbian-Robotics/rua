@@ -11,3 +11,7 @@ See [third-party notices](../THIRD_PARTY_NOTICES.md) for model and dependency at
 Native libraries such as WebRTC and FFmpeg retain their own licensing terms.
 Any distribution of compiled binaries needs the notices for the libraries it
 actually includes or links.
+
+Linux media builds bundle libjpeg-turbo through turbojpeg-sys. This software
+is based in part on the work of the Independent JPEG Group. The Rust license
+inventory includes the libjpeg-turbo license under turbojpeg-sys.
