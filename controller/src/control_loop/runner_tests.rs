@@ -528,6 +528,43 @@ fn a_lost_bus_recovers_a_verified_hold_without_releasing_torque() {
 }
 
 #[test]
+fn disabled_reconnection_reports_only_a_new_validated_measurement_as_live() {
+    let calls = Calls::default();
+    let config = config("disabled-reconnection");
+    let mut invalid = at([0.3, 0.4]);
+    invalid.velocities.clear();
+    let mut plant = ScriptedPlant::new(
+        vec![
+            at([0.1, 0.2]),
+            at([0.2, 0.3]),
+            invalid,
+            at([0.4, 0.5]),
+            at([0.5, 0.6]),
+        ],
+        &calls,
+    );
+    let link = test_link(&config);
+    let mut runner = runner(&mut plant, &config, &link);
+    runner.bus_lost(&anyhow::anyhow!("no answer"), Now::current());
+    let next_sample = |runner: &mut Runner<'_, ScriptedPlant>| {
+        runner.begin_cycle(config.control_timing.period, None);
+        link.handle()
+            .wait_for_fresh_sample(Duration::from_secs(1))
+            .unwrap()
+    };
+    for _ in 0..3 {
+        let sample = next_sample(&mut runner);
+        assert!(sample.idle_disconnected());
+        assert_eq!(sample.positions, [0.1, 0.2]);
+    }
+    let sample = next_sample(&mut runner);
+    assert_eq!(sample.mode, ControlGroupMode::Reconnected);
+    assert_eq!(sample.positions, [0.5, 0.6]);
+    assert_eq!(count(&calls.enable), 0);
+    assert_eq!(count(&calls.position_writes), 0);
+}
+
+#[test]
 fn only_bus_loss_while_disabled_is_idle_for_replacement() {
     let calls = Calls::default();
     let config = config("disconnected-handoff");

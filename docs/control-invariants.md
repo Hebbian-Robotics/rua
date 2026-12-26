@@ -94,7 +94,7 @@ descent below the configured boundary and allows upward recovery. See the
 | --- | --- |
 | Invalid or inadmissible command | Refuse the submission and preserve existing targets. |
 | Protective trip with trusted feedback | Stop the affected motion and hold. |
-| Missing or malformed feedback | Preserve the last trusted sample. Reconnect and verify a hold or require operator recovery. |
+| Missing or malformed feedback | Preserve the last trusted sample. For an energized group, verify a hold or require operator recovery. A group that lost feedback while disabled stays disconnected until a new control cycle validates a measurement. |
 | Hard motor fault | Release torque where appropriate. An unsupported arm can fall. |
 | Controller loss | Keep the server available for inspection. On Unix hardware controllers, the independent guard can supervise a hold and release if required. The ESP32-S3 firmware stops sending setpoints, and powered servos can hold their last goal. |
 

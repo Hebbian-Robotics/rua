@@ -39,6 +39,7 @@ const BUS_FAILURE_GRACE_SECONDS: f64 = 0.5;
 
 pub(super) enum BusRecovery {
     Disabled,
+    AwaitingDisabledFeedback,
     Reconnecting,
     InspectingHold,
     VerifyingHold { feedback: Feedback, since: Instant },
@@ -284,20 +285,24 @@ impl<P: Plant> Runner<'_, P> {
         }
         match self.plant.reconnect() {
             Reconnection::Waiting => {}
-            Reconnection::Failed(failure) => {
-                let reason = format!("{failure:#}");
-                if self.last_reconnect_failure.as_deref() != Some(reason.as_str()) {
-                    tracing::warn!(control_group = %self.name, %reason, "Bus still disconnected");
-                    self.last_reconnect_failure = Some(reason);
-                }
-            }
+            Reconnection::Failed(failure) => self.report_reconnect_failure(&failure),
             Reconnection::Restored => self.inspect_reconnected_control_group(),
+        }
+    }
+
+    fn report_reconnect_failure(&mut self, failure: &anyhow::Error) {
+        let reason = format!("{failure:#}");
+        if self.last_reconnect_failure.as_deref() != Some(reason.as_str()) {
+            tracing::warn!(control_group = %self.name, %reason, "Bus still disconnected");
+            self.last_reconnect_failure = Some(reason);
         }
     }
 
     fn inspect_reconnected_control_group(&mut self) {
         if matches!(self.recovery, BusRecovery::Disabled) {
-            self.finish_disabled_reconnection();
+            // INVARIANT: Reopening the bus says nothing about the retained sample.
+            // Only the next validated cycle can clear the disconnected interlock.
+            self.recovery = BusRecovery::AwaitingDisabledFeedback;
             return;
         }
         let observation = match self.plant.observe_recovery() {
@@ -369,6 +374,7 @@ impl<P: Plant> Runner<'_, P> {
     }
 
     fn finish_disabled_reconnection(&mut self) {
+        self.recovery = BusRecovery::Disabled;
         self.failed_cycles = 0;
         self.last_reconnect_failure = None;
         self.state.control_group().bus_reconnected();
@@ -644,6 +650,32 @@ impl<P: Plant> Runner<'_, P> {
         }
     }
 
+    fn failed_feedback_read(
+        &mut self,
+        failure: &anyhow::Error,
+        now: Now,
+        interval: f64,
+    ) -> CycleReading {
+        if matches!(self.recovery, BusRecovery::AwaitingDisabledFeedback) {
+            self.recovery = BusRecovery::Disabled;
+            self.report_reconnect_failure(failure);
+        } else {
+            self.bus_failed(failure, now);
+        }
+        if matches!(
+            self.state.core.mode(),
+            ControlGroupMode::Disconnected | ControlGroupMode::Faulted
+        ) {
+            // INVARIANT: Publish the transition, never the unspecified failed-read buffer.
+            let retained = std::mem::take(&mut self.feedback);
+            if retained.measured_positions(self.config).is_ok() {
+                self.publish(&retained, interval, false);
+            }
+            self.feedback = retained;
+        }
+        CycleReading::Unavailable(self.finished_or_continue())
+    }
+
     fn begin_cycle_with(
         &mut self,
         feedback: &mut Feedback,
@@ -665,7 +697,11 @@ impl<P: Plant> Runner<'_, P> {
             self.progress_enable(hold, feedback, now);
             return self.finish_inactive_cycle(feedback, interval, now, false);
         }
-        if self.state.control_group().mode() == ControlGroupMode::Disconnected {
+        let confirming_reconnection =
+            matches!(self.recovery, BusRecovery::AwaitingDisabledFeedback);
+        if self.state.control_group().mode() == ControlGroupMode::Disconnected
+            && !confirming_reconnection
+        {
             feedback.clone_from(&self.feedback);
             self.reconnect_step(feedback, now);
             // INVARIANT: The last reading stands; the sample's mode says it is stale.
@@ -682,22 +718,11 @@ impl<P: Plant> Runner<'_, P> {
         self.timings.feedback_read_seconds = reading_began.elapsed().as_secs_f64();
         let validated = match reading {
             Ok(validated) => validated,
-            Err(failure) => {
-                self.bus_failed(&failure, now);
-                if matches!(
-                    self.state.core.mode(),
-                    ControlGroupMode::Disconnected | ControlGroupMode::Faulted
-                ) {
-                    // INVARIANT: Publish the transition, never the unspecified failed-read buffer.
-                    let retained = std::mem::take(&mut self.feedback);
-                    if retained.measured_positions(self.config).is_ok() {
-                        self.publish(&retained, interval, false);
-                    }
-                    self.feedback = retained;
-                }
-                return CycleReading::Unavailable(self.finished_or_continue());
-            }
+            Err(failure) => return self.failed_feedback_read(&failure, now, interval),
         };
+        if confirming_reconnection {
+            self.finish_disabled_reconnection();
+        }
         self.fresh_feedback = true;
         let read_time = self.started.elapsed().as_secs_f64();
         self.observe_feedback(feedback, now);
@@ -1139,10 +1164,14 @@ impl<P: Plant> Runner<'_, P> {
             self.state.tripped.as_ref().map(Trip::detail),
         );
         sample.disconnected_while_disabled = sample.mode == ControlGroupMode::Disconnected
-            && matches!(self.recovery, BusRecovery::Disabled);
+            && matches!(
+                self.recovery,
+                BusRecovery::Disabled | BusRecovery::AwaitingDisabledFeedback
+            );
         sample.recovery_issue = match &self.recovery {
             BusRecovery::AwaitingApproval(issue) => Some(issue.clone()),
             BusRecovery::Disabled
+            | BusRecovery::AwaitingDisabledFeedback
             | BusRecovery::Reconnecting
             | BusRecovery::InspectingHold
             | BusRecovery::VerifyingHold { .. } => None,
