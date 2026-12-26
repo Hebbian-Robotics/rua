@@ -15,16 +15,16 @@ const REALTIME_PRIORITY: libc::c_int = 50;
 // permitted only costs a warning.
 #[cfg(target_os = "linux")]
 pub(crate) fn request_realtime_scheduling() {
+    use nix::sys::mman::{MlockAllFlags, mlockall};
+
     let parameters = libc::sched_param {
         sched_priority: REALTIME_PRIORITY,
     };
-    // SAFETY: both calls only read their plain arguments.
-    let (scheduled, locked) = unsafe {
-        (
-            libc::sched_setscheduler(0, libc::SCHED_FIFO, &raw const parameters) == 0,
-            libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) == 0,
-        )
-    };
+    #[expect(unsafe_code, reason = "nix lacks sched_setscheduler")]
+    // SAFETY: PID zero selects this thread and the kernel copies the live parameters during the call.
+    let scheduled =
+        unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &raw const parameters) == 0 };
+    let locked = mlockall(MlockAllFlags::MCL_CURRENT | MlockAllFlags::MCL_FUTURE).is_ok();
     if !scheduled || !locked {
         tracing::warn!(
             sched_fifo = scheduled,
