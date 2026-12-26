@@ -107,6 +107,13 @@ def _read_history(directory: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
 
 
+_ANONYMOUS_TRACE_ROWS = """
+    SELECT 'job' AS kind, run_id AS id FROM job_submissions WHERE robot_id IS NULL
+    UNION ALL
+    SELECT 'event', event_id FROM agent_events WHERE robot_id IS NULL
+"""
+
+
 def _merge_trace_sources(
     target: sqlite3.Connection, source: sqlite3.Connection
 ) -> None:
@@ -115,6 +122,20 @@ def _merge_trace_sources(
     if source.execute(
         "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'history_archive_trace_sources'"
     ).fetchone():
+        # WHY: Older mergers retain only the first archive's memberships. Check
+        # each input before another archive's matching IDs can hide a gap.
+        if source.execute(
+            f"""
+            SELECT 1 FROM ({_ANONYMOUS_TRACE_ROWS}) AS anonymous
+            WHERE NOT EXISTS (
+                SELECT 1 FROM history_archive_trace_sources AS membership
+                WHERE membership.kind = anonymous.kind AND membership.id = anonymous.id
+            ) LIMIT 1
+            """
+        ).fetchone():
+            raise HistoryArchiveError(
+                "Incomplete history trace sources. Merge the original exports again."
+            )
         if source is not target:
             target.executemany(
                 "INSERT INTO history_archive_trace_sources VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
@@ -137,12 +158,7 @@ def _merge_trace_sources(
     target.executemany(
         "INSERT INTO history_archive_trace_sources VALUES (?, ?, ?)",
         source.execute(
-            """
-            SELECT 'job', run_id, ?1 FROM job_submissions WHERE robot_id IS NULL
-            UNION ALL
-            SELECT 'event', event_id, ?1 FROM agent_events WHERE robot_id IS NULL
-            """,
-            (uuid4().hex,),
+            f"SELECT kind, id, ? FROM ({_ANONYMOUS_TRACE_ROWS})", (uuid4().hex,)
         ),
     )
 

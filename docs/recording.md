@@ -166,6 +166,11 @@ Export and merge create new directories. Merge preserves job and event IDs,
 deduplicates matching records and reports conflicting IDs. Queries return
 JSON lines.
 
+For jobs without a robot ID, the trace view only links events that appeared
+in the same source snapshot as the job. Older archives without source records
+count as one snapshot each. If an older tool combined several robots or you
+see `Incomplete history trace sources`, merge the original exports again.
+
 | Table or view | Use |
 | --- | --- |
 | `history_archive_recordings` | Paths relative to the merged directory. Missing media has a null `relative_path`. |
