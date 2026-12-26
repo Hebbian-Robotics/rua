@@ -355,7 +355,6 @@ fn record_frame(
         Event::Record(record) if delivery == Delivery::Event => record_command(arm, record, archive, emitted_at)?,
         Event::State(sample) => {
             archive.json(&format!("/server/control/{arm}"), &serde_json::to_value(sample)?, emitted_at)?;
-            // Only a setpoint actually sent on this cycle is an action.
             if let Some(positions) = &sample.commanded_positions {
                 archive.json(&format!("/{arm}/commanded_positions"), &serde_json::json!({"position": positions}), emitted_at)?;
             }
