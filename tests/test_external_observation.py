@@ -14,6 +14,7 @@ import pytest
 from hebbian_rua import RuaClient
 from hebbian_rua.client.contract.server_api import (
     ControlGroupMode,
+    ControlGroupState,
     EffortUnit,
     PosePreviewCandidate,
     PreviewPose,
@@ -97,6 +98,33 @@ async def verify_observations(
                 and robot.readiness == RobotReadiness.ready
             )
 
+        # WHY: Inventory and the SDK state stream update independently.
+        async def live_measurement() -> ControlGroupState:
+            state = await client.wait_for_state(
+                lambda state: state.control_groups[0].sampled_unix_nano is not None
+            )
+            [measurement] = state.control_groups
+            assert measurement.source_frame_id is None
+            return measurement
+
+        async def wait_for_outage() -> ControlGroupState:
+            await wait_until_async(lost_feedback)
+            state = await client.wait_for_state(
+                lambda state: (
+                    state.control_groups[0].mode == ControlGroupMode.disconnected
+                )
+            )
+            [disconnected] = state.control_groups
+            assert disconnected.sampled_unix_nano is None
+            assert disconnected.tool is None
+            return disconnected
+
+        async def wait_for_reconnection() -> ControlGroupState:
+            await wait_until_async(restored)
+            measurement = await live_measurement()
+            assert measurement.mode == ControlGroupMode.reconnected
+            return measurement
+
         description = (await client.describe_robot()).control_groups["bench"]
         assert description.profile == "two-axis-head"
         assert description.joint_names == ["pan", "tilt"]
@@ -109,8 +137,7 @@ async def verify_observations(
         [observed] = robot.control_groups
         assert observed.feedback_fresh
         assert observed.capabilities == description
-        initial = await group.state()
-        assert initial.sampled_unix_nano is not None
+        initial = await live_measurement()
         assert initial.measured_joints == [0.125, -0.25]
         assert initial.effort_unit == description.effort_unit
         assert initial.tool is not None
@@ -123,16 +150,8 @@ async def verify_observations(
         # WHY: A driver that is still running can stop producing feedback.
         driver.send_signal(signal.SIGSTOP)
         try:
-            await wait_until_async(lost_feedback)
-            outage = await client.wait_for_state(
-                lambda state: (
-                    state.control_groups[0].mode == ControlGroupMode.disconnected
-                )
-            )
-            [disconnected] = outage.control_groups
-            assert disconnected.sampled_unix_nano is None
+            disconnected = await wait_for_outage()
             assert disconnected.effort_unit == initial.effort_unit
-            assert disconnected.tool is None
             [offline] = await client.list_robots()
             assert offline.readiness == RobotReadiness.offline
             assert controller_pid(server.process.pid) == controller
@@ -144,12 +163,7 @@ async def verify_observations(
             (directory / "angles.json").write_text("[-0.5, 0.25]")
         finally:
             driver.send_signal(signal.SIGCONT)
-        await wait_until_async(restored)
-        state = await client.wait_for_state(
-            lambda state: state.control_groups[0].mode == ControlGroupMode.reconnected
-        )
-        [measured] = state.control_groups
-        assert measured.sampled_unix_nano is not None
+        measured = await wait_for_reconnection()
         assert measured.tool is not None
         assert measured.measured_joints == [-0.5, 0.25]
         assert measured.commanded_joints is None
@@ -158,12 +172,13 @@ async def verify_observations(
         driver.terminate()
         assert await asyncio.wait_for(driver.wait(), timeout=5) == 0
         assert not (directory / "head.sock").exists()
-        await wait_until_async(lost_feedback)
+        await wait_for_outage()
         assert controller_pid(server.process.pid) == controller
         await same_session()
+        (directory / "angles.json").write_text("[0.25, -0.125]")
         async with external_driver(directory) as replacement:
-            await wait_until_async(restored)
-            assert (await group.state()).measured_joints == [-0.5, 0.25]
+            replacement_measurement = await wait_for_reconnection()
+            assert replacement_measurement.measured_joints == [0.25, -0.125]
             await same_session()
             assert controller_pid(server.process.pid) == controller
             os.kill(controller, signal.SIGKILL)

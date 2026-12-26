@@ -79,20 +79,7 @@ impl Plant for ScriptedPlant {
         if let Some(next) = self.readings.pop_front() {
             self.last = next;
         }
-        feedback.positions.clone_from(&self.last.positions);
-        feedback.velocities.clone_from(&self.last.velocities);
-        feedback.efforts.clone_from(&self.last.efforts);
-        feedback
-            .temperatures_celsius
-            .clone_from(&self.last.temperatures_celsius);
-        feedback
-            .voltages_volts
-            .clone_from(&self.last.voltages_volts);
-        feedback
-            .environment_confirmations
-            .clone_from(&self.last.environment_confirmations);
-        feedback.gripper_angle = self.last.gripper_angle;
-        feedback.fault.clone_from(&self.last.fault);
+        feedback.clone_from(&self.last);
         Ok(())
     }
 

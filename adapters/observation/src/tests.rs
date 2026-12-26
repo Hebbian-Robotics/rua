@@ -201,12 +201,6 @@ fn fresh_measurements_follow_each_request_and_disconnection_requires_a_new_hands
 fn incompatible_drivers_are_rejected_before_any_sample_request() {
     for (field, invalid) in [
         ("connection_id", json!(Uuid::nil())),
-        ("source_frame_id", json!(Uuid::nil())),
-        (
-            "source_frame_id",
-            json!("00000000-0000-1000-8000-000000000000"),
-        ),
-        ("source_frame_id", json!("not-a-uuid")),
         ("protocol_version", json!(2)),
         ("control_group", json!("head")),
         ("joint_names", json!(["tilt", "pan"])),
@@ -240,6 +234,16 @@ fn stale_mismatched_and_malformed_samples_are_not_feedback() {
     for (field, invalid) in [
         ("connection_id", json!(Uuid::nil())),
         ("request_id", json!(2)),
+        ("source_frame_id", json!(Uuid::nil())),
+        (
+            "source_frame_id",
+            json!("00000000-0000-1000-8000-000000000000"),
+        ),
+        (
+            "source_frame_id",
+            json!("00000000-0000-4000-0000-000000000000"),
+        ),
+        ("source_frame_id", json!("not-a-uuid")),
         ("captured_monotonic_ns", json!(1)),
         ("captured_monotonic_ns", json!(u64::MAX)),
         ("positions_radians", json!([0.0])),
