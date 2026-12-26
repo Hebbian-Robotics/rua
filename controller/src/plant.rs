@@ -42,6 +42,7 @@ pub struct EnvironmentConfirmation {
 
 #[derive(Clone, Default)]
 pub struct Feedback {
+    pub source_frame_id: Option<hebbian_contracts::SourceFrameId>,
     pub positions: Vec<f64>,
     pub velocities: Vec<f64>,
     pub efforts: Vec<f64>,

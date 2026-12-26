@@ -52,6 +52,12 @@ The value can be `newton_metres` or `percent_of_rated_load`. The recorder
 preserves the reported numbers. Treat a missing unit as unknown, including
 in earlier recordings. Unreported velocity or effort arrays are empty.
 
+An external observer can identify a [shared source frame](../docs/external-observation.md#match-readings-from-one-scene)
+with `source_frame_id`. Look for the same non-null UUID in the groups'
+`/server/state` entries or their `/server/control/<name>` samples. Recording
+timestamps describe publication and cannot establish a common acquisition.
+The ROS joint-state frame name remains the group name.
+
 A recording can contain telemetry even when video is unavailable. Check
 `/server/recording_errors` and `/recording/metadata` for interruptions. Run
 events and span revisions can replay while their job history is retained.

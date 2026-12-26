@@ -2119,6 +2119,12 @@ class Sample(BaseModel):
         str | None,
         Field(description="The segment of the active motion being followed."),
     ]
+    source_frame_id: Annotated[
+        UUID | None,
+        Field(
+            description="UUID v4 of a shared observation frame, only when explicitly supplied by the source."
+        ),
+    ] = None
     temperatures_celsius: Annotated[
         list[StrictFloat],
         Field(
@@ -3772,6 +3778,12 @@ class ControlGroupState(BaseModel):
         ),
     ]
     segment: str | None
+    source_frame_id: Annotated[
+        UUID | None,
+        Field(
+            description="Source-assigned UUID v4 of a shared observation frame. Equal non-null values identify\nmeasurements from the same source frame. Absent without live, labeled feedback."
+        ),
+    ] = None
     surface_guard: Annotated[
         SurfaceGuardConfig | None,
         Field(description="None when the profile turns the table guard off."),

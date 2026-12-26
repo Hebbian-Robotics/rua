@@ -1698,6 +1698,12 @@ export const controlGroupStateSchema = z
         "Server receipt time of live feedback in Unix nanoseconds. Absent before the first measurement,\nwhile disconnected or after feedback expires. Last known readings may remain for diagnostics.",
       ),
     segment: z.string().nullable(),
+    source_frame_id: z
+      .uuid()
+      .nullish()
+      .describe(
+        "Source-assigned UUID v4 of a shared observation frame. Equal non-null values identify\nmeasurements from the same source frame. Absent without live, labeled feedback.",
+      ),
     surface_guard: z
       .union([surfaceGuardConfigSchema, z.null().nullable()])
       .describe("None when the profile turns the table guard off."),
@@ -2039,6 +2045,12 @@ export const sampleSchema = z
       .string()
       .nullable()
       .describe("The segment of the active motion being followed."),
+    source_frame_id: z
+      .uuid()
+      .nullish()
+      .describe(
+        "UUID v4 of a shared observation frame, only when explicitly supplied by the source.",
+      ),
     temperatures_celsius: z
       .array(z.number())
       .describe(

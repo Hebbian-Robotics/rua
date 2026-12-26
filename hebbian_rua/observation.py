@@ -11,7 +11,14 @@ from pathlib import Path
 from typing import Literal, Never
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    UUID4,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 __all__ = ["Observation", "capture_time_ns", "serve_observations"]
 
@@ -32,6 +39,10 @@ class Observation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
     captured_monotonic_ns: int = Field(gt=0)
+    source_frame_id: UUID4 | None = Field(
+        default=None,
+        description="A fresh UUID v4 shared only by measurements of the same source frame.",
+    )
     positions_radians: list[float]
     velocities_radians_per_second: list[float]
     efforts: list[float]
@@ -152,7 +163,13 @@ def _serve_controller(
         if not requested_at <= sample.captured_monotonic_ns <= capture_time_ns():
             raise ValueError("The driver must acquire a new observation on each read")
         description.validate_observation(sample)
-        _send(stream, {**request.model_dump(mode="json"), **sample.model_dump()})
+        _send(
+            stream,
+            {
+                **request.model_dump(mode="json"),
+                **sample.model_dump(mode="json", exclude_none=True),
+            },
+        )
 
 
 def serve_observations(

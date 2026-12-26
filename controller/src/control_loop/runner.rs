@@ -1154,6 +1154,12 @@ impl<P: Plant> Runner<'_, P> {
         sample.velocities.clone_from(&feedback.velocities);
         sample.efforts.clone_from(&feedback.efforts);
         sample.effort_unit = self.plant.effort_unit();
+        // INVARIANT: A retained position after a failed read is not a new observation.
+        sample.source_frame_id = if self.fresh_feedback && sample.reports_measurement() {
+            feedback.source_frame_id
+        } else {
+            None
+        };
         sample
             .temperatures_celsius
             .clone_from(&feedback.temperatures_celsius);

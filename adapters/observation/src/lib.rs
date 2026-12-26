@@ -157,6 +157,7 @@ struct Sample<'buffer> {
     connection_id: Uuid,
     request_id: u64,
     captured_monotonic_ns: u64,
+    source_frame_id: Option<hebbian_contracts::SourceFrameId>,
     #[serde(borrow)]
     positions_radians: &'buffer RawValue,
     #[serde(borrow)]
@@ -320,6 +321,7 @@ impl ExternalObservation {
         feedback.temperatures_celsius.clear();
         feedback.voltages_volts.clear();
         feedback.environment_confirmations.clear();
+        feedback.source_frame_id = sample.source_frame_id;
         feedback.gripper_angle = sample.gripper_radians;
         feedback.fault = None;
         remaining(deadline)?;

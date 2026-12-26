@@ -25,8 +25,9 @@ required-features = ["agent-tools"]
 [dependencies]
 backon = { optional = true, version = "1.6.0", default-features = false, features = ["std"] }
 serde_json = "1"
-schemars = "1"
+schemars = { version = "1", features = ["uuid1"] }
 serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
 
 [lints]
 workspace = true

@@ -670,6 +670,10 @@ pub struct ControlGroupState {
     /// Server receipt time of live feedback in Unix nanoseconds. Absent before the first measurement,
     /// while disconnected or after feedback expires. Last known readings may remain for diagnostics.
     pub sampled_unix_nano: Option<UnixNanos>,
+    /// Source-assigned UUID v4 of a shared observation frame. Equal non-null values identify
+    /// measurements from the same source frame. Absent without live, labeled feedback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_frame_id: Option<crate::SourceFrameId>,
     pub measured_joints: Vec<f64>,
     /// Measured joint velocities in radians per second, in `measured_joints` order.
     pub measured_joint_velocities: Vec<f64>,

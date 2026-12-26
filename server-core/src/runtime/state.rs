@@ -19,7 +19,7 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
     } else {
         ControllerKind::Joints
     };
-    let (mode, sampled_unix_nano, stale) = match feedback {
+    let (mode, live, stale) = match feedback {
         FeedbackStatus::Waiting => (
             ControlGroupMode::Faulted,
             None,
@@ -38,16 +38,12 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
             sample,
             received_at,
             ..
-        } => (sample.mode, Some(received_at), None),
+        } => (sample.mode, Some((sample, received_at)), None),
     };
-    let tool = match feedback {
-        FeedbackStatus::Live { sample, .. } => link
-            .pose_planner()
-            .and_then(|planner| planner.describe(&sample.positions).ok()),
-        FeedbackStatus::Waiting | FeedbackStatus::Expired { .. } | FeedbackStatus::Disconnected => {
-            None
-        }
-    };
+    let tool = live.and_then(|(sample, _)| {
+        link.pose_planner()
+            .and_then(|planner| planner.describe(&sample.positions).ok())
+    });
     let (interlocks, revision) = link.interlocks();
     let (profile, description) = config.server_profile();
     ControlGroupState {
@@ -63,7 +59,8 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
         interlocks,
         revision,
         mode,
-        sampled_unix_nano,
+        sampled_unix_nano: live.map(|(_, received_at)| received_at),
+        source_frame_id: live.and_then(|(sample, _)| sample.source_frame_id),
         measured_joints: sample.map_or_default(|sample| sample.positions.clone()),
         measured_joint_velocities: sample.map_or_default(|sample| sample.velocities.clone()),
         measured_joint_efforts: sample.map_or_default(|sample| sample.efforts.clone()),
@@ -154,22 +151,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_feedback_timestamp_only_changes_with_a_new_sample() {
+    async fn the_source_frame_and_receipt_time_belong_to_the_last_live_measurement() {
         let config = ControllerConfig::parse(crate::TEST_CONTROLLER_CONFIG).unwrap();
         let (link, _server) = Link::for_server(&config, Arc::new(MotionAuthority::new())).unwrap();
         let links = BTreeMap::from([("arm".to_owned(), link.handle())]);
-        link.publish_sample(Sample::blank());
+        let frame = uuid::Uuid::new_v4().try_into().unwrap();
+        let mut measured = Sample::blank();
+        measured.source_frame_id = Some(frame);
+        link.publish_sample(measured.clone());
         let first = server_state(&links).await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         let unchanged = server_state(&links).await.unwrap();
         let sampled_at = first.control_groups[0].sampled_unix_nano.unwrap();
+        assert_eq!(first.control_groups[0].source_frame_id, Some(frame));
+        assert_eq!(unchanged.control_groups[0].source_frame_id, Some(frame));
         assert_eq!(
             unchanged.control_groups[0].sampled_unix_nano,
             Some(sampled_at)
         );
 
+        measured.mode = ControlGroupMode::Disconnected;
+        link.publish_sample(measured);
+        let stale = server_state(&links).await.unwrap();
+        assert!(stale.control_groups[0].source_frame_id.is_none());
+        assert!(stale.control_groups[0].sampled_unix_nano.is_none());
+
         link.publish_sample(Sample::blank());
         let next = server_state(&links).await.unwrap();
+        assert!(next.control_groups[0].source_frame_id.is_none());
         assert!(next.control_groups[0].sampled_unix_nano.unwrap() > sampled_at);
         link.close();
     }

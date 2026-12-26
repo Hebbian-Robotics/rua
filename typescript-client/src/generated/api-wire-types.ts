@@ -495,6 +495,12 @@ export type Sample = {
    */
   segment: string | null;
   /**
+   * @description UUID v4 of a shared observation frame, only when explicitly supplied by the source.
+   *
+   * Format: `uuid`
+   */
+  source_frame_id?: string | null;
+  /**
    * @description The last reading of each driven motor, the gripper's last; empty in
    * simulation. Sent while tripped too, so a holding control group that heats shows.
    */

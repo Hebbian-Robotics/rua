@@ -141,6 +141,48 @@ Sensor errors propagate out of the helper. The helper drops a controller
 that leaves a protocol read or write waiting for five seconds. It accepts a
 new controller connection after the previous one closes.
 
+## Match readings from one scene
+
+RUA updates each group independently. A single state response can contain
+the left arm from one physics step and the right arm from the next. Neither
+server receipt times nor per-group cycle counts prove the readings came
+from the same step.
+
+When your source can identify a shared frame, generate one `uuid.uuid4()`
+per frame in the source. Pass it as `source_frame_id` on every `Observation`
+from that frame. For example, hold a simulator at one step while each
+callback reads its own joints, then advance physics once. Timestamp each
+actual acquisition with `capture_time_ns()`. Give the next step a new UUID,
+including after a reset. Leave the field unset for independent sensors
+or when the source cannot establish a match.
+
+The following function waits for two live readings with the same ID.
+Pass the previous ID to skip repeat snapshots of that frame.
+
+```python
+from uuid import UUID
+
+from hebbian_rua import RuaClient
+from hebbian_rua.client.contract.server_api import RobotState
+
+
+async def next_pair(client: RuaClient, previous: UUID | None = None) -> RobotState:
+    def matches(state: RobotState) -> bool:
+        frames = {
+            group.control_group: group.source_frame_id
+            for group in state.control_groups
+        }
+        left = frames.get("left")
+        return left is not None and left != previous and left == frames.get("right")
+
+    return await client.wait_for_state(matches)
+```
+
+RUA clears the ID in live state when feedback expires or disconnects.
+Matching depends on the source labeling its readings correctly. Readers
+can miss intermediate frames. Other groups continue reporting during
+an outage, and the controller never waits for a frame match.
+
 ## Wire protocol v1
 
 Each frame is one UTF-8 JSON object followed by LF, at most 65,536 bytes
@@ -169,6 +211,8 @@ request number starting at one.
 ```
 
 Echo both IDs and provide one finite number per joint in each vector.
+For [a shared frame](#match-readings-from-one-scene), include an optional
+`source_frame_id` as a UUID v4 string in the measurement reply.
 Provide a finite `gripper_radians` when configured. Otherwise omit it or
 send `null`. Use the host's `CLOCK_MONOTONIC` in nanoseconds as an integer.
 The example timestamp is illustrative.

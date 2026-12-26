@@ -23,10 +23,31 @@ pub struct ControlGroupMove {
 /// Controller evidence beyond this age cannot establish readiness.
 pub const MAX_LIVE_FEEDBACK_AGE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// One acquisition identified by a source shared across control groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "uuid::Uuid")]
+#[schemars(inline)]
+pub struct SourceFrameId(uuid::Uuid);
+
+impl TryFrom<uuid::Uuid> for SourceFrameId {
+    type Error = &'static str;
+
+    fn try_from(value: uuid::Uuid) -> Result<Self, Self::Error> {
+        if value.get_version_num() == 4 && value.get_variant() == uuid::Variant::RFC4122 {
+            Ok(Self(value))
+        } else {
+            Err("Expected a UUID v4 source frame ID")
+        }
+    }
+}
+
 /// One control cycle's state; a sample, so a slow client may miss some.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sample {
     pub cycle: u64,
+    /// UUID v4 of a shared observation frame, only when explicitly supplied by the source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_frame_id: Option<SourceFrameId>,
     pub mode: ControlGroupMode,
     /// The command being carried out, when one is.
     pub active_command: Option<String>,
@@ -93,6 +114,7 @@ impl Sample {
     pub fn blank() -> Self {
         Self {
             cycle: 0,
+            source_frame_id: None,
             mode: ControlGroupMode::Disabled,
             active_command: None,
             segment: None,

@@ -2596,6 +2596,14 @@
               "null"
             ]
           },
+          "source_frame_id": {
+            "description": "Source-assigned UUID v4 of a shared observation frame. Equal non-null values identify\nmeasurements from the same source frame. Absent without live, labeled feedback.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "surface_guard": {
             "anyOf": [
               {
@@ -7894,6 +7902,14 @@
           },
           "segment": {
             "description": "The segment of the active motion being followed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_frame_id": {
+            "description": "UUID v4 of a shared observation frame, only when explicitly supplied by the source.",
+            "format": "uuid",
             "type": [
               "string",
               "null"
