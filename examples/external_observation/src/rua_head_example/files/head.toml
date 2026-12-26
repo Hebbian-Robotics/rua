@@ -37,14 +37,3 @@ jerk_limit = 80
 [motion]
 default_joint_speed = 1
 max_joint_speed = 2
-
-# CONSTRAINT: The profile schema requires these sections. External observation
-# supplies neither enable checks nor a hardware guard to the controller.
-[enable]
-preflight_drift_limit_radians = 0.02
-enable_drift_limit_radians = 0.05
-
-[guard]
-heartbeat_timeout_seconds = 0.5
-poll_seconds = 0.05
-hold_limit_seconds = 30

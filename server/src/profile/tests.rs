@@ -282,6 +282,139 @@ fn a_feetech_arm_takes_its_limits_and_motors_from_its_calibration() {
     assert!(deployed["server"].get("effort_unit").is_none());
 }
 
+fn load_profile_tables(tables: &toml::Table) -> anyhow::Result<RobotProfile> {
+    let profile = tempfile::NamedTempFile::new()?;
+    std::fs::write(profile.path(), toml::to_string(tables)?)?;
+    load_robot_profile(&bundled_profiles(), profile.path().to_str().unwrap())
+}
+
+fn observer_profile_tables() -> anyhow::Result<toml::Table> {
+    let mut tables = profile_tables(&bundled_profiles(), "so101-sim-only-no-real-arm", 0)?;
+    tables.extend(toml::from_str::<toml::Table>(
+        r#"driver = "backend"
+control_groups = ["sensor", "second"]
+[backends.sensor]
+name = "external_observation"
+settings = { endpoint = "SENSOR" }
+[backends.second]
+name = "fixed_feedback"
+settings = { positions_radians = [0, 0, 0, 0, 0], gripper_radians = 0 }
+"#,
+    )?);
+    Ok(tables)
+}
+
+#[test]
+fn omitting_hardware_sections_preserves_simulator_and_observer_configs() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    for mut tables in [
+        profile_tables(&bundled_profiles(), "so101-sim-only-no-real-arm", 0)?,
+        observer_profile_tables()?,
+    ] {
+        let inherited = load_profile_tables(&tables)?;
+        tables.remove("enable");
+        tables.remove("guard");
+        let omitted = load_profile_tables(&tables)?;
+        for group in &inherited.control_groups {
+            let resolve = |profile: &RobotProfile| {
+                controller_config(profile, group, JointLimitSource::Urdf, directory.path())
+            };
+            let config = resolve(&omitted)?;
+            assert!(config.enable_checks.is_none() && config.guard.is_none());
+            assert_eq!(
+                serde_json::to_value(config)?,
+                serde_json::to_value(resolve(&inherited)?)?
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn one_powered_or_unknown_backend_requires_both_sections_for_the_profile() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    write_calibration(directory.path(), "arm");
+    let mut feetech = profile_tables(&bundled_profiles(), "so101", 0)?;
+    let resolve = |profile: &RobotProfile, group: &str| {
+        controller_config(
+            profile,
+            group,
+            JointLimitSource::Calibration,
+            directory.path(),
+        )
+    };
+    let hardware = resolve(&load_profile_tables(&feetech)?, "arm")?;
+    feetech.remove("enable");
+    feetech.remove("guard");
+    let error = load_profile_tables(&feetech).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("[enable] and [guard]"),
+        "{error:#}"
+    );
+
+    let mut mixed = observer_profile_tables()?;
+    for name in [hebbian_rua_so101::FEETECH_BACKEND_NAME, "remote_driver"] {
+        let mut selection = hardware.backend.clone().unwrap();
+        selection.name = name.to_owned();
+        mixed["backends"]["second"] = toml::Value::try_from(selection)?;
+        let profile = load_profile_tables(&mixed)?;
+        let sensor = resolve(&profile, "sensor")?;
+        assert!(sensor.guard.is_none() && sensor.enable_checks.is_none());
+        let powered = resolve(&profile, "second")?;
+        let guard = powered.guard.as_ref().unwrap();
+        let enable = powered.enable_checks.as_ref().unwrap();
+        assert_eq!(guard.heartbeat_timeout_seconds, 0.5);
+        assert_eq!(enable.enable_drift_limit_radians, 0.05);
+
+        let mut missing = mixed.clone();
+        missing.remove("enable");
+        missing.remove("guard");
+        let error = load_profile_tables(&missing).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("[enable] and [guard]"),
+            "{name}: {error:#}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn supplied_power_sections_must_be_complete_and_valid_even_for_observers() -> anyhow::Result<()> {
+    for tables in [
+        profile_tables(&bundled_profiles(), "so101", 0)?,
+        observer_profile_tables()?,
+    ] {
+        for (section, field) in [
+            ("enable", "preflight_drift_limit_radians"),
+            ("guard", "poll_seconds"),
+        ] {
+            let mut incomplete = tables.clone();
+            incomplete.remove(section);
+            let error = load_profile_tables(&incomplete).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("[enable] and [guard]"),
+                "{error:#}"
+            );
+
+            let mut missing_field = tables.clone();
+            missing_field[section].as_table_mut().unwrap().remove(field);
+            let error = load_profile_tables(&missing_field).unwrap_err();
+            assert!(format!("{error:#}").contains(field), "{error:#}");
+
+            for invalid in [0.0, f64::INFINITY] {
+                let mut malformed = tables.clone();
+                malformed[section][field] = toml::Value::Float(invalid);
+                let error = load_profile_tables(&malformed).unwrap_err();
+                assert!(
+                    format!("{error:#}").contains("positive and finite"),
+                    "{error:#}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn external_observations_have_no_guard_and_cannot_join_a_powered_loop() -> anyhow::Result<()> {
     use crate::controller_backend::PlantOptions;
@@ -538,6 +671,7 @@ force_fraction = 0.2
     let profile = load_robot_profile(&bundled_profiles(), profile_path.to_str().unwrap()).unwrap();
     let config = controller_config(&profile, "arm", JointLimitSource::Urdf, &directory).unwrap();
     assert_eq!(config.effort_unit(), Some(EffortUnit::NewtonMetres));
+    assert!(config.reported_load_percent_per_radian_of_lead.is_none());
     let resolved = serde_json::to_value(config).unwrap();
     assert_eq!(
         resolved["simulation_model"],
@@ -547,6 +681,25 @@ force_fraction = 0.2
             "gripper_force_fraction": 0.2,
         })
     );
+}
+
+#[test]
+fn changing_effort_units_requires_new_limits_and_compatible_calibration() {
+    let profile = scratch_directory().join("override.toml");
+    for (settings, expected) in [
+        ("", "requires joint_effort_limits in the new unit"),
+        (
+            "joint_effort_limits = [1, 1, 1, 1, 1]\nreported_load_percent_per_radian_of_lead = [1, 1, 1, 1, 1]",
+            "requires percent_of_rated_load",
+        ),
+    ] {
+        std::fs::write(
+            &profile,
+            format!("extends = \"so101-sim-only-no-real-arm\"\n[effort]\nunit = \"newton_metres\"\n{settings}"),
+        ).unwrap();
+        let error = load_robot_profile(&bundled_profiles(), profile.to_str().unwrap()).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
 }
 
 #[test]
@@ -615,12 +768,14 @@ settings = {{}}
 
 [effort]
 unit = "{unit}"
+joint_effort_limits = [1, 1, 1, 1, 1]
 "#
             ),
         );
         let profile = load_robot_profile(&directory, "named-feetech");
         if accepted {
-            assert!(profile.is_ok(), "{profile:?}");
+            let effort = profile.unwrap().effort;
+            assert!(effort.reported_load_percent_per_radian_of_lead.is_some());
         } else {
             let error = profile.unwrap_err();
             assert!(

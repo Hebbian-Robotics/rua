@@ -58,6 +58,28 @@ For two simulated arms, create a local profile with
 `extends = ["so101-sim-only-no-real-arm", "so101-bimanual-layout"]` and give it a `name`.
 Override the base poses to match your scene.
 
+## Profile effort units
+
+The stock SO-101 simulation reports a percentage of rated load based on
+how far each target leads its measured joint. To report actuator torque
+in newton-metres, provide new limits in joint order in the same profile
+that changes the unit. For example, this simulator profile sets a limit
+of 1 N·m per joint.
+
+```toml
+extends = "so101-sim-only-no-real-arm"
+
+[effort]
+unit = "newton_metres"
+joint_effort_limits = [1, 1, 1, 1, 1]
+```
+
+Changing units drops inherited load calibration. The MuJoCo example then
+reads actuator forces. Only `percent_of_rated_load` profiles can set
+`reported_load_percent_per_radian_of_lead`. If you supply controller
+JSON directly, match its `simulation_model.effort_unit` and limits to
+the values you send.
+
 ## Adapter contract
 
 The installed Python package provides `hebbian_rua.simulator.PlantConnection`
@@ -93,8 +115,9 @@ simulator’s frames to LiveKit, choose a [LiveKit startup option](install-from-
 and restart the server without `--local-only-no-remote-cameras`.
 
 For another robot, supply its URDF, joint order, limits and control profile.
-Use `driver = "simulator"` without a `[feetech]` section. Keep engine-specific
-settings in your simulator application. The
+Use `driver = "simulator"` without a `[feetech]` section. You can omit both
+[`[enable]` and `[guard]`](controller.md#hardware-power-settings-in-profiles).
+Keep engine-specific settings in your simulator application. The
 [rotary joint example](../examples/rotary_joint/README.md) uses a single
 angle and `null` for `gripper_angle`.
 

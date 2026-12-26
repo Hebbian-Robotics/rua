@@ -81,6 +81,17 @@ def test_simulator_receives_one_rotation_without_a_tool_or_jaw(
     assert config.simulation_model.gripper_force_fraction is None
 
 
+def test_the_fixture_rejects_a_mislabeled_legacy_controller_config(
+    server_binary: Path, tmp_path: Path
+) -> None:
+    settings = resolve_simulator_control_group(server_binary).model_dump(mode="json")
+    settings["simulation_model"]["effort_unit"] = "newton_metres"
+    (tmp_path / ".simulator-control-groups.json").write_text('["arm"]')
+    (tmp_path / "arm.json").write_text(json.dumps(settings))
+    with pytest.raises(ValueError, match="requires percent_of_rated_load"):
+        load_server_control_groups(tmp_path)
+
+
 def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(
     server_binary: Path, tmp_path: Path
 ) -> None:

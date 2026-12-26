@@ -5,8 +5,8 @@ use anyhow::{Context, ensure};
 use super::{Driver, PolicySettings, RobotProfile};
 use hebbian_contracts::{SimulationModelConfig, SurfaceGuardConfig};
 use hebbian_rua_controller::config::{
-    ControllerConfig, ControllerConfigInput, EnableChecks, GripperLimits, GuardConfig,
-    MotionLimits, PolicyConfig, SelfCollisionConfig,
+    ControllerConfig, ControllerConfigInput, GripperLimits, MotionLimits, PolicyConfig,
+    SelfCollisionConfig,
 };
 use hebbian_rua_so101::calibration::calibrated_joint_limits;
 
@@ -160,9 +160,13 @@ pub fn controller_config_input(
     let limits =
         control_group_joint_limits(profile, control_group, joint_limits, calibration_root)?;
     let backend = backend_config(profile, control_group, calibration_root)?;
-    let requires_guard = backend
-        .as_ref()
-        .is_some_and(crate::controller_backend::needs_power_settings);
+    let power_settings = match backend.as_ref() {
+        Some(backend) if crate::controller_backend::needs_power_settings(backend) => {
+            let settings = profile.power_settings.as_ref();
+            Some(settings.context("Backend requires [enable] and [guard]")?)
+        }
+        Some(_) | None => None,
+    };
     let config = ControllerConfigInput {
         urdf: std::fs::canonicalize(&profile.urdf)
             .with_context(|| format!("Cannot find the URDF {}", profile.urdf.display()))?
@@ -186,15 +190,8 @@ pub fn controller_config_input(
         backend,
         sim_plant: None,
         simulation_model: simulation_model_config(profile),
-        enable_checks: requires_guard.then_some(EnableChecks {
-            preflight_drift_limit_radians: profile.enable.preflight_drift_limit_radians,
-            enable_drift_limit_radians: profile.enable.enable_drift_limit_radians,
-        }),
-        guard: requires_guard.then_some(GuardConfig {
-            heartbeat_timeout_seconds: profile.guard.heartbeat_timeout_seconds,
-            poll_seconds: profile.guard.poll_seconds,
-            hold_limit_seconds: profile.guard.hold_limit_seconds,
-        }),
+        enable_checks: power_settings.map(|settings| settings.enable.clone()),
+        guard: power_settings.map(|settings| settings.guard.clone()),
         tool_link: profile.tool_frame_for_group(control_group),
         jaw_yaw_roll_joint: profile
             .tool_frame

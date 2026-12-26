@@ -320,6 +320,18 @@ previews, interactive pose jobs and gripper commands. State reports
 `controller: "joints"`, with no tool pose, jaw axis or gripper opening.
 Read-only groups still reject motion regardless of their model.
 
+## Hardware power settings in profiles
+
+Provide both `[enable]` and `[guard]` if any control group uses Feetech, another
+powered backend or a backend unknown to this server. The server preserves
+these checks for remote controllers even when it cannot verify their drivers.
+
+Profiles with `driver = "simulator"` or only registered read-only backends
+can omit both sections. A profile can inherit them together from a shared
+base. The loader validates both sections when supplied and rejects a partial
+pair. Only groups that need power settings receive them in the resolved
+controller configuration.
+
 ## Adding an arm backend
 
 For live read-only feedback, use the
@@ -390,7 +402,9 @@ the profile's units. Each control group's capabilities expose the configured
 in state or `efforts` in a controller sample. One group can report
 `newton_metres` while another reports `percent_of_rated_load`.
 Treat a missing or null unit as unknown. A controller without a profile
-can supply the unit with its feedback.
+can supply the unit with its feedback. See the
+[profile example](simulators.md#profile-effort-units) for changing effort
+units and supplying compatible limits.
 
 ## Diagnostic logs
 

@@ -1,7 +1,7 @@
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from hebbian_rua.client.contract.server_api import BasePose
 from hebbian_rua.client.contract.wire_types import FiniteFloat
@@ -11,16 +11,17 @@ CONTROL_GROUP_NAMES = TypeAdapter(list[ControlGroupName])
 
 
 class SimulationModel(BaseModel):
+    # CONSTRAINT: The standalone fixture's pinned SDK predates the EffortUnit enum.
     effort_unit: Literal["newton_metres", "percent_of_rated_load"]
     initial_joint_positions_radians: list[FiniteFloat] | None
     gripper_force_fraction: Annotated[FiniteFloat, Field(gt=0, le=1)] | None
 
+    @property
+    def reports_load_percent(self) -> bool:
+        return self.effort_unit == "percent_of_rated_load"
+
     def effort_per_newton_metre(self, rated_actuator_force: float) -> float:
-        return (
-            100 / rated_actuator_force
-            if self.effort_unit == "percent_of_rated_load"
-            else 1.0
-        )
+        return 100 / rated_actuator_force if self.reports_load_percent else 1.0
 
 
 class RobotSetupDescription(BaseModel):
@@ -48,6 +49,20 @@ class ControlGroupConfig(BaseModel):
     server: RobotSetupDescription
     simulation_model: SimulationModel
     sim_plant: PlantTimeouts | None = None
+
+    # WHY: An older server can hand the fixture a torque profile with inherited
+    # percentage calibration. Catch that before setting actuator limits.
+    @model_validator(mode="after")
+    def validate_load_calibration(self) -> Self:
+        if (
+            self.reported_load_percent_per_radian_of_lead is not None
+            and not self.simulation_model.reports_load_percent
+        ):
+            raise ValueError(
+                "reported_load_percent_per_radian_of_lead requires "
+                "percent_of_rated_load effort units"
+            )
+        return self
 
 
 def load_server_control_groups(socket_directory: Path) -> dict[str, ControlGroupConfig]:

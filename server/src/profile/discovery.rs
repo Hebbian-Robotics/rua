@@ -136,8 +136,6 @@ pub fn load_registered_profile(
         fragments.push("so101-soft-gripper-camera-assembly");
     }
     let mut profile = load_robot_profile_with_fragments(profile_directory, "so101", &fragments)?;
-    // WHY: Give native hardware setup time for bounded serial fault cleanup before guard takeover.
-    profile.guard.heartbeat_timeout_seconds = 3.0;
     apply_motion_overrides(&registered.directory.join("motion.toml"), &mut profile)?;
     profile.usb_cameras = registered_cameras(&registered.directory, setup.model_variant)?;
     profile.name = format!("so101-{}", setup.serial);
@@ -146,6 +144,13 @@ pub fn load_registered_profile(
     let Driver::Feetech(settings) = &mut profile.driver else {
         bail!("SO-101 base profile must use the Feetech driver")
     };
+    // WHY: Give native hardware setup time for bounded serial fault cleanup before guard takeover.
+    profile
+        .power_settings
+        .as_mut()
+        .context("SO-101 requires [enable] and [guard]")?
+        .guard
+        .heartbeat_timeout_seconds = 3.0;
     let power: Option<PowerSettings> =
         read_optional_settings(&registered.directory.join("power.toml"))?;
     if let Some(PowerSettings {

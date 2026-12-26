@@ -95,6 +95,8 @@ driver and server with Ctrl+C when finished.
 
 Keep the [profile, model and assignment](../examples/external_observation/src/rua_head_example/files)
 together. Configure a separate endpoint for each observed control group.
+An observation-only profile can omit both
+[`[enable]` and `[guard]`](controller.md#hardware-power-settings-in-profiles).
 The endpoint is a name consisting of uppercase letters, digits and
 underscores. The profile cannot supply an executable or a socket path.
 Configure `control.frequency_hertz` above 1 Hz so the next poll starts
