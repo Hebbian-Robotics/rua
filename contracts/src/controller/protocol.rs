@@ -44,7 +44,7 @@ pub struct Sample {
     /// Joint setpoint successfully sent this cycle, if any.
     pub commanded_positions: Option<Vec<f64>>,
     pub velocities: Vec<f64>,
-    /// Each arm joint's load, in percent of the servo's rated load.
+    /// Joint efforts in the profile's effort unit, in the same order as positions.
     pub efforts: Vec<f64>,
     /// The last reading of each driven motor, the gripper's last; empty in
     /// simulation. Sent while tripped too, so a holding control group that heats shows.
@@ -66,6 +66,13 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// Whether this report includes a measurement from the reporting cycle.
+    /// Disconnected reports carry the last known readings for diagnosis.
+    #[must_use]
+    pub fn reports_measurement(&self) -> bool {
+        self.mode != ControlGroupMode::Disconnected
+    }
+
     /// An idle motor loop reporting an unavailable servo bus.
     // WHY: A disconnected control group repeats its last reading. A fault in it, such as the low
     // voltage of a power switch, says nothing about the control group now.

@@ -100,7 +100,7 @@ impl PlantOptions {
             ensure!(
                 !bindings
                     .iter()
-                    .any(|(_, backend)| backend.name == hebbian_rua_observation::BACKEND_NAME)
+                    .any(|(_, backend)| backend.is_independent_observer())
                     || !bindings.iter().any(|(_, backend)| backend.is_powered()),
                 "External observations cannot share a controller with powered devices"
             );

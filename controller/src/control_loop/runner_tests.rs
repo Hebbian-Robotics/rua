@@ -549,7 +549,7 @@ fn disabled_reconnection_reports_only_a_new_validated_measurement_as_live() {
     let next_sample = |runner: &mut Runner<'_, ScriptedPlant>| {
         runner.begin_cycle(config.control_timing.period, None);
         link.handle()
-            .wait_for_fresh_sample(Duration::from_secs(1))
+            .wait_for_recent_report(Duration::from_secs(1))
             .unwrap()
     };
     for _ in 0..3 {
@@ -577,7 +577,7 @@ fn only_bus_loss_while_disabled_is_idle_for_replacement() {
     runner.publish(&powering_off, 0.01, false);
     let sample = link
         .handle()
-        .wait_for_fresh_sample(Duration::from_secs(1))
+        .wait_for_recent_report(Duration::from_secs(1))
         .unwrap();
     assert!(sample.idle_disconnected());
 }
@@ -597,7 +597,7 @@ fn powered_startup_verifies_the_hold_before_accepting_motion() {
     );
     let sample = link
         .handle()
-        .wait_for_fresh_sample(Duration::from_secs(1))
+        .wait_for_recent_report(Duration::from_secs(1))
         .unwrap();
     assert_eq!(sample.mode, ControlGroupMode::Disconnected);
     assert!(!sample.idle_disconnected());

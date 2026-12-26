@@ -54,7 +54,7 @@ enum Outgoing {
         hebbian_contracts::CommandId,
         tokio::sync::oneshot::Sender<CommandRecord>,
     ),
-    WaitForFreshSample(SampleRequest),
+    WaitForRecentReport(SampleRequest),
     View(tokio::sync::oneshot::Sender<ControlGroupView>),
 }
 
@@ -121,7 +121,7 @@ impl ControlGroupView {
         };
         if age > MAX_LIVE_FEEDBACK_AGE {
             FeedbackStatus::Expired { age }
-        } else if sample.mode == ControlGroupMode::Disconnected {
+        } else if !sample.reports_measurement() {
             FeedbackStatus::Disconnected
         } else {
             FeedbackStatus::Live {
@@ -336,12 +336,12 @@ impl LinkHandle {
     }
 
     #[must_use]
-    pub fn wait_for_fresh_sample(&self, timeout: Duration) -> Option<Sample> {
+    pub fn wait_for_recent_report(&self, timeout: Duration) -> Option<Sample> {
         let (answer, answered) = sync_channel(1);
         let deadline = Instant::now() + timeout;
         self.shared
             .outgoing
-            .send(Outgoing::WaitForFreshSample(SampleRequest {
+            .send(Outgoing::WaitForRecentReport(SampleRequest {
                 deadline,
                 answer,
             }))
@@ -873,7 +873,7 @@ impl Hub {
                     last_record: record(self.settled_last.as_ref().map(|(id, _)| id.as_str())),
                 });
             }
-            Outgoing::WaitForFreshSample(request) => {
+            Outgoing::WaitForRecentReport(request) => {
                 let now = Instant::now();
                 if now < request.deadline {
                     // INVARIANT: The cache can retain a pose for display after feedback ends.
@@ -1113,7 +1113,7 @@ mod tests {
         handle
             .shared
             .outgoing
-            .send(Outgoing::WaitForFreshSample(SampleRequest {
+            .send(Outgoing::WaitForRecentReport(SampleRequest {
                 deadline,
                 answer,
             }))
@@ -1144,7 +1144,7 @@ mod tests {
         let pending_samples = AtomicUsize::new(1);
         let (answer, received) = sync_channel(1);
         hub.handle(
-            Outgoing::WaitForFreshSample(SampleRequest {
+            Outgoing::WaitForRecentReport(SampleRequest {
                 deadline: now + Duration::from_secs(2),
                 answer,
             }),

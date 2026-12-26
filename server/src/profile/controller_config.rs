@@ -111,11 +111,7 @@ fn backend_config(
             let backend = backends
                 .get(control_group)
                 .context("Missing control group backend")?;
-            if backend.name == hebbian_rua_observation::BACKEND_NAME {
-                return hebbian_rua_observation::profile_backend(backend, profile.effort.unit)
-                    .map(Some);
-            }
-            Ok(Some(backend.clone()))
+            crate::controller_backend::profile_backend(backend, profile.effort.unit).map(Some)
         }
         Driver::Feetech(settings) => {
             let force = profile

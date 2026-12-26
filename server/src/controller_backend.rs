@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::PlantAccess;
+use hebbian_contracts::{BackendConfig, EffortUnit, PlantAccess};
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_loop::TrajectoryTracking;
 use hebbian_rua_controller::guard::GuardOutcome;
@@ -43,12 +43,22 @@ impl ControllerPlant for HardwarePlant {
 type OpenPlant = fn(&ControllerConfig, &Path) -> anyhow::Result<Box<dyn ControllerPlant>>;
 type RunGuard = fn(&ControllerConfig, u32) -> anyhow::Result<GuardOutcome>;
 
-type OpenObservationSource =
+type OpenExternalObserver =
     fn(&ControllerConfig, &str, Duration) -> anyhow::Result<Box<dyn ObservationSource>>;
+
+enum Observer {
+    BuiltIn {
+        open: fn(&ControllerConfig) -> anyhow::Result<Box<dyn ObservationSource>>,
+    },
+    Independent {
+        configure: fn(&BackendConfig, EffortUnit) -> anyhow::Result<BackendConfig>,
+        open: OpenExternalObserver,
+    },
+}
 
 enum BackendPlant {
     Powered { open: OpenPlant, guard: RunGuard },
-    ObservationOnly { open: OpenObservationSource },
+    ObservationOnly(Observer),
 }
 
 struct Backend {
@@ -64,16 +74,19 @@ impl Backend {
         control_group: &ConfiguredControlGroup,
         read_budget: Duration,
     ) -> anyhow::Result<Box<dyn ControllerPlant>> {
-        match self.plant {
+        match &self.plant {
             BackendPlant::Powered { open, .. } => {
                 open(&control_group.config, &control_group.config_path)
             }
-            BackendPlant::ObservationOnly { open } => {
-                let source = open(
-                    &control_group.config,
-                    control_group.name.as_str(),
-                    read_budget,
-                )?;
+            BackendPlant::ObservationOnly(observer) => {
+                let source = match observer {
+                    Observer::BuiltIn { open } => open(&control_group.config)?,
+                    Observer::Independent { open, .. } => open(
+                        &control_group.config,
+                        control_group.name.as_str(),
+                        read_budget,
+                    )?,
+                };
                 Ok(Box::new(ObservationOnlyPlant::new(source)))
             }
         }
@@ -82,12 +95,19 @@ impl Backend {
     fn guard(&self) -> Option<RunGuard> {
         match self.plant {
             BackendPlant::Powered { guard, .. } => Some(guard),
-            BackendPlant::ObservationOnly { .. } => None,
+            BackendPlant::ObservationOnly(_) => None,
         }
     }
 
     fn is_powered(&self) -> bool {
         matches!(self.plant, BackendPlant::Powered { .. })
+    }
+
+    fn is_independent_observer(&self) -> bool {
+        matches!(
+            self.plant,
+            BackendPlant::ObservationOnly(Observer::Independent { .. })
+        )
     }
 }
 
@@ -105,17 +125,18 @@ const BACKENDS: &[Backend] = &[
         name: "fixed_feedback",
         validate: fixed_feedback::validate,
         trajectory_tracking: TrajectoryTracking::Unadjusted,
-        plant: BackendPlant::ObservationOnly {
-            open: |config, _, _| fixed_feedback::open(config),
-        },
+        plant: BackendPlant::ObservationOnly(Observer::BuiltIn {
+            open: fixed_feedback::open,
+        }),
     },
     Backend {
         name: hebbian_rua_observation::BACKEND_NAME,
         validate: hebbian_rua_observation::validate,
         trajectory_tracking: TrajectoryTracking::Unadjusted,
-        plant: BackendPlant::ObservationOnly {
+        plant: BackendPlant::ObservationOnly(Observer::Independent {
+            configure: hebbian_rua_observation::profile_backend,
             open: hebbian_rua_observation::open,
-        },
+        }),
     },
 ];
 
@@ -123,7 +144,22 @@ fn registered_backend(name: &str) -> Option<&'static Backend> {
     BACKENDS.iter().find(|backend| backend.name == name)
 }
 
-pub(crate) fn needs_power_settings(selection: &hebbian_contracts::BackendConfig) -> bool {
+pub(crate) fn profile_backend(
+    selection: &BackendConfig,
+    effort_unit: EffortUnit,
+) -> anyhow::Result<BackendConfig> {
+    match registered_backend(&selection.name).map(|backend| &backend.plant) {
+        Some(BackendPlant::ObservationOnly(Observer::Independent { configure, .. })) => {
+            configure(selection, effort_unit)
+        }
+        Some(
+            BackendPlant::Powered { .. } | BackendPlant::ObservationOnly(Observer::BuiltIn { .. }),
+        )
+        | None => Ok(selection.clone()),
+    }
+}
+
+pub(crate) fn needs_power_settings(selection: &BackendConfig) -> bool {
     // WHY: Preserve the profile's guard configuration for a remote backend
     // unknown to this server. Its controller must validate it before opening.
     registered_backend(&selection.name).is_none_or(Backend::is_powered)

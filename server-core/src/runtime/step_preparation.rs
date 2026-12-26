@@ -19,8 +19,8 @@ const FEEDBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 pub(super) fn fresh_sample(link: &LinkHandle) -> Result<Sample, Rejection> {
     // INVARIANT: A recent disconnected status can carry pre-outage positions.
     // Maintenance uses that status, but planning needs a live measurement.
-    link.wait_for_fresh_sample(FEEDBACK_WAIT)
-        .filter(|sample| sample.mode != ControlGroupMode::Disconnected)
+    link.wait_for_recent_report(FEEDBACK_WAIT)
+        .filter(Sample::reports_measurement)
         .ok_or_else(|| {
             rejection(
                 RejectionReason::ControlGroupBusy,
@@ -649,7 +649,7 @@ mod tests {
         report.mode = ControlGroupMode::Disconnected;
         report.hold_pose = None;
         link.publish_sample(report);
-        let status = links["arm"].wait_for_fresh_sample(FEEDBACK_WAIT).unwrap();
+        let status = links["arm"].wait_for_recent_report(FEEDBACK_WAIT).unwrap();
         assert_eq!(status.mode, ControlGroupMode::Disconnected);
         let Err(failure) = capture_step_snapshot(&links, links.keys()) else {
             panic!("Accepted retained joint angles for job preparation");

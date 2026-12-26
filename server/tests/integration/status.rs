@@ -138,7 +138,7 @@ fn check_status(
     });
 
     link.handle()
-        .wait_for_fresh_sample(Duration::from_secs(5))
+        .wait_for_recent_report(Duration::from_secs(5))
         .ok_or("Simulator did not publish initial control group feedback")?;
 
     let server_address = format!("http://{}", listener.local_address());

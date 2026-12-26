@@ -249,7 +249,7 @@ fn settle_group(
                             && control_group.current_mode() == Some(ControlGroupMode::Disconnected)
                         {
                             return control_group
-                                .wait_for_fresh_sample(
+                                .wait_for_recent_report(
                                     MAX_LIVE_FEEDBACK_AGE
                                         .min(deadline.saturating_duration_since(Instant::now())),
                                 )
@@ -342,7 +342,7 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
                         for (name, control_group) in &self.control_groups {
                             ensure!(
                                 control_group
-                                    .wait_for_fresh_sample(MAX_LIVE_FEEDBACK_AGE)
+                                    .wait_for_recent_report(MAX_LIVE_FEEDBACK_AGE)
                                     .as_ref()
                                     .is_some_and(ready_for_update),
                                 "Control group {name} lost readiness while waiting for a controller"
