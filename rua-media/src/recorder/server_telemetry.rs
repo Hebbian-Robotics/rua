@@ -649,10 +649,13 @@ mod tests {
         record_state(&archive, &outage)?;
         archive.finish()?;
         let bytes = std::fs::read(directory.path().join("recording.mcap"))?;
-        verify_recorded_joint_feedback(&bytes)
+        verify_recorded_joint_feedback(&bytes, source_frame)
     }
 
-    fn verify_recorded_joint_feedback(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    fn verify_recorded_joint_feedback(
+        bytes: &[u8],
+        source_frame: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let messages = mcap::MessageStream::new(bytes)?.collect::<Result<Vec<_>, _>>()?;
         let count = |topic| {
             messages
