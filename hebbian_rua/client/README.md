@@ -47,7 +47,7 @@ for every request, including camera snapshots and observations. Pass
 `robot=` (or set `RUA_ROBOT`) with a robot ID, your alias for it or its
 location; with exactly one robot available it is used automatically. The
 robot is found on first use. `list_robots()`, `list_workspaces()`,
-`list_workspace_arms()` and `set_robot_alias(robot_id, alias)` help you
+`list_workspace_control_groups()` and `set_robot_alias(robot_id, alias)` help you
 choose one. The SDK fetches
 [job image history](../../docs/model-output.md#images-during-jobs)
 from the server by run ID. The examples use the default model view.
@@ -73,7 +73,7 @@ HTTP calls such as `await client.recording_status()` work independently.
 
 ```python
 async with RuaClient() as client, client.session():
-    arm = client.arm("arm")
+    arm = client.control_group("arm")
     await arm.enable()
     ...
     await arm.disable()  # returns home, then turns off the motors

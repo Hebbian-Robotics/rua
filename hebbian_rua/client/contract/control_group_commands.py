@@ -50,7 +50,7 @@ class ControlGroupPowerCommands:
     async def approve_recovery(
         self, *, expected_revision: int | None = None
     ) -> "CommandResult":
-        """Approve recovery after inspecting and supporting the control_group."""
+        """Approve recovery after inspecting and supporting the control group."""
         return await self._run_command(
             ApproveRecoveryControl(), expected_revision=expected_revision
         )

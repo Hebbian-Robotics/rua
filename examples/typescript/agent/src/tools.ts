@@ -102,11 +102,11 @@ Pose targets are in the server world frame. In the standard SO-101 layout,
 +X is forward, +Y is left when facing +X, and +Z is up.
 Camera image directions depend on the camera pose.
 Choose the next useful action for the task. Preview answers a specific feasibility
-question without moving the control_group. The loop supplies control_group state and available camera
+question without moving the control group. The loop supplies control group state and available camera
 images after action batches when the run continues. Observe can supply an additional
 view or wait for a scene change.
 For a limited move, pose_limited.advice, when present, describes the shortfall,
-where the control_group went, and a reachable alternative. A stopped_short move settled
+where the control group went, and a reachable alternative. A stopped_short move settled
 outside tolerance. Its completion detail describes the remaining error, which
 does not identify the cause on its own. Use the outcome and observations to
 decide whether to revise the target or finish.`;

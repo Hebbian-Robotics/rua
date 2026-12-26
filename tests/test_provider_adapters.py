@@ -201,7 +201,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                             == "data:image/jpeg;base64,Y3VycmVudA=="
                         )
                     assert (
-                        json.loads(outputs[0]["output"])["control_groups"]
+                        json.loads(outputs[0]["output"])["arms"]
                         == "selected by user"
                     )
                 case "anthropic":
@@ -235,7 +235,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         assert blocks[3] == {"type": "text", "text": "Camera: table"}
                         assert blocks[4]["source"]["data"] == "Y3VycmVudA=="
                     assert (
-                        json.loads(outputs[0]["content"])["control_groups"]
+                        json.loads(outputs[0]["content"])["arms"]
                         == "selected by user"
                     )
                 case "gemini":
@@ -281,7 +281,7 @@ def test_provider_turn_preserves_history_correlation_and_robot_errors(
                         assert observation.parts[4].inline_data is not None
                         assert observation.parts[4].inline_data.data == b"current"
                     assert (
-                        outputs[0]["response"]["result"]["control_groups"]
+                        outputs[0]["response"]["result"]["arms"]
                         == "selected by user"
                     )
             assert result_ids == [

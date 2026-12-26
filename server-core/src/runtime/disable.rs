@@ -47,7 +47,7 @@ impl JobRuntime {
                 reason: RejectionReason::ControlGroupBusy,
                 detail: format!(
                     "The control_group did not return home, so it is still powered: {detail}. \
-                     To cut torque where it is, support the control_group and disable it with immediately"
+                     To cut torque where it is, support the control group and disable it with immediately"
                 ),
             }),
         }

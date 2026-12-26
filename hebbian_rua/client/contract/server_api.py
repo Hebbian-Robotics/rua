@@ -577,7 +577,7 @@ class ControlGroupBinding(BaseModel):
     serial: Annotated[
         str | None,
         Field(
-            description="The USB adapter serial of a registered control_group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control_group.",
+            description="The USB adapter serial of a registered control group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control group.",
             pattern="^[A-Za-z0-9_-]{1,64}$",
         ),
     ] = None
@@ -2602,7 +2602,7 @@ class CommandSubmissionRequest(BaseModel):
         | DisableControl
         | StopControl
         | ClearFaultControl,
-        Field(description="An immediate control for one control_group."),
+        Field(description="An immediate control for one control group."),
     ]
     control_group: str
     expected_revision: Annotated[int | None, Field(ge=0)] = None
@@ -2909,7 +2909,7 @@ class ObservationRequest(BaseModel):
     control_groups: Annotated[
         list[str],
         Field(
-            description="With no control_group selection, include every control_group."
+            description="With no control group selection, include every control group."
         ),
     ] = []
     optional_cameras: Annotated[list[OptionalCamera], Field(validate_default=True)] = []
@@ -3222,7 +3222,7 @@ class RobotCommand(
         | MoveToJointsCommand
         | MoveToPoseCommand
         | ServerSetGripperCommand,
-        Field(description="A command for one control_group."),
+        Field(description="A command for one control group."),
     ]
 
 
@@ -3590,7 +3590,7 @@ class ConfigurationStatus(BaseModel):
     control_group_modes: Annotated[
         dict[str, ControlGroupMode],
         Field(
-            description="Last reported mode for each control_group. Check feedback age before acting on it."
+            description="Last reported mode for each control group. Check feedback age before acting on it."
         ),
     ]
     controller: (

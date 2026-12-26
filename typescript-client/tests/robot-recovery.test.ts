@@ -144,7 +144,9 @@ test("an observation carries the note and extra lines above the state, and names
       (control_group: { control_group: string }) => control_group.control_group,
     ),
   ).toEqual(["follower"]);
-  expect(lines.filter((line) => line.includes('"arms"'))).toHaveLength(1);
+  expect(
+    lines.filter((line) => line.includes('"control_groups"')),
+  ).toHaveLength(1);
   expect(lines.at(-1)).toBe("Optional cameras unavailable: phone");
   robot.close();
 });

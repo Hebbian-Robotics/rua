@@ -229,6 +229,14 @@ fn compilation_and_lookup_recover_after_arm_assignment() {
     server.close();
 }
 
+fn wait_for_both_groups(address: SocketAddr, expected_mode: &str) {
+    wait_for_state(address, |state| {
+        state["control_groups"].as_array().is_some_and(|groups| {
+            groups.len() == 2 && groups.iter().all(|group| group["mode"] == expected_mode)
+        })
+    });
+}
+
 #[test]
 fn cancelling_a_job_stops_both_reserved_control_groups() {
     let first_config = grouped_control_group_config(0.0);
@@ -280,15 +288,7 @@ fn cancelling_a_job_stops_both_reserved_control_groups() {
     for control_group in ["first", "second"] {
         enable_control_group(address, instance, control_group);
     }
-    wait_for_state(address, |state| {
-        state["control_groups"]
-            .as_array()
-            .is_some_and(|control_groups| {
-                control_groups
-                    .iter()
-                    .all(|control_group| control_group["mode"] == "holding")
-            })
-    });
+    wait_for_both_groups(address, "holding");
     let (status, _) = request(
         address,
         "POST",
@@ -315,15 +315,7 @@ fn cancelling_a_job_stops_both_reserved_control_groups() {
         })),
     );
     assert_eq!(status, 200, "{response}");
-    wait_for_state(address, |state| {
-        state["control_groups"]
-            .as_array()
-            .is_some_and(|control_groups| {
-                control_groups
-                    .iter()
-                    .all(|control_group| control_group["mode"] == "moving")
-            })
-    });
+    wait_for_both_groups(address, "moving");
     let (status, _) = request(address, "POST", &format!("/job-runs/{run_id}/cancel"), None);
     assert_eq!(status, 204);
     let (status, run) = request(
@@ -334,15 +326,7 @@ fn cancelling_a_job_stops_both_reserved_control_groups() {
     );
     assert_eq!(status, 200, "{run}");
     assert_eq!(run["phase"]["state"], "canceled", "{run}");
-    wait_for_state(address, |state| {
-        state["control_groups"]
-            .as_array()
-            .is_some_and(|control_groups| {
-                control_groups
-                    .iter()
-                    .all(|control_group| control_group["mode"] == "holding")
-            })
-    });
+    wait_for_both_groups(address, "holding");
 }
 
 #[test]

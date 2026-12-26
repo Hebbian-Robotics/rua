@@ -443,7 +443,7 @@ impl MotionAuthority {
                 return Err(Rejection {
                     reason: RejectionReason::StaleRevision,
                     detail: format!(
-                        "An interlock changed since revision {}; the control_group is at revision {}. \
+                        "An interlock changed since revision {}; the control group is at revision {}. \
                          Read the state again and retry.",
                         gate.expected_revision.unwrap_or_default(),
                         interlocks.revision

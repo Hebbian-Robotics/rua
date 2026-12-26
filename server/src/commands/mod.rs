@@ -273,7 +273,7 @@ pub(crate) struct ControllerArguments {
     #[arg(long, requires = "motor_runtime")]
     pub(crate) health_address: Option<std::net::SocketAddr>,
     /// Use a local control group configuration. With no control group arguments, fetch the assigned configuration over HTTPS.
-    #[arg(long = "arm", value_parser = parse_control_group)]
+    #[arg(long = "control-group", value_parser = parse_control_group)]
     pub(crate) control_groups: Vec<(String, PathBuf)>,
     #[arg(long)]
     pub(crate) server_endpoint: Option<String>,

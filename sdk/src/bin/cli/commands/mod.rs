@@ -31,11 +31,11 @@ max_joint_speed_degrees_per_second). Use --input-native for native RUA server JS
 Output is the same concise model view the SDKs give their tools: positions in millimetres
 (`position_mm`), joint angles in degrees (`joints_degrees`), rounded, null fields omitted, and
 history and diagnostics left out (checkpoints, trace metadata, render geometry, a sequence's full
-steps, each control_group's last command). `state` also keeps the robot `description` (frames). Pass `--raw` for full records with the server's native field units.
+steps, each control group's last command). `state` also keeps the robot `description` (frames). Pass `--raw` for full records with the server's native field units.
 Motion commands wait for the outcome and exit 1 unless it completed.
 
-Run `rua connect` before enabling an control_group or running a job, and `rua disconnect` when finished.
-Motion commands submit jobs. The server reserves the control_groups until the run ends.
+Run `rua connect` before enabling a control group or running a job, and `rua disconnect` when finished.
+Motion commands submit jobs. The server reserves the control groups until the run ends.
 
 Exit codes: 0 completed, 1 refused or not completed (stopped, faulted, limited...), 2 usage,
 3 connection failure or timeout.
@@ -279,11 +279,11 @@ pub enum JobCommand {
     /// Example: rua job run steps.json --purpose "Move to the inspection pose"
     #[command(after_long_help = concat!(
         "A request (steps run in order; control_groups within a step start together and settle before \
-         the next step; goal and gripper targets on an control_group start together):\n",
+         the next step; goal and gripper targets on a control group start together):\n",
         job_request_example!(),
         "\nA pose goal is {\"position_mm\": [x, y, z], \"orientation\": ...}, \
          where orientation is {\"quaternion\": [x, y, z, w]} or \
-         {\"approach\": [x, y, z], \"jaw_yaw_degrees\": d}.\n         Use {\"kind\": \"rehome\"} as an control_group's action to return it to its saved rest state.\n\
+         {\"approach\": [x, y, z], \"jaw_yaw_degrees\": d}.\n         Use {\"kind\": \"rehome\"} as a control group's action to return it to its saved rest state.\n\
          For a timed single-control_group move, set at_seconds beside each waypoint's at and the \
          step's goal. Times are in seconds from the start of the step and must increase."
     ))]

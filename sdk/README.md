@@ -34,13 +34,13 @@ server or proxy certificate, trust that CA on the machine running the SDK.
 
 ```rust
 use hebbian_rua::RuaClient;
-use hebbian_rua::contracts::{ArmCommand, ConnectRequest, Job, JobRunPhase, JobStep, MoveGoal};
+use hebbian_rua::contracts::{ControlGroupCommand, ConnectRequest, Job, JobRunPhase, JobStep, MoveGoal};
 
 let client = RuaClient::connect("http://127.0.0.1:8792").await?;
 let request = ConnectRequest { client: "Joint check".parse()?, record: true };
 client.connect_to_robot(&request).await?;
 client.enable("arm").await?;
-let step = JobStep::single("arm", ArmCommand::Move {
+let step = JobStep::single("arm", ControlGroupCommand::Move {
     goal: MoveGoal::Joints { joints: vec![0.3, -0.4, 0.6, 0.1, 0.0] },
     waypoints: vec![],
     at_seconds: None,
@@ -52,7 +52,7 @@ let step = JobStep::single("arm", ArmCommand::Move {
 let run = client.run_job(Job { steps: vec![step] }, "Check joint motion".into()).await?;
 assert_eq!(run.phase, JobRunPhase::Completed);
 let state = client.state().await?;
-println!("{:?}", state.arms[0].measured_joints);
+println!("{:?}", state.control_groups[0].measured_joints);
 client.disable("arm").await?;
 client.disconnect_from_robot().await?;
 ```
@@ -100,7 +100,7 @@ submission with the same ID after losing its response.
 - `RuaClient::connect_with(ConnectOptions { run_after, .. })` also returns the
   run telemetry stream (`RunUpdate`), resumed after a sequence number.
 - The control `_with` variants (such as `enable_with`) take `CommandOptions { trace_context,
-  expected_revisions }` (arm to `ArmState::revision`); once an interlock has been
+  expected_revisions }` (arm to `ControlGroupState::revision`); once an interlock has been
   raised on an arm since, the command is refused as `StaleRevision`. Motion is
   refused as `Interlocked` while an arm has an interlock.
 - `job_run_updates()` is a `watch` receiver fed by the server's updates (the newest

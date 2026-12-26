@@ -297,7 +297,7 @@ export function parseRobotToolCall(
       );
       if (unselectedControlGroup !== undefined)
         throw new Error(
-          `Arm ${unselectedControlGroup} is not available in this job`,
+          `Control group ${unselectedControlGroup} is not available in this job`,
         );
     }
     return parsed;

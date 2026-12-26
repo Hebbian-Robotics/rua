@@ -75,7 +75,7 @@ class RobotOutput:
     Payloads stay in original SI units until the final renderer.
 
     Tool results carry their call and requested images or job history;
-    observations carry the selected control_group, notes, camera JPEGs and retrieval
+    observations carry the selected control group, notes, camera JPEGs and retrieval
     intervals. Formatters must not mutate this data.
     """
 

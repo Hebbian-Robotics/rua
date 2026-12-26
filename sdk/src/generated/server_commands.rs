@@ -26,7 +26,7 @@ impl RuaClient {
             .await
     }
 
-    /// Approve recovery after inspecting and supporting the control_group.
+    /// Approve recovery after inspecting and supporting the control group.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].
@@ -35,7 +35,7 @@ impl RuaClient {
             .await
     }
 
-    /// Approve recovery after inspecting and supporting the control_group.
+    /// Approve recovery after inspecting and supporting the control group.
     ///
     /// # Errors
     /// As [`RuaClient::run_control`].

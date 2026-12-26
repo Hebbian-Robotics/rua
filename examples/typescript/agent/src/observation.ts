@@ -73,7 +73,7 @@ export async function observe(
     "observe_robot",
     {
       [KIND_ATTRIBUTE]: "observe_robot",
-      "hebbian.arm": environment.control_group,
+      "hebbian.control_group": environment.control_group,
       "hebbian.cameras": environment.cameras.join(","),
       "hebbian.observation.note": note,
       "hebbian.progress": progress.viewerSnapshot(),

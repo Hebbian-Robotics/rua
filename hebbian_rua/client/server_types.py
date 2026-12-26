@@ -98,7 +98,7 @@ class ResultOutcome(StrEnum):
 
     COMPLETED = CommandOutcome.completed.value
     STOPPED = CommandOutcome.stopped.value
-    # INVARIANT: A safety limit stopped the control_group.
+    # INVARIANT: A safety limit stopped the control group.
     TRIPPED = CommandOutcome.tripped.value
     TIMED_OUT = CommandOutcome.timed_out.value
     STOPPED_SHORT = CommandOutcome.stopped_short.value
@@ -191,7 +191,7 @@ class CommandResult:
     A completed motion finished its plan, which may have been limited before the
     requested target. Inspect pose_limited and path_limited on
     an accepted CommandRecord when reaching the requested target matters.
-    A refused command has a CommandRefused record and did not move the control_group.
+    A refused command has a CommandRefused record and did not move the control group.
     """
 
     record: CommandRecord | CommandRefused

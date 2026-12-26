@@ -60,7 +60,7 @@ class ObservationWaitTimedOut extends Error {}
 
 class ObservationChanged extends Error {
   constructor(control_group: string) {
-    super(`Arm ${control_group} changed during observation`);
+    super(`Control group ${control_group} changed during observation`);
   }
 }
 
@@ -305,7 +305,8 @@ function createRobotToolsCore(
     const selected = state.control_groups.find(
       (candidate) => candidate.control_group === control_group,
     );
-    if (!selected) throw new Error(`The server has no arm ${control_group}`);
+    if (!selected)
+      throw new Error(`The server has no control group ${control_group}`);
     return selected;
   }
 
@@ -313,7 +314,7 @@ function createRobotToolsCore(
     const blocking = selected.interlocks;
     if (blocking.length > 0)
       throw new Error(
-        `Arm ${control_group} is interlocked: ${blocking.map((interlock) => interlock.kind).join(", ")}`,
+        `Control group ${control_group} is interlocked: ${blocking.map((interlock) => interlock.kind).join(", ")}`,
       );
   }
 
@@ -342,14 +343,16 @@ function createRobotToolsCore(
         case "observation_required_camera_unavailable":
           throw new RequiredCameraUnavailable(capture.camera);
         case "observation_control_group_disconnected":
-          throw new Error(`Arm ${capture.control_group} is disconnected`);
+          throw new Error(
+            `Control group ${capture.control_group} is disconnected`,
+          );
         case "observation_revision_changed":
           throw new ObservationChanged(capture.control_group);
         case "observation_wait_timed_out":
           return yield* Effect.fail(new ObservationWaitTimedOut());
         case "observation_recovery_ended":
           throw new ControlGroupRecoveryEndedError(
-            `Arm ${capture.control_group} is ${capture.mode}`,
+            `Control group ${capture.control_group} is ${capture.mode}`,
           );
         case "observation_captured": {
           const state = robotStateSchema.parse(capture.state);

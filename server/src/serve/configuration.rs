@@ -63,6 +63,7 @@ fn read_server_configuration(path: &Path) -> anyhow::Result<(ServerConfiguration
 fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> {
     for key in [
         "controllers",
+        "arms",
         "control_groups",
         "shared_cameras",
         "api_groups",
@@ -71,7 +72,7 @@ fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> 
     ] {
         if document.get(key).is_some() {
             anyhow::bail!(
-                "server.json no longer describes controllers, control_groups or cameras; remove {key}. \
+                "server.json no longer describes controllers, control groups or cameras; remove {key}. \
                  Provision each controller as a record in the configuration store: write \
                  controllers/NAME.json in --configuration-directory, or run \
                  `rua operator controllers apply` against a managed server. \

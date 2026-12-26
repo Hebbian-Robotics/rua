@@ -81,11 +81,11 @@ rua --help
 rua state
 rua connect
 rua enable arm
-echo '{"arm":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
+echo '{"control_group":"arm","poses":[{"pose":{"position_mm":[200,0,100]}}]}' | rua preview-pose -
 ```
 
 [Connect](../docs/sessions.md) before you enable an arm or run a job. Every shell
-and agent on the computer shares the connection. `rua disable ARM` returns the
+and agent on the computer shares the connection. `rua disable CONTROL_GROUP` returns the
 arm home before turning off its motors. `--immediately` turns them off where the
 arm is, so support it first.
 
@@ -124,8 +124,8 @@ To choose an assigned robot, [sign in](../docs/cloud-quickstart.md#connect-with-
 and list the robots you can use:
 
 ```sh
-rua arms robots
-rua arms alias --robot ROBOT_ID picker
+rua control-groups robots
+rua control-groups alias --robot ROBOT_ID picker
 rua select picker
 rua state
 ```
@@ -173,17 +173,17 @@ rua auth
   token
   logout
   keys  list | create | revoke
-rua workspaces  list | create | assign-arm | invite | set-member | remove-member
-rua arms  list | robots | alias
+rua workspaces  list | create | assign-control-group | invite | set-member | remove-member
+rua control-groups  list | robots | alias
 rua select [ROBOT] | --clear
 rua help [COMMAND]...
 ```
 
 The Python installation also provides `rua update` for uv tool installs and `rua debug history export|merge|query` for local recording archives. Use `--help` at any level for arguments and flags.
 
-Use `rua describe` for robot geometry and coordinate frames, `rua observation` for current feedback and camera images, and `rua stop ARM` to interrupt motion. Use `rua debug --help` for retained operations, compilation artifacts, recordings and controller traces.
+Use `rua describe` for robot geometry and coordinate frames, `rua observation` for current feedback and camera images, and `rua stop CONTROL_GROUP` to interrupt motion. Use `rua debug --help` for retained operations, compilation artifacts, recordings and controller traces.
 
-`observation [--arm NAME] [--camera NAME] [--optional-camera NAME] --output DIR`
+`observation [--control-group NAME] [--camera NAME] [--optional-camera NAME] --output DIR`
 captures selected arms and saves JPEGs, with per-frame timestamps and missing optional
 cameras. The server checks selected arm revisions across capture; frames are not necessarily
 simultaneous. Required cameras fail the observation if unavailable.
@@ -207,7 +207,7 @@ also supply that help. To publish a camera, follow the
 
 ## Pose previews
 
-Pass a JSON object with `arm` and a `poses` array to `rua preview-pose <file|->`.
+Pass a JSON object with `control_group` and a `poses` array to `rua preview-pose <file|->`.
 Each entry has a `pose` and an optional `label`. Use one entry for a single
 candidate or several to compare independent endpoints in one request.
 The `results` array contains one answer per candidate in input order.
@@ -222,7 +222,7 @@ arm name if needed.
 ```json
 {
   "steps": [{
-    "arms": {
+    "control_groups": {
       "arm": {
         "waypoints": [{
           "at": {"joints_degrees": [5, -30, 30, 0, 0]},
@@ -236,10 +236,10 @@ arm name if needed.
 }
 ```
 
-Both CLI input formats use the `arms` map and measure `at_seconds` from the
+Both CLI input formats use the `control_groups` map and measure `at_seconds` from the
 start of the step. See [optional move timing](../docs/control-model.md#optional-move-timing)
 for how the server applies those times.
-The global `--expected-revision ARM=REV` also applies to `job run`; it is
+The global `--expected-revision CONTROL_GROUP=REV` also applies to `job run`; it is
 merged with revisions in the request, and conflicting values are rejected.
 
 Pass `--no-wait` to `job run` or `debug compilation run` to return

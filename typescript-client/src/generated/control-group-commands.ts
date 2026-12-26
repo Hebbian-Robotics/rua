@@ -4,7 +4,7 @@ import type { controlCommandSchema } from "./api-schemas.js";
 
 type ControlCommand = z.input<typeof controlCommandSchema>;
 
-/** One method per command for power, fault recovery and stop, each sending its command, and the arm revision it was planned on, through `send`. */
+/** Send power, recovery and stop commands with the observed control group revision. */
 export function controlGroupPowerCommands<Result>(
   send: (command: ControlCommand, expectedRevision?: number) => Result,
 ) {
@@ -16,7 +16,7 @@ export function controlGroupPowerCommands<Result>(
       return send({ kind: "enable" }, expectedRevision);
     },
     /**
-     * Approve recovery after inspecting and supporting the control_group.
+     * Approve recovery after inspecting and supporting the control group.
      */
     approveRecovery(expectedRevision?: number): Result {
       return send({ kind: "approve_recovery" }, expectedRevision);

@@ -93,7 +93,7 @@ pub(super) struct SimulatorTimeouts {
     pub(super) reply_seconds: f64,
 }
 
-// WHY: A control group named only by its adapter serial is built from the control group registry,
+// WHY: A USB adapter serial selects an arm from the SO-101 registry,
 // so installing a different physical arm needs no server.json entry.
 pub(super) struct RegisteredControlGroupBuilder {
     pub(super) profile_directory: PathBuf,

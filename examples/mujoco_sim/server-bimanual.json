@@ -1,9 +1,0 @@
-{
-  "control_groups": {
-    "left": { "profile": "profiles/bimanual.toml", "profile_control_group": "left" },
-    "right": { "profile": "profiles/bimanual.toml", "profile_control_group": "right" }
-  },
-  "controllers": {
-    "main": { "control_groups": ["left", "right"], "deployment": { "mode": "simulator" } }
-  }
-}

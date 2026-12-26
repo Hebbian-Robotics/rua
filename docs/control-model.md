@@ -30,7 +30,7 @@ Connect and enable the arm first. For a batch job, use
 `rua job run steps.json --purpose "Inspect the part"`. For interactive input:
 
 ```sh
-rua job run --interactive --arm left
+rua job run --interactive --control-group left
 ```
 
 The CLI prints the run ID to stderr. Enter one native tool pose per line in
@@ -40,7 +40,7 @@ Type `hold` to brake while retaining control. Type `finish` or close stdin to
 finish and release the arm. Ctrl+C requests cancellation.
 
 Use `rua job inspect ID` or `rua job cancel ID` from another shell. To take over,
-use `rua job run --interactive --arm left --takeover ID`. This cancels the
+use `rua job run --interactive --control-group left --takeover ID`. This cancels the
 specified run, including any other arms in that run, waits for its outcome,
 then requests a new job. Another client can acquire the arm in between.
 No other run is automatically canceled. Give independent agents distinct
@@ -51,7 +51,7 @@ No other run is automatically canceled. Give independent agents distinct
   and `await job.finish()` to release. Only the newest unsent target is retained.
 - Rust exposes `client.start_interactive_job(arm, revision, None).await?`.
   Await updates, holds and finish. Use `job.run` for status and cancellation.
-- Python exposes `async with client.arm(name).interactive_job() as job`.
+- Python exposes `async with client.control_group(name).interactive_job() as job`.
   Await `job.update(target)` and `job.hold()`. Exit to finish.
 
 Both modes use `POST /job-runs`. For interactive jobs, set the program kind to
@@ -247,7 +247,7 @@ problems together. This example uses a connected Python client named `server`.
 ```python
 from hebbian_rua.client.contract.server_api import Job, JobCompiled, JobGripper, JobStep
 
-source = Job(steps=[JobStep(arms={"arm": JobGripper(gripper_opening=0.8)})])
+source = Job(steps=[JobStep(control_groups={"arm": JobGripper(gripper_opening=0.8)})])
 outcome = await server.compile_job(source)
 if not isinstance(outcome, JobCompiled):
     raise ValueError(outcome.diagnostics)
@@ -265,7 +265,7 @@ Artifacts in active use are protected from eviction.
 
 Compilation can succeed with torque off. To run the example, first check
 gripper clearance, keep the power cutoff accessible and supervise the arm.
-[Connect](sessions.md), enable it with `await server.arm("arm").enable()` and check that the returned
+[Connect](sessions.md), enable it with `await server.control_group("arm").enable()` and check that the returned
 result has `completed` set to true before proceeding.
 
 ```python

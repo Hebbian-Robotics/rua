@@ -6,7 +6,7 @@ controllers run the motor cycles, and the media companion handles cameras.
 ## Workspaces and robots
 
 A workspace groups people and the robots they can use. One person can belong
-to several workspaces. A controller manages one or more arms. A two-arm robot
+to several workspaces. A controller manages one or more control groups. A two-arm robot
 accepts a coordinated job. Two independent robots accept separate jobs even if
 their controllers run on the same machine.
 
@@ -56,7 +56,7 @@ adds only its own fleet, billing and infrastructure.
 
 The server owns [job execution](control-model.md#jobs). Agents, scripts and
 other clients submit work over the same HTTP API. Each step waits for all
-participating arms before the next step can begin.
+participating control groups before the next step can begin.
 
 ```mermaid
 flowchart TB
@@ -74,7 +74,7 @@ flowchart TB
     Admission -->|"Prepared step and fencing tokens"| Controller["Motor controller process"]
     Controller -->|"Plant"| Adapter["SO-101 or simulator adapter"]
     Adapter --> Robot["Robot or simulator"]
-    Controller -.->|"Arm feedback"| Runtime
+    Controller -.->|"Control group feedback"| Runtime
     Runtime -.->|"State and command outcomes"| API
     API -.->|"State, outcomes and snapshots"| SDK
     Media["Camera service"] -.->|"Camera snapshots"| API
@@ -85,24 +85,23 @@ flowchart TB
    compiled, and continuation programs at `POST /job-runs`. Each controller
    group owns a [job runtime](../server-core/src/runtime/mod.rs) that handles
    [submission and replay](../server-core/src/runtime/submit.rs). The pure compiler
-   validates static constraints against referenced arm targets and lowers
-   valid source into single-arm and synchronized-group steps. The artifact ID
+   validates static constraints against referenced control groups and lowers
+   valid source into single-group and synchronized steps. The artifact ID
    hashes the source, referenced targets, compiler version, and schema version.
 2. The [executor](../server-core/src/runtime/executor.rs) requests one
-   reservation for all control groups in the job. Each arm currently
-   registers as one control group. A synchronized move has its own ID and
+   reservation for all control groups in the job. A synchronized move has its own ID and
    can span several groups on one controller. The shared
    [motion authority](../controller/src/motion_authority.rs) checks that
    the groups are registered, distinct, current and available before
    advancing any generation. A refused reservation leaves other submissions
-   valid. Each step uses one feedback snapshot per arm for planning.
+   valid. Each step uses one feedback snapshot per control group for planning.
    The runtime waits on controller
    completions, cancellation, authority changes, and required-camera loss.
 3. The [admission task](../server-core/src/runtime/admission.rs) serializes
    reservations, controller handoff, and outcome publication. It publishes
    `stopping` before stop and settlement. An execution worker that exits
    unexpectedly triggers cleanup, retains an uncertain outcome, and releases
-   its arm reservation. The controller uses fencing tokens to refuse delayed
+   its reservation. The controller uses fencing tokens to refuse delayed
    steps superseded by an interrupt.
 4. Clients use the job run ID to track or cancel an execution. The
    [job history store](../server-core/src/runtime/history.rs) persists
@@ -148,13 +147,13 @@ report pacing in fault diagnostics.
 The RUA server hosts the gRPC ingress for the
 [ControllerLink protocol](../controller-cloud/controller.proto). Each motor
 controller process acts as a gRPC client and opens one authenticated,
-bidirectional `Attach` stream for its assigned arm group. The controller
-announces its identity and arms, signals readiness, and sends feedback and
+bidirectional `Attach` stream for its assigned control groups. The controller
+announces its identity and control groups, signals readiness, and sends feedback and
 correlated replies. The server sends control requests and can signal shutdown
 on the same stream. SDK clients use the server's HTTP API.
 
 The server supervisor launches local controllers with a fresh credential and
-arm assignment for each launch. They connect over loopback. Remotely launched
+control group assignment for each launch. They connect over loopback. Remotely launched
 controllers use the same protocol over a TLS endpoint and authenticate with a
 credential obtained through enrollment or configured manually. The
 [controller session](../controller/src/controller_service.rs) owns readiness,
@@ -180,13 +179,13 @@ and uploads. The motor runtime owns the bus, trajectories, feedback and
 guards for the group. Its identity stays stable across network sessions,
 which lets an operator [verify a controller update](controller.md#update-a-controller-while-holding).
 
-Local and separately launched controllers resolve each arm's hardware backend
+Local and separately launched controllers resolve each control group's backend
 through the [controller registry](../server/src/controller_backend.rs).
-[Plant setup](../server/src/controller_backend/setup.rs) validates every arm
+[Plant setup](../server/src/controller_backend/setup.rs) validates every control group
 before opening a device. The controller binds all simulator sockets before
 waiting for any simulator. For hardware, it connects to the server first so
 it can report a delay in obtaining motor feedback. The
-server uses the profile's model and limits for planning and passes each arm's
+server uses the profile's model and limits for planning and passes each control group's
 configuration to its controller. The [SO-101 adapter](../adapters/so101/src/plant.rs)
 connects the same servo driver to embedded UART and to the
 [host serial bus](../adapters/so101/src/driver.rs). The host supplies bus timing

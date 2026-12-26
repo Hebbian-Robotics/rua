@@ -94,9 +94,9 @@ the CLI, select your local API origin:
 ```sh
 export RUA_API_URL=http://127.0.0.1:8792
 rua workspaces list
-rua arms list
+rua control-groups list
 rua workspaces create "Bench"
-rua workspaces assign-arm "Bench" "$ARM_ID"
+rua workspaces assign-control-group "Bench" "$CONTROL_GROUP_ID"
 ```
 
 A signed-in workspace administrator can change access with
@@ -106,12 +106,12 @@ account ID issued by the identity provider. Instances supporting email
 invitations also accept `rua workspaces invite <workspace> <email>`.
 
 Use `GET /v1/workspaces/assignments` to read memberships and assigned
-arms together. The response includes an empty `arms` array if none are assigned.
+arms together. The response includes an empty `control_groups` array if none are assigned.
 Workspaces with no arms still appear in `workspaces`.
 
 API clients can use `GET /v1/workspaces`, `GET /v1/robots`,
-`GET /v1/workspaces/{workspace_id}/arms`, `POST /v1/workspaces` with a JSON
-`name`, and `POST /v1/workspaces/{workspace_id}/arms` with a JSON `arm_id`.
+`GET /v1/workspaces/{workspace_id}/control-groups`, `POST /v1/workspaces` with a JSON
+`name`, and `POST /v1/workspaces/{workspace_id}/control-groups` with a JSON `control_group_id`.
 
 The database lives at `~/.local/share/rua/workspaces.sqlite3` by default.
 Rua honors `XDG_DATA_HOME` and accepts `RUA_WORKSPACE_DATABASE` for a specific

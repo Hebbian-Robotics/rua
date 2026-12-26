@@ -1,0 +1,16 @@
+{
+  "controller": "main",
+  "revision": 1,
+  "provisioning": {
+    "deployment": {
+      "mode": "simulator"
+    },
+    "control_groups": {
+      "arm": {
+        "source": "profile",
+        "profile": "profiles/policy.toml",
+        "profile_control_group": "arm"
+      }
+    }
+  }
+}

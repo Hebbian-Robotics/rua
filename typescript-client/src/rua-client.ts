@@ -171,7 +171,7 @@ export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
   recordingEnabled(): Promise<boolean>;
   recordingStatus(): Promise<RecordingStatusSchemaType>;
   /**
-   * Immediate controls for one control_group: `enable`, `disable`,
+   * Immediate controls for one control group, including `enable`, `disable`,
    * `clear_fault`, `approve_recovery` and `stop`. They run to their outcome
    * unless `waitForOutcome` is false.
    */

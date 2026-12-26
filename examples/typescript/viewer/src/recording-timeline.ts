@@ -70,10 +70,36 @@ const controlGroupSampleSchema = z.object({
   gripper_opening: z.number().nullish(),
   active_command: commandRecordSchema.nullish(),
 });
-const serverSampleSchema = z.object({
-  joint_names: z.array(z.string()),
-  control_groups: z.array(controlGroupSampleSchema),
-});
+// WHY: Archived /server/state snapshots predate the control group API.
+// Normalize only the fields the player reads, leaving the recording untouched.
+function archivedGroupSample(value: unknown): unknown {
+  if (!isObject(value)) return value;
+  const { arm, active_command, ...sample } = value;
+  let activeCommand = active_command;
+  if (isObject(active_command) && isObject(active_command["command"])) {
+    const { group_id, ...command } = active_command["command"];
+    if (command["kind"] === "move") {
+      activeCommand = {
+        ...active_command,
+        command: { ...command, synchronized_move_id: group_id ?? null },
+      };
+    }
+  }
+  return { ...sample, control_group: arm, active_command: activeCommand };
+}
+
+const serverSampleSchema = z.preprocess(
+  (value) =>
+    isObject(value) &&
+    !("control_groups" in value) &&
+    Array.isArray(value["arms"])
+      ? { ...value, control_groups: value["arms"].map(archivedGroupSample) }
+      : value,
+  z.object({
+    joint_names: z.array(z.string()),
+    control_groups: z.array(controlGroupSampleSchema),
+  }),
+);
 type ControlGroupSample = z.infer<typeof controlGroupSampleSchema>;
 
 interface TimelineEvent {
@@ -186,13 +212,13 @@ function stateTrack(
   for (const [index, sample] of samples.entries()) {
     for (const snapshots of snapshotsByControlGroup.values())
       snapshots.push(null);
-    for (const control_group of sample.control_groups) {
-      let snapshots = snapshotsByControlGroup.get(control_group.control_group);
+    for (const groupSample of sample.control_groups) {
+      let snapshots = snapshotsByControlGroup.get(groupSample.control_group);
       if (!snapshots) {
         snapshots = new Array<ControlGroupSample | null>(index + 1).fill(null);
-        snapshotsByControlGroup.set(control_group.control_group, snapshots);
+        snapshotsByControlGroup.set(groupSample.control_group, snapshots);
       }
-      snapshots[index] = control_group;
+      snapshots[index] = groupSample;
     }
   }
   return {

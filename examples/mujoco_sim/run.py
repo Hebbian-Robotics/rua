@@ -22,7 +22,7 @@ from sim_plant import PlantControlGroup, serve_plants
 CLI_HELP = """Development fixture for plant transport, control and camera validation.
 
 Start the server with a simulation profile, then run this fixture with the
-same socket directory. It supplies one overview and each control_group's
+same socket directory. It supplies one overview and each arm's
 wrist camera. Users own their simulator; see docs/simulators.md for the public
 adapter contract.
 """

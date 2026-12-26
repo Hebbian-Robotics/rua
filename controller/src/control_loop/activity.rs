@@ -54,7 +54,9 @@ impl MotionOutput {
     pub(super) fn ends_motion(&self) -> bool {
         match self {
             Self::None => false,
-            Self::Independent(effects) | Self::Synchronized(effects) => effects.completion.is_some(),
+            Self::Independent(effects) | Self::Synchronized(effects) => {
+                effects.completion.is_some()
+            }
         }
     }
 }

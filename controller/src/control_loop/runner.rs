@@ -31,7 +31,8 @@ pub struct PlantWritePermit {
 
 const WRITE_PERMIT: PlantWritePermit = PlantWritePermit { _private: () };
 
-const ENABLE_REQUIRED: &str = "The control group is not enabled; send enable, then repeat the command";
+const ENABLE_REQUIRED: &str =
+    "The control group is not enabled; send enable, then repeat the command";
 const BUS_FAILURE_GRACE_SECONDS: f64 = 0.5;
 // ROBOT-SAFETY: A cycle longer than this many periods is fed to the generators as this
 // many, so a late cycle does not become a jump.
@@ -564,10 +565,7 @@ impl<P: Plant> Runner<'_, P> {
                 if self.state.powered() {
                     self.release(now);
                 } else {
-                    self.state.control_group().failed(
-                        ENABLE_REQUIRED,
-                        now,
-                    );
+                    self.state.control_group().failed(ENABLE_REQUIRED, now);
                 }
                 true
             }
@@ -576,10 +574,7 @@ impl<P: Plant> Runner<'_, P> {
             | ControlGroupTask::Reach { .. }
                 if !self.state.powered() =>
             {
-                self.state.control_group().failed(
-                    ENABLE_REQUIRED,
-                    now,
-                );
+                self.state.control_group().failed(ENABLE_REQUIRED, now);
                 false
             }
             ControlGroupTask::Move { .. }
@@ -908,9 +903,7 @@ impl<P: Plant> Runner<'_, P> {
             !matches!(written, Err(SetpointFailure::Gripper(_))),
             now,
         );
-        if let Err(SetpointFailure::Joints(failure) | SetpointFailure::Gripper(failure)) =
-            written
-        {
+        if let Err(SetpointFailure::Joints(failure) | SetpointFailure::Gripper(failure)) = written {
             self.bus_failed(&failure, now);
             self.feedback = feedback;
             return FinishedCycle {

@@ -297,10 +297,10 @@ impl GroupManager {
     }
 }
 
-// INVARIANT: The snapshot holds only what calibrating a control group sets: each motor's
+// INVARIANT: The snapshot holds only what calibrating an arm sets: each motor's
 // ID, direction, joint offset and encoder homing and range. Gains, limits, the
 // gripper's force and the port are runtime settings. Any change to what this
-// keeps, or how it is serialized, mints a new robot for every control group in the fleet.
+// keeps, or how it is serialized, mints a new robot for every calibrated arm in the fleet.
 fn calibration_snapshot(settings: &serde_json::Value) -> Option<CalibrationSnapshot> {
     let motor = |motor: &serde_json::Value| {
         let calibration = motor.get("calibration")?;

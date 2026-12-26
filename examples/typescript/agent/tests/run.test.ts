@@ -89,7 +89,7 @@ test("a task with no control group name on a multi-group server requires selecti
   const outcome = await server.run(runAgent(unnamedConfig));
   expect(outcome).toMatchObject({
     kind: "failed",
-    reason: "Select a control group from: left, right",
+    reason: "Choose a control group from left, right",
   });
 });
 

@@ -359,7 +359,7 @@ fn apply_control_ledger_health(
             for link in links.values() {
                 link.raise_interlock(Interlock::ControlLedgerUnavailable);
             }
-            // ROBOT-SAFETY: A write failure triggers an independent stop for every control_group.
+            // ROBOT-SAFETY: A write failure triggers an independent stop for every control group.
             // Never forward a command whose request ID could not be claimed.
             for (control_group, link) in links {
                 if let Err(error) = link.interrupt(None) {

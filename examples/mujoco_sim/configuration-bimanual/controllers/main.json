@@ -1,0 +1,21 @@
+{
+  "controller": "main",
+  "revision": 1,
+  "provisioning": {
+    "deployment": {
+      "mode": "simulator"
+    },
+    "control_groups": {
+      "left": {
+        "source": "profile",
+        "profile": "profiles/bimanual.toml",
+        "profile_control_group": "left"
+      },
+      "right": {
+        "source": "profile",
+        "profile": "profiles/bimanual.toml",
+        "profile_control_group": "right"
+      }
+    }
+  }
+}

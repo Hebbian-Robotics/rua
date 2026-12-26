@@ -97,7 +97,7 @@ export function SettingsPage({
             </p>
           ))
         ) : (
-          <p>Connect to the RUA server to see the control_group controllers.</p>
+          <p>Connect to the RUA server to see the controllers.</p>
         )}
         <p>Controllers are configured in the robot profile.</p>
       </Card>
@@ -134,7 +134,7 @@ export function SettingsPage({
           >
             <p id="motion-limits-help">
               Applies to planned IK moves from the viewer and its agent runs.
-              Leave a field blank to use the control_group profile.
+              Leave a field blank to use the control group profile.
             </p>
             <fieldset className="grid gap-2">
               <legend className="sr-only">Per-move caps</legend>

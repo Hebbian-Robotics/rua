@@ -72,9 +72,9 @@ mount also serves local media and health checks.
 
 | Request | Result |
 | --- | --- |
-| `GET /v1/robots` | Robots, their arms and readiness |
+| `GET /v1/robots` | Robots, their control groups and readiness |
 | `GET /v1/robots/<robot-id>` | One robot |
-| `GET /v1/robots/<robot-id>/state` | State for that robot's arms |
+| `GET /v1/robots/<robot-id>/state` | State for that robot's control groups |
 
 Set a controller's optional `storage_id` when renaming a controller route that
 already has recordings or run history. Use the group's previous storage ID
@@ -111,7 +111,7 @@ for older controllers.
 | Arm assignment | Configuration |
 | --- | --- |
 | [Registered SO-101](so101-manual-control.md#automatically-select-a-registered-so-101) | Make the registry available on the server. Use `{"source":"registered","serial":"ARM_A"}` to select the adapter and load its setup and calibration. |
-| Local configuration files | Pass `--arm NAME=PATH` per arm and `--hardware` for real servos. Both sides must derive the same configuration ID from the files and assets. Use server-provided configuration for assigned USB serials. |
+| Local configuration files | Pass `--control-group NAME=PATH` per control group and `--hardware` for real servos. Both sides must derive the same configuration ID from the files and assets. Use server-provided configuration for assigned USB serials. |
 
 Each time the server builds a registered arm configuration it reads the current
 `setup.toml` and `calibration.json` from the registry. Existing controllers keep
@@ -173,7 +173,7 @@ in the server's configured files directory.
 
 ```json
 {
-  "arms": { "arm": { "source": "registered", "serial": "ARM_A" } },
+  "control_groups": { "arm": { "source": "registered", "serial": "ARM_A" } },
   "deployment": {
     "mode": "remote",
     "address": "0.0.0.0:8793",
@@ -334,7 +334,7 @@ cargo run --locked -p hebbian-rua-server -- serve \
   --local-only-no-remote-cameras
 ```
 
-Check `arms[].measured_joints` in `GET /v1/robots/{robot_id}/state`.
+Check `control_groups[].measured_joints` in `GET /v1/robots/{robot_id}/state`.
 In `GET /v1/robots/{robot_id}/robot`, the example reports both
 `supports_joint_moves` and `supports_pose_moves` as false. The gripper
 is present (`has_gripper`) and its opening is observable. The server
@@ -349,7 +349,7 @@ in the profile. Select the backend per arm.
 
 ```toml
 driver = "backend"
-arms = ["arm"]
+control_groups = ["arm"]
 
 [backends.arm]
 name = "my_registered_backend"
@@ -463,7 +463,7 @@ The same ID works with `GET /v1/robots/{robot_id}/traces/{id}` and survives rest
 path.
 
 Local controllers normally write `controller-*-trace.jsonl` under
-`traces/controller/<arm>/`. Use `--trace-directory` to change the root.
+`traces/controller/<control_group>/`. Use `--trace-directory` to change the root.
 [Isolated API groups](#serving-independent-controllers-from-one-process)
 keep separate trace directories.
 

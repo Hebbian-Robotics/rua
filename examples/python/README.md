@@ -25,8 +25,8 @@ from hebbian_rua import RuaClient
 async def main():
     async with RuaClient() as server:
         state = await server.state()
-        for arm in state.arms:
-            print(arm.arm, arm.mode, arm.measured_joints)
+        for arm in state.control_groups:
+            print(arm.control_group, arm.mode, arm.measured_joints)
 
 asyncio.run(main())
 PYTHON

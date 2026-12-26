@@ -83,8 +83,8 @@ export function renderOutput(
           ]
         : []),
       ...output.notes,
-      `Selected arm: ${output.selectedControlGroup}.`,
-      `Arm state: ${text}`,
+      `Selected control group: ${output.selectedControlGroup}.`,
+      `Control group state: ${text}`,
       ...(output.missingOptionalCameras.length > 0
         ? [
             `Optional cameras unavailable: ${output.missingOptionalCameras.join(", ")}`,

@@ -26,9 +26,8 @@ pub struct GroupConfiguration {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ControlGroupBinding {
-    /// The USB adapter serial of a registered control group. The server loads its profile
-    /// and calibration from the control group registry. Omit it for a control group the server
-    /// provisions itself under this name, such as a simulated control group.
+    /// The serial selects an SO-101 arm and its calibration from the registry.
+    /// Omit it to use the profile provisioned under this control group name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serial: Option<crate::AdapterSerial>,
     /// If omitted the control group keeps its provisioned transform.

@@ -26,17 +26,17 @@ and configure the appropriate deployment mode.
 ```json
 {
   "deployment": {"mode": "stand_in"},
-  "arms": {
+  "control_groups": {
     "left": {
       "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
-      "profile_arm": "arm",
+      "profile_control_group": "arm",
       "base_pose": {"position_meters": [0, 0.2, 0], "yaw_radians": 0}
     },
     "right": {
       "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
-      "profile_arm": "arm",
+      "profile_control_group": "arm",
       "base_pose": {"position_meters": [0, -0.2, 0], "yaw_radians": 0}
     }
   }
@@ -88,14 +88,14 @@ export RUA_MANAGEMENT_TOKEN="$(cat "$HOME/.config/rua-demo/operator-token")"
 target/debug/rua configuration --group pair status
 target/debug/rua configuration --group pair diff
 target/debug/rua configuration --group pair show > "$HOME/.config/rua-demo/pair.json"
-jq 'del(.arms.right)' "$HOME/.config/rua-demo/pair.json" > "$HOME/.config/rua-demo/left.json"
+jq 'del(.control_groups.right)' "$HOME/.config/rua-demo/pair.json" > "$HOME/.config/rua-demo/left.json"
 target/debug/rua configuration --group pair plan "$HOME/.config/rua-demo/left.json" > "$HOME/.config/rua-demo/change.json"
 cat "$HOME/.config/rua-demo/change.json"
 ```
 
-An arm is named by its key in `arms`. To install an arm the server was not
+The key in `control_groups` is the public name. To install an arm the server was not
 started with, give it a new name and its USB adapter serial, for example
-`{"arms": {"arm1": {"serial": "5B7B009587"}}}`. The server loads its profile and
+`{"control_groups": {"arm1": {"serial": "5B7B009587"}}}`. The server loads its profile and
 calibration from the SO-101 arm registry (`$SO101_SETUP_DIRECTORY`), so the
 adapter needs an entry there. This works for hardware and remote controllers;
 one adapter can belong to only one arm.
@@ -108,7 +108,7 @@ reporting fresh feedback through apply. Connect any new adapters first.
 If the devices cannot coexist, stop the server and change the startup
 configuration offline before restarting. For a remote controller, stop its
 worker and motor runtime before rewiring and restart them after applying. Measure any changed base pose in meters and radians and plan the
-new bindings against the current revision. Every group needs at least one arm.
+new bindings against the current revision. Every controller needs at least one control group.
 
 ```sh
 target/debug/rua configuration --group pair apply "$HOME/.config/rua-demo/change.json"

@@ -35,12 +35,12 @@ organizer.
    `--workspace Lab` to show one workspace, by name or UUID.
 
    ```sh
-   rua arms robots
+   rua control-groups robots
    ```
 
 5. Choose a robot by its `id`. A two-arm robot appears once. Check the
    listed arms and readiness, then select it and read its state without
-   moving it. Use `rua arms list` if you need the individual arm IDs.
+   moving it. Use `rua control-groups list` if you need the individual arm IDs.
 
    ```sh
    rua select ROBOT_ID
@@ -58,7 +58,7 @@ You can save a personal alias for that robot. Other members can choose their
 own names.
 
 ```sh
-rua arms alias --robot ROBOT_ID picker
+rua control-groups alias --robot ROBOT_ID picker
 rua state --robot picker
 ```
 
@@ -146,7 +146,7 @@ build your own, see [Write your own loop](write-your-own-loop.md).
    pnpm start:viewer --api-url "$RUA_API_URL" --robot picker
    ```
 
-   You can also pass `--arm ARM_ID` to select its robot. Open the URL printed
+   You can also pass `--control-group CONTROL_GROUP_ID` to select its robot. Open the URL printed
    by the viewer and leave the terminal running. **Selected arm** sets the arm
    for manual actions. **Arms for this run** selects the enabled arms an agent
    can use together.

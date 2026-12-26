@@ -38,7 +38,7 @@ async def main(
     requested_control_group: Annotated[
         str | None,
         Parameter(
-            name="--control-group", help="Arm name. Defaults to the server's sole arm."
+            name="--control-group", help="Select a control group by name when the server has several."
         ),
     ] = None,
     record: Annotated[
@@ -58,7 +58,7 @@ async def main(
         if (await control_group.state()).mode != ControlGroupMode.holding:
             enabled = (
                 await control_group.enable()
-            )  # the control_group holds its current pose
+            )  # the control group holds its current pose
             if not enabled.completed:
                 raise SystemExit(f"Could not enable the arm: {enabled}")
         target = WorldPositionMeters([0.18, 0.0, 0.16])

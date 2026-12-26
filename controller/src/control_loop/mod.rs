@@ -270,7 +270,7 @@ pub fn validate_group_pacing<'a>(
     Ok(())
 }
 
-// INVARIANT: Read every control_group before stepping shared group trajectories once, then command every control_group. All members must share a frequency and compatible pacing.
+// INVARIANT: Read every control group before stepping shared group trajectories once, then command every control group. All members must share a frequency and compatible pacing.
 pub fn run_control_groups<P: Plant>(
     control_groups: &mut [ControlGroupSetup<P>],
     run_for: Option<Duration>,

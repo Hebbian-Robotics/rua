@@ -89,7 +89,7 @@ two groups without creating a third owner of the same actuators.
   outage must invalidate its members without interrupting unrelated work.
 - [Startup](../server/src/controller_backend/setup.rs) validates common loop
   frequency and pacing and rejects mixed physical and simulator plants on
-  one controller. [Clearance checks](../controller/src/control_loop/inter_arm.rs)
+  one controller. [Clearance checks](../controller/src/control_loop/inter_group.rs)
   compare modeled bodies using joint feedback and gripper angle. Keep those
   checks for supported geometries. A moving base changes the transforms of
   every mounted arm. Static mount poses cannot account for that motion.
@@ -108,7 +108,7 @@ two groups without creating a third owner of the same actuators.
 | [Deployment](../controller-cloud/controller.proto) | Multiple assigned arms on a controller | Cloud assignment and feedback carry arm fields. [ESP32](../firmware/esp32/src/main.rs) explicitly requires one assigned arm |
 
 [Registered discovery](../server/src/profile/discovery.rs) selects SO-101
-profiles and variants. [Provisioning](../server/src/serve/configuration/arms.rs)
+profiles and variants. [Provisioning](../server/src/serve/configuration/control_groups.rs)
 uses SO-101 serial lookup, calibration and port resolution.
 [Profile conversion](../server/src/profile/controller_config.rs) builds
 Feetech backend settings. Isolate those paths behind the vendor integration.

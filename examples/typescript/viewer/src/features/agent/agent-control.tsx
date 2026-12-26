@@ -394,7 +394,7 @@ export function AgentControl({
                             : control_group
                         }
                         disabled={!canEnable || controlGroupSelectionLocked}
-                        data-reveal-enable-control_group={
+                        data-reveal-enable-control-group={
                           canEnable ? "" : undefined
                         }
                         className="flex items-center gap-2 disabled:opacity-50"

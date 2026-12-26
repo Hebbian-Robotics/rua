@@ -302,13 +302,14 @@ impl Installed {
 const ASSIGNMENT_UNAVAILABLE: &str = "Waiting for the current controller configuration";
 
 fn composed_devices(composition: hebbian_contracts::Composition) -> Vec<SessionDevice> {
-    let control_groups = composition
-        .arms
-        .into_iter()
-        .map(|(name, control_group)| SessionDevice::ControlGroup {
-            name,
-            adapter_serial: control_group.adapter_serial,
-        });
+    let control_groups =
+        composition
+            .arms
+            .into_iter()
+            .map(|(name, control_group)| SessionDevice::ControlGroup {
+                name,
+                adapter_serial: control_group.adapter_serial,
+            });
     let cameras = composition
         .cameras
         .into_iter()

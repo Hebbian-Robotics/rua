@@ -21,6 +21,7 @@ Start the server from the repository root:
 ```sh
 uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
   --config examples/mujoco_sim/server.json \
+  --configuration-directory examples/mujoco_sim/configuration \
   --work-directory /tmp/hebbian-server
 ```
 
@@ -50,38 +51,24 @@ This server has no recording, so the example [connects](sessions.md) with
 `--no-record`. It enables the arm, previews a target 160 mm above the table, moves
 to it, and opens the gripper after the move completes.
 
-For two arms, restart the server with
-[`server-bimanual.json`](../examples/mujoco_sim/server-bimanual.json) in place of
-`server.json` and use the same MuJoCo command. Pass `--arm left` or
-`--arm right` to `hello_robot.py` to select one.
+For two arms, set `--configuration-directory` to
+[`examples/mujoco_sim/configuration-bimanual`](../examples/mujoco_sim/configuration-bimanual/controllers/main.json)
+and restart the server and MuJoCo. Pass `--control-group left` or
+`--control-group right` to `hello_robot.py` to select one.
 
 ## Run an ONNX policy
 
 The [policy profile](../examples/mujoco_sim/profiles/policy.toml) selects the
 single-arm fixture and the [SO-101 policy adapter](hardware.md#learned-policies).
-Supply a compatible ONNX model and an ONNX Runtime shared library. Create a
-server configuration that references the policy profile and your model:
+Place a compatible model at `.cache/so101-policy-assets/policy.onnx` in the
+checkout, as configured in [the policy settings](../robots/so101/profiles/so101-policy-settings.toml).
+Supply the path to your ONNX Runtime shared library.
 
 ```sh
-policy_directory="$(mktemp -d)"
-cat > "$policy_directory/server.json" <<EOF
-{
-  "arms": {
-    "arm": {
-      "profile": "$PWD/examples/mujoco_sim/profiles/policy.toml",
-      "profile_arm": "arm",
-      "policy_onnx": "/absolute/path/to/policy.onnx"
-    }
-  },
-  "controllers": {
-    "main": { "arms": ["arm"], "deployment": { "mode": "simulator" } }
-  }
-}
-EOF
-
 ORT_DYLIB_PATH=/absolute/path/to/libonnxruntime.so \
   uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
-  --config "$policy_directory/server.json" \
+  --config examples/mujoco_sim/server.json \
+  --configuration-directory examples/mujoco_sim/configuration-policy \
   --work-directory /tmp/hebbian-server
 ```
 

@@ -172,7 +172,7 @@ function ControllerGroupRecovery({
               checked={supported}
               onChange={(event) => setSupported(event.currentTarget.checked)}
             />
-            I have supported the control_groups in {group}.
+            I have supported the mechanisms in {group}.
           </label>
           <Button
             variant="outline"
@@ -183,7 +183,7 @@ function ControllerGroupRecovery({
             {reconnect.isPending ? "Requesting…" : `Reconnect ${group}`}
           </Button>
           <p className="m-0">
-            If the control_group still cannot reconnect, check its power and USB
+            If the control group still cannot reconnect, check its power and USB
             connection. After supporting it, power cycle it if needed.
           </p>
         </>

@@ -32,7 +32,7 @@ function createCommand(): Command {
     .description(
       "Connect to a server with a real arm whenever available. Reserve simulation for testing without hardware.",
     )
-    .usage("[options] [--] [<control group>] <task>")
+    .usage("[options] [--] [<control-group>] <task>")
     .allowExcessArguments()
     .option(
       "--control-group <name>",
@@ -82,7 +82,7 @@ function createCommand(): Command {
 }
 
 interface CommandOptions {
-  control_group?: string;
+  controlGroup?: string;
   apiUrl?: string;
   robot?: string;
   camera?: string;
@@ -121,14 +121,14 @@ export function parseCommandLine(
   if (controlGroupOrTask === undefined || extra.length > 0)
     throw new Error("Pass <task> or <control group> <task>");
   if (
-    values.control_group !== undefined &&
+    values.controlGroup !== undefined &&
     taskForNamedControlGroup !== undefined
   )
     throw new Error(
       "Choose the control group either with --control-group or before the task",
     );
   const control_group =
-    values.control_group ??
+    values.controlGroup ??
     (taskForNamedControlGroup === undefined ? undefined : controlGroupOrTask);
   const task = taskForNamedControlGroup ?? controlGroupOrTask;
   if (!task.trim()) throw new Error("Pass a nonempty task");

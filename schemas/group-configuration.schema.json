@@ -139,7 +139,7 @@
           ]
         },
         "serial": {
-          "description": "The USB adapter serial of a registered control_group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control_group.",
+          "description": "The USB adapter serial of a registered control group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control group.",
           "type": [
             "string",
             "null"

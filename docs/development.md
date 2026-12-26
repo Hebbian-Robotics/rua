@@ -24,7 +24,7 @@ server live in the server's `sdk` test target. Run
 `cargo test --locked -p hebbian-rua-server --test sdk` after asset setup.
 Tests cover
 [motion reservations](../controller/src/motion_authority.rs) and
-[arm commands and recovery events](../controller/src/arm/tests.rs).
+[arm commands and recovery events](../controller/src/control_group/tests.rs).
 
 Server integration tests also run the packed TypeScript SDK against a
 deterministic server and camera. The installed-wheel check exercises the

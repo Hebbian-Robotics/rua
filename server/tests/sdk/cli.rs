@@ -343,7 +343,7 @@ async fn verify_continuation_and_revision(
             "run",
             source_path.to_str().unwrap(),
             "--expected-revision",
-            &format!("{ARM}={different_revision}"),
+            &format!("{CONTROL_GROUP}={different_revision}"),
             "--purpose",
             "Check the observation revision fence",
         ],

@@ -919,7 +919,7 @@ export const controlCommandSchema = z
       kind: z.enum(["clear_fault"]),
     }),
   ])
-  .describe("An immediate control for one control_group.");
+  .describe("An immediate control for one control group.");
 
 export type ControlCommandSchemaType = z.infer<typeof controlCommandSchema>;
 
@@ -1350,7 +1350,7 @@ export const controlGroupBindingSchema = z.strictObject({
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
     .nullish()
     .describe(
-      "The USB adapter serial of a registered control_group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control_group.",
+      "The USB adapter serial of a registered control group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control group.",
     ),
 });
 
@@ -1469,7 +1469,7 @@ export const configurationStatusSchema = z
     control_group_modes: z
       .record(z.string(), controlGroupModeSchema)
       .describe(
-        "Last reported mode for each control_group. Check feedback age before acting on it.",
+        "Last reported mode for each control group. Check feedback age before acting on it.",
       ),
     controller: controllerStatusSchema,
     desired: configurationRevisionSchema,
@@ -2867,7 +2867,7 @@ export const observationRequestSchema = z
       .optional()
       .default([])
       .describe(
-        "With no control_group selection, include every control_group.",
+        "With no control group selection, include every control group.",
       ),
     optional_cameras: z
       .array(z.string().regex(/^(?:[a-z0-9_]{1,40}|sim_[\s\S]+)$/))
@@ -3550,7 +3550,7 @@ export const robotCommandSchema = z
       opening: z.number().min(0).max(1),
     }),
   ])
-  .describe("A command for one control_group.");
+  .describe("A command for one control group.");
 
 export type RobotCommandSchemaType = z.infer<typeof robotCommandSchema>;
 

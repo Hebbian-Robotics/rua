@@ -33,7 +33,7 @@ const connection = await connectRobot("http://127.0.0.1:8792");
 
 try {
   const state = await connection.state();
-  console.log(state.arms);
+  console.log(state.control_groups);
 } finally {
   connection.close();
 }
@@ -53,15 +53,15 @@ const connection = await connectRobot("http://127.0.0.1:8792");
 
 try {
   await connection.connectToRobot();
-  await connection.arm("arm").enable();
+  await connection.controlGroup("arm").enable();
   const execution = await connection.startJobExecution({
     steps: [
-      { arms: { arm: { goal: { kind: "joints", joints: [0, 0, 0, 0, 0] }, gripper_opening: 1 } } },
+      { control_groups: { arm: { goal: { kind: "joints", joints: [0, 0, 0, 0, 0] }, gripper_opening: 1 } } },
     ],
   }, "Open the gripper at the reference pose.");
   const result = await execution.wait();
   console.log(result.phase, result.steps);
-  await connection.arm("arm").disable();
+  await connection.controlGroup("arm").disable();
   await connection.disconnectFromRobot();
 } finally {
   connection.close();
@@ -115,7 +115,7 @@ implicitly. You can use these defaults without a mapping.
 To restrict the model to pose and gripper actions:
 
 ```ts
-const robot = createRobotTools({ connection, arm: "arm" })
+const robot = createRobotTools({ connection, control_group: "arm" })
   .mapTools(filterJobActions((action) => action !== "joints"));
 ```
 
@@ -126,7 +126,7 @@ and accepted arguments. The original view stays unchanged. Close the shared
 views only when finished using them.
 
 A custom transformation can change an `run_job` capability's `scope` to
-`{ kind: "named", arms: ["left", "right"] }`. Named arms in a step are admitted
+`{ kind: "named", control_groups: ["left", "right"] }`. Named arms in a step are admitted
 together, including their grippers; steps run sequentially.
 
 To replace the default mapping, return a selection from
@@ -141,7 +141,7 @@ use millimeters and degrees; server SDK arguments use meters and radians.
 alias for it or its location, and returns a client for it. Without `robot`,
 the API must offer exactly one robot. To list robots first, use
 `createRuaApi(apiUrl, { bearerToken })`: it provides `listRobots()`,
-`getRobot()`, `setRobotAlias()`, `listWorkspaces()`, `listWorkspaceArms()`,
+`getRobot()`, `setRobotAlias()`, `listWorkspaces()`, `listWorkspaceControlGroups()`,
 `getServerVersion()` and `openRobot(robotId)`. `api.robotUrl(robotId)` returns
 the robot's URL, which `createRuaClient` and `createRuaHttpClient` take.
 
@@ -162,7 +162,7 @@ connection it waits up to 10 seconds through reconnect attempts.
 `close()` interrupts requests and waits owned by the connection, discards queued
 telemetry, and leaves accepted jobs running. Call `start()` to reopen it.
 
-- `connection.arm("arm")` exposes immediate controls: `enable()`, `disable()`,
+- `connection.controlGroup("arm")` exposes immediate controls: `enable()`, `disable()`,
   `clearFault()`, `approveRecovery()` and `stop()`. Pass
   `{ waitForOutcome: false }` to resolve on acceptance or `{ signal }` to stop
   waiting. Submit motion through `connection.startJobExecution()`.
@@ -284,7 +284,7 @@ await runAgentTask(
   connection,
   { description: "Inspect the gripper", reportError: console.warn },
   async (task) => {
-    const robot = task.robotTools({ arm: "arm" });
+    const robot = task.robotTools({ control_group: "arm" });
     const observation = await robot.observe();
     return { result: observation, outcome: "succeeded" };
   },
@@ -301,8 +301,8 @@ The server waits for arm recovery and fresh required camera frames in
 outcomes and preserves the arm records.
 
 Helpers for a loop: `observeWhenReady({ note, extraLines })` puts lines above the state text and
-throws `ArmRecoveryEndedError` when the arm is disabled or faulted;
-`waitForArmRecovery()` waits for a recovered hold with no interlock and returns false when
+throws `ControlGroupRecoveryEndedError` when the arm is disabled or faulted;
+`waitForControlGroupRecovery()` waits for a recovered hold with no interlock and returns false when
 the arm faulted; `execute(calls, revisions, wrap)` sends each arm's observed revision as
 `expected_revision`, and lets `wrap(call, run)` surround each call
 (for a trace span) and hand `run` the W3C `TraceContext` used to link execution and agent history.

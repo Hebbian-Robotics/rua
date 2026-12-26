@@ -296,7 +296,7 @@ test("single-group pose/gripper specialization hides and rejects joint targets a
   )?.parameters;
   expect(JSON.stringify(schema)).toContain("position_mm");
   expect(JSON.stringify(schema)).not.toContain("joints_degrees");
-  expect(JSON.stringify(schema)).not.toContain('"arms"');
+  expect(JSON.stringify(schema)).not.toContain('"control_groups"');
   const [hiddenJoint, standalone] = await specialized.execute([
     {
       id: "joint",

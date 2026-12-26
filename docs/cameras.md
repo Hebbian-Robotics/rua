@@ -89,7 +89,7 @@ and run `cargo build --locked -p hebbian-rua --bin rua`. Use the
 [device list](#select-a-usb-camera) on that computer to identify `DEVICE`.
 
 To publish to a hosted robot, sign in with `target/debug/rua auth login` and
-find its ID or alias with `target/debug/rua arms robots`.
+find its ID or alias with `target/debug/rua control-groups robots`.
 
 ```sh
 cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT --name wrist --device DEVICE

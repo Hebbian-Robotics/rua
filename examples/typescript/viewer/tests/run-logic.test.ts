@@ -159,7 +159,7 @@ test("run state, a blank task, an unknown control group or a missing model choic
   });
   expect(decideStart(form, null, [], false)).toMatchObject({
     kind: "blocked",
-    reason: expect.stringContaining("control_groups"),
+    reason: expect.stringContaining("control groups"),
   });
 });
 

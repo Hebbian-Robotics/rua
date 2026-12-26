@@ -58,7 +58,7 @@ def load_server_control_groups(socket_directory: Path) -> dict[str, ControlGroup
         )
     names = CONTROL_GROUP_NAMES.validate_json(manifest.read_bytes())
     if not names or len(set(names)) != len(names):
-        raise ValueError(f"{manifest} must list distinct simulator arms")
+        raise ValueError(f"{manifest} must list distinct simulator control groups")
     return {
         name: ControlGroupConfig.model_validate_json(
             (socket_directory / f"{name}.json").read_bytes()

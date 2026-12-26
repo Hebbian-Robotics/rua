@@ -26,7 +26,7 @@ clearance before running it. The example checks the preview, moves to the
 target and checks the outcome before opening the gripper.
 
 [Connect to the robot](sessions.md) with `async with server.session():` before
-enabling an arm or moving. Use `server.arm("arm")` to read state, enable the arm,
+enabling an arm or moving. Use `server.control_group("arm")` to read state, enable the arm,
 stop it or start a motion job. Check the enable result before moving. See
 [job ownership](control-model.md#job-ownership) for cancellation and interruption.
 
@@ -38,7 +38,7 @@ server and an authenticated shared server. The local server at
 
 | Client | List memberships | List robots you can use |
 | --- | --- | --- |
-| CLI | `rua workspaces list` | `rua arms robots` |
+| CLI | `rua workspaces list` | `rua control-groups robots` |
 | Python | `await client.list_workspaces()` | `await client.list_robots()` |
 | TypeScript | `await api.listWorkspaces()` | `await api.listRobots()` |
 | Rust | `api.list_workspaces().await?` | `api.list_robots().await?` |
@@ -94,9 +94,9 @@ radians per second squared.
 
 | Call | Does |
 | --- | --- |
-| `server.arm(name).run_job(steps, purpose=…)` | Runs ordered motion steps for one arm. Use `JobMove` with a `JobPoseGoal` in world metres or a `JobJointsGoal` in radians, `JobGripper` for jaw motion, or `JobRehome` to return to the saved rest state. |
-| `server.arm(name).preview_poses(candidates)` | Previews independent poses without moving. Pass one or more `PosePreviewCandidate` values with unique UUIDs. Each answer is a projection or a refusal. If a candidate omits orientation, the solver chooses it. |
-| `server.arm(name).stop()` | Stop arm and gripper motion and hold with torque enabled. The agent loop stays active. |
+| `server.control_group(name).run_job(steps, purpose=…)` | Runs ordered motion steps for one arm. Use `JobMove` with a `JobPoseGoal` in world metres or a `JobJointsGoal` in radians, `JobGripper` for jaw motion, or `JobRehome` to return to the saved rest state. |
+| `server.control_group(name).preview_poses(candidates)` | Previews independent poses without moving. Pass one or more `PosePreviewCandidate` values with unique UUIDs. Each answer is a projection or a refusal. If a candidate omits orientation, the solver chooses it. |
+| `server.control_group(name).stop()` | Stop arm and gripper motion and hold with torque enabled. The agent loop stays active. |
 
 For planned single-arm moves, the SDK also accepts `max_joint_acceleration`
 and `max_joint_jerk` as optional keyword arguments. Use the same caps when
@@ -111,11 +111,11 @@ See [command outcomes](control-model.md#command-outcomes).
 
 ## Reading state
 
-`arm.state()` returns an `ArmState`:
+`arm.state()` returns an `ControlGroupState`:
 
 ```python
 snapshot = await arm.state()
-snapshot.mode  # ArmMode: disabled, holding, moving, faulted
+snapshot.mode  # ControlGroupMode: disabled, holding, moving, faulted
 snapshot.measured_joints  # radians
 snapshot.tool.position  # [x, y, z] metres; `tool` is None before a pose exists
 snapshot.tool.quaternion  # [x, y, z, w]
@@ -147,7 +147,7 @@ async def main():
     source = Job(
         steps=[
             JobStep(
-                arms={
+                control_groups={
                     "arm": JobMove(
                         goal=JobJointsGoal(joints=[0.1, 0, 0, 0, 0]),
                         gripper_opening=1.0,
@@ -155,7 +155,7 @@ async def main():
                 }
             ),
             JobStep(
-                arms={"arm": JobMove(goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0]))}
+                control_groups={"arm": JobMove(goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0]))}
             ),
         ]
     )
@@ -233,7 +233,7 @@ its own.
 
 ## With a model: four pieces
 
-Use [`RobotTools(server, arm_name, camera_names)`](../hebbian_rua/client/llm/robot_tools.py)
+Use [`RobotTools(server, control_group_name, camera_names)`](../hebbian_rua/client/llm/robot_tools.py)
 with a provider adapter or dispatch calls yourself. The server applies the
 same motion checks to both.
 
@@ -289,9 +289,9 @@ robot = RobotTools(server, "arm").map_tools(
   order. Each view shares the connection and [output formatter](model-output.md#your-own-formatter)
   and leaves the original unchanged. TypeScript has `mapTools` and
   `filterJobActions`. Rust's `map_tools` takes an owned `FnOnce`.
-- For multiple arms, set the job scope to `NamedArmJob(("left", "right"))`,
-  `{ kind: "named", arms: ["left", "right"] }` in TypeScript or `JobScope` in
-  Rust. Each step's `arms` map is [planned together](control-model.md#jobs).
+- For multiple arms, set the job scope to `NamedControlGroupJob(("left", "right"))`,
+  `{ kind: "named", control_groups: ["left", "right"] }` in TypeScript or `JobScope` in
+  Rust. Each step's `control_groups` map is [planned together](control-model.md#jobs).
 - To add the standalone rehome tool, select from
   `all_robot_tool_capabilities()` (`allRobotToolCapabilities()` in TypeScript).
   The catalog leaves direct SDK methods available. Model speeds use degrees

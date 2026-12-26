@@ -39,11 +39,11 @@ Run `rua connect --robot ROBOT_ID` before `rua enable` or `rua job run`. Every
 shell and agent on this computer shares that connection, so connect once per
 task and check `rua session status` if a command asks you to connect. Reads,
 `stop` and `disable` work without it. When the whole task is done, run
-`rua disable ARM` for the arms you enabled, then `rua disconnect`. Sub-agents
+`rua disable CONTROL_GROUP` for the arms you enabled, then `rua disconnect`. Sub-agents
 leave disconnecting to the agent that connected. Sessions are recorded. If
 recording is unavailable, ask before using `--no-record`.
 
-`rua disable ARM` returns the arm home before turning off its motors. Use
+`rua disable CONTROL_GROUP` returns the arm home before turning off its motors. Use
 `--immediately` only when someone is supporting the arm, because it falls.
 
 See [sessions](https://github.com/Hebbian-Robotics/rua/blob/main/docs/sessions.md)
@@ -55,7 +55,7 @@ for shared connections, separate connections and earlier sessions.
   when the next action depends on the scene or when verifying a visible
   outcome. Open the saved JPEG and interpret image directions using the camera pose.
 - Run `rua preview-pose poses.json --robot ROBOT_ID` to compare independent
-  endpoints without moving. Pass an `arm` and a `poses` array. If you omit
+  endpoints without moving. Pass a `control_group` and a `poses` array. If you omit
   orientation, the solver chooses it.
 - Run `rua job run steps.json --robot ROBOT_ID --purpose "Inspect the part"`.
   Put arms that move together in the same step. Use separate steps when an
@@ -63,7 +63,7 @@ for shared connections, separate connections and earlier sessions.
   along a move. A waypoint's `gripper_opening` starts at that crossing. A
   separate gripper step can wait for the jaw before the next move. Contact
   can stop the jaw without establishing a secure grasp.
-- Run `rua stop ARM --robot ROBOT_ID` to interrupt motion and hold position.
+- Run `rua stop CONTROL_GROUP --robot ROBOT_ID` to interrupt motion and hold position.
 
 Use `rua <command> --help` or `rua <command> <subcommand> --help` for flags
 and units. See the [timed job example](https://github.com/Hebbian-Robotics/rua/blob/main/cli/README.md#timed-jobs)

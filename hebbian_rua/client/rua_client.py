@@ -258,7 +258,7 @@ class ControlGroup(ControlGroupPowerCommands):
     ) -> JobRun:
         """Execute ordered steps and return their final state.
 
-        The server reserves the control_group for the run and stops it on a safety
+        The server reserves the control group for the run and stops it on a safety
         interruption. An accepted run continues if this connection closes.
         """
         execution = await self.start_job(

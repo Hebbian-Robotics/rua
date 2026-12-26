@@ -268,7 +268,7 @@ impl Robot {
         ensure!(
             slots.iter().copied().eq(0..motion_joint_count),
             "The movable joints on the way to {tool_link} are driven slots {slots:?}, \
-             not the control_group's joints 0 to {motion_joint_count}"
+             not the control group's joints 0 to {motion_joint_count}"
         );
         Ok(SerialChain::new(joints, fixed))
     }

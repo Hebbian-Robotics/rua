@@ -140,7 +140,7 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
     assert '"measured_joints_degrees":[7.1]' in summary.text
     assert "model_points" not in summary.text
     assert "last_command" not in summary.text
-    assert summary.text.count('"arm":"left"') == 1
+    assert summary.text.count('"control_group":"left"') == 1
     assert "123.5" in summary.text
     detailed = full_formatter(output)
     assert "0.123456789" in detailed.text

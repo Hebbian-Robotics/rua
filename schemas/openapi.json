@@ -1990,7 +1990,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ControlGroupMode"
             },
-            "description": "Last reported mode for each control_group. Check feedback age before acting on it.",
+            "description": "Last reported mode for each control group. Check feedback age before acting on it.",
             "type": "object"
           },
           "controller": {
@@ -2073,7 +2073,7 @@
         "type": "string"
       },
       "ControlCommand": {
-        "description": "An immediate control for one control_group.",
+        "description": "An immediate control for one control group.",
         "oneOf": [
           {
             "additionalProperties": false,
@@ -2092,7 +2092,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Approve recovery after inspecting and supporting the control_group.",
+            "description": "Approve recovery after inspecting and supporting the control group.",
             "properties": {
               "kind": {
                 "const": "approve_recovery",
@@ -2172,7 +2172,7 @@
             "description": "If omitted the control group keeps its provisioned transform."
           },
           "serial": {
-            "description": "The USB adapter serial of a registered control_group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control_group.",
+            "description": "The USB adapter serial of a registered control group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control group.",
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
             "type": [
               "string",
@@ -4125,7 +4125,7 @@
             "type": "object"
           },
           {
-            "description": "The control group reconnected unpowered or failed its checks. Clears when an\noperator sends `approve_recovery` after supporting the control_group.",
+            "description": "The control group reconnected unpowered or failed its checks. Clears when an\noperator sends `approve_recovery` after supporting the mechanism.",
             "properties": {
               "kind": {
                 "const": "recovery_approval_required",
@@ -5368,7 +5368,7 @@
         "properties": {
           "control_groups": {
             "default": [],
-            "description": "With no control_group selection, include every control_group.",
+            "description": "With no control group selection, include every control group.",
             "items": {
               "type": "string"
             },
@@ -6963,7 +6963,7 @@
         "type": "object"
       },
       "RobotCommand": {
-        "description": "A command for one control_group.",
+        "description": "A command for one control group.",
         "oneOf": [
           {
             "additionalProperties": false,
@@ -6982,7 +6982,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Approve recovery after inspecting and supporting the control_group.",
+            "description": "Approve recovery after inspecting and supporting the control group.",
             "properties": {
               "kind": {
                 "const": "approve_recovery",

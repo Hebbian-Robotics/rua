@@ -215,7 +215,7 @@ async function driveTask(
     );
     if (unavailable.length)
       throw new Error(
-        `Enable these arms and wait for them to hold: ${unavailable.join(", ")}`,
+        `Enable these control groups and wait for them to hold: ${unavailable.join(", ")}`,
       );
   }
   const config: ResolvedLoopConfig = {
@@ -253,7 +253,7 @@ async function driveTask(
         "gen_ai.operation.name": "invoke_agent",
         "gen_ai.provider.name": config.provider,
         "gen_ai.request.model": config.model,
-        "hebbian.arm": config.control_group,
+        "hebbian.control_group": config.control_group,
         "hebbian.task": config.task,
       },
       async (runSpan, withSpan, tracerProvider) => {
@@ -409,16 +409,16 @@ function selectedControlGroupProblem(
       (candidate) => candidate.control_group === control_group,
     );
     if (snapshot === undefined)
-      return `Arm ${control_group} is no longer available.`;
+      return `Control group ${control_group} is no longer available.`;
     if (snapshot.mode === "faulted")
-      return `Arm fault; loop stopped: ${control_group}: ${snapshot.fault}`;
+      return `Control group fault stopped the loop at ${control_group}: ${snapshot.fault}`;
     if (
       control_groups.length > 1 &&
       (snapshot.mode === "disconnected" || snapshot.mode === "reconnected")
     )
-      return `Arm ${control_group} lost its connection. Wait for all selected arms to hold before starting another run.`;
+      return `Control group ${control_group} lost its connection. Wait for all selected control groups to hold before starting another run.`;
     if (snapshot.mode === "disabled")
-      return `Arm ${control_group} was disabled.`;
+      return `Control group ${control_group} was disabled.`;
   }
   return null;
 }
@@ -659,7 +659,9 @@ async function runTurns(
     }
     for (const result of outcome.results) {
       if (result.halt)
-        return incompleteEnding(`Arm fault; loop stopped: ${result.text}`);
+        return incompleteEnding(
+          `Control group fault stopped the loop at ${result.text}`,
+        );
       if (result.jobOutcome?.kind === "uncertain")
         return incompleteEnding(
           `Job motion outcome uncertain; loop stopped: ${result.jobOutcome.failure.detail}`,

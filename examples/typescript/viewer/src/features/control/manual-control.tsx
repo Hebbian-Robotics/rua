@@ -310,7 +310,7 @@ export function ManualControl({
         disarm();
         return;
       }
-      // ROBOT-SAFETY: Grabbing a previously placed handle must not move the control_group.
+      // ROBOT-SAFETY: Grabbing a previously placed handle must not move the control group.
       if (
         !live.current &&
         initial?.every((coordinate, index) => coordinate === position[index])
@@ -525,7 +525,7 @@ export function ManualControl({
           {control_group?.mode === "disabled" ||
           control_group?.mode === "reconnected" ? (
             <>
-              <a href="#enable-control-group">Enable the control_group</a> to
+              <a href="#enable-control-group">Enable the control group</a> to
               use manual control.
             </>
           ) : (

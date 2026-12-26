@@ -8,7 +8,7 @@ state, and checks live feedback during execution. See the
 
 The [path validator](../controller/src/corner_path.rs) checks that a joint
 path has finite values, continuous sections and valid timing and speed.
-[Motion admission](../controller/src/arm/motion_admission.rs) checks arm
+[Motion admission](../controller/src/control_group/motion_admission.rs) checks arm
 limits after rebasing to the current hold or settling pose. The measured start
 can use the profile's recovery tolerance. Commanded destinations and subsequent
 corners must stay within the joint bounds.
@@ -57,7 +57,7 @@ link pairs.
 ### Same-controller arm clearance
 
 For arms with collision geometry and configured base poses, the
-[control loop](../controller/src/control_loop/inter_arm.rs) checks the next
+[control loop](../controller/src/control_loop/inter_group.rs) checks the next
 joint target against sibling arms' poses measured in the same cycle. It ends
 the affected move and writes a hold at the measured joint position when
 modeled penetration exceeds 3 mm. A synchronized move uses the existing

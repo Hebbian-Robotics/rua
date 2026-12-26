@@ -1,4 +1,4 @@
-// ROBOT-SAFETY: Start the separate guard before torque goes on. If heartbeats stop it takes over the bus and supervises the hold; faults, effort, drift or the hold deadline release the control_group.
+// ROBOT-SAFETY: Start the separate guard before torque goes on. If heartbeats stop it takes over the bus and supervises the hold; faults, effort, drift or the hold deadline release the control group.
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;

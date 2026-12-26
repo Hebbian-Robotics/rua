@@ -1145,7 +1145,7 @@ async fn failing_configuration_reads_do_not_block_stop_and_disable() -> Result<(
         server.rehome(&instance, &[]).send().await?.status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    // WHY: Without its configuration the server cannot confirm that it may move the control_group.
+    // WHY: Without its configuration the server cannot confirm that it may move the control group.
     for command in ["stop", "disable_immediately"] {
         server
             .control(command, &instance)

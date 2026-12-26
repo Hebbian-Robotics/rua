@@ -24,9 +24,9 @@ from hebbian_rua.client.server_types import CommandResult
 
 CLI_HELP = """Inspect Blocks: yes/no questions about blocks on the table.
 
-Arrange some blocks, then type a yes/no question. The model drives the control_group to
-inspect the scene with the wrist camera, decides, and the control_group nods (yes) or
-shakes its head (no) with fixed gestures. The control_group rehomes and disables between
+Arrange some blocks, then type a yes/no question. The model drives the arm to
+inspect the scene with the wrist camera, decides, and the arm nods (yes) or
+shakes its head (no) with fixed gestures. The arm rehomes and disables between
 questions, so start it resting on the table.
 
     uv run --project examples/python examples/applications/inspect-blocks/inspect_blocks.py --camera wrist
@@ -34,7 +34,7 @@ questions, so start it resting on the table.
 
 GESTURE_SPEED = 0.8  # rad/s; the profile caps all motion anyway
 # Gripper 22 cm forward, 14 cm up, tilted ~30 degrees below horizontal, facing the
-# user. Chosen so the nod keeps 0.77 rad from the wrist limit on this control_group.
+# user. Chosen so the nod keeps 0.77 rad from the wrist limit on this control group.
 PRESENT_JOINTS = [0.0, -1.341, 0.926, 0.955, 0.049]
 NOD_RADIANS = 0.3  # wrist_flex swing
 SHAKE_RADIANS = 0.35  # shoulder_pan swing
@@ -51,7 +51,7 @@ question is only about objects resting on the workspace: ignore everything else 
 camera sees, such as the desk beyond the workspace, the floor, furniture, devices,
 cables and the robot itself. An object counts only if it rests on the workspace.
 
-Inspect before answering: move the control_group so the wrist camera covers the whole
+Inspect before answering: move the control group so the wrist camera covers the whole
 workspace, for example lift to about 15-20 cm above it and look from the left, centre
 and right of the reachable area. Find the workspace edges in the images and look
 closer wherever you are unsure. From above, blocks stacked on each other look like

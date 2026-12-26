@@ -8,23 +8,33 @@ profile for testing without hardware.
 
 [Prepare the checkout](install-from-source.md#prepare-the-checkout) and
 [build the media companion](install-from-source.md#build-the-media-companion).
-Save the bundled socket configuration below as `server.json`, or substitute
-your robot's profile.
+Save `{}` as `server.json`. Create `configuration/controllers/main.json`
+with this controller record. For an external profile, set `profile` to a
+TOML path relative to `server.json`. The key under `control_groups` is the
+name visible to clients. The `profile_control_group` selects a name from
+the profile, which can differ from the public name.
 
 ```json
 {
-  "arms": {
-    "arm": { "profile": "so101-sim-only-no-real-arm", "profile_arm": "arm" }
-  },
-  "controllers": {
-    "main": { "arms": ["arm"], "deployment": { "mode": "simulator" } }
+  "controller": "main",
+  "revision": 1,
+  "provisioning": {
+    "deployment": { "mode": "simulator" },
+    "control_groups": {
+      "arm": {
+        "source": "profile",
+        "profile": "so101-sim-only-no-real-arm",
+        "profile_control_group": "arm"
+      }
+    }
   }
 }
 ```
 
 ```sh
 uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-cameras \
-  --config server.json --work-directory /tmp/rua-server
+  --config server.json --configuration-directory configuration \
+  --work-directory /tmp/rua-server
 ```
 
 Then start your simulator integration before the server's connection timeout,
@@ -33,8 +43,8 @@ For the bundled SO-101 profile it connects to `/tmp/rua-server/arm.plant.sock`.
 The `so101-sim-only-no-real-arm` preset and the hardware profile share the
 SO-101 control defaults in [`so101-common.toml`](../robots/so101/profiles/so101-common.toml).
 The simulator adapter supplies plant feedback and uses its own physics and transport settings.
-Each arm has its own Unix-domain stream socket, named `<arm>.plant.sock`.
-Arm names in profiles must be unique and use ASCII letters, digits,
+Each control group has a Unix-domain stream socket named `<name>.plant.sock`.
+Control group names in profiles must be unique and use ASCII letters, digits,
 underscores or hyphens.
 Use a separate work directory for each running server. The socket transport
 runs on Unix-like systems. On Windows, run both processes inside WSL2.
@@ -46,11 +56,11 @@ Override the base poses to match your scene.
 ## Adapter contract
 
 The installed Python package provides `hebbian_rua.simulator.PlantConnection`
-and the `SimState` and `SimStep` message models. Connect once per arm, call
+and the `SimState` and `SimStep` message models. Connect once per control group, call
 `send_hello(joint_names, state)`, then repeatedly call `read_step()`, advance
 your engine, and call `send_state(state)`. Use the connection as a context
 manager to close it when your simulator stops. For a shared multi-arm scene,
-read every arm's step before advancing physics and send each arm's state after.
+read every group's step before advancing physics once and send each group's state after.
 
 For other languages, connect to the RUA socket and exchange one UTF-8 JSON
 object per line. Use the [simulator schema](../schemas/sim-plant.schema.json)

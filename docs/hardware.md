@@ -11,12 +11,9 @@ before motion.
 
 The `so101_pose_v1` policy requires one SO-101, an untransformed base and
 50 Hz control. Install ONNX Runtime on the Unix controller host and set
-`ORT_DYLIB_PATH` if needed. Choose one configuration path.
-
-- In the profile, set `controller = "policy"`. Under `[policy]`, set
-  `kind = "so101_pose_v1"` and `onnx` as in the [policy settings](../robots/so101/profiles/so101-policy-settings.toml).
-- In the server JSON, set `policy_onnx` on the arm. If the profile lacks
-  policy settings, the server applies the bundled SO-101 settings.
+`ORT_DYLIB_PATH` if needed. Set `controller = "policy"` in the profile.
+Under `[policy]`, set `kind = "so101_pose_v1"` and `onnx` as in the
+[policy settings](../robots/so101/profiles/so101-policy-settings.toml).
 
 The [adapter](../controller/src/policy/so101.rs) checks geometry, observation
 and action formats, and target lead limits. Test the policy before powered
@@ -56,7 +53,7 @@ and keep a physical power cutoff accessible.
    ```toml
    extends = ["so101", "so101-soft-gripper-camera-assembly"]
    name = "my-so101"
-   arms = ["arm"]
+   control_groups = ["arm"]
 
    [feetech]
    ports = { arm = "/dev/serial/by-id/your-arm" }
@@ -66,7 +63,7 @@ and keep a physical power cutoff accessible.
    ```
 
    The key `arm` is the server name you will see in state and use in clients.
-   Use the same name in `arms`, `ports` and `calibration_ids`.
+   Use the same name in `control_groups`, `ports` and `calibration_ids`.
    This example models the original-scale TPU gripper, camera bracket and
    HBVCAM-W20217 V22 wrist camera supplied with our setup. For the stock rigid
    gripper without that camera assembly, use `extends = "so101"`.
@@ -77,13 +74,18 @@ and keep a physical power cutoff accessible.
    but does not write them. Recheck them after calibration.
 4. [Build the media companion](install-from-source.md#build-the-media-companion)
    and [choose camera and recording options](install-from-source.md#choose-camera-and-recording-options).
-   Save this configuration as `server.json` beside `so101.toml`.
+   Save `{}` as `server.json` beside `so101.toml`. Create
+   `configuration/controllers/main.json` in that directory.
 
    ```json
    {
-     "arms": { "arm": { "profile": "so101.toml", "profile_arm": "arm" } },
-     "controllers": {
-       "main": { "arms": ["arm"], "deployment": { "mode": "hardware" } }
+     "controller": "main",
+     "revision": 1,
+     "provisioning": {
+       "deployment": { "mode": "hardware" },
+       "control_groups": {
+         "arm": { "source": "profile", "profile": "so101.toml", "profile_control_group": "arm" }
+       }
      }
    }
    ```
@@ -91,7 +93,9 @@ and keep a physical power cutoff accessible.
    Start the server from the checkout root. Append your chosen options.
 
    ```sh
-   cargo run --locked -p hebbian-rua-server -- serve --config "$HOME/.config/rua/server.json"
+   cargo run --locked -p hebbian-rua-server -- serve \
+     --config "$HOME/.config/rua/server.json" \
+     --configuration-directory "$HOME/.config/rua/configuration"
    ```
 
    Before enabling, move each joint gently with

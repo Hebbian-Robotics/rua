@@ -34,7 +34,7 @@ discovery itself never changes motor registers or applies PID gains.
 If several registered arms are connected, select one with
 `--so101-serial <USB-serial>`. Duplicate USB serials are refused. To use a
 checkout for just one command, pass `--so101-config-directory /absolute/checkout`.
-The same options work with `config --profile auto --arm arm` to inspect the
+The same options work with `config --profile auto --control-group arm` to inspect the
 resolved controller config. Automatic selection currently handles one SO-101
 arm. Native setup names it `arm`. Existing registered TOML profiles retain
 their configured names. Bimanual setups use explicit profiles.
@@ -66,7 +66,7 @@ The short form inherits the arm's model profile. If you omit
 `default_joint_speed`, the inherited default is capped at the new maximum.
 If you set it explicitly, it must be at or below the maximum. Rates must be
 positive and finite. Inspect the resolved values with
-`config --profile auto --arm arm`, then restart the disabled server.
+`config --profile auto --control-group arm`, then restart the disabled server.
 
 A tracking trip reports the affected joint, tracking error and allowance,
 and commanded and measured joint speeds when available. Individual Feetech IK
@@ -193,7 +193,7 @@ for configuration.
 ## Recovering from a fault
 
 If an arm's bus stops answering for about half a second, the server interrupts
-the command, raises the `arm_disconnected` interlock (motion is refused, and every
+the command, raises the `control_group_disconnected` interlock (motion is refused, and every
 arm's revision moves so stale commands are refused) and retries the serial connection. It does not
 deliberately turn torque off. Powered servos can continue toward their last goals
 while communication is unavailable, so the interrupted command is not a success.

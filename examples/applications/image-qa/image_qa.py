@@ -20,12 +20,12 @@ from hebbian_rua.client.environment import load_environment
 from hebbian_rua.client.rua_client import ControlGroup
 from hebbian_rua.client.server_types import CommandResult
 
-CLI_HELP = """Image Q&A: yes/no questions about whatever is on a display in front of the control_group.
+CLI_HELP = """Image Q&A: yes/no questions about whatever is on a display in front of the arm.
 
-The control_group rises from rest to face the display and holds there. Show an image on the
+The arm rises from rest to face the display and holds there. Show an image on the
 display and type a yes/no question. The model looks through the wrist camera,
-searches the web when it needs facts, and the control_group nods (yes) or shakes its head
-(no). Leaving the session rehomes the control_group and turns torque off, so start it resting
+searches the web when it needs facts, and the arm nods (yes) or shakes its head
+(no). Leaving the session rehomes the arm and turns torque off, so start it resting
 on the table.
 
     uv run --project examples/python examples/applications/image-qa/image_qa.py --camera wrist

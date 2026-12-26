@@ -304,7 +304,7 @@ function ViewerNavigation({
               <Button
                 type="button"
                 variant="outline"
-                className="viewer-arm-expand"
+                className="viewer-group-expand"
                 aria-label="Expand group controls"
                 title="Expand group controls"
                 onClick={() => setSidebarExpanded(true)}
@@ -334,7 +334,7 @@ function StopFeedback({
 }) {
   return (
     <div
-      className={floating ? "viewer-stop-feedback" : "arm-stop-feedback"}
+      className={floating ? "viewer-stop-feedback" : "group-stop-feedback"}
       role="status"
     >
       {message && (

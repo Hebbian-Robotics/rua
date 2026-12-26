@@ -521,7 +521,7 @@ fn limited_summary(reason: IkFailure, best: &IkPose, advice: &str) -> String {
     let [x, y, z] = best.tool_position.map(|meters| meters * 1000.0);
     format!(
         "The solver did not reach the target: the closest pose it found is {:.1} mm and {:.1} \
-         degrees away ({}), with the tool at [{x:.1}, {y:.1}, {z:.1}] mm, and the control_group moves \
+         degrees away ({}), with the tool at [{x:.1}, {y:.1}, {z:.1}] mm, and the control group moves \
          there instead. {advice}",
         best.position_error_meters * 1000.0,
         best.orientation_error_radians.to_degrees(),

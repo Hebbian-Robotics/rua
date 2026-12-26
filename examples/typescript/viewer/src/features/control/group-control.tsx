@@ -146,8 +146,8 @@ export function GroupControl({
       const detail = errorMessage(error);
       setMessage(
         isJointTargetOutsideLimits(detail)
-          ? `The saved home pose is outside the joint limits. ${detail} Enable the arm from a pose within its limits to save a new home pose.`
-          : `Could not ${kind === "enable" ? "enable" : "disable"} the arm: ${detail}`,
+          ? `The saved home pose is outside the joint limits. ${detail} Enable the control group from a pose within its limits to save a new home pose.`
+          : `Could not ${kind === "enable" ? "enable" : "disable"} the control group: ${detail}`,
       );
     } finally {
       setPending(null);
@@ -164,10 +164,10 @@ export function GroupControl({
         {control_group && <span>{control_group.mode}</span>}
       </div>
       {hasControlGroupChoices && (
-        <label htmlFor="selected-arm">
+        <label htmlFor="selected-group">
           Selected control_group
           <NativeSelect
-            id="selected-arm"
+            id="selected-group"
             value={controlGroupName}
             disabled={busy || runActive}
             onChange={(event) =>
@@ -182,8 +182,8 @@ export function GroupControl({
           </NativeSelect>
         </label>
       )}
-      <div className="arm-power-actions">
-        <div className="arm-power-control">
+      <div className="group-power-actions">
+        <div className="group-power-control">
           {showDisable ? (
             <>
               {!connectedToRobot && control_group?.mode === "holding" && (
@@ -243,7 +243,7 @@ export function GroupControl({
           )}
         {stopControl}
       </div>
-      <div className="arm-feedback">
+      <div className="group-feedback">
         {control_group && (
           <InterlockStatus
             control_group={control_group}
