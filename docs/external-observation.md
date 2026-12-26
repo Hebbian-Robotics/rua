@@ -119,6 +119,13 @@ After a crash, verify the old driver has exited before removing a stale socket.
 Keep powered devices on a different controller. External measurements and
 response times have no powered-control safety guarantees.
 
+Several sensors can share a local controller without base poses or collision
+models when every group uses a registered read-only backend in `hardware`
+mode. Use the same control frequency and a separate endpoint for each group.
+Remote controllers and controllers that can move still require base poses
+and collision models for all groups when they have more than one group.
+This includes stand-ins and simulators.
+
 Use `hebbian_rua.observation.serve_observations` as in the
 [example driver](../examples/external_observation/src/rua_head_example/__init__.py).
 Pass the assigned API control group (`bench` here), which can differ from

@@ -8,6 +8,8 @@
 
 #[path = "../controller_process/management.rs"]
 mod management;
+#[path = "../controller_process/profile_setup.rs"]
+mod profile_setup;
 #[path = "../controller_process/tls.rs"]
 mod tls;
 

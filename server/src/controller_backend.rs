@@ -21,7 +21,8 @@ use crate::timing::bus_timing_json;
 
 mod setup;
 pub(crate) use setup::{
-    ConfiguredPlant, HardwareGroup, PlantOptions, PlantStartup, ReadyControlGroups,
+    ConfiguredPlant, HardwareBindings, HardwareGroup, PlantOptions, PlantStartup,
+    ReadyControlGroups,
 };
 
 pub(crate) trait ControllerPlant: Plant {
@@ -99,8 +100,15 @@ impl Backend {
         }
     }
 
+    fn access(&self) -> PlantAccess {
+        match self.plant {
+            BackendPlant::Powered { .. } => PlantAccess::Commandable,
+            BackendPlant::ObservationOnly(_) => PlantAccess::ObservationOnly,
+        }
+    }
+
     fn is_powered(&self) -> bool {
-        matches!(self.plant, BackendPlant::Powered { .. })
+        self.access() == PlantAccess::Commandable
     }
 
     fn is_independent_observer(&self) -> bool {
@@ -159,20 +167,21 @@ pub(crate) fn profile_backend(
     }
 }
 
+fn registered_access(selection: &BackendConfig) -> Option<PlantAccess> {
+    registered_backend(&selection.name).map(Backend::access)
+}
+
 pub(crate) fn needs_power_settings(selection: &BackendConfig) -> bool {
     // WHY: Preserve the profile's guard configuration for a remote backend
     // unknown to this server. Its controller must validate it before opening.
-    registered_backend(&selection.name).is_none_or(Backend::is_powered)
+    registered_access(selection) != Some(PlantAccess::ObservationOnly)
 }
 
 pub(crate) fn plant_access(config: &ControllerConfig) -> PlantAccess {
     match &config.backend {
         None => PlantAccess::Commandable,
-        Some(selection) if registered_backend(&selection.name).is_some_and(Backend::is_powered) => {
-            PlantAccess::Commandable
-        }
         // WHY: A remote driver unknown to the server has no verified write capability.
-        Some(_) => PlantAccess::ObservationOnly,
+        Some(selection) => registered_access(selection).unwrap_or(PlantAccess::ObservationOnly),
     }
 }
 

@@ -108,8 +108,7 @@ fn configuration_for_control_groups(
 
 struct ProvisionedGroup {
     deployment: ApiDeployment,
-    hardware_registered_control_groups:
-        Option<super::control_groups::RegisteredControlGroupBuilder>,
+    registered_control_groups: super::control_groups::RegisteredControlGroupBuilder,
     initial: ConfigurationRevision,
 }
 
@@ -356,11 +355,7 @@ impl GroupManager {
                     .to_string_lossy()
                     .into_owned();
             }
-            let uses_hardware = matches!(
-                &deployment,
-                ControllerDeployment::Local(PlantSelection::ConfiguredHardware)
-            );
-            let mut configured = write_control_group_config(name, directory, input, uses_hardware)?;
+            let mut configured = write_control_group_config(name, directory, input)?;
             configured.adapter_serial = match &*deployment {
                 ControllerDeployment::Remote(remote) => remote
                     .usb_serials
@@ -392,11 +387,12 @@ impl GroupManager {
             let serial = binding.serial.as_ref().with_context(|| {
                 format!("Control group {name} is not provisioned here. Name its adapter serial.")
             })?;
-            let registered = provisioned
-                .hardware_registered_control_groups
-                .as_ref()
-                .context("Registered control groups need a hardware or remote controller")?;
-            control_groups.push(registered.build(name, serial, binding.base_pose, directory)?);
+            control_groups.push(provisioned.registered_control_groups.build(
+                name,
+                serial,
+                binding.base_pose,
+                directory,
+            )?);
             if let ControllerDeployment::Remote(remote) = deployment {
                 remote.usb_serials.insert(name.clone(), serial.to_string());
             }
@@ -457,7 +453,7 @@ impl ControllerSource for GroupManager {
             controller.to_owned(),
             ProvisionedGroup {
                 deployment: template.deployment,
-                hardware_registered_control_groups: template.hardware_registered_control_groups,
+                registered_control_groups: template.registered_control_groups,
                 initial: initial.clone(),
             },
         );
@@ -557,7 +553,11 @@ impl Management for GroupManager {
         }
         let control_groups =
             Self::control_groups(provisioned, configuration, &mut deployment, directory)?;
-        validate_controller_members(group, &control_groups)?;
+        validate_controller_members(
+            group,
+            &provisioned.registered_control_groups.plant,
+            &control_groups,
+        )?;
         let mut media = template.media.clone();
         let mut web = template.web.clone();
         web.media_status = MediaStatus::default();

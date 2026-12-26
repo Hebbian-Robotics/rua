@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::ControllerDeploymentMode;
+use hebbian_contracts::{ControllerDeploymentMode, PlantAccess};
 use hebbian_rua_controller::config::{BasePose, SimPlantConfig};
 use hebbian_rua_controller::control_loop::validate_group_frequency;
 use hebbian_rua_server::profile::{self, JointLimitSource, RobotProfile};
@@ -81,10 +81,6 @@ impl ControlGroupPlant {
             }),
         }
     }
-
-    pub(super) fn drives_hardware(&self) -> bool {
-        matches!(self, Self::Hardware | Self::Remote)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -110,6 +106,13 @@ impl RegisteredControlGroupBuilder {
         base_pose: Option<BasePose>,
         work_directory: &Path,
     ) -> anyhow::Result<ConfiguredControlGroup> {
+        ensure!(
+            matches!(
+                self.plant,
+                ControlGroupPlant::Hardware | ControlGroupPlant::Remote
+            ),
+            "Registered control groups need a hardware or remote controller"
+        );
         let control_group = ControlGroupResolutionInput {
             profile: String::new(),
             profile_control_group: String::new(),
@@ -185,18 +188,13 @@ pub(super) fn configured_control_group(
         }
         input
     };
-    let uses_local_hardware = matches!(plant, ControlGroupPlant::Hardware);
-    if uses_local_hardware {
-        if let Some(serial) = &control_group.so101_serial {
-            // WHY: Resolve only after this control group is selected and its controller process starts.
-            hebbian_rua_so101::config::resolve_port(&mut input, |_| {
-                crate::controller_setup::assigned_usb_reference(serial)
-            })?;
-        }
-        ensure!(
-            input.backend.is_some(),
-            "A hardware group needs a hardware backend in each control group profile"
-        );
+    if matches!(plant, ControlGroupPlant::Hardware)
+        && let Some(serial) = &control_group.so101_serial
+    {
+        // WHY: Resolve only after this control group is selected and its controller process starts.
+        hebbian_rua_so101::config::resolve_port(&mut input, |_| {
+            crate::controller_setup::assigned_usb_reference(serial)
+        })?;
     }
     if let ControlGroupPlant::Simulator(simulator) = plant {
         input.sim_plant = Some(simulator.clone());
@@ -213,8 +211,7 @@ pub(super) fn configured_control_group(
         input.base_pose = Some(base_pose);
     }
     input.trace_directory = trace_directory.to_string_lossy().into_owned();
-    let mut configured =
-        write_control_group_config(name, work_directory, input, uses_local_hardware)?;
+    let mut configured = write_control_group_config(name, work_directory, input)?;
     configured.adapter_serial = control_group
         .so101_serial
         .clone()
@@ -226,16 +223,43 @@ pub(super) fn configured_control_group(
 
 pub(super) fn validate_controller_members(
     name: &str,
+    plant: &ControlGroupPlant,
     control_groups: &[ConfiguredControlGroup],
 ) -> anyhow::Result<()> {
-    for control_group in control_groups {
-        ensure!(
-            control_groups.len() == 1
-                || (control_group.config.base_pose.is_some()
-                    && control_group.config.self_collision.is_some()),
-            "Controller {name}, control group {}: a multi-group controller needs a base pose and collision model for each control group",
-            control_group.name.as_str()
-        );
+    // ROBOT-SAFETY: A stand-in can command an observer profile. A remote controller
+    // can run a different backend build. Only local observers prove the whole loop is passive.
+    let observers_only =
+        match plant {
+            ControlGroupPlant::Hardware => {
+                crate::controller_backend::HardwareBindings::resolve(control_groups)
+                    .with_context(|| format!("Controller {name}"))?
+                    .access()
+                    == PlantAccess::ObservationOnly
+            }
+            ControlGroupPlant::StandIn
+            | ControlGroupPlant::Simulator(_)
+            | ControlGroupPlant::Remote => {
+                for group in control_groups {
+                    if group.config.backend.as_ref().is_some_and(|backend| {
+                        backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME
+                    }) {
+                        crate::controller_backend::validate_backend(&group.config).with_context(
+                            || format!("Invalid config for control group {}", group.name.as_str()),
+                        )?;
+                    }
+                }
+                false
+            }
+        };
+    if control_groups.len() > 1 && !observers_only {
+        for control_group in control_groups {
+            ensure!(
+                control_group.config.base_pose.is_some()
+                    && control_group.config.self_collision.is_some(),
+                "Controller {name}, control group {}: a multi-group controller needs a base pose and collision model for each control group unless all are local read-only devices",
+                control_group.name.as_str()
+            );
+        }
     }
     validate_group_frequency(
         control_groups

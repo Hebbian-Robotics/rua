@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
+use hebbian_contracts::PlantAccess;
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::control_loop::{
     ControlGroupSetup, TrajectoryTracking, validate_group_frequency, validate_group_pacing,
@@ -83,27 +84,7 @@ impl PlantOptions {
             )?));
         }
         if hardware {
-            // ROBOT-SAFETY: Validate the whole group before opening a bus or controller session.
-            let bindings = control_groups
-                .iter()
-                .map(|control_group| {
-                    let backend = backend_for(&control_group.config)
-                        .and_then(|backend| backend.context("Hardware needs a backend"))
-                        .with_context(|| {
-                            format!("Control group {}", control_group.name.as_str())
-                        })?;
-                    Ok((control_group, backend))
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            // ROBOT-SAFETY: An external observer's timing and measurements cannot
-            // participate in powered control or collision checks for powered devices.
-            ensure!(
-                !bindings
-                    .iter()
-                    .any(|(_, backend)| backend.is_independent_observer())
-                    || !bindings.iter().any(|(_, backend)| backend.is_powered()),
-                "External observations cannot share a controller with powered devices"
-            );
+            let bindings = HardwareBindings::resolve(control_groups)?;
             // CONSTRAINT: The loop reads every group sequentially before issuing commands.
             let cycle_budget = control_groups
                 .iter()
@@ -124,9 +105,49 @@ impl PlantOptions {
     }
 }
 
+pub(crate) struct HardwareBindings<'a> {
+    groups: Vec<(&'a ConfiguredControlGroup, &'static Backend)>,
+}
+
+impl<'a> HardwareBindings<'a> {
+    // ROBOT-SAFETY: Apply the same checks before replacing a working controller
+    // and in the worker before opening any device.
+    pub(crate) fn resolve(control_groups: &'a [ConfiguredControlGroup]) -> anyhow::Result<Self> {
+        let groups = control_groups
+            .iter()
+            .map(|control_group| {
+                let backend = backend_for(&control_group.config)
+                    .and_then(|backend| backend.context("Hardware needs a backend"))
+                    .with_context(|| format!("Control group {}", control_group.name.as_str()))?;
+                Ok((control_group, backend))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let bindings = Self { groups };
+        // ROBOT-SAFETY: An external observer's timing and measurements cannot
+        // participate in powered control or collision checks for powered devices.
+        ensure!(
+            bindings.access() == PlantAccess::ObservationOnly
+                || !bindings
+                    .groups
+                    .iter()
+                    .any(|(_, backend)| backend.is_independent_observer()),
+            "External observations cannot share a controller with powered devices"
+        );
+        Ok(bindings)
+    }
+
+    pub(crate) fn access(&self) -> PlantAccess {
+        if self.groups.iter().any(|(_, backend)| backend.is_powered()) {
+            PlantAccess::Commandable
+        } else {
+            PlantAccess::ObservationOnly
+        }
+    }
+}
+
 pub(crate) struct HardwareGroup<'a> {
     pub report_control_group: &'a str,
-    bindings: Vec<(&'a ConfiguredControlGroup, &'static Backend)>,
+    bindings: HardwareBindings<'a>,
     control: Arc<MotionAuthority>,
     read_budget: Duration,
 }
@@ -134,6 +155,7 @@ pub(crate) struct HardwareGroup<'a> {
 impl HardwareGroup<'_> {
     pub(crate) fn open(&self) -> anyhow::Result<ReadyControlGroups> {
         self.bindings
+            .groups
             .iter()
             .map(|(control_group, backend)| {
                 let plant = backend

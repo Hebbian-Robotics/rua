@@ -74,20 +74,10 @@ fn write_control_group_config(
     control_group: &str,
     directory: &Path,
     input: ControllerConfigInput,
-    uses_local_hardware: bool,
 ) -> anyhow::Result<ConfiguredControlGroup> {
     let name = control_group.parse()?;
     let config = ControllerConfig::try_from(input)
         .with_context(|| format!("Invalid config for control group {control_group}"))?;
-    if uses_local_hardware
-        || config
-            .backend
-            .as_ref()
-            .is_some_and(|backend| backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME)
-    {
-        crate::controller_backend::validate_backend(&config)
-            .with_context(|| format!("Invalid config for control group {control_group}"))?;
-    }
     let config_path = directory.join(format!("{control_group}.json"));
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     serde_json::to_writer(&mut staged, &config)?;

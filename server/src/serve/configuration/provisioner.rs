@@ -58,7 +58,7 @@ pub(super) enum ControlGroupDefinitionSource<'a> {
 
 pub(super) struct Template {
     pub(super) deployment: ApiDeployment,
-    pub(super) hardware_registered_control_groups: Option<RegisteredControlGroupBuilder>,
+    pub(super) registered_control_groups: RegisteredControlGroupBuilder,
 }
 
 pub(super) struct Directories {
@@ -138,7 +138,7 @@ impl Provisioner {
                 &trace_directory,
             )
             .with_context(|| format!("Controller {name}"))?;
-        validate_controller_members(name, &configured)?;
+        validate_controller_members(name, &plant, &configured)?;
         Ok((configured, registered))
     }
 
@@ -197,10 +197,7 @@ impl Provisioner {
         self.hold(name, resources, &mut deployment.group.control_groups)?;
         Ok(Template {
             deployment,
-            hardware_registered_control_groups: registered
-                .plant
-                .drives_hardware()
-                .then_some(registered),
+            registered_control_groups: registered,
         })
     }
 
