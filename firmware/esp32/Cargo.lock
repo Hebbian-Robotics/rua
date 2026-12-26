@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-contracts"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "schemars",
  "serde",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-controller"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "hdrhistogram",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "hebbian-rua-so101"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "hebbian-rua-controller",

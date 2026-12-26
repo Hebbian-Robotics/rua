@@ -18,7 +18,10 @@ server. Bring a separate client or agent to send commands. Physical hardware
 validation is outside the fixture's scope, including real camera behavior
 and motion clearance on your server.
 
-The fixture caps simulated actuator effort below the server's configured
-effort limit. It therefore cannot reproduce effort-limit trips from motor load.
+The stock SO-101 profiles report load as a percentage based on the lead of
+the target over the measured joint. For profiles that report actuator force,
+the fixture caps that force below the configured limit. See
+[profile effort units](../../docs/simulators.md#profile-effort-units) for
+an example using newton-metres.
 
 For another simulator, see the [simulator adapter contract](../../docs/simulators.md).

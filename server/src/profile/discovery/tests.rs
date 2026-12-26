@@ -149,7 +149,8 @@ fn native_setup_selects_model_and_preserves_arm_settings() {
             .is_empty()
     );
     std::fs::remove_file(entry.join("cameras.toml")).unwrap();
-    assert_eq!(profile.guard.heartbeat_timeout_seconds, 3.0);
+    let power_settings = profile.power_settings.as_ref().unwrap();
+    assert_eq!(power_settings.guard.heartbeat_timeout_seconds, 3.0);
     let settings = profile.feetech().unwrap();
     assert_eq!(profile.control_groups, ["arm"]);
     assert_eq!(settings.ports["arm"], "/dev/a");
