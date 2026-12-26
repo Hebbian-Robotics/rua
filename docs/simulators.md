@@ -115,8 +115,9 @@ simulator’s frames to LiveKit, choose a [LiveKit startup option](install-from-
 and restart the server without `--local-only-no-remote-cameras`.
 
 For another robot, supply its URDF, joint order, limits and control profile.
-Use `driver = "simulator"` without a `[feetech]` section. Keep engine-specific
-settings in your simulator application. The
+Use `driver = "simulator"` without a `[feetech]` section. You can omit both
+[`[enable]` and `[guard]`](controller.md#hardware-power-settings-in-profiles).
+Keep engine-specific settings in your simulator application. The
 [rotary joint example](../examples/rotary_joint/README.md) uses a single
 angle and `null` for `gripper_angle`.
 

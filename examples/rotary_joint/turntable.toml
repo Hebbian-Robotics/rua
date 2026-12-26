@@ -29,12 +29,3 @@ max_joint_speed = 1
 [effort]
 unit = "newton_metres"
 joint_effort_limits = [2]
-
-[enable]
-preflight_drift_limit_radians = 0.02
-enable_drift_limit_radians = 0.05
-
-[guard]
-heartbeat_timeout_seconds = 0.5
-poll_seconds = 0.05
-hold_limit_seconds = 30

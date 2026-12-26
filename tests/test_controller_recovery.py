@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,9 +23,11 @@ from hebbian_rua.client.contract.server_api import (
     JobStep,
 )
 from hebbian_rua.client.rua_client import RuaClient
+from hebbian_rua.simulator import PlantConnection, PlantDisconnected, SimState
 from tests.fixture_server import (
     CONTROL_GROUP,
     MUJOCO_PROFILE,
+    REPOSITORY_ROOT,
     controller_pid,
     robot_url,
     server_process,
@@ -34,6 +37,11 @@ from tests.fixture_server import (
 from tests.fixture_wait import wait_for_value, wait_until, wait_until_async
 
 
+async def enable_control_group(server: str, control_group: str) -> None:
+    async with RuaClient(server) as client, client.session(record=False):
+        assert (await client.control_group(control_group).enable()).completed
+
+
 @pytest.mark.server
 def test_server_termination_waits_for_clean_controller_exit(
     server_binary: Path,
@@ -41,12 +49,7 @@ def test_server_termination_waits_for_clean_controller_exit(
     with server_process(server_binary) as running_server:
         server = running_server.http_server()
         wait_until_server_live(server)
-
-        async def enable() -> None:
-            async with RuaClient(server) as client, client.session(record=False):
-                assert (await client.control_group(CONTROL_GROUP).enable()).completed
-
-        asyncio.run(enable())
+        asyncio.run(enable_control_group(server, CONTROL_GROUP))
         running_server.process.terminate()
         assert running_server.process.wait(timeout=25) == 0
         wait_until(
@@ -57,6 +60,82 @@ def test_server_termination_waits_for_clean_controller_exit(
             timeout=2,
             message="server did not report a clean controller exit",
         )
+
+
+@pytest.mark.server
+def test_simulated_controller_exits_and_stops_tracing_when_server_is_killed(
+    server_binary: Path, tmp_path: Path
+) -> None:
+    traces = tmp_path / "traces"
+
+    def trace_sizes() -> dict[Path, int]:
+        return {path: path.stat().st_size for path in traces.rglob("*trace.jsonl*")}
+
+    def simulate_turntable(plant: PlantConnection) -> None:
+        state = SimState(positions=[0.0], velocities=[0.0], efforts=[0.0])
+        plant.send_hello(["rotation"], state)
+        with contextlib.suppress(
+            PlantDisconnected, BrokenPipeError, ConnectionResetError
+        ):
+            while True:
+                plant.read_step()
+                plant.send_state(state)
+
+    with (
+        tempfile.TemporaryDirectory(prefix="rua-sim-", dir="/tmp") as directory,
+        server_process(
+            server_binary,
+            "--trace-directory",
+            str(traces),
+            "--simulator-reply-seconds",
+            "30",
+            profile=REPOSITORY_ROOT / "examples/rotary_joint/turntable.toml",
+            control_groups=("turntable",),
+            mode="simulator",
+            work_directory=Path(directory),
+        ) as running_server,
+        PlantConnection.connect(Path(directory), "turntable") as plant,
+        ThreadPoolExecutor(max_workers=1) as simulator,
+    ):
+        server = running_server.process
+        controller = psutil.Process(wait_for_value(lambda: controller_pid(server.pid)))
+
+        def controller_exited() -> bool:
+            # WHY: An orphan may remain a zombie until the container reaps it.
+            try:
+                return controller.status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                return True
+
+        simulation = simulator.submit(simulate_turntable, plant)
+        try:
+            address = running_server.http_server()
+            wait_until_server_live(address)
+            asyncio.run(enable_control_group(address, "turntable"))
+            initial_bytes = wait_for_value(
+                lambda: sum(trace_sizes().values()) or None, message="no trace records"
+            )
+            wait_until(
+                lambda: sum(trace_sizes().values()) > initial_bytes,
+                message="controller trace did not grow",
+            )
+            assert not simulation.done()
+            # WHY: ServerProcess.crash() kills the entire process group.
+            server.kill()
+            wait_until(
+                controller_exited, timeout=5, message="controller survived server loss"
+            )
+            assert server.wait(timeout=5) == -signal.SIGKILL
+            simulation.result(timeout=1)
+            final_sizes = trace_sizes()
+            assert sum(final_sizes.values()) > initial_bytes
+            # WHY: A running 50 Hz turntable flushes its trace every 25 cycles.
+            time.sleep(1)
+            assert trace_sizes() == final_sizes
+        finally:
+            if not controller_exited():
+                with contextlib.suppress(psutil.NoSuchProcess):
+                    controller.kill()
 
 
 @pytest.mark.server

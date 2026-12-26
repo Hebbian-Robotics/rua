@@ -14,6 +14,7 @@ use hebbian_rua_so101::settings::FeetechSettings;
 pub use controller_config::{
     JointLimitSource, controller_config, controller_config_input, urdf_joint_limits,
 };
+pub use hebbian_contracts::{EnableChecks, GuardConfig as GuardTiming};
 
 // CONSTRAINT: A descriptive per-joint reference; it never commands motion or proves support.
 #[derive(Debug, Clone, Deserialize)]
@@ -54,19 +55,10 @@ pub struct MotionRequestLimits {
     pub max_joint_speed: f64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EnableChecks {
-    pub preflight_drift_limit_radians: f64,
-    pub enable_drift_limit_radians: f64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GuardTiming {
-    pub heartbeat_timeout_seconds: f64,
-    pub poll_seconds: f64,
-    pub hold_limit_seconds: f64,
+#[derive(Debug, Clone)]
+struct HardwarePowerSettings {
+    enable: EnableChecks,
+    guard: GuardTiming,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -219,8 +211,8 @@ struct ProfileTables {
     tracking: TrackingLimits,
     trajectory: TrajectoryLimits,
     motion: MotionRequestLimits,
-    enable: EnableChecks,
-    guard: GuardTiming,
+    enable: Option<EnableChecks>,
+    guard: Option<GuardTiming>,
     effort: EffortLimits,
     #[serde(default)]
     surface_guard: SurfaceGuardSettings,
@@ -259,8 +251,7 @@ pub struct RobotProfile {
     pub tracking: TrackingLimits,
     pub trajectory: TrajectoryLimits,
     pub motion: MotionRequestLimits,
-    pub enable: EnableChecks,
-    pub guard: GuardTiming,
+    power_settings: Option<HardwarePowerSettings>,
     pub effort: EffortLimits,
     pub surface_guard: SurfaceGuardSettings,
     pub gripper: Option<GripperSettings>,
@@ -515,11 +506,6 @@ fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
             tables.trajectory.jerk_limit,
             tables.motion.default_joint_speed,
             tables.motion.max_joint_speed,
-            tables.enable.preflight_drift_limit_radians,
-            tables.enable.enable_drift_limit_radians,
-            tables.guard.heartbeat_timeout_seconds,
-            tables.guard.poll_seconds,
-            tables.guard.hold_limit_seconds,
         ]) && positive_and_finite(&tables.effort.joint_effort_limits),
         "Rates, limits and timings must be positive and finite"
     );
@@ -683,6 +669,46 @@ fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
     Ok(driver)
 }
 
+fn validated_power_settings(
+    driver: &Driver,
+    enable: Option<EnableChecks>,
+    guard: Option<GuardTiming>,
+) -> anyhow::Result<Option<HardwarePowerSettings>> {
+    let (enable, guard) = match (enable, guard) {
+        (Some(enable), Some(guard)) => (enable, guard),
+        (None, None) => {
+            // ROBOT-SAFETY: An observer in the same profile cannot waive another
+            // group's enable checks or independent guard.
+            let required = match driver {
+                Driver::Feetech(_) => true,
+                Driver::Simulator => false,
+                Driver::Backend(backends) => backends
+                    .values()
+                    .any(crate::controller_backend::needs_power_settings),
+            };
+            ensure!(
+                !required,
+                "Powered and unknown backends require both [enable] and [guard]"
+            );
+            return Ok(None);
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            bail!("[enable] and [guard] must be supplied together")
+        }
+    };
+    ensure!(
+        positive_and_finite(&[
+            enable.preflight_drift_limit_radians,
+            enable.enable_drift_limit_radians,
+            guard.heartbeat_timeout_seconds,
+            guard.poll_seconds,
+            guard.hold_limit_seconds,
+        ]),
+        "[enable] and [guard] limits and timings must be positive and finite"
+    );
+    Ok(Some(HardwarePowerSettings { enable, guard }))
+}
+
 fn validated_tool_frame(
     tables: &ProfileTables,
     controller: ControllerKind,
@@ -755,6 +781,7 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
     }
     check_limits(&tables)?;
     let driver = validate_driver(&mut tables)?;
+    let power_settings = validated_power_settings(&driver, tables.enable, tables.guard)?;
     let mut motion = tables.motion;
     let mut control = tables.control;
     let policy = match (controller, tables.policy) {
@@ -798,8 +825,7 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
         tracking: tables.tracking,
         trajectory: tables.trajectory,
         motion,
-        enable: tables.enable,
-        guard: tables.guard,
+        power_settings,
         effort: tables.effort,
         surface_guard: tables.surface_guard,
         gripper: tables.gripper,
