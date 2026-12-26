@@ -65,8 +65,16 @@ struct SampleRequest {
 // CONSTRAINT: Disconnect clients whose output queue is full so one slow reader cannot stall other clients.
 type ClientSink = tokio::sync::mpsc::Sender<Frame>;
 
+// INVARIANT: Static actuator access selected by the plant owner, independent of live torque state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlantAccess {
+    ObservationOnly,
+    Commandable,
+}
+
 #[derive(Clone)]
 struct Shared {
+    plant_access: PlantAccess,
     arm: ArmHandle,
     controller_group: Option<Arc<str>>,
     generation: Arc<AtomicU64>,
@@ -78,7 +86,6 @@ struct Shared {
     fixed_joint_origins: Arc<[FixedJointOrigin]>,
     reach_settings: Option<PoseGoalSettings>,
     gripper: Option<crate::config::GripperLimits>,
-    has_policy: bool,
     config: Arc<ControllerConfig>,
     next_client: Arc<AtomicU64>,
     changes: Arc<tokio::sync::watch::Sender<Option<ArmMode>>>,
@@ -333,7 +340,12 @@ impl LinkHandle {
 
     #[must_use]
     pub fn has_policy(&self) -> bool {
-        self.shared.has_policy
+        self.shared.config.policy.is_some()
+    }
+
+    #[must_use]
+    pub fn plant_access(&self) -> PlantAccess {
+        self.shared.plant_access
     }
 
     #[must_use]
@@ -556,14 +568,15 @@ impl Link {
         config: &ControllerConfig,
         motion_authority: Arc<MotionAuthority>,
     ) -> anyhow::Result<(Self, ControllerEndpoint)> {
-        Self::with_planning(config, motion_authority, None)
+        Self::with_planning(config, motion_authority, None, PlantAccess::Commandable)
     }
 
     pub fn for_server(
         config: &ControllerConfig,
         motion_authority: Arc<MotionAuthority>,
     ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
-        let (link, endpoint) = Self::with_planning(config, motion_authority, None)?;
+        let (link, endpoint) =
+            Self::with_planning(config, motion_authority, None, PlantAccess::Commandable)?;
         Ok((
             link,
             crate::controller_bridge::ServerArm::new(endpoint.inbox),
@@ -574,9 +587,14 @@ impl Link {
         config: &ControllerConfig,
         motion_authority: Arc<MotionAuthority>,
         controller_group: Arc<str>,
+        plant_access: PlantAccess,
     ) -> anyhow::Result<(Self, crate::controller_bridge::ServerArm)> {
-        let (link, endpoint) =
-            Self::with_planning(config, motion_authority, Some(controller_group))?;
+        let (link, endpoint) = Self::with_planning(
+            config,
+            motion_authority,
+            Some(controller_group),
+            plant_access,
+        )?;
         Ok((
             link,
             crate::controller_bridge::ServerArm::new(endpoint.inbox),
@@ -587,13 +605,22 @@ impl Link {
         config: &ControllerConfig,
         motion_authority: Arc<MotionAuthority>,
     ) -> (Self, ControllerEndpoint) {
-        Self::with_handoff(config, motion_authority, None, None, None, Arc::from([]))
+        Self::with_handoff(
+            config,
+            motion_authority,
+            None,
+            PlantAccess::Commandable,
+            None,
+            None,
+            Arc::from([]),
+        )
     }
 
     fn with_planning(
         config: &ControllerConfig,
         motion_authority: Arc<MotionAuthority>,
         controller_group: Option<Arc<str>>,
+        plant_access: PlantAccess,
     ) -> anyhow::Result<(Self, ControllerEndpoint)> {
         let preview = Preview::new(config)?.map(|preview| Arc::new(Mutex::new(preview)));
         let robot = crate::motion_guards::load_shared_robot(config)?;
@@ -604,6 +631,7 @@ impl Link {
             config,
             motion_authority,
             controller_group,
+            plant_access,
             planner,
             preview,
             fixed_joint_origins.into(),
@@ -614,6 +642,7 @@ impl Link {
         config: &ControllerConfig,
         motion_authority: Arc<MotionAuthority>,
         controller_group: Option<Arc<str>>,
+        plant_access: PlantAccess,
         planner: Option<Arc<Planner>>,
         preview: Option<Arc<Mutex<Preview>>>,
         fixed_joint_origins: Arc<[FixedJointOrigin]>,
@@ -662,7 +691,7 @@ impl Link {
             fixed_joint_origins,
             reach_settings: config.policy.as_ref().map(PoseGoalSettings::from),
             gripper: config.gripper.clone(),
-            has_policy: config.policy.is_some(),
+            plant_access,
             config: Arc::new(config.clone()),
             next_client: Arc::new(AtomicU64::new(1)),
         };

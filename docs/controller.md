@@ -329,11 +329,20 @@ prepared source checkout.
 
 ```sh
 cargo run --locked -p hebbian-rua-server -- serve \
-  --config examples/observation_only/server.json --local-only-no-remote-cameras
+  --config examples/observation_only/server.json \
+  --configuration-directory examples/observation_only/configuration \
+  --local-only-no-remote-cameras
 ```
 
-Check `arms[].measured_joints` in `GET /v1/robots/{robot_id}/state`. An enable request should
-return an observation-only error.
+Check `arms[].measured_joints` in `GET /v1/robots/{robot_id}/state`.
+In `GET /v1/robots/{robot_id}/robot`, the example reports both
+`supports_joint_moves` and `supports_pose_moves` as false. The gripper
+is present (`has_gripper`) and its opening is observable. The server
+refuses enable and rejects motion jobs, including gripper-only jobs,
+during compilation. A writable gripper can still accept gripper-only jobs
+without a pose planner. Its compilation target uses `gripper_only` when
+there is no planner or learned policy. Disabling a powered arm leaves its
+capabilities intact.
 
 For a custom backend, specify the URDF, joint order, motion and effort limits
 in the profile. Select the backend per arm.

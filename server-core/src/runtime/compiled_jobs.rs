@@ -10,7 +10,7 @@ use hebbian_contracts::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use hebbian_rua_controller::control_link::LinkHandle;
+use hebbian_rua_controller::control_link::{LinkHandle, PlantAccess};
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
@@ -68,12 +68,20 @@ pub(crate) fn server_targets(
                     configuration_identity: hex::encode(Sha256::digest(configuration)),
                     joint_count: link.config().joint_count,
                     jaw_closing_axis: link.config().jaw_closing_axis,
-                    control_mode: if link.has_policy() {
-                        ArmControlMode::LearnedPolicy
-                    } else if link.planner().is_some() {
-                        ArmControlMode::PlannedIk
-                    } else {
-                        ArmControlMode::ObservationOnly
+                    // WHY: A read-only model can still have a planner for geometry and previews.
+                    control_mode: match link.plant_access() {
+                        PlantAccess::Commandable if link.has_policy() => {
+                            ArmControlMode::LearnedPolicy
+                        }
+                        PlantAccess::Commandable if link.planner().is_some() => {
+                            ArmControlMode::PlannedIk
+                        }
+                        PlantAccess::Commandable if link.gripper().is_some() => {
+                            ArmControlMode::GripperOnly
+                        }
+                        PlantAccess::Commandable | PlantAccess::ObservationOnly => {
+                            ArmControlMode::ObservationOnly
+                        }
                     },
                     joint_limits: link
                         .config()
@@ -444,7 +452,7 @@ mod tests {
                     configuration_identity: "configuration-a".into(),
                     joint_count: 1,
                     jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
-                    control_mode: ArmControlMode::ObservationOnly,
+                    control_mode: ArmControlMode::GripperOnly,
                     joint_limits: vec![[-1.0, 1.0]],
                     max_joint_speed: 1.0,
                     trajectory_limits: hebbian_contracts::TrajectoryLimits {
@@ -456,6 +464,45 @@ mod tests {
                 },
             )]),
         )
+    }
+
+    #[test]
+    fn a_gripper_without_a_pose_planner_only_accepts_writable_jobs() {
+        use hebbian_rua_controller::config::{
+            ControllerConfig, ControllerConfigInput, GripperLimits,
+        };
+        use hebbian_rua_controller::control_link::Link;
+        use hebbian_rua_controller::motion_authority::MotionAuthority;
+
+        let mut input: ControllerConfigInput =
+            serde_json::from_str(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        input.driven_joints.push("gripper".into());
+        input.gripper = Some(GripperLimits {
+            closed_radians: 0.0,
+            open_radians: 1.0,
+            position_tolerance_radians: 0.02,
+            contact_dwell_seconds: 0.1,
+        });
+        let config = ControllerConfig::try_from(input).unwrap();
+        let (job, _) = inputs();
+        for access in [PlantAccess::Commandable, PlantAccess::ObservationOnly] {
+            let (link, _endpoint) = Link::for_server_group(
+                &config,
+                Arc::new(MotionAuthority::new()),
+                "main".into(),
+                access,
+            )
+            .unwrap();
+            let targets =
+                server_targets(&BTreeMap::from([("left".into(), link.handle())])).unwrap();
+            let mode = targets["left"].control_mode;
+            assert!(!mode.supports_joint_moves());
+            assert!(!mode.supports_pose_moves());
+            assert_eq!(
+                hebbian_rua_compiler::compile(&job, &targets).is_ok(),
+                access == PlantAccess::Commandable
+            );
+        }
     }
 
     #[test]

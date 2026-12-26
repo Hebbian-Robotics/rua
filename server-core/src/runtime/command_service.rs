@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 use hebbian_rua_controller::arm::{Rejection, rejection};
-use hebbian_rua_controller::control_link::{LinkHandle, SubmissionAuthority};
+use hebbian_rua_controller::control_link::{LinkHandle, PlantAccess, SubmissionAuthority};
 
 use super::admission::{AdmissionClosed, AdmissionState};
 use super::submissions::{
@@ -416,6 +416,16 @@ fn prepare_single_command(
             "Unknown arm".to_owned(),
         ))?
         .clone();
+    if matches!(
+        input.command,
+        ControlCommand::Enable | ControlCommand::ApproveRecovery
+    ) && link.plant_access() == PlantAccess::ObservationOnly
+    {
+        return Err(rejection(
+            hebbian_contracts::RejectionReason::InvalidTarget,
+            "This arm is observation-only".to_owned(),
+        ));
+    }
     let command = match input.command {
         ControlCommand::Stop => Command::Stop,
         ControlCommand::Enable => Command::Enable,

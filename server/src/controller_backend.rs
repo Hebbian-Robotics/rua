@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, ensure};
 use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_link::PlantAccess;
 use hebbian_rua_controller::control_loop::TrajectoryTracking;
 use hebbian_rua_controller::guard::GuardOutcome;
 use hebbian_rua_controller::plant::{
@@ -98,15 +99,28 @@ const BACKENDS: &[Backend] = &[
     },
 ];
 
+fn registered_backend(name: &str) -> Option<&'static Backend> {
+    BACKENDS.iter().find(|backend| backend.name == name)
+}
+
+pub(crate) fn plant_access(config: &ControllerConfig) -> PlantAccess {
+    match &config.backend {
+        None => PlantAccess::Commandable,
+        Some(selection) if registered_backend(&selection.name).is_some_and(Backend::is_powered) => {
+            PlantAccess::Commandable
+        }
+        // WHY: A remote driver unknown to the server has no verified write capability.
+        Some(_) => PlantAccess::ObservationOnly,
+    }
+}
+
 fn backend_for(config: &ControllerConfig) -> anyhow::Result<Option<&'static Backend>> {
     let Some(selection) = &config.backend else {
         return Ok(None);
     };
     let name = selection.name.as_str();
-    let backend = BACKENDS
-        .iter()
-        .find(|backend| backend.name == name)
-        .with_context(|| format!("Unknown controller backend {name:?}"))?;
+    let backend =
+        registered_backend(name).with_context(|| format!("Unknown controller backend {name:?}"))?;
     if backend.is_powered() {
         ensure!(
             config.guard.is_some() && config.enable_checks.is_some(),

@@ -122,6 +122,7 @@ class JobGripper(BaseModel):
 class ArmControlMode(StrEnum):
     planned_ik = "planned_ik"
     learned_policy = "learned_policy"
+    gripper_only = "gripper_only"
     observation_only = "observation_only"
 
 

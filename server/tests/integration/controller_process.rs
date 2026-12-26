@@ -1228,43 +1228,45 @@ async fn run_grouped_test_simulator(
 async fn verify_observation_only_job_refusal(
     client: &hebbian_rua::RuaClient,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use hebbian_contracts::{ArmCommand, ExecutionFailure, Job, JobRunPhase, JobStep, MoveGoal};
-    let motion = client
-        .run_job(
-            Job {
-                steps: vec![JobStep::single(
-                    "arm",
-                    ArmCommand::Move {
-                        goal: MoveGoal::Joints {
-                            joints: vec![0.2, -0.4, 0.5, 0.0, 0.0],
-                        },
-                        at_seconds: None,
-                        gripper_opening: None,
-                        max_joint_speed: None,
-                        max_joint_acceleration: None,
-                        max_joint_jerk: None,
-                        waypoints: Vec::new(),
-                    },
-                )],
+    use hebbian_contracts::{ArmCommand, Job, JobStep, MoveGoal};
+    let description = client.describe_robot().await?;
+    let capabilities = &description.arms["arm"];
+    assert!(!capabilities.supports_joint_moves);
+    assert!(!capabilities.supports_pose_moves);
+    assert!(capabilities.has_gripper);
+
+    for command in [
+        ArmCommand::Move {
+            goal: MoveGoal::Joints {
+                joints: vec![0.2, -0.4, 0.5, 0.0, 0.0],
             },
-            "Verify observation-only operation".into(),
-        )
-        .await?;
-    assert!(
-        matches!(
-            motion.phase,
-            JobRunPhase::Stopped {
-                failure: ExecutionFailure::Preparation {
-                    reason: hebbian_contracts::RejectionReason::NotEnabled,
-                    ..
-                } | ExecutionFailure::Admission {
-                    reason: hebbian_contracts::RejectionReason::NotEnabled,
-                    ..
-                }
-            }
-        ),
-        "{motion:?}"
-    );
+            at_seconds: None,
+            gripper_opening: None,
+            max_joint_speed: None,
+            max_joint_acceleration: None,
+            max_joint_jerk: None,
+            waypoints: Vec::new(),
+        },
+        ArmCommand::Gripper {
+            gripper_opening: 0.5,
+            max_joint_speed: None,
+        },
+        ArmCommand::Rehome,
+    ] {
+        let refusal = client
+            .run_job(
+                Job {
+                    steps: vec![JobStep::single("arm", command)],
+                },
+                "Verify observation-only operation".into(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            refusal.to_string().contains("observation-only"),
+            "{refusal}"
+        );
+    }
     Ok(())
 }
 

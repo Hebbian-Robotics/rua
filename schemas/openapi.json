@@ -592,6 +592,7 @@
         "enum": [
           "planned_ik",
           "learned_policy",
+          "gripper_only",
           "observation_only"
         ],
         "type": "string"

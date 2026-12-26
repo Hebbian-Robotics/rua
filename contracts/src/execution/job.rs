@@ -389,7 +389,20 @@ pub struct CompilationTarget {
 pub enum ArmControlMode {
     PlannedIk,
     LearnedPolicy,
+    GripperOnly,
     ObservationOnly,
+}
+
+impl ArmControlMode {
+    #[must_use]
+    pub fn supports_joint_moves(self) -> bool {
+        matches!(self, Self::PlannedIk)
+    }
+
+    #[must_use]
+    pub fn supports_pose_moves(self) -> bool {
+        matches!(self, Self::PlannedIk | Self::LearnedPolicy)
+    }
 }
 
 /// A structural diagnostic located in the submitted source.
