@@ -25,6 +25,7 @@ from hebbian_rua.client.contract.server_api import (
     PreparationFailure,
     RejectionReason,
 )
+from hebbian_rua.observation import serve_observations
 
 
 def available_port() -> int:
@@ -240,6 +241,7 @@ def check_live_installation(server_binary: str) -> None:
 
 def main() -> None:
     assert callable(RuaClient)
+    assert callable(serve_observations)
     for command in (
         ["state", "--help"],
         ["debug", "traces", "--help"],

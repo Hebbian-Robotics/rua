@@ -17,6 +17,7 @@ from hebbian_rua.client.contract.server_api import (
     PosePreviewCandidate,
     PreviewPose,
     RejectionReason,
+    RobotReadiness,
 )
 from tests.fixture_server import (
     REPOSITORY_ROOT,
@@ -92,15 +93,24 @@ async def verify_observations(
             return (
                 observed.feedback_fresh
                 and observed.mode == ControlGroupMode.reconnected
+                and robot.readiness == RobotReadiness.ready
             )
 
         description = (await client.describe_robot()).control_groups["bench"]
+        assert description.profile == "two-axis-head"
         assert description.joint_names == ["pan", "tilt"]
         assert not description.supports_joint_moves
         assert not description.supports_pose_moves
-        assert not description.has_gripper
-        assert not await lost_feedback()
-        assert (await group.state()).measured_joints == [0.125, -0.25]
+        assert description.gripper_access is None
+        [robot] = await client.list_robots()
+        assert robot.readiness == RobotReadiness.ready
+        [observed] = robot.control_groups
+        assert observed.feedback_fresh
+        assert observed.capabilities == description
+        initial = await group.state()
+        assert initial.sampled_unix_nano is not None
+        assert initial.measured_joints == [0.125, -0.25]
+        assert initial.tool is not None
         await verify_preview([0.125, -0.25])
         refused = await group.enable()
         assert not refused.completed
@@ -111,11 +121,16 @@ async def verify_observations(
         driver.send_signal(signal.SIGSTOP)
         try:
             await wait_until_async(lost_feedback)
-            await client.wait_for_state(
+            outage = await client.wait_for_state(
                 lambda state: (
                     state.control_groups[0].mode == ControlGroupMode.disconnected
                 )
             )
+            [disconnected] = outage.control_groups
+            assert disconnected.sampled_unix_nano is None
+            assert disconnected.tool is None
+            [offline] = await client.list_robots()
+            assert offline.readiness == RobotReadiness.offline
             assert controller_pid(server.process.pid) == controller
             await same_session()
             [stale] = (await group.preview_poses([candidate])).results
@@ -130,6 +145,8 @@ async def verify_observations(
             lambda state: state.control_groups[0].mode == ControlGroupMode.reconnected
         )
         [measured] = state.control_groups
+        assert measured.sampled_unix_nano is not None
+        assert measured.tool is not None
         assert measured.measured_joints == [-0.5, 0.25]
         assert measured.commanded_joints is None
         await verify_preview([-0.5, 0.25])

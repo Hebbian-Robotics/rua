@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal, Never
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 __all__ = ["Observation", "capture_time_ns", "serve_observations"]
 
@@ -45,6 +45,26 @@ class _Description(BaseModel):
     joint_names: list[str] = Field(min_length=1)
     effort_unit: _EffortUnit
     has_gripper: bool
+
+    @field_validator("joint_names")
+    @classmethod
+    def validate_joint_names(cls, joint_names: list[str]) -> list[str]:
+        if len(set(joint_names)) != len(joint_names) or any(
+            not name.strip() for name in joint_names
+        ):
+            raise ValueError("Expected unique nonempty joint names")
+        return joint_names
+
+    def validate_observation(self, sample: Observation) -> None:
+        vectors = (
+            sample.positions_radians,
+            sample.velocities_radians_per_second,
+            sample.efforts,
+        )
+        if any(len(vector) != len(self.joint_names) for vector in vectors):
+            raise ValueError("Expected one position, velocity and effort per joint")
+        if (sample.gripper_radians is not None) != self.has_gripper:
+            raise ValueError("Observation does not match the configured gripper")
 
 
 class _Hello(BaseModel):
@@ -131,15 +151,7 @@ def _serve_controller(
         sample = read()
         if not requested_at <= sample.captured_monotonic_ns <= capture_time_ns():
             raise ValueError("The driver must acquire a new observation on each read")
-        vectors = (
-            sample.positions_radians,
-            sample.velocities_radians_per_second,
-            sample.efforts,
-        )
-        if any(len(vector) != len(description.joint_names) for vector in vectors):
-            raise ValueError("Expected one position, velocity and effort per joint")
-        if (sample.gripper_radians is not None) != description.has_gripper:
-            raise ValueError("Observation does not match the configured gripper")
+        description.validate_observation(sample)
         _send(stream, {**request.model_dump(mode="json"), **sample.model_dump()})
 
 
@@ -168,10 +180,6 @@ def serve_observations(
         effort_unit=effort_unit,
         has_gripper=has_gripper,
     )
-    if len(set(joint_names)) != len(joint_names) or any(
-        not name.strip() for name in joint_names
-    ):
-        raise ValueError("Expected unique nonempty joint names")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(socket_path))
         bound_socket = socket_path.lstat()

@@ -13,6 +13,8 @@ tilt model, controller assignment and Python driver. Two virtual dials in
 `angles.json` stand in for stationary, unloaded sensors. No hardware is needed.
 
 Use matching RUA SDK and server wheels that include this backend. The
+published 0.3.0 SDK predates `hebbian_rua.observation`. Until a release
+includes it, install a locally built SDK wheel as shown below. The
 [public Python release](releasing.md) contains the client and SDK. The
 server comes from your runtime provider. Self-hosters can produce the two
 components once from a [prepared checkout](install-from-source.md) with
@@ -73,13 +75,16 @@ mv bench/next.json bench/angles.json
 Repeat the state request after a cycle. For `bench`, `measured_joints`
 changes from `[0.125, -0.25]` to `[-0.5, 0.25]`. In the inventory,
 `control_groups[0].capabilities` reports `supports_joint_moves` and
-`supports_pose_moves` as false. The separate `can_control` flag describes
-the credential's scope.
+`supports_pose_moves` as false and `gripper_access` as null. A healthy
+observer reports `ready` with its motors disabled. The separate `can_control`
+flag describes the credential's scope.
 
 Stop the driver with Ctrl+C and check `/v1/robots` again after the
 controller's failure grace period. `feedback_fresh` becomes
-false. The state may still include the last trusted angles in `disconnected`
-mode. Restart the driver and verify fresh measurements resume. Stop the
+false and the robot reports `offline`. In `disconnected` mode, the last
+trusted angles may remain visible for diagnosis. The measurement timestamp
+and tool pose are null and RUA refuses pose previews. Restart the driver
+and verify fresh measurements resume. Stop the
 driver and server with Ctrl+C when finished.
 
 ## Package a driver
