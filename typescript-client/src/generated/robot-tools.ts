@@ -34,8 +34,6 @@ export const robotToolSpecifications = [
                 required: ["gripper_opening"],
               },
             ],
-            description:
-              "A control group command can move, set a gripper opening, or return to the saved home pose.\nA move with a gripper opening starts both resources together.\nThe compiler validates the opening and motion limits with step and control group context.",
             properties: {
               at_seconds: {
                 anyOf: [

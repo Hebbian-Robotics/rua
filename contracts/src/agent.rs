@@ -734,10 +734,11 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
         .find(|variant| variant["properties"].get("goal").is_some())
         .ok_or("move action")?
         .clone();
+    // WHY: The command enum describes every action, including rehome.
+    // The tool description already covers the actions selected for this job.
     let action_fields = action.as_object_mut().ok_or("move action schema")?;
     action_fields.remove("required");
     action_fields.remove("title");
-    action_fields.insert("description".into(), source["description"].clone());
     let properties = action["properties"]
         .as_object_mut()
         .ok_or("action properties")?;
@@ -938,6 +939,12 @@ mod sequence_configuration_tests {
         assert!(single.description.contains("without stopping"));
         assert!(!single.description.contains("gripper_opening"));
         assert!(!single.description.contains("single-group step"));
+        let step = &single.parameters["properties"]["steps"]["items"];
+        assert!(
+            step["description"]
+                .as_str()
+                .is_none_or(|text| !text.contains("gripper") && !text.contains("home"))
+        );
 
         let named = RobotToolCapability::Job(JobToolConfiguration {
             scope: JobScope::NamedControlGroups(vec!["left".into(), "right".into()]),
