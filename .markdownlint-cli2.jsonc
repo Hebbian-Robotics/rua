@@ -6,6 +6,7 @@
     "**/wheel-data/**",
     "dist/**",
     "target/**",
+    "firmware/esp32/.embuild/**",
     "licenses/**",
     ".cache/**",
     ".pytest_cache/**"
