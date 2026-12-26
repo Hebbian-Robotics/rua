@@ -57,16 +57,10 @@ runs:
         if [[ "$INSTALL_MEDIA_TOOLS" == true ]]; then
           packages+=(pkg-config)
         fi
-        if [[ "$INSTALL_FFMPEG" == true ]] && { ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; }; then
-          brew update
-          packages+=(ffmpeg)
+        if [[ "$INSTALL_FFMPEG" == true ]]; then
+          bash "$GITHUB_ACTION_PATH/ensure-macos-ffmpeg.sh"
         fi
         brew install "${packages[@]}"
-        if [[ "$INSTALL_FFMPEG" == true ]] && ! command -v ffprobe >/dev/null; then
-          ffmpeg_bin="$(brew --prefix ffmpeg)/bin"
-          test -x "$ffmpeg_bin/ffprobe"
-          echo "$ffmpeg_bin" >> "$GITHUB_PATH"
-        fi
         {
           echo 'CC=clang'
           echo 'CXX=clang++'
