@@ -15,12 +15,17 @@ fn isometry(pose: &Pose) -> Isometry3<f64> {
     )
 }
 
+#[derive(Clone, Copy)]
+struct DrivenRotation {
+    slot: usize,
+    axis: Unit<Vector3<f64>>,
+}
+
 struct JointNode {
     parent: usize,
     child: usize,
     origin: Isometry3<f64>,
-    axis: Vector3<f64>,
-    slot: Option<usize>,
+    rotation: Option<DrivenRotation>,
     fixed: bool,
 }
 
@@ -85,12 +90,7 @@ impl Robot {
             .enumerate()
             .map(|(index, name)| (name.clone(), index))
             .collect();
-        let slot_of: HashMap<&str, usize> = driven_joints
-            .iter()
-            .enumerate()
-            .map(|(slot, name)| (name.as_str(), slot))
-            .collect();
-        ensure_driven_joints_rotate(&description.joints, driven_joints)?;
+        let rotations = driven_rotations(&description.joints, driven_joints)?;
 
         let mut unordered = Vec::new();
         for joint in &description.joints {
@@ -104,19 +104,13 @@ impl Robot {
                 joint.joint_type,
                 JointType::Revolute | JointType::Continuous
             );
-            let axis = Vector3::new(joint.axis.xyz[0], joint.axis.xyz[1], joint.axis.xyz[2]);
             unordered.push((
                 JointNode {
                     parent,
                     child,
                     origin: isometry(&joint.origin),
-                    axis,
+                    rotation: rotations.get(joint.name.as_str()).copied(),
                     fixed: joint.joint_type == JointType::Fixed,
-                    slot: if movable {
-                        slot_of.get(joint.name.as_str()).copied()
-                    } else {
-                        None
-                    },
                 },
                 joint.name.clone(),
                 movable,
@@ -148,7 +142,7 @@ impl Robot {
             };
         }
         let moving_links: Vec<usize> = (0..links.len())
-            .filter(|link| rides_on[*link].is_some_and(|joint| ordered[joint].0.slot.is_some()))
+            .filter(|link| rides_on[*link].is_some_and(|joint| ordered[joint].0.rotation.is_some()))
             .collect();
 
         let directory = urdf.parent().unwrap_or_else(|| Path::new("."));
@@ -179,10 +173,10 @@ impl Robot {
         }
         let mut poses = vec![Isometry3::identity(); self.links.len()];
         for node in &self.nodes {
-            let motion = match node.slot {
-                Some(slot) => Isometry3::from_parts(
+            let motion = match node.rotation {
+                Some(DrivenRotation { slot, axis }) => Isometry3::from_parts(
                     Translation3::identity(),
-                    UnitQuaternion::from_axis_angle(&Unit::new_normalize(node.axis), joints[slot]),
+                    UnitQuaternion::from_axis_angle(&axis, joints[slot]),
                 ),
                 None => Isometry3::identity(),
             };
@@ -211,8 +205,8 @@ impl Robot {
         let mut origins = Vec::new();
         for node in &self.nodes {
             let origin = fixed_poses[node.parent].map(|parent| parent * node.origin);
-            if let (Some(slot), Some(origin)) = (node.slot, origin) {
-                origins.push((slot, origin.translation.vector.into()));
+            if let (Some(rotation), Some(origin)) = (node.rotation, origin) {
+                origins.push((rotation.slot, origin.translation.vector.into()));
             }
             fixed_poses[node.child] = origin.filter(|_| node.fixed);
         }
@@ -226,8 +220,8 @@ impl Robot {
         // distance from each ancestor joint axis in every configuration.
         for node in self.nodes.iter().rev() {
             if node.child == link {
-                if let Some(slot) = node.slot {
-                    reach[slot] = Some(radius);
+                if let Some(rotation) = node.rotation {
+                    reach[rotation.slot] = Some(radius);
                 }
                 radius += node.origin.translation.vector.norm();
                 link = node.parent;
@@ -256,11 +250,11 @@ impl Robot {
         let mut slots = Vec::new();
         for node in path {
             fixed *= node.origin;
-            if let Some(slot) = node.slot {
+            if let Some(DrivenRotation { slot, axis }) = node.rotation {
                 slots.push(slot);
                 joints.push(ChainJoint {
                     before: fixed,
-                    axis: Unit::new_normalize(node.axis),
+                    axis,
                 });
                 fixed = Isometry3::identity();
             }
@@ -366,17 +360,18 @@ impl Robot {
     }
 }
 
-// CONSTRAINT: A driven prismatic or fixed joint would be posed as serverary and make the
-// table guard check the wrong geometry.
-fn ensure_driven_joints_rotate(
+// INVARIANT: Geometry checks and the serial chain use the same validated rotation for each slot.
+fn driven_rotations<'a>(
     joints: &[urdf_rs::Joint],
-    driven_joints: &[String],
-) -> anyhow::Result<()> {
-    for name in driven_joints {
-        let joint = joints
-            .iter()
-            .find(|joint| &joint.name == name)
+    driven_joints: &'a [String],
+) -> anyhow::Result<HashMap<&'a str, DrivenRotation>> {
+    let mut rotations = HashMap::new();
+    for (slot, name) in driven_joints.iter().enumerate() {
+        let mut matching = joints.iter().filter(|joint| &joint.name == name);
+        let joint = matching
+            .next()
             .ok_or_else(|| anyhow!("The URDF has no joint {name}"))?;
+        ensure!(matching.next().is_none(), "The URDF repeats joint {name}");
         ensure!(
             matches!(
                 joint.joint_type,
@@ -385,8 +380,18 @@ fn ensure_driven_joints_rotate(
             "Driven joint {name} is {:?}; only revolute and continuous joints can be driven",
             joint.joint_type
         );
+        let axis = Vector3::new(joint.axis.xyz[0], joint.axis.xyz[1], joint.axis.xyz[2]);
+        let (axis, _) = Unit::try_new_and_get(axis, 0.0)
+            .filter(|(_, norm)| norm.is_finite())
+            .ok_or_else(|| anyhow!("Driven joint {name} needs a finite, nonzero rotation axis"))?;
+        ensure!(
+            rotations
+                .insert(name.as_str(), DrivenRotation { slot, axis })
+                .is_none(),
+            "Driven joint {name} is assigned to multiple slots"
+        );
     }
-    Ok(())
+    Ok(rotations)
 }
 
 fn collision_shapes(
@@ -541,6 +546,28 @@ mod tests {
             .expect("a prismatic joint cannot be driven")
             .to_string();
         assert!(message.contains("only revolute"), "{message}");
+    }
+
+    #[test]
+    fn invalid_driven_axes_are_refused_before_geometry_checks() {
+        let path = std::env::temp_dir().join(format!("pivot-{}.urdf", std::process::id()));
+        for axis in ["0 0 0", "NaN 0 0", "0 1e308 0"] {
+            let urdf = format!(
+                r#"<robot name="turntable">
+              <link name="base"/><link name="plate"/>
+              <joint name="spin" type="continuous"><parent link="base"/><child link="plate"/>
+                <axis xyz="{axis}"/></joint>
+            </robot>"#
+            );
+            std::fs::write(&path, urdf).unwrap();
+            let refused = Robot::load(&path, &["spin".to_owned()]).err();
+            let _ = std::fs::remove_file(&path);
+            let message = refused.expect("invalid rotation was accepted").to_string();
+            assert!(
+                message.contains("spin") && message.contains("rotation axis"),
+                "{message}"
+            );
+        }
     }
 
     #[test]
