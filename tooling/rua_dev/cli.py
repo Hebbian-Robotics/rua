@@ -8,6 +8,7 @@ from typing import Annotated
 
 from cyclopts import App, Parameter
 
+from rua_dev.control_group_migration import migrate_control_groups
 from rua_dev.models import SdkTarget, ValidationLane, WheelComponent
 
 
@@ -105,6 +106,10 @@ def create_app() -> App:
     )
     app.command(package_app)
     app.command(setup, help="Prepare pinned robot assets for source development.")
+    app.command(
+        migrate_control_groups,
+        help="Check offline data for the control group upgrade. Supply --output to write a new copy.",
+    )
     app.command(test_rust, help="Run Rust workspace tests and doctests.")
     app.command(check_architecture, help="Check Rust production dependency boundaries.")
     app.command(
