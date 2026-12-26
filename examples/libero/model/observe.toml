@@ -1,0 +1,12 @@
+extends = "panda"
+name = "libero-observe"
+description = "Observe the simulated Panda while LIBERO owns its actions."
+driver = "backend"
+urdf = "panda.urdf"
+
+[backends.panda]
+name = "external_observation"
+settings = { endpoint = "PANDA" }
+
+[control]
+frequency_hertz = 5

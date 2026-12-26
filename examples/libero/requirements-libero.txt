@@ -1,0 +1,15 @@
+# Environment-only dependencies used by this example on CPython 3.11.
+bddl==1.0.1
+easydict==1.15
+future==1.0.0
+gym==0.25.2
+h5py==3.16.0
+matplotlib==3.11.2
+mujoco==2.3.7
+numba==0.61.2
+numpy==1.26.4
+opencv-python==4.10.0.84
+pydantic==2.14.4
+pyyaml==6.0.5
+robosuite==1.4.0
+termcolor==3.4.0

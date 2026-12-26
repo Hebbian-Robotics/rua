@@ -1,0 +1,40 @@
+control_groups = ["panda"]
+urdf_naming = "plain"
+joint_names = [
+  "robot0_joint1", "robot0_joint2", "robot0_joint3", "robot0_joint4",
+  "robot0_joint5", "robot0_joint6", "robot0_joint7"
+]
+
+[control]
+loop_deadline_seconds = 0.35
+
+[effort]
+unit = "newton_metres"
+joint_effort_limits = [80, 80, 80, 80, 80, 12, 12]
+
+[surface_guard]
+enabled = false
+
+[tracking]
+following_lag_seconds = 0.35
+static_margin_radians = 0.015
+settled_error_radians = 0.0045
+settle_dwell_seconds = 0.15
+settle_timeout_seconds = 3
+
+[trajectory]
+acceleration_limit = 0.2
+jerk_limit = 2
+
+[motion]
+default_joint_speed = 0.04
+max_joint_speed = 0.05
+
+[enable]
+preflight_drift_limit_radians = 0.02
+enable_drift_limit_radians = 0.05
+
+[guard]
+heartbeat_timeout_seconds = 0.5
+poll_seconds = 0.05
+hold_limit_seconds = 30

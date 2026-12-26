@@ -3,6 +3,11 @@
 RUA controls a robot model. You choose, install and run the physics engine.
 No simulator, scene or renderer is included in `hebbian-rua`.
 
+The [LIBERO Panda example](../examples/libero/README.md) connects a
+seven-joint arm using the Python SDK. It shows both an
+[external observer](external-observation.md) for the benchmark's native
+controller and a `PlantConnection` for an alternate joint-position controller.
+
 Use [a real arm](getting-started.md) whenever available. Reserve a simulator
 profile for testing without hardware.
 

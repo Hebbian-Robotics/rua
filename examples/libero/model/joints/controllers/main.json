@@ -1,0 +1,14 @@
+{
+  "controller": "main",
+  "revision": 1,
+  "provisioning": {
+    "deployment": {"mode": "simulator"},
+    "control_groups": {
+      "panda": {
+        "source": "profile",
+        "profile": "joints.toml",
+        "profile_control_group": "panda"
+      }
+    }
+  }
+}

@@ -11,8 +11,11 @@ This audit covers the working tree at `acd9cb80` and the subsequent
 The live API now uses control groups. Follow the
 [upgrade guide](control-group-migration.md) to move a deployment and
 convert stored records before starting the new server.
-For current joint-only support, see the
-[turntable example](../examples/rotary_joint/README.md).
+Since the audit, control groups have gained per-group profiles and joint
+layouts, [joint-only motion](../examples/rotary_joint/README.md), and
+[independently installed observers](external-observation.md). The
+[LIBERO Panda example](../examples/libero/README.md) exercises both SDK
+interfaces in an external simulator.
 
 ## Reproduced failure at the audited revision
 
@@ -101,7 +104,7 @@ two groups without creating a third owner of the same actuators.
 
 ## Morphology and adapter boundaries
 
-| Boundary | What works today | What blocks the next robot |
+| Boundary | At the audited revision | Limitations identified in the audit |
 | --- | --- | --- |
 | [Profiles](../server/src/profile/mod.rs) | Local files, variable joint count, optional gripper | Required tool frame and jaw axis, even for a joint-only device |
 | [Geometry](../robot-geometry/src/robot.rs) | Revolute and continuous driven joints | Driven prismatic joints rejected. The tool path expects ordered arm slots, limiting branched models |
@@ -120,8 +123,9 @@ Feetech backend settings. Isolate those paths behind the vendor integration.
 Keep explicit profile selection independent of USB discovery. SO-101 test
 fixtures and the dedicated setup CLI can remain model-specific.
 
-For LIBERO, first try the arm chain and assess the finger model separately.
-A scalar angle cannot faithfully describe two sliding fingers. For RoboDojo,
+The LIBERO example keeps the two sliding fingers in the simulator.
+It reads joint feedback under the benchmark controller and runs position
+jobs with an alternate controller. For RoboDojo,
 exercise synchronized feedback from two groups in one scene. Both need
 benchmark-specific action conversion, reset and success evaluation outside
 the control loop. Neither experiment requires a powered hardware plugin.
@@ -184,5 +188,5 @@ The local migration check used two simulated groups named `arm` and `arms`.
 The previous server completed a synchronized move and a gripper step.
 On two starts of the upgraded server, the converted trace preserved the
 robot ID, run ID, command outcomes, synchronized move ID and literal names.
-Physical hardware, cloud deployment and benchmark integration still need
-independent verification.
+Physical hardware, cloud deployment and benchmark task performance still
+need independent verification.

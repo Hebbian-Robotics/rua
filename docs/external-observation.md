@@ -6,6 +6,9 @@ The vendor process owns the sensor, its libraries and its calibration.
 RUA never imports or launches the driver. The `external_observation` backend
 has no power, motion, gripper command or guard operations.
 
+The [LIBERO example](../examples/libero/README.md) uses this interface to
+read a seven-joint Panda while LIBERO retains its native controller.
+
 ## Try the two-axis example
 
 The [example package](../examples/external_observation) supplies a pan and

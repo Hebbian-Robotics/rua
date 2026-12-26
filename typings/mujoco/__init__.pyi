@@ -1,9 +1,12 @@
 # The subset of MuJoCo used by the simulator and its tests. The compiled
 # module's members are not visible to ty.
 from collections.abc import Sequence
-from enum import Enum
+from enum import Enum, IntEnum
 
 import numpy as np
+
+class mjtDisableBit(IntEnum):
+    mjDSBL_ACTUATION = 1024
 
 class mjtIntegrator(Enum):
     mjINT_EULER: int

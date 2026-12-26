@@ -1,0 +1,61 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- Local kinematic chain only. The simulator caps speed separately in its profile. -->
+<robot name="libero_panda">
+  <link name="robot0_link0" />
+  <link name="robot0_link1" />
+  <joint name="robot0_joint1" type="revolute">
+    <parent link="robot0_link0" />
+    <child link="robot0_link1" />
+    <origin xyz="0.0 0.0 0.333" rpy="0.0 0.0 0.0" />
+    <axis xyz="0.0 0.0 1.0" />
+    <limit lower="-2.8973" upper="2.8973" effort="80.0" velocity="1" />
+  </joint>
+  <link name="robot0_link2" />
+  <joint name="robot0_joint2" type="revolute">
+    <parent link="robot0_link1" />
+    <child link="robot0_link2" />
+    <origin xyz="0.0 0.0 0.0" rpy="-1.5707963267948966 0.0 0.0" />
+    <axis xyz="0.0 0.0 1.0" />
+    <limit lower="-1.7628" upper="1.7628" effort="80.0" velocity="1" />
+  </joint>
+  <link name="robot0_link3" />
+  <joint name="robot0_joint3" type="revolute">
+    <parent link="robot0_link2" />
+    <child link="robot0_link3" />
+    <origin xyz="0.0 -0.316 0.0" rpy="1.5707963267948966 0.0 0.0" />
+    <axis xyz="0.0 0.0 1.0" />
+    <limit lower="-2.8973" upper="2.8973" effort="80.0" velocity="1" />
+  </joint>
+  <link name="robot0_link4" />
+  <joint name="robot0_joint4" type="revolute">
+    <parent link="robot0_link3" />
+    <child link="robot0_link4" />
+    <origin xyz="0.0825 0.0 0.0" rpy="1.5707963267948966 0.0 0.0" />
+    <axis xyz="0.0 0.0 1.0" />
+    <limit lower="-3.0718" upper="-0.0698" effort="80.0" velocity="1" />
+  </joint>
+  <link name="robot0_link5" />
+  <joint name="robot0_joint5" type="revolute">
+    <parent link="robot0_link4" />
+    <child link="robot0_link5" />
+    <origin xyz="-0.0825 0.384 0.0" rpy="-1.5707963267948966 0.0 0.0" />
+    <axis xyz="0.0 0.0 1.0" />
+    <limit lower="-2.8973" upper="2.8973" effort="80.0" velocity="1" />
+  </joint>
+  <link name="robot0_link6" />
+  <joint name="robot0_joint6" type="revolute">
+    <parent link="robot0_link5" />
+    <child link="robot0_link6" />
+    <origin xyz="0.0 0.0 0.0" rpy="1.5707963267948966 0.0 0.0" />
+    <axis xyz="0.0 0.0 1.0" />
+    <limit lower="-0.0175" upper="3.7525" effort="12.0" velocity="1" />
+  </joint>
+  <link name="robot0_link7" />
+  <joint name="robot0_joint7" type="revolute">
+    <parent link="robot0_link6" />
+    <child link="robot0_link7" />
+    <origin xyz="0.088 0.0 0.0" rpy="1.5707963267948966 0.0 0.0" />
+    <axis xyz="0.0 0.0 1.0" />
+    <limit lower="-2.8973" upper="2.8973" effort="12.0" velocity="1" />
+  </joint>
+</robot>

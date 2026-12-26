@@ -1,0 +1,8 @@
+extends = "panda"
+name = "libero-joints"
+description = "RUA controls seven joints of a simulated Panda in a LIBERO scene."
+driver = "simulator"
+urdf = "panda.urdf"
+
+[control]
+frequency_hertz = 20
