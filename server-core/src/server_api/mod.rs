@@ -1,5 +1,6 @@
 mod history_http;
 mod http;
+mod http_error;
 mod http_state;
 mod job_http;
 mod model_assets;

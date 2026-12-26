@@ -6,35 +6,10 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use hebbian_contracts::{CompilationOutcome, CompiledJob, Job, SubmitJobRunRequest};
 
-use super::http::{HttpFailure, OPERATION_WAIT, request_status};
+use super::http::OPERATION_WAIT;
+use super::http_error::HttpFailure;
 use super::http_state::ServerHttpState;
 use crate::runtime::{JobCompilation, JobError, SessionAuthorization};
-
-impl From<JobError> for HttpFailure {
-    fn from(error: JobError) -> Self {
-        let status = match &error {
-            JobError::Request(request) => request_status(*request),
-            JobError::Unavailable(_) | JobError::HistoryUnavailable => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
-            JobError::Cancelled
-            | JobError::ConflictingRequest
-            | JobError::PreviouslyRejected(_)
-            | JobError::PreviouslySubmitted
-            | JobError::IncompatibleCompilation
-            | JobError::SessionRequired(_)
-            | JobError::ExecutionRefused(_) => StatusCode::CONFLICT,
-            JobError::MissingPurpose | JobError::InvalidDemonstrationLabel => {
-                StatusCode::BAD_REQUEST
-            }
-            JobError::MissingCompilation | JobError::NotRetained => StatusCode::NOT_FOUND,
-            JobError::Expired => StatusCode::GONE,
-            JobError::CompilationRejected(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            JobError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        };
-        (status, error.to_string())
-    }
-}
 
 fn internal_failure(error: impl std::fmt::Display) -> HttpFailure {
     (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
