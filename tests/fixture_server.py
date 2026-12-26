@@ -11,6 +11,7 @@ from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import httpx2
 import psutil
@@ -201,6 +202,7 @@ def server_process(
     executable: Path,
     *extra_arguments: str,
     profile: Path = MUJOCO_PROFILE,
+    mode: Literal["stand_in", "simulator"] = "stand_in",
     control_groups: tuple[str, ...] = (CONTROL_GROUP,),
     http_address: str = "127.0.0.1:0",
     work_directory: Path | None = None,
@@ -219,7 +221,7 @@ def server_process(
                     write_server_config(
                         Path(scratch) / "server.json",
                         profile,
-                        "stand_in",
+                        mode,
                         control_groups,
                     )
                 ),
