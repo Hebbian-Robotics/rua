@@ -156,31 +156,60 @@ actual acquisition with `capture_time_ns()`. Give the next step a new UUID,
 including after a reset. Leave the field unset for independent sensors
 or when the source cannot establish a match.
 
-The following function waits for two live readings with the same ID.
-Pass the previous ID to skip repeat snapshots of that frame.
+The SDK might always receive updates between the two reads. For example,
+one update contains left frame 4 and right frame 3. The next contains
+left frame 5 and right frame 4. Match the first left reading with the
+second right reading by ID. Keep just one previous update and discard it
+if either group loses its label or live feedback.
+
+This example uses groups named `left` and `right`. With a connected client,
+call `left, right = await next_pair(client)`. Pass `left.source_frame_id`
+as `previous` on the next call to skip repeat readings.
 
 ```python
+import asyncio
 from uuid import UUID
 
 from hebbian_rua import RuaClient
-from hebbian_rua.client.contract.server_api import RobotState
+from hebbian_rua.client.contract.server_api import ControlGroupState
+
+Pair = tuple[ControlGroupState, ControlGroupState]
 
 
-async def next_pair(client: RuaClient, previous: UUID | None = None) -> RobotState:
-    def matches(state: RobotState) -> bool:
-        frames = {
-            group.control_group: group.source_frame_id for group in state.control_groups
-        }
-        left = frames.get("left")
-        return left is not None and left != previous and left == frames.get("right")
-
-    return await client.wait_for_state(matches)
+async def next_pair(client: RuaClient, previous: UUID | None = None) -> Pair:
+    prior: Pair | None = None
+    async with asyncio.timeout(30):
+        while True:
+            cursor = client.change_stamp()
+            state = await client.state()
+            live = {
+                group.control_group: group
+                for group in state.control_groups
+                if group.source_frame_id is not None
+            }
+            if "left" in live and "right" in live:
+                left, right = live["left"], live["right"]
+                candidates = [(left, right)]
+                if prior is not None:
+                    prior_left, prior_right = prior
+                    candidates.extend([(prior_left, right), (left, prior_right)])
+                for candidate_left, candidate_right in candidates:
+                    frame = candidate_left.source_frame_id
+                    if frame != previous and frame == candidate_right.source_frame_id:
+                        return candidate_left, candidate_right
+                prior = left, right
+            else:
+                prior = None
+            await client.wait_for_change(cursor)
 ```
 
-RUA clears the ID in live state when feedback expires or disconnects.
-Matching depends on the source labeling its readings correctly. Readers
-can miss intermediate frames. Other groups continue reporting during
-an outage, and the controller never waits for a frame match.
+Use the pair for the measured values. Each reading keeps its original
+receipt time. Read the current state separately for command status and
+interlocks. RUA clears the ID when feedback expires or disconnects.
+Matching depends on correct source labels. Readers can miss frames, and
+the function raises `TimeoutError` if no pair arrives within 30 seconds.
+Other groups continue reporting during an outage, and the controller
+never waits for a match.
 
 ## Wire protocol v1
 
