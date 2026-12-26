@@ -15,9 +15,9 @@ and joint feedback. Neither attempts the task or reports a benchmark score.
 ## Run with existing installations
 
 Use Linux, OSMesa and matching RUA SDK and server builds with joint-only
-profiles, `external_observation`, `PlantConnection` and `gripper_access`.
-The published 0.3.0 Python wheel predates those interfaces. For a local
-build, follow the [wheel instructions](../../docs/external-observation.md#try-the-two-axis-example).
+profiles, `external_observation`, `PlantConnection`, `gripper_access` and
+per-group `effort_unit`. Build the wheels from the same checkout as this
+example using the [wheel instructions](../../docs/external-observation.md#try-the-two-axis-example).
 The example needs only the SDK and server wheels.
 
 Run from this directory in the SDK environment. To try it outside the
