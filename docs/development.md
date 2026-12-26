@@ -48,6 +48,7 @@ embedded builds use only the controller layer of the shared contracts.
 
 ```sh
 cargo test --locked -p hebbian-rua-controller --no-default-features
+cargo test --locked -p hebbian-rua-observation
 cargo test --locked -p hebbian-rua-simulator
 cargo check --locked -p hebbian-rua-so101 --no-default-features
 cargo test --locked -p hebbian-rua-so101 --features host

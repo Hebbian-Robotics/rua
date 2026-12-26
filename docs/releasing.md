@@ -93,7 +93,7 @@ project and verify the SDK imports, CLI help, and a connection to a separately b
 
 The [Publish workflow](../.github/workflows/publish.yml) opens a pull request
 to update the Python example pins and lockfiles after the wheel is available on
-PyPI. The Python validation lane checks that both example pins agree.
+PyPI. The Python validation lane checks that all Python examples pin the same SDK release.
 The TypeScript examples use the checkout's [workspace SDK](../pnpm-workspace.yaml).
 The pull request starts the `Check` workflow, and the release workflow enables
 squash auto-merge. Review and approve the pull request.

@@ -1878,6 +1878,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hebbian-rua-observation"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "hebbian-rua-contracts",
+ "hebbian-rua-controller",
+ "nix 0.32.0",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "hebbian-rua-python"
 version = "0.3.0"
 dependencies = [
@@ -1917,6 +1932,7 @@ dependencies = [
  "hebbian-rua-controller",
  "hebbian-rua-controller-cloud",
  "hebbian-rua-core",
+ "hebbian-rua-observation",
  "hebbian-rua-schema",
  "hebbian-rua-simulator",
  "hebbian-rua-so101",

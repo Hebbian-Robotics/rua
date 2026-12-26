@@ -61,9 +61,12 @@ def check_rust_architecture() -> None:
     hardware = {"hebbian-rua-so101", "hebbian-so101", "rustypot", "serialport"}
     host = {"ort", "tokio", "serialport"}
     check_minimal_dependencies(
-        "hebbian-rua-core", hardware | {"hebbian-rua-simulator", "axum", "recordings"}
+        "hebbian-rua-core",
+        hardware
+        | {"hebbian-rua-simulator", "hebbian-rua-observation", "axum", "recordings"},
     )
     check_minimal_dependencies("hebbian-rua-controller", host | hardware)
+    check_minimal_dependencies("hebbian-rua-observation", host | hardware)
     check_minimal_dependencies("hebbian-rua-simulator", host | hardware)
     check_minimal_dependencies("hebbian-rua-so101", host)
     subprocess.run(
@@ -94,6 +97,7 @@ def check_rust_architecture() -> None:
         ("controller/Cargo.toml", "controller"),
         ("controller-cloud/Cargo.toml", "controller"),
         ("adapters/so101/Cargo.toml", "adapter"),
+        ("adapters/observation/Cargo.toml", "adapter"),
         ("adapters/simulator/Cargo.toml", "adapter"),
         ("server-core/Cargo.toml", "server"),
         ("server/Cargo.toml", "server"),

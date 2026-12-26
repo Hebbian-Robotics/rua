@@ -34,6 +34,7 @@ use the [setup](../.agents/skills/rua-setup/SKILL.md),
 - [Connect USB or phone cameras](cameras.md) with LiveKit.
 - [Record and play back a session](recording.md) or [export history across robots](recording.md#export-history-across-robots).
 - [Connect a different simulator](simulators.md) to the RUA server.
+- [Read live joint feedback](external-observation.md) from a separately installed sensor driver.
 
 ## Understand and maintain RUA
 

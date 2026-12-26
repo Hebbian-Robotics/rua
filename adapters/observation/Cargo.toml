@@ -1,0 +1,25 @@
+[package]
+name = "hebbian-rua-observation"
+version = "0.3.0"
+edition = "2024"
+rust-version.workspace = true
+authors = ["Hebbian Robotics"]
+license = "MIT"
+description = "Read-only Unix socket driver for independent RUA feedback sources."
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+hebbian-contracts = { package = "hebbian-rua-contracts", path = "../../contracts", default-features = false }
+hebbian-rua-controller = { path = "../../controller", default-features = false }
+nix = { version = "0.32", features = ["time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+socket2 = "0.6"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

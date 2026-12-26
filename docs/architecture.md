@@ -214,7 +214,7 @@ Use a trusted network because reachable clients can issue a stop. See the
 | Server host | [Configuration](../server/src/serve.rs) and [server startup](../server/src/run.rs) | Connect each runtime to history, cameras, HTTP and controller supervisors |
 | Controller host | [Controller startup](../server/src/run/controller.rs) | Connect configured arms, run the motor loop and manage reconnection |
 | Motor controller | [Motor loop](../controller/src/control_loop/mod.rs) | Feedback, setpoints, protective checks and plant commands |
-| Plant adapters | [SO-101](../adapters/so101/src/lib.rs) and [simulator](../adapters/simulator/src/lib.rs) | Device settings, feedback and commands for each transport |
+| Plant adapters | [SO-101](../adapters/so101/src/lib.rs), [external observation](../adapters/observation/src/lib.rs) and [simulator](../adapters/simulator/src/lib.rs) | Device settings, feedback and supported commands for each transport |
 | Profile resolution | [Profile loader](../server/src/profile/mod.rs) | Models, per-arm hardware mapping and configured limits |
 | Robot geometry | [Geometry library](../robot-geometry/README.md) | Robot models, kinematics and collision queries used by the planner |
 | Camera access | [Server access](../server-access/README.md) | Camera credentials, token grants and invites |

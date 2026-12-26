@@ -125,6 +125,7 @@ jobs:
         run: bash tooling/source-doc-lint/install-ci.sh
       - run: uv run --no-sync rua-dev validate --lane python
       - run: uv lock --check --project examples/python
+      - run: uv lock --check --project examples/external_observation
       - if: ${{ hashFiles('examples/mujoco_sim/pyproject.toml') != '' }}
         run: uv lock --check --project examples/mujoco_sim
       - name: Check documented Python agent entry point

@@ -8,11 +8,12 @@ import sys
 import tempfile
 import threading
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx2
+import psutil
 
 from examples.mujoco_sim.control_group_config import ControlGroupConfig
 from hebbian_rua.client.contract.server_api import (
@@ -27,6 +28,16 @@ CONTROL_GROUP = "arm"
 MUJOCO_PROFILE = REPOSITORY_ROOT / "examples/mujoco_sim/profiles/single.toml"
 HTTP_ANNOUNCEMENT = "HTTP on "
 STOP_SECONDS = 10.0
+
+
+def controller_pid(server_pid: int) -> int | None:
+    with suppress(psutil.NoSuchProcess):
+        for child in psutil.Process(server_pid).children():
+            with suppress(psutil.NoSuchProcess):
+                arguments = child.cmdline()
+                if len(arguments) > 1 and arguments[1] == "controller":
+                    return child.pid
+    return None
 
 
 def write_server_config(

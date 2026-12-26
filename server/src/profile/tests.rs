@@ -280,6 +280,60 @@ fn a_feetech_arm_takes_its_limits_and_motors_from_its_calibration() {
 }
 
 #[test]
+fn external_observations_have_no_guard_and_cannot_join_a_powered_loop() -> anyhow::Result<()> {
+    use crate::controller_backend::PlantOptions;
+    use crate::controller_setup::ConfiguredControlGroup;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("sensor.toml");
+    std::fs::write(
+        &path,
+        r#"extends = "so101-sim-only-no-real-arm"
+driver = "backend"
+[backends.arm]
+name = "external_observation"
+settings = { endpoint = "SENSOR" }
+"#,
+    )?;
+    write_calibration(directory.path(), "arm");
+    let configured = |name: &str, profile: &str| -> anyhow::Result<ConfiguredControlGroup> {
+        let model = load_robot_profile(&bundled_profiles(), profile)?;
+        Ok(ConfiguredControlGroup {
+            name: name.parse()?,
+            config: controller_config(
+                &model,
+                "arm",
+                JointLimitSource::Calibration,
+                directory.path(),
+            )?,
+            config_path: directory.path().join(format!("{name}.json")),
+            adapter_serial: None,
+        })
+    };
+    let sensor = configured("sensor", path.to_str().unwrap())?;
+    assert!(sensor.config.guard.is_none() && sensor.config.enable_checks.is_none());
+    assert_eq!(
+        sensor.config.backend.as_ref().unwrap().settings,
+        serde_json::json!({"endpoint": "SENSOR", "effort_unit": "percent_of_rated_load"})
+    );
+    let groups = [sensor, configured("arm", "so101")?];
+    // ROBOT-SAFETY: Preparation only checks settings. Never open the devices.
+    let options = PlantOptions {
+        hardware: true,
+        socket_directory: None,
+        plant_lag_seconds: 0.0,
+    };
+    for group in &groups {
+        options.prepare(std::slice::from_ref(group), false, || false)?;
+    }
+    let Err(failure) = options.prepare(&groups, false, || false) else {
+        panic!("Accepted external observations alongside powered devices");
+    };
+    assert!(failure.to_string().contains("cannot share a controller"));
+    Ok(())
+}
+
+#[test]
 fn configuration_id_ignores_json_formatting_but_tracks_motor_calibration() -> anyhow::Result<()> {
     use crate::controller_bootstrap::local_configuration_id;
 

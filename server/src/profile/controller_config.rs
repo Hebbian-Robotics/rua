@@ -107,12 +107,16 @@ fn backend_config(
 ) -> anyhow::Result<Option<hebbian_contracts::BackendConfig>> {
     match &profile.driver {
         Driver::Simulator => Ok(None),
-        Driver::Backend(backends) => Ok(Some(
-            backends
+        Driver::Backend(backends) => {
+            let backend = backends
                 .get(control_group)
-                .context("Missing control group backend")?
-                .clone(),
-        )),
+                .context("Missing control group backend")?;
+            if backend.name == hebbian_rua_observation::BACKEND_NAME {
+                return hebbian_rua_observation::profile_backend(backend, profile.effort.unit)
+                    .map(Some);
+            }
+            Ok(Some(backend.clone()))
+        }
         Driver::Feetech(settings) => {
             let force = profile
                 .gripper
@@ -160,7 +164,9 @@ pub fn controller_config_input(
     let limits =
         control_group_joint_limits(profile, control_group, joint_limits, calibration_root)?;
     let backend = backend_config(profile, control_group, calibration_root)?;
-    let uses_hardware = backend.is_some();
+    let requires_guard = backend
+        .as_ref()
+        .is_some_and(crate::controller_backend::needs_power_settings);
     let config = ControllerConfigInput {
         urdf: std::fs::canonicalize(&profile.urdf)
             .with_context(|| format!("Cannot find the URDF {}", profile.urdf.display()))?
@@ -184,11 +190,11 @@ pub fn controller_config_input(
         backend,
         sim_plant: None,
         simulation_model: simulation_model_config(profile),
-        enable_checks: uses_hardware.then_some(EnableChecks {
+        enable_checks: requires_guard.then_some(EnableChecks {
             preflight_drift_limit_radians: profile.enable.preflight_drift_limit_radians,
             enable_drift_limit_radians: profile.enable.enable_drift_limit_radians,
         }),
-        guard: uses_hardware.then_some(GuardConfig {
+        guard: requires_guard.then_some(GuardConfig {
             heartbeat_timeout_seconds: profile.guard.heartbeat_timeout_seconds,
             poll_seconds: profile.guard.poll_seconds,
             hold_limit_seconds: profile.guard.hold_limit_seconds,

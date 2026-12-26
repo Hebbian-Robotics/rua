@@ -18,6 +18,7 @@ path = "src/main.rs"
 semver = "1"
 rmcp = { version = "3.15.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 hebbian-rua-controller = { path = "../controller", features = ["host"] }
+hebbian-rua-observation = { path = "../adapters/observation" }
 hebbian-rua-simulator = { path = "../adapters/simulator" }
 hebbian-rua-so101 = { path = "../adapters/so101", features = ["host"] }
 toml = "1.2"

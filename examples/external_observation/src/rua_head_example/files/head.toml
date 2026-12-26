@@ -1,0 +1,50 @@
+name = "two-axis-head"
+description = "Read-only virtual pan and tilt head"
+driver = "backend"
+control_groups = ["head"]
+urdf = "head.urdf"
+urdf_naming = "plain"
+joint_names = ["pan", "tilt"]
+tool_frame = "head"
+jaw_closing_axis = "x"
+
+[backends.head]
+name = "external_observation"
+settings = { endpoint = "HEAD" }
+
+[control]
+frequency_hertz = 10
+loop_deadline_seconds = 0.2
+
+[effort]
+unit = "newton_metres"
+joint_effort_limits = [1, 1]
+
+[surface_guard]
+enabled = false
+
+[tracking]
+following_lag_seconds = 0.1
+static_margin_radians = 0.1
+settled_error_radians = 0.05
+settle_dwell_seconds = 0.15
+settle_timeout_seconds = 2
+
+[trajectory]
+acceleration_limit = 5
+jerk_limit = 80
+
+[motion]
+default_joint_speed = 1
+max_joint_speed = 2
+
+# CONSTRAINT: The profile schema requires these sections. External observation
+# supplies neither enable checks nor a hardware guard to the controller.
+[enable]
+preflight_drift_limit_radians = 0.02
+enable_drift_limit_radians = 0.05
+
+[guard]
+heartbeat_timeout_seconds = 0.5
+poll_seconds = 0.05
+hold_limit_seconds = 30

@@ -67,6 +67,7 @@ members = [
     "tooling",
 ]
 exclude = [
+    "examples/external_observation",
     "examples/python",
     "examples/mujoco_sim",
 ]

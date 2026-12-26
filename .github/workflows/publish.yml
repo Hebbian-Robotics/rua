@@ -525,9 +525,11 @@ jobs:
         run: |
           version="${RELEASE_TAG#v}"
           sed -i -E "s/\"hebbian-rua==[^\"]+\"/\"hebbian-rua==${version}\"/" \
-            examples/python/pyproject.toml examples/mujoco_sim/pyproject.toml
+            examples/python/pyproject.toml examples/mujoco_sim/pyproject.toml \
+            examples/external_observation/pyproject.toml
           env -u UV_EXCLUDE_NEWER uv lock --project examples/python
           env -u UV_EXCLUDE_NEWER uv lock --project examples/mujoco_sim
+          env -u UV_EXCLUDE_NEWER uv lock --project examples/external_observation
       - name: Open the example pin pull request and queue auto-merge
         env:
           GH_TOKEN: ${{ secrets.PIN_EXAMPLES_TOKEN }}

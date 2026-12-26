@@ -1,6 +1,7 @@
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use hebbian_rua_controller::control_link::Link;
@@ -93,11 +94,26 @@ impl PlantOptions {
                         })?;
                     Ok((control_group, backend))
                 })
-                .collect::<anyhow::Result<_>>()?;
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            // ROBOT-SAFETY: An external observer's timing and measurements cannot
+            // participate in powered control or collision checks for powered devices.
+            ensure!(
+                !bindings
+                    .iter()
+                    .any(|(_, backend)| backend.name == hebbian_rua_observation::BACKEND_NAME)
+                    || !bindings.iter().any(|(_, backend)| backend.is_powered()),
+                "External observations cannot share a controller with powered devices"
+            );
+            // CONSTRAINT: The loop reads every group sequentially before issuing commands.
+            let cycle_budget = control_groups
+                .iter()
+                .map(|group| group.config.cycle_budget())
+                .fold(hebbian_contracts::MAX_LIVE_FEEDBACK_AGE, Duration::min);
             return Ok(PlantStartup::Hardware(HardwareGroup {
                 report_control_group: first.name.as_str(),
                 bindings,
                 control,
+                read_budget: cycle_budget / u32::try_from(control_groups.len())?,
             }));
         }
         Ok(PlantStartup::Ready(no_physics_setups(
@@ -112,6 +128,7 @@ pub(crate) struct HardwareGroup<'a> {
     pub report_control_group: &'a str,
     bindings: Vec<(&'a ConfiguredControlGroup, &'static Backend)>,
     control: Arc<MotionAuthority>,
+    read_budget: Duration,
 }
 
 impl HardwareGroup<'_> {
@@ -120,7 +137,7 @@ impl HardwareGroup<'_> {
             .iter()
             .map(|(control_group, backend)| {
                 let plant = backend
-                    .open(&control_group.config, &control_group.config_path)
+                    .open(control_group, self.read_budget)
                     .with_context(|| {
                         format!("Control group {} hardware", control_group.name.as_str())
                     })?;

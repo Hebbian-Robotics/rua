@@ -36,6 +36,7 @@ exclude = [
 [public_interface]
 directories = [
     "hebbian_rua/client",
+    "hebbian_rua/observation.py",
     "hebbian_rua/simulator",
     "typescript-client",
     "sdk",

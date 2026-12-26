@@ -9,7 +9,7 @@ from packaging.version import Version
 
 def check_example_pins(repository: Path) -> None:
     versions: dict[str, Version] = {}
-    for example in ("python", "mujoco_sim"):
+    for example in ("python", "mujoco_sim", "external_observation"):
         manifest = repository / "examples" / example / "pyproject.toml"
         if not manifest.is_file():
             continue
@@ -49,6 +49,7 @@ def check_release_versions(repository: Path, *, tag: str | None = None) -> None:
         "server": ("server/Cargo.toml", "package"),
         "compiler": ("compiler/Cargo.toml", "package"),
         "controller": ("controller/Cargo.toml", "package"),
+        "observation-adapter": ("adapters/observation/Cargo.toml", "package"),
         "simulator-adapter": ("adapters/simulator/Cargo.toml", "package"),
         "so101-adapter": ("adapters/so101/Cargo.toml", "package"),
         "server-core": ("server-core/Cargo.toml", "package"),

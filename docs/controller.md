@@ -322,6 +322,10 @@ Read-only groups still reject motion regardless of their model.
 
 ## Adding an arm backend
 
+For live read-only feedback, use the
+[external observation protocol](external-observation.md). Vendor drivers
+can run outside the checkout with an installed server.
+
 Start with the [robot integration layout](../robots/README.md#adding-a-model).
 Put the device implementation in a crate under [adapters](../adapters).
 Depend on the [controller](../controller/Cargo.toml) and register the backend

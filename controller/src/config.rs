@@ -225,6 +225,11 @@ impl ControllerConfig {
 
     #[must_use]
     #[cfg(feature = "host")]
+    pub fn cycle_budget(&self) -> Duration {
+        self.control_timing.period.min(self.control_timing.deadline)
+    }
+
+    #[must_use]
     pub fn server_joint_names(&self) -> &[String] {
         self.server.as_ref().map_or_else(
             || {

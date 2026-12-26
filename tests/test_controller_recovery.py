@@ -25,22 +25,13 @@ from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
     CONTROL_GROUP,
     MUJOCO_PROFILE,
+    controller_pid,
     robot_url,
     server_process,
     wait_until_server_live,
     write_server_config,
 )
 from tests.fixture_wait import wait_for_value, wait_until, wait_until_async
-
-
-def controller_pid(server_pid: int) -> int | None:
-    with contextlib.suppress(psutil.NoSuchProcess):
-        for child in psutil.Process(server_pid).children():
-            with contextlib.suppress(psutil.NoSuchProcess):
-                arguments = child.cmdline()
-                if len(arguments) > 1 and arguments[1] == "controller":
-                    return child.pid
-    return None
 
 
 @pytest.mark.server

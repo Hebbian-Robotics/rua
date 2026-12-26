@@ -15,7 +15,9 @@ For a private model, point the [server configuration](../docs/controller.md)
 at a local TOML profile. Keep the URDF and meshes with the profile. If an
 existing backend fits, you can keep these files outside RUA. A custom
 [simulator adapter](../docs/simulators.md) can also run outside RUA.
-A new hardware driver currently requires a server build.
+An [external observation driver](../docs/external-observation.md) supplies
+live joint feedback without rebuilding RUA. A new powered hardware backend
+still requires a server build.
 
 ### Contributing a bundled model
 
@@ -47,23 +49,11 @@ Keep driver identity, controller membership and synchronized moves separate.
 
 ### First milestone — live feedback
 
-Register one general observation backend in the
-[server registry](../server/src/controller_backend.rs). Implement it as an
-[ObservationSource](../controller/src/plant.rs) that connects to a local
-Unix socket. Keep the simulator protocol separate because physical sensors
-produce measurements independently of simulation steps.
-
-1. Before accepting samples, compare protocol version, group identity, ordered
-   joint names, units and gripper configuration against the resolved profile.
-2. Request a fresh measurement for each read. Match replies to the current
-   connection and request. Reject duplicates, stale samples, nonfinite values
-   and wrong vector lengths. Bound each read by the controller cycle budget
-   so a stalled driver cannot block feedback indefinitely.
-3. Surface a failed read through the existing controller failure path.
-   Preserve [lifecycle ownership](../docs/architecture.md#lifecycle-ownership).
-   The driver cannot end a session or resume a job.
-4. Provide a Python helper and a runnable external example. Keep the wire
-   contract versioned so drivers in other languages can interoperate.
+The [registered observation backend](../adapters/observation/src/lib.rs)
+connects to a vendor process over a local Unix socket. Follow the
+[driver guide and wire protocol](../docs/external-observation.md) to install
+the two-axis example or package another sensor. Physical sensors produce
+measurements independently of simulation steps.
 
 Verify from an installed distribution outside the checkout. Move an unpowered
 joint and check that the state API follows it. Swap two joint names and
