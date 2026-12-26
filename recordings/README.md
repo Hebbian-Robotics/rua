@@ -13,7 +13,7 @@ recordings because the archive could not be read.
 
 The archive stores H.264 video as `foxglove.CompressedVideo` on
 `/cameras/<camera>/video` and measured joints as ROS 2
-`sensor_msgs/msg/JointState` on `/arms/<arm>/joint_states`. The
+`sensor_msgs/msg/JointState` on `/<name>/joint_states`. The
 [archive writer](../livekit-cameras/src/recorder/archive.rs) owns the encodings.
 
 Every finalized recording includes a `/recording/status` message with the
@@ -22,7 +22,20 @@ opening a finalized file.
 
 Use `/server/job_runs` for job run IDs, steps, and outcomes,
 `/server/command_records` for admitted commands and streamed target updates,
-and `/server/control/<arm>` for controller samples.
+and `/server/control/<arm>` for controller samples. The
+`/<name>/commanded_positions` topic contains a JSON `position` array
+only when the controller sent a joint setpoint, at the sample's emission
+time. Measured positions remain on the joint state topic.
+
+The namespace is the configured name. For example, an arm named
+`left` records `/left/joint_states` and
+`/left/commanded_positions`. The measured state uses ROS 2 JointState.
+The sent setpoints use the recorder's JSON payload. Older recordings
+can carry measured state at `/arms/<name>/joint_states`. Readers of
+mixed archives should select the topic present in each file.
+
+A recording session can include multiple jobs or none. Job events describe
+execution history. Dataset pipelines choose training intervals independently.
 
 Joint positions are in radians and velocities in radians per second. Effort
 uses the hardware profile’s units. Unreported velocity or effort arrays are

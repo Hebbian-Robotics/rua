@@ -451,7 +451,7 @@ fn verify_recording(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let joint_state = messages
         .iter()
-        .find(|message| message.channel.topic.ends_with("/joint_states"))
+        .find(|message| message.channel.topic == "/left/joint_states")
         .ok_or("no JointState recorded")?;
     assert_eq!(joint_state.channel.message_encoding, "cdr");
     assert_eq!(

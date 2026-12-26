@@ -353,11 +353,13 @@ fn record_frame(
     let emitted_at = frame.emitted_unix_nano.0;
     match &frame.event {
         Event::Record(record) if delivery == Delivery::Event => record_command(arm, record, archive, emitted_at)?,
-        Event::State(sample) => archive.json(
-            &format!("/server/control/{arm}"),
-            &serde_json::to_value(sample)?,
-            emitted_at,
-        )?,
+        Event::State(sample) => {
+            archive.json(&format!("/server/control/{arm}"), &serde_json::to_value(sample)?, emitted_at)?;
+            // Only a setpoint actually sent on this cycle is an action.
+            if let Some(positions) = &sample.commanded_positions {
+                archive.json(&format!("/{arm}/commanded_positions"), &serde_json::json!({"position": positions}), emitted_at)?;
+            }
+        }
         Event::Snapshot { log, .. } => {
             // WHY: A snapshot is a baseline. Its embedded log overlaps the journal.
             if let Some(status) = log.iter().rev().find(|entry| matches!(
@@ -570,6 +572,46 @@ fn record_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_only_include_setpoints_sent_by_the_controller()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let archive = RecordingArchive::create(directory.path(), false)?;
+        for (timestamp, commanded_positions) in [(10, None), (20, Some(vec![0.5])), (30, None)] {
+            let mut sample = hebbian_contracts::Sample::blank();
+            sample.positions = vec![0.25];
+            sample.commanded_positions = commanded_positions;
+            record_frame(
+                "left",
+                &Frame {
+                    seq: None,
+                    emitted_unix_nano: hebbian_contracts::UnixNanos(timestamp),
+                    event: Event::State(sample),
+                },
+                &archive,
+                Delivery::Event,
+            )?;
+        }
+        archive.finish()?;
+        let data = std::fs::read(directory.path().join("recording.mcap"))?;
+        let mut actions = Vec::new();
+        let mut samples = Vec::new();
+        for message in mcap::MessageStream::new(&data)? {
+            let message = message?;
+            match message.channel.topic.as_str() {
+                "/server/control/left" => samples.push(message.log_time),
+                "/left/commanded_positions" => actions.push((
+                    message.log_time,
+                    serde_json::from_slice::<serde_json::Value>(&message.data)?,
+                )),
+                _ => {}
+            }
+        }
+        assert_eq!(samples, [10, 20, 30]);
+        assert_eq!(actions, [(20, serde_json::json!({"position":[0.5]}))]);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_silent_event_stream_reconnects_with_both_replay_cursors()

@@ -133,7 +133,7 @@ impl RecordingArchive {
         efforts: &[f64],
     ) -> Result<(), RecorderError> {
         self.write(
-            &format!("/arms/{arm}/joint_states"),
+            &format!("/{arm}/joint_states"),
             "cdr",
             timestamp,
             &joint_state::encode(timestamp, arm, names, positions, velocities, efforts)?,
