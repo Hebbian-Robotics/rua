@@ -11,8 +11,9 @@ profile and a single rotary joint without a tool frame.
 
 ## Adding a model
 
-Start with a matching server and SDK. The published 0.3.0 Python wheel
-predates control groups. For a source build, use the
+Use a matching server and SDK. RUA 0.3.1 includes control groups, joint-only
+profiles and the external observation driver. For per-group effort units
+and shared frame IDs, build both components from this revision using the
 [installation guide](../docs/install-from-source.md).
 
 | Goal | What you supply | Starting point |

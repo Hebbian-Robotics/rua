@@ -806,11 +806,7 @@ mod tests {
             positions: positions.to_vec(),
             velocities: vec![0.0; positions.len()],
             efforts: vec![0.0; positions.len()],
-            temperatures_celsius: Vec::new(),
-            voltages_volts: Vec::new(),
-            environment_confirmations: Vec::new(),
-            gripper_angle: None,
-            fault: None,
+            ..Feedback::default()
         }
     }
 

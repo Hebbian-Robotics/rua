@@ -54,11 +54,7 @@ impl GuardedControlGroup for LockedBus {
                 positions: vec![0.0; 2],
                 velocities: vec![0.0; 2],
                 efforts: vec![0.0; 2],
-                temperatures_celsius: vec![],
-                voltages_volts: vec![],
-                environment_confirmations: vec![],
-                gripper_angle: None,
-                fault: None,
+                ..Feedback::default()
             },
             vec![powered; 2],
         ))

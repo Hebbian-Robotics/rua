@@ -14,6 +14,10 @@ and joint feedback. Neither attempts the task or reports a benchmark score.
 
 ## Run with existing installations
 
+For the published `hebbian-rua==0.3.1` SDK and matching server, use the
+[v0.3.1 example](https://github.com/Hebbian-Robotics/rua/tree/v0.3.1/examples/libero).
+This revision also checks the effort unit reported for the Panda.
+
 Use Linux, OSMesa and matching RUA SDK and server builds with joint-only
 profiles, `external_observation`, `PlantConnection`, `gripper_access` and
 per-group `effort_unit`. Build the wheels from the same checkout as this

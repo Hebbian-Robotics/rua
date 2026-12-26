@@ -15,12 +15,12 @@ The [example package](../examples/external_observation) supplies a pan and
 tilt model, controller assignment and Python driver. Two virtual dials in
 `angles.json` stand in for stationary, unloaded sensors. No hardware is needed.
 
-Use matching RUA SDK and server wheels that include this backend. The
-published 0.3.0 SDK predates `hebbian_rua.observation`. Until a release
-includes it, install a locally built SDK wheel as shown below. The
-[public Python release](releasing.md) contains the client and SDK. The
-server comes from your runtime provider. Self-hosters can produce the two
-components once from a [prepared checkout](install-from-source.md) with
+RUA 0.3.1 includes this backend and `hebbian_rua.observation`. The
+[public Python release](releasing.md) contains the client and SDK. Use the
+matching server from your runtime provider. For multiple passive groups
+without base poses or [shared frame IDs](#match-readings-from-one-scene),
+build both components from this revision. Self-hosters can produce the two
+wheels once from a [prepared checkout](install-from-source.md) with
 `uv run rua-dev package component sdk dist` and
 `uv run rua-dev package component server dist`.
 
@@ -169,8 +169,7 @@ from hebbian_rua.client.contract.server_api import RobotState
 async def next_pair(client: RuaClient, previous: UUID | None = None) -> RobotState:
     def matches(state: RobotState) -> bool:
         frames = {
-            group.control_group: group.source_frame_id
-            for group in state.control_groups
+            group.control_group: group.source_frame_id for group in state.control_groups
         }
         left = frames.get("left")
         return left is not None and left != previous and left == frames.get("right")

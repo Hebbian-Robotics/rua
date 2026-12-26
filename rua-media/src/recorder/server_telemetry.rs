@@ -600,11 +600,15 @@ mod tests {
         let (table, _table_server) =
             Link::for_server(&ControllerConfig::try_from(axis)?, authority)?;
         let (_, mut pair_frames) = pair.handle().connect(1);
+        let source_frame = "82a6c53c-8e72-4b48-a145-046b2399db4b";
+        let frame_id = serde_json::from_value(serde_json::json!(source_frame))?;
         let mut sample = hebbian_contracts::Sample::blank();
+        sample.source_frame_id = Some(frame_id);
         sample.positions = vec![0.1, 0.2];
         sample.efforts = vec![5.0, -6.0];
         pair.publish_sample(sample);
         let mut rotation = hebbian_contracts::Sample::blank();
+        rotation.source_frame_id = Some(frame_id);
         rotation.positions = vec![0.75];
         rotation.velocities = vec![0.5];
         rotation.efforts = vec![0.25];
@@ -636,6 +640,7 @@ mod tests {
         assert!(table.max_joint_speed < pair.max_joint_speed);
         assert_eq!(outage.control_groups[1].measured_joints, [0.75]);
         assert_eq!(outage.control_groups[1].sampled_unix_nano, None);
+        assert_eq!(outage.control_groups[1].source_frame_id, None);
 
         let directory = tempfile::tempdir()?;
         let archive = RecordingArchive::create(directory.path(), false)?;
@@ -666,6 +671,14 @@ mod tests {
         };
         let snapshot = serde_json::from_slice::<serde_json::Value>(&first("/server/state")?.data)?;
         assert_eq!(
+            snapshot["control_groups"][0]["source_frame_id"],
+            source_frame
+        );
+        assert_eq!(
+            snapshot["control_groups"][1]["source_frame_id"],
+            source_frame
+        );
+        assert_eq!(
             snapshot["control_groups"][0]["effort_unit"],
             "percent_of_rated_load"
         );
@@ -675,10 +688,9 @@ mod tests {
         );
         let raw = first("/server/control/pair")?;
         assert_eq!(raw.channel.metadata["effort_unit"], "percent_of_rated_load");
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&raw.data)?["effort_unit"],
-            "percent_of_rated_load"
-        );
+        let sample = serde_json::from_slice::<serde_json::Value>(&raw.data)?;
+        assert_eq!(sample["source_frame_id"], source_frame);
+        assert_eq!(sample["effort_unit"], "percent_of_rated_load");
         assert_eq!(
             first("/pair/joint_states")?.channel.metadata["effort_unit"],
             "percent_of_rated_load"

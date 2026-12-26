@@ -14,11 +14,8 @@ fn feedback(positions: Vec<f64>) -> Feedback {
         velocities: vec![0.0; positions.len()],
         efforts: vec![0.0; positions.len()],
         temperatures_celsius: vec![25.0; positions.len()],
-        voltages_volts: Vec::new(),
-        environment_confirmations: Vec::new(),
         positions,
-        gripper_angle: None,
-        fault: None,
+        ..Feedback::default()
     }
 }
 fn policy_settings() -> crate::config::PolicyConfig {
