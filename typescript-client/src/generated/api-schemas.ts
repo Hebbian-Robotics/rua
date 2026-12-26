@@ -2938,6 +2938,14 @@ export const operationStatusSchema = z
 
 export type OperationStatusSchemaType = z.infer<typeof operationStatusSchema>;
 
+export const plantAccessSchema = z
+  .enum(["observation_only", "commandable"])
+  .describe(
+    "Static actuator access selected by the plant owner, independent of live torque state.",
+  );
+
+export type PlantAccessSchemaType = z.infer<typeof plantAccessSchema>;
+
 export const previewPoseSchema = z
   .strictObject({
     max_joint_acceleration: z
@@ -3368,18 +3376,14 @@ export type RevokeAccountTokenResponseSchemaType = z.infer<
 >;
 
 export const robotControlGroupCapabilitiesSchema = z.object({
-  has_gripper: z
-    .boolean()
+  gripper_access: z
+    .union([plantAccessSchema, z.null().nullable()])
+    .optional()
     .describe(
-      "A gripper may report an opening even when its driver is read-only.",
+      "None when the group has no gripper. Only a commandable gripper accepts job targets.",
     ),
   joint_count: z.int().min(0),
   joint_names: z.array(z.string()),
-  supports_gripper_moves: z
-    .boolean()
-    .describe(
-      "Whether jobs can command the gripper when the group is enabled.",
-    ),
   supports_joint_moves: z.boolean(),
   supports_pose_moves: z.boolean(),
 });

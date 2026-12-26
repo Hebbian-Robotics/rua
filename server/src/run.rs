@@ -147,7 +147,7 @@ fn start_controller_groups(
             let plant_access = match &group.deployment {
                 ControllerDeployment::Local(
                     PlantSelection::NoPhysicsStandIn { .. } | PlantSelection::Simulator { .. },
-                ) => hebbian_rua_controller::control_link::PlantAccess::Commandable,
+                ) => hebbian_contracts::PlantAccess::Commandable,
                 ControllerDeployment::Local(PlantSelection::ConfiguredHardware)
                 | ControllerDeployment::Remote(_) => {
                     crate::controller_backend::plant_access(&control_group.config)

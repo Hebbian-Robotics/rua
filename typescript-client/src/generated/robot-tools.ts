@@ -525,7 +525,7 @@ export const robotToolSpecifications = [
   },
   {
     description:
-      "Open the gripper at its current position, then return this control group to the joint pose and gripper opening recorded when it was enabled.",
+      "Return this control group to the joint pose recorded when enabled. If a gripper is fitted, open it before moving and restore its saved opening.",
     name: "rehome",
     operation: "rehome",
     parameters: {

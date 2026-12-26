@@ -343,7 +343,11 @@ fn check_action(
             }
         }
     }
-    if requires_gripper && target.is_some_and(|target| !target.supports_gripper_moves()) {
+    if requires_gripper
+        && target.is_some_and(|target| {
+            target.gripper_access() != Some(hebbian_contracts::PlantAccess::Commandable)
+        })
+    {
         report("This control group has no gripper");
     }
 }

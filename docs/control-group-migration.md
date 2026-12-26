@@ -15,6 +15,7 @@ map with the single key `arm`.
 | Surface | Earlier spelling | Current spelling |
 | --- | --- | --- |
 | Commands and observations | `arm`, `arms` | `control_group`, `control_groups` |
+| Gripper in robot capabilities | `has_gripper` | `gripper_access` is `null`, `observation_only` or `commandable`. Offer commands only for `commandable`. |
 | Recorded synchronized move | `group_id` | `synchronized_move_id` |
 | Profile binding | `profile_arm` | `profile_control_group` |
 | CLI | `rua arms list`, `--arm` | `rua control-groups list`, `--control-group` |
@@ -24,6 +25,10 @@ map with the single key `arm`.
 | TypeScript | `client.arm(name)`, `{ arm: name }` | `client.controlGroup(name)`, `{ controlGroup: name }` in SDK options. JSON fields stay in snake case. |
 | Rust | `ArmCommand`, `ArmState` | `ControlGroupCommand`, `ControlGroupState` |
 | MCP | `power_on_arm`, `power_off_arm`, `stop_arm` | `power_on_control_group`, `power_off_control_group`, `stop_control_group` |
+
+Check each group's `supports_joint_moves` and `supports_pose_moves` before
+offering motion. A joint-only profile has no tool frame and reports
+`controller: "joints"`. Its jaw axis can be null.
 
 The controller's `--group` still selects controller membership.
 MCAP topic paths use the configured name. The viewer can read previous

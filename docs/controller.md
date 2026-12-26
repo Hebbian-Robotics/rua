@@ -350,9 +350,10 @@ cargo run --locked -p hebbian-rua-server -- serve \
 
 Check `control_groups[].measured_joints` in `GET /v1/robots/{robot_id}/state`.
 In `GET /v1/robots/{robot_id}/robot`, the example reports
-`supports_joint_moves`, `supports_pose_moves` and `supports_gripper_moves`
-as false. The gripper is present (`has_gripper`) and its opening is observable.
-Use `supports_gripper_moves` to decide whether to offer a gripper command. The server
+`supports_joint_moves` and `supports_pose_moves` as false. Its
+`gripper_access` is `observation_only`, so the opening is observable.
+Offer gripper commands only for `commandable`. A group with no gripper
+reports null. The server
 refuses enable and rejects motion jobs, including gripper-only jobs,
 during compilation. A writable gripper can still accept gripper-only jobs
 without a pose planner. Its compilation target uses `gripper_only` when

@@ -5655,6 +5655,14 @@
         ],
         "type": "string"
       },
+      "PlantAccess": {
+        "description": "Static actuator access selected by the plant owner, independent of live torque state.",
+        "enum": [
+          "observation_only",
+          "commandable"
+        ],
+        "type": "string"
+      },
       "PoseDescription": {
         "description": "The tool's pose at some joints, in the server's world frame.",
         "properties": {
@@ -7268,9 +7276,16 @@
       },
       "RobotControlGroupCapabilities": {
         "properties": {
-          "has_gripper": {
-            "description": "A gripper may report an opening even when its driver is read-only.",
-            "type": "boolean"
+          "gripper_access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlantAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None when the group has no gripper. Only a commandable gripper accepts job targets."
           },
           "joint_count": {
             "format": "uint",
@@ -7283,10 +7298,6 @@
             },
             "type": "array"
           },
-          "supports_gripper_moves": {
-            "description": "Whether jobs can command the gripper when the group is enabled.",
-            "type": "boolean"
-          },
           "supports_joint_moves": {
             "type": "boolean"
           },
@@ -7298,9 +7309,7 @@
           "joint_names",
           "joint_count",
           "supports_joint_moves",
-          "supports_pose_moves",
-          "supports_gripper_moves",
-          "has_gripper"
+          "supports_pose_moves"
         ],
         "type": "object"
       },

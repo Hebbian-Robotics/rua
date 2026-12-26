@@ -1506,6 +1506,11 @@ class PlanStepStatus(StrEnum):
     failed = "failed"
 
 
+class PlantAccess(StrEnum):
+    observation_only = "observation_only"
+    commandable = "commandable"
+
+
 class ModelPoint(RootModel[list[StrictFloat]]):
     model_config = ConfigDict(
         frozen=True,
@@ -1936,20 +1941,14 @@ class RobotControlGroupCapabilities(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    has_gripper: Annotated[
-        bool,
+    gripper_access: Annotated[
+        PlantAccess | None,
         Field(
-            description="A gripper may report an opening even when its driver is read-only."
+            description="None when the group has no gripper. Only a commandable gripper accepts job targets."
         ),
-    ]
+    ] = None
     joint_count: Annotated[int, Field(ge=0)]
     joint_names: list[str]
-    supports_gripper_moves: Annotated[
-        bool,
-        Field(
-            description="Whether jobs can command the gripper when the group is enabled."
-        ),
-    ]
     supports_joint_moves: bool
     supports_pose_moves: bool
 

@@ -1245,8 +1245,10 @@ async fn verify_observation_only_job_refusal(
     let capabilities = &description.control_groups["arm"];
     assert!(!capabilities.supports_joint_moves);
     assert!(!capabilities.supports_pose_moves);
-    assert!(!capabilities.supports_gripper_moves);
-    assert!(capabilities.has_gripper);
+    assert_eq!(
+        capabilities.gripper_access,
+        Some(hebbian_contracts::PlantAccess::ObservationOnly)
+    );
 
     for command in [
         ControlGroupCommand::Move {
@@ -1352,8 +1354,7 @@ async fn verify_rotary_joint(
     assert_eq!(capabilities.joint_names, ["rotation"]);
     assert!(capabilities.supports_joint_moves);
     assert!(!capabilities.supports_pose_moves);
-    assert!(!capabilities.supports_gripper_moves);
-    assert!(!capabilities.has_gripper);
+    assert_eq!(capabilities.gripper_access, None);
     assert_eq!(initial.controller, ControllerKind::Joints);
     assert_eq!(initial.measured_joints, [0.0]);
     assert_eq!(initial.tool, None);
@@ -1536,7 +1537,9 @@ async fn robots_keep_independent_reservations_and_stable_ids() -> anyhow::Result
         control_group
             .capabilities
             .as_ref()
-            .is_some_and(|capabilities| capabilities.has_gripper)
+            .is_some_and(|capabilities| {
+                capabilities.gripper_access == Some(hebbian_contracts::PlantAccess::Commandable)
+            })
     }));
     api.set_robot_alias(
         &pair.id,

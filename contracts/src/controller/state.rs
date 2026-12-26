@@ -80,6 +80,14 @@ pub enum ControllerKind {
     Policy,
 }
 
+/// Static actuator access selected by the plant owner, independent of live torque state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlantAccess {
+    ObservationOnly,
+    Commandable,
+}
+
 /// Where the control group stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

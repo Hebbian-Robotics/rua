@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use anyhow::{Context, ensure};
+use hebbian_contracts::PlantAccess;
 use hebbian_rua_controller::config::ControllerConfig;
-use hebbian_rua_controller::control_link::PlantAccess;
 use hebbian_rua_controller::control_loop::TrajectoryTracking;
 use hebbian_rua_controller::guard::GuardOutcome;
 use hebbian_rua_controller::plant::{

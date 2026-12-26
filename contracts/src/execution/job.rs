@@ -390,8 +390,14 @@ pub struct CompilationTarget {
 
 impl CompilationTarget {
     #[must_use]
-    pub fn supports_gripper_moves(&self) -> bool {
-        self.has_gripper && self.control_mode != MotionStrategy::ObservationOnly
+    pub fn gripper_access(&self) -> Option<crate::PlantAccess> {
+        self.has_gripper.then_some(match self.control_mode {
+            MotionStrategy::ObservationOnly => crate::PlantAccess::ObservationOnly,
+            MotionStrategy::GripperOnly
+            | MotionStrategy::PlannedIk
+            | MotionStrategy::PlannedJoints
+            | MotionStrategy::LearnedPolicy => crate::PlantAccess::Commandable,
+        })
     }
 }
 

@@ -21,7 +21,7 @@ target/debug/hebbian-rua-server serve \
 
 In another shell at the checkout root, check that the server lists only
 `turntable`. Its capabilities should report `supports_joint_moves` as true
-and both `supports_pose_moves` and `has_gripper` as false, even while disabled.
+and `supports_pose_moves` as false, with `gripper_access` set to null, even while disabled.
 
 ```sh
 export RUA_API_URL=http://127.0.0.1:18792

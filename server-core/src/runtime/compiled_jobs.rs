@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::Context;
 use hebbian_contracts::{
     COMPILATION_SCHEMA_VERSION, CompilationDiagnostic, CompilationTarget, CompiledJob, Job,
-    MotionStrategy,
+    MotionStrategy, PlantAccess,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use hebbian_rua_controller::control_link::{LinkHandle, PlantAccess};
+use hebbian_rua_controller::control_link::LinkHandle;
 
 const MAXIMUM_RETAINED_EXECUTION_COMPILATIONS: usize = 128;
 const MAXIMUM_RETAINED_INSPECTION_COMPILATIONS: usize = 128;
@@ -496,10 +496,7 @@ mod tests {
             let mode = targets["left"].control_mode;
             assert!(!mode.supports_joint_moves());
             assert!(!mode.supports_pose_moves());
-            assert_eq!(
-                targets["left"].supports_gripper_moves(),
-                access == PlantAccess::Commandable
-            );
+            assert_eq!(targets["left"].gripper_access(), Some(access));
             assert_eq!(
                 hebbian_rua_compiler::compile(&job, &targets).is_ok(),
                 access == PlantAccess::Commandable

@@ -47,10 +47,8 @@ pub struct RobotControlGroupCapabilities {
     pub joint_count: usize,
     pub supports_joint_moves: bool,
     pub supports_pose_moves: bool,
-    /// Whether jobs can command the gripper when the group is enabled.
-    pub supports_gripper_moves: bool,
-    /// A gripper may report an opening even when its driver is read-only.
-    pub has_gripper: bool,
+    /// None when the group has no gripper. Only a commandable gripper accepts job targets.
+    pub gripper_access: Option<crate::PlantAccess>,
 }
 
 /// Search durable task and job history. Text searches task descriptions,

@@ -645,7 +645,7 @@ impl RobotToolCapability {
         match self {
             Self::Job(configuration) => job_description(configuration),
             Self::PreviewPose => "Resolve pose feasibility without moving: returns projected poses, errors, available jaw yaws or refusal in input order. within_tolerance is a preview result, not a command input. Omitting orientation lets the solver choose one. Point previews do not validate the job path or clearance from workspace objects.".into(),
-            Self::Rehome => "Open the gripper at its current position, then return this control group to the joint pose and gripper opening recorded when it was enabled.".into(),
+            Self::Rehome => "Return this control group to the joint pose recorded when enabled. If a gripper is fitted, open it before moving and restore its saved opening.".into(),
             Self::Stop => "Stop this control group's motion and hold position; this does not disable the motors or end the agent run.".into(),
             Self::Observe => "Observe without moving. source=current (default) gets fresh state and camera images; source=last_job_run retrieves sampled images from the latest job to investigate what happened during motion. History is only returned when requested and may be unavailable or incomplete. Optionally wait up to 10 seconds before observing.".into(),
         }
