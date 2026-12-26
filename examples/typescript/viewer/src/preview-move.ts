@@ -28,7 +28,7 @@ export function moveCommandForPreview(
         ? {}
         : { max_joint_jerk: preview.max_joint_jerk }),
     };
-  if (!pose.requestedQuaternion) return null;
+  if (controller !== "policy" || !pose.requestedQuaternion) return null;
   return {
     kind: "move_to_pose",
     position: pose.requestedPosition,

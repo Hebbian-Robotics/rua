@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use nalgebra::{UnitQuaternion, Vector3};
 
-use super::Planner;
 use super::orientation::{from_xyzw, pose_orientation_rotation, tool_orientation, xyzw};
+use super::{Planner, PoseSolver};
 use crate::preview::{PreviewOutcome, ReachPreview};
 use crate::robot::PathCheck;
 use hebbian_contracts::{
@@ -26,7 +26,7 @@ fn pieces_in_full_turn(start: f64, end: f64) -> Vec<(f64, f64)> {
     pieces.into_iter().filter(|(from, to)| to > from).collect()
 }
 
-impl Planner {
+impl PoseSolver {
     fn requested(
         &self,
         orientation: Option<PoseOrientation>,
@@ -46,12 +46,12 @@ impl Planner {
 
     // CONSTRAINT: Only wrist roll changes jaw yaw: its limit arc uses positive roll toward positive yaw while other joints stay fixed.
     pub(super) fn jaw_yaw_ranges(&self, joints: &[f64]) -> Vec<JawYawRange> {
-        let Some(roll) = self.jaw_yaw_roll_index else {
+        let Some(roll) = &self.jaw_yaw_roll_joint else {
             return Vec::new();
         };
-        let (lower, upper) = (self.lower[roll], self.upper[roll]);
+        let (lower, upper) = (roll.lower, roll.upper);
         let mut at_lower = joints.to_vec();
-        at_lower[roll] = lower;
+        at_lower[roll.index] = lower;
         let start = tool_orientation(&self.tool_rotation(&at_lower), self.jaw_axis).jaw_yaw_radians;
         let arc = (upper - lower).min(TAU);
         let reason = format!(
@@ -80,7 +80,9 @@ impl Planner {
         ranges.sort_by(|a, b| a.from_radians.total_cmp(&b.from_radians));
         ranges
     }
+}
 
+impl Planner {
     #[must_use]
     pub fn project(
         &self,
@@ -97,32 +99,48 @@ impl Planner {
             jaw_yaw_ranges: ranges,
             calculation_milliseconds: started.elapsed().as_secs_f64() * 1000.0,
         };
-        let requested = match self.requested(orientation) {
+        let Some(solver) = &self.pose else {
+            return finish(
+                ProjectionOutcome::Unavailable {
+                    reason: "This control group has no tool frame".into(),
+                },
+                None,
+                Vec::new(),
+            );
+        };
+        let requested = match solver.requested(orientation) {
             Ok(requested) => requested,
             Err(reason) => {
                 return finish(ProjectionOutcome::Unavailable { reason }, None, Vec::new());
             }
         };
-        let described = requested.as_ref().map(|rotation| self.described(rotation));
-        let outcome = self.solve_toward(joints, position, requested.as_ref());
-        let solved = match &outcome {
+        let described = requested
+            .as_ref()
+            .map(|rotation| solver.described(rotation));
+        let outcome = solver.solve_toward(joints, position, requested.as_ref());
+        let solved_joints = match &outcome {
             ProjectionOutcome::Unavailable { .. } => return finish(outcome, described, Vec::new()),
             ProjectionOutcome::Projected { pose, .. } => pose.joints.clone(),
         };
-        let path = self.path_check(joints, &solved, gripper_angle);
+        let path = self.path_check(joints, &solved_joints, gripper_angle);
         if matches!(path, Ok(PathCheck::StopsAt { .. }))
             && let ProjectionOutcome::Projected {
                 within_tolerance: true,
                 ..
             } = &outcome
             && let Some(rotation) = &requested
-            && let Some(refined) =
-                self.refine_clear_pose(joints, &solved, position, xyzw(rotation), gripper_angle)
+            && let Some(refined) = self.refine_clear_pose(
+                joints,
+                &solved_joints,
+                position,
+                xyzw(rotation),
+                gripper_angle,
+            )
         {
-            let ranges = self.jaw_yaw_ranges(&refined);
+            let ranges = solver.jaw_yaw_ranges(&refined);
             return finish(
                 ProjectionOutcome::Projected {
-                    pose: self.projected(refined, position, requested.as_ref()),
+                    pose: solver.projected(refined, position, requested.as_ref()),
                     within_tolerance: true,
                     reason: None,
                 },
@@ -130,7 +148,7 @@ impl Planner {
                 ranges,
             );
         }
-        let ranges = self.jaw_yaw_ranges(&solved);
+        let ranges = solver.jaw_yaw_ranges(&solved_joints);
         let outcome = match path {
             Ok(PathCheck::Clear) => outcome,
             Ok(PathCheck::StartRefused { reason }) => ProjectionOutcome::Unavailable {
@@ -140,7 +158,7 @@ impl Planner {
                 ),
             },
             Ok(PathCheck::StopsAt { last_safe, reason }) => ProjectionOutcome::Projected {
-                pose: self.projected(last_safe, position, requested.as_ref()),
+                pose: solver.projected(last_safe, position, requested.as_ref()),
                 within_tolerance: false,
                 reason: Some(format!(
                     "{reason}; limited to the last collision-free sample on the joint path"
@@ -169,7 +187,16 @@ impl Planner {
             jaw_yaw_ranges: ranges,
             calculation_milliseconds: started.elapsed().as_secs_f64() * 1000.0,
         };
-        let requested = match self.requested(orientation) {
+        let Some(solver) = &self.pose else {
+            return finish(
+                ProjectionOutcome::Unavailable {
+                    reason: "This control group has no tool frame".into(),
+                },
+                None,
+                Vec::new(),
+            );
+        };
+        let requested = match solver.requested(orientation) {
             Ok(requested) => requested,
             Err(reason) => {
                 return finish(ProjectionOutcome::Unavailable { reason }, None, Vec::new());
@@ -180,17 +207,17 @@ impl Planner {
         // ends, which is the pose the ghost shows.
         let goal = match requested {
             Some(rotation) => rotation,
-            None => match self.solve_toward(joints, position, None) {
-                ProjectionOutcome::Unavailable { .. } => self.tool_rotation(joints),
+            None => match solver.solve_toward(joints, position, None) {
+                ProjectionOutcome::Unavailable { .. } => solver.tool_rotation(joints),
                 ProjectionOutcome::Projected { pose, .. } => from_xyzw(pose.quaternion),
             },
         };
-        let described = Some(self.described(&goal));
+        let described = Some(solver.described(&goal));
         let (outcome, ranges) = match rehearse(position, xyzw(&goal)) {
             Err(reason) => (ProjectionOutcome::Unavailable { reason }, Vec::new()),
             Ok(rehearsal) => {
-                let ranges = self.jaw_yaw_ranges(&rehearsal.joints);
-                (policy_outcome(rehearsal, position, self.jaw_axis), ranges)
+                let ranges = solver.jaw_yaw_ranges(&rehearsal.joints);
+                (policy_outcome(rehearsal, position, solver.jaw_axis), ranges)
             }
         };
         finish(outcome, described, ranges)

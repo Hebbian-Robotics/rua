@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<robot name="turntable">
+  <link name="base">
+    <collision>
+      <origin xyz="0 0 0.02"/>
+      <geometry><box size="0.10 0.10 0.04"/></geometry>
+    </collision>
+  </link>
+  <link name="platform">
+    <collision>
+      <geometry><box size="0.20 0.14 0.02"/></geometry>
+    </collision>
+  </link>
+  <joint name="rotation" type="revolute">
+    <parent link="base"/>
+    <child link="platform"/>
+    <origin xyz="0 0 0.05"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.57" upper="1.57" effort="2" velocity="1"/>
+  </joint>
+</robot>

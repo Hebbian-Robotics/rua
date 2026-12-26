@@ -57,7 +57,10 @@ pub(crate) fn guard_command(
 }
 
 pub(crate) fn load_shared_robot(config: &ControllerConfig) -> anyhow::Result<Option<Arc<Robot>>> {
-    let needed = config.surface_guard.is_some()
+    // ROBOT-SAFETY: Validate every profile's driven joints even when the profile
+    // omits a tool and both geometric guards. Bare motor configurations can omit a model.
+    let needed = config.server.is_some()
+        || config.surface_guard.is_some()
         || config.self_collision.is_some()
         || config.policy.is_some()
         || config.tool_link.is_some();

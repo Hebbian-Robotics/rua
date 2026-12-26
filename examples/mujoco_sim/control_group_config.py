@@ -37,7 +37,7 @@ class ControlGroupConfig(BaseModel):
 
     urdf: Path
     driven_joints: list[str]
-    tool_link: str
+    tool_link: str | None
     base_pose: BasePose | None
     lower_limits: list[FiniteFloat]
     upper_limits: list[FiniteFloat]

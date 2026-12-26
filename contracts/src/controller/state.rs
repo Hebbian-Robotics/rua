@@ -75,6 +75,7 @@ pub struct PoseDescription {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ControllerKind {
+    Joints,
     Ik,
     Policy,
 }
@@ -691,8 +692,8 @@ pub struct RobotState {
     pub joint_names: Vec<String>,
     /// None when the profile turns the table guard off.
     pub surface_guard: Option<SurfaceGuardConfig>,
-    /// The tool-frame axis the jaws close along.
-    pub jaw_closing_axis: JawClosingAxis,
+    /// The tool-frame axis the jaws close along, absent for joint-only control.
+    pub jaw_closing_axis: Option<JawClosingAxis>,
     pub max_joint_speed: f64,
     pub control_groups: Vec<ControlGroupState>,
 }

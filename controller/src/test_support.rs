@@ -7,13 +7,16 @@ use crate::config::ControllerConfig;
 pub(crate) fn config(
     urdf: &Path,
     joints: &[&str],
-    tool_link: &str,
+    tool_link: Option<&str>,
     settings: &Value,
 ) -> ControllerConfig {
     let mut text: Value = serde_json::from_str(crate::config::TEST_CONFIG).unwrap();
     text["urdf"] = json!(urdf);
     text["driven_joints"] = json!(joints);
     text["tool_link"] = json!(tool_link);
+    if tool_link.is_none() {
+        text["jaw_closing_axis"] = Value::Null;
+    }
     for (key, value) in settings.as_object().unwrap() {
         text[key] = value.clone();
     }
@@ -48,5 +51,10 @@ pub(crate) fn so101_config(settings: &Value) -> ControllerConfig {
     for (key, value) in settings.as_object().unwrap() {
         all[key] = value.clone();
     }
-    config(&bundled_so101(), &SO101_JOINTS, "gripper_frame_link", &all)
+    config(
+        &bundled_so101(),
+        &SO101_JOINTS,
+        Some("gripper_frame_link"),
+        &all,
+    )
 }

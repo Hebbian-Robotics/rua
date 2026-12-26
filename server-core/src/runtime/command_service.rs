@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 use hebbian_rua_controller::control_group::{Rejection, rejection};
-use hebbian_rua_controller::control_link::{LinkHandle, PlantAccess, SubmissionAuthority};
+use hebbian_rua_controller::control_link::{LinkHandle, SubmissionAuthority};
 
 use super::admission::{AdmissionClosed, AdmissionState};
 use super::submissions::{
@@ -426,7 +426,8 @@ fn prepare_single_command(
     if matches!(
         input.command,
         ControlCommand::Enable | ControlCommand::ApproveRecovery
-    ) && link.plant_access() == PlantAccess::ObservationOnly
+    ) && super::compiled_jobs::motion_strategy(&link)
+        == hebbian_contracts::MotionStrategy::ObservationOnly
     {
         return Err(rejection(
             hebbian_contracts::RejectionReason::InvalidTarget,

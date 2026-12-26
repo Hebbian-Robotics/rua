@@ -13,6 +13,7 @@ arm locally, follow the [SO-101 quickstart](../docs/getting-started.md). Use
 | [TypeScript agent](typescript/agent/README.md) | Run the reference agent from the terminal or import its loop. |
 | [Example applications](applications/README.md) | Inspect blocks or answer questions about an image using the wrist camera. |
 | [MuJoCo](mujoco_sim/README.md) | Run the server with a simulated robot with one or two SO-101 arms. |
+| [Rotary joint](rotary_joint/README.md) | Move a turntable on the local stand-in without a tool, jaws or gripper. |
 
 Each example guide describes its scope, including behavior you would need to
 add when adapting the example.

@@ -58,7 +58,9 @@ fn policy_config(
         preview_lag_seconds: policy.preview_lag_seconds,
         stall_seconds: policy.stall_seconds,
         onnx: std::fs::canonicalize(onnx)?.display().to_string(),
-        tool_link: profile.tool_frame_for_group(control_group),
+        tool_link: profile
+            .tool_frame_for_group(control_group)
+            .context("Learned control requires a tool frame")?,
         position_tolerance_meters: policy.position_tolerance_meters,
         orientation_tolerance_radians: policy.orientation_tolerance_radians,
     })
@@ -191,10 +193,11 @@ pub fn controller_config_input(
             poll_seconds: profile.guard.poll_seconds,
             hold_limit_seconds: profile.guard.hold_limit_seconds,
         }),
-        tool_link: Some(profile.tool_frame_for_group(control_group)),
+        tool_link: profile.tool_frame_for_group(control_group),
         jaw_yaw_roll_joint: profile
-            .jaw_yaw_roll_joint
+            .tool_frame
             .as_ref()
+            .and_then(|tool| tool.jaw_yaw_roll_joint.as_ref())
             .map(|joint| profile.urdf_name(control_group, joint)),
         base_pose: profile.base_poses.get(control_group).copied(),
         policy: profile
@@ -232,7 +235,10 @@ pub fn controller_config_input(
         default_joint_speed: profile.motion.default_joint_speed,
         stream_goal_timeout_seconds: STREAM_GOAL_TIMEOUT_SECONDS,
         joint_limit_recovery_tolerance_radians: profile.joint_limit_recovery_tolerance_radians,
-        jaw_closing_axis: profile.jaw_closing_axis,
+        jaw_closing_axis: profile
+            .tool_frame
+            .as_ref()
+            .map(|tool| tool.jaw_closing_axis),
         server: Some(hebbian_rua_controller::config::RobotSetupDescription {
             robot: profile.name.clone(),
             description: profile.description.clone(),

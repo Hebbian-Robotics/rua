@@ -1285,12 +1285,162 @@ async fn verify_observation_only_job_refusal(
 #[tokio::test]
 async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
 -> Result<(), Box<dyn std::error::Error>> {
+    exercise_profile_example("observation_only", async |client, initial| {
+        assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
+        let refusal = client.enable("arm").await.unwrap_err();
+        assert!(
+            refusal.to_string().contains("observation-only"),
+            "{refusal}"
+        );
+        verify_observation_only_job_refusal(client).await?;
+        let state = client.get_state().await?;
+        let control_group = &state.control_groups[0];
+        assert_eq!(control_group.mode, ControlGroupMode::Disabled);
+        assert_eq!(control_group.measured_joints, initial.measured_joints);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_rotary_joint_moves_and_returns_home_without_a_tool()
+-> Result<(), Box<dyn std::error::Error>> {
+    exercise_profile_example("rotary_joint", verify_rotary_joint).await
+}
+
+async fn verify_joint_only_preview_and_interactive_refusals(
+    client: &hebbian_rua::RuaClient,
+    revision: u64,
+    position: [f64; 3],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_contracts::{PreviewAnswer, PreviewPose};
+
+    let interactive = client
+        .start_interactive_job("turntable", revision, None)
+        .await;
+    assert!(
+        matches!(interactive, Err(error) if error.to_string().contains("does not support pose"))
+    );
+    let pose = PreviewPose {
+        position,
+        orientation: None,
+        max_joint_speed: None,
+        max_joint_acceleration: None,
+        max_joint_jerk: None,
+    };
+    let preview = client
+        .preview_pose_candidates("turntable", vec![(None, pose)])
+        .await?;
+    assert!(
+        matches!(&preview[0].answer, PreviewAnswer::Refused { detail, .. } if detail.contains("no tool"))
+    );
+    Ok(())
+}
+
+async fn verify_rotary_joint(
+    client: &hebbian_rua::RuaClient,
+    initial: hebbian_contracts::ControlGroupState,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hebbian_contracts::{
+        CompilationOutcome, ControlGroupCommand, ControllerKind, Job, JobRunPhase, JobStep,
+        MotionStrategy, MoveGoal, PoseOrientation,
+    };
+
+    let description = client.describe_robot().await?;
+    let capabilities = &description.control_groups["turntable"];
+    assert_eq!(capabilities.joint_names, ["rotation"]);
+    assert!(capabilities.supports_joint_moves);
+    assert!(!capabilities.supports_pose_moves);
+    assert!(!capabilities.has_gripper);
+    assert_eq!(initial.controller, ControllerKind::Joints);
+    assert_eq!(initial.measured_joints, [0.0]);
+    assert_eq!(initial.tool, None);
+    assert_eq!(initial.gripper_opening, None);
+    assert_eq!(client.get_state().await?.jaw_closing_axis, None);
+
+    client.enable("turntable").await?;
+    let state = client
+        .wait_for_state(|state| state.control_groups[0].mode == ControlGroupMode::Holding)
+        .await?;
+    let position = [0.0, 0.0, 0.05];
+    verify_joint_only_preview_and_interactive_refusals(
+        client,
+        state.control_groups[0].revision,
+        position,
+    )
+    .await?;
+
+    let movement = |goal| Job {
+        steps: vec![JobStep::single(
+            "turntable",
+            ControlGroupCommand::Move {
+                goal,
+                waypoints: Vec::new(),
+                at_seconds: None,
+                max_joint_speed: None,
+                max_joint_acceleration: None,
+                max_joint_jerk: None,
+                gripper_opening: None,
+            },
+        )],
+    };
+    let pose = movement(MoveGoal::Pose {
+        position,
+        orientation: PoseOrientation::Quaternion {
+            quaternion: [0.0, 0.0, 0.0, 1.0],
+        },
+    });
+    let refusal = client
+        .run_job(pose, "Refuse a pose without a tool".into())
+        .await
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("does not support pose"),
+        "{refusal}"
+    );
+    let rotation = movement(MoveGoal::Joints { joints: vec![0.4] });
+    let CompilationOutcome::Compiled { artifact } = client.compile_job(&rotation).await? else {
+        panic!("A joint move must compile without a tool");
+    };
+    let target = &artifact.targets["turntable"];
+    assert_eq!(target.control_mode, MotionStrategy::PlannedJoints);
+    assert_eq!(target.jaw_closing_axis, None);
+    let result = client
+        .run_compiled_job(
+            &artifact.compilation_id,
+            std::collections::BTreeMap::new(),
+            Vec::new(),
+            "Turn the platform".into(),
+        )
+        .await?;
+    assert_eq!(result.phase, JobRunPhase::Completed);
+    let reached = result.steps[0][0].record.achieved().unwrap();
+    assert!((reached.joints[0] - 0.4).abs() < 0.01);
+    assert_eq!(reached.position, None);
+    assert_eq!(reached.quaternion, None);
+    assert_eq!(reached.orientation, None);
+
+    client.disable("turntable").await?;
+    let home = client
+        .wait_for_state(|state| state.control_groups[0].mode == ControlGroupMode::Disabled)
+        .await?;
+    assert!(home.control_groups[0].measured_joints[0].abs() < 0.01);
+    Ok(())
+}
+
+async fn exercise_profile_example(
+    name: &str,
+    verify: impl AsyncFnOnce(
+        &hebbian_rua::RuaClient,
+        hebbian_contracts::ControlGroupState,
+    ) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use hebbian_rua::RuaClient;
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let temporary = tempfile::tempdir()?;
-    let example = root.join("examples/observation_only");
+    let example = root.join("examples").join(name);
     let mut server = server_command(root, temporary.path(), &example.join("configuration"))
         .arg("--config")
         .arg(example.join("server.json"))
@@ -1331,21 +1481,10 @@ async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
         assert_eq!(initial.mode, ControlGroupMode::Disabled);
-        assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
         connect_client(&client).await?;
-        let refusal = client.enable("arm").await.unwrap_err();
-        assert!(
-            refusal.to_string().contains("observation-only"),
-            "{refusal}"
-        );
-        verify_observation_only_job_refusal(&client).await?;
-        let state = client.get_state().await?;
-        let control_group = &state.control_groups[0];
-        assert_eq!(control_group.mode, ControlGroupMode::Disabled);
-        assert_eq!(control_group.measured_joints, initial.measured_joints);
-        Ok::<(), Box<dyn std::error::Error>>(())
+        verify(&client, initial).await
     };
-    let result = tokio::time::timeout(Duration::from_secs(10), exercise).await;
+    let result = tokio::time::timeout(Duration::from_secs(20), exercise).await;
     if let Some(pid) = server.id() {
         let _ = nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(i32::try_from(pid)?),

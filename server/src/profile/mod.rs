@@ -176,10 +176,6 @@ fn default_self_collision_tolerance() -> f64 {
     0.01
 }
 
-fn ik_controller() -> ControllerKind {
-    ControllerKind::Ik
-}
-
 fn group_prefixed() -> UrdfNaming {
     UrdfNaming::GroupPrefixed
 }
@@ -198,8 +194,7 @@ struct ProfileTables {
     self_collision_penetration_tolerance_meters: f64,
     #[serde(default)]
     allowed_collision_pairs: Vec<[String; 2]>,
-    #[serde(default = "ik_controller")]
-    controller: ControllerKind,
+    controller: Option<ControllerKind>,
     #[serde(default)]
     policy: Option<PolicySettings>,
     driver: DriverKind,
@@ -216,10 +211,10 @@ struct ProfileTables {
     joint_names: Vec<String>,
     #[serde(default)]
     rest_reference: Option<RestReference>,
-    tool_frame: String,
+    tool_frame: Option<String>,
     #[serde(default)]
     jaw_yaw_roll_joint: Option<String>,
-    jaw_closing_axis: JawClosingAxis,
+    jaw_closing_axis: Option<JawClosingAxis>,
     control: ControlTiming,
     tracking: TrackingLimits,
     trajectory: TrajectoryLimits,
@@ -233,6 +228,13 @@ struct ProfileTables {
     gripper: Option<GripperSettings>,
     #[serde(default)]
     feetech: Option<FeetechSettings>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolFrame {
+    pub link: String,
+    pub jaw_closing_axis: JawClosingAxis,
+    pub jaw_yaw_roll_joint: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -252,9 +254,7 @@ pub struct RobotProfile {
     pub base_poses: BTreeMap<String, BasePose>,
     pub joint_names: Vec<String>,
     pub rest_reference: Option<RestReference>,
-    pub tool_frame: String,
-    pub jaw_yaw_roll_joint: Option<String>,
-    pub jaw_closing_axis: JawClosingAxis,
+    pub tool_frame: Option<ToolFrame>,
     pub control: ControlTiming,
     pub tracking: TrackingLimits,
     pub trajectory: TrajectoryLimits,
@@ -289,8 +289,10 @@ impl RobotProfile {
     }
 
     #[must_use]
-    pub fn tool_frame_for_group(&self, control_group: &str) -> String {
-        self.urdf_name(control_group, &self.tool_frame)
+    pub fn tool_frame_for_group(&self, control_group: &str) -> Option<String> {
+        self.tool_frame
+            .as_ref()
+            .map(|tool| self.urdf_name(control_group, &tool.link))
     }
 
     #[must_use]
@@ -625,6 +627,10 @@ fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
             .values()
             .any(|backend| backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME);
     ensure!(
+        !uses_feetech || tables.tool_frame.is_some(),
+        "Feetech profiles require a tool_frame"
+    );
+    ensure!(
         !uses_feetech || tables.effort.unit == EffortUnit::PercentOfRatedLoad,
         "Feetech effort limits must use percent_of_rated_load"
     );
@@ -660,6 +666,42 @@ fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
     Ok(driver)
 }
 
+fn validated_tool_frame(
+    tables: &ProfileTables,
+    controller: ControllerKind,
+) -> anyhow::Result<Option<ToolFrame>> {
+    if controller == ControllerKind::Joints {
+        ensure!(
+            tables.tool_frame.is_none()
+                && tables.jaw_closing_axis.is_none()
+                && tables.jaw_yaw_roll_joint.is_none()
+                && tables.gripper.is_none()
+                && tables.policy.is_none(),
+            "Joint-only control cannot configure a tool_frame, jaw_closing_axis, jaw_yaw_roll_joint, gripper or policy"
+        );
+        return Ok(None);
+    }
+    let link = tables
+        .tool_frame
+        .as_ref()
+        .filter(|link| !link.trim().is_empty())
+        .context("Pose control requires a tool_frame")?;
+    let jaw_closing_axis = tables
+        .jaw_closing_axis
+        .context("Pose control requires a jaw_closing_axis")?;
+    if let Some(joint) = &tables.jaw_yaw_roll_joint {
+        ensure!(
+            tables.joint_names.contains(joint),
+            "jaw_yaw_roll_joint {joint:?} must name an arm joint"
+        );
+    }
+    Ok(Some(ToolFrame {
+        link: link.clone(),
+        jaw_closing_axis,
+        jaw_yaw_roll_joint: tables.jaw_yaw_roll_joint.clone(),
+    }))
+}
+
 fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Result<RobotProfile> {
     let joint_count = tables.joint_names.len();
     ensure!(
@@ -668,12 +710,12 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
     );
     validate_control_group_names(tables.control_groups.iter().map(String::as_str))?;
     check_rest_reference(&tables)?;
-    if let Some(joint) = &tables.jaw_yaw_roll_joint {
-        ensure!(
-            tables.joint_names.contains(joint),
-            "jaw_yaw_roll_joint {joint:?} must name an arm joint"
-        );
-    }
+    let controller = tables.controller.unwrap_or(if tables.tool_frame.is_some() {
+        ControllerKind::Ik
+    } else {
+        ControllerKind::Joints
+    });
+    let tool_frame = validated_tool_frame(&tables, controller)?;
     let mut unique_joints = tables.joint_names.clone();
     unique_joints.sort();
     unique_joints.dedup();
@@ -698,8 +740,8 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
     let driver = validate_driver(&mut tables)?;
     let mut motion = tables.motion;
     let mut control = tables.control;
-    let policy = match (tables.controller, tables.policy) {
-        (ControllerKind::Ik, _) => None,
+    let policy = match (controller, tables.policy) {
+        (ControllerKind::Joints | ControllerKind::Ik, _) => None,
         (ControllerKind::Policy, Some(policy)) => {
             // CONSTRAINT: The selected policy runs at its own rate and speed.
             control.frequency_hertz = hebbian_rua_controller::policy::profile_frequency_hertz(
@@ -734,9 +776,7 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
         base_poses: tables.base_poses,
         joint_names: tables.joint_names,
         rest_reference: tables.rest_reference,
-        tool_frame: tables.tool_frame,
-        jaw_yaw_roll_joint: tables.jaw_yaw_roll_joint,
-        jaw_closing_axis: tables.jaw_closing_axis,
+        tool_frame,
         control,
         tracking: tables.tracking,
         trajectory: tables.trajectory,

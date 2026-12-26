@@ -240,14 +240,12 @@ impl ControlGroupCore {
                     2.0 * dot.abs().min(1.0).acos()
                 },
             ),
-            orientation: quaternion.map(|quaternion| {
-                let target = record.destination_quaternion().map(from_xyzw);
-                orientation_summary(
-                    &from_xyzw(quaternion),
-                    self.limits.jaw_closing_axis,
-                    target.as_ref(),
-                )
-            }),
+            orientation: quaternion
+                .zip(self.limits.jaw_closing_axis)
+                .map(|(quaternion, axis)| {
+                    let target = record.destination_quaternion().map(from_xyzw);
+                    orientation_summary(&from_xyzw(quaternion), axis, target.as_ref())
+                }),
             joints,
             position,
             quaternion,
@@ -718,7 +716,13 @@ impl ControlGroupCore {
         if let Some(refused) = self.mode_rejection() {
             return Err(refused);
         }
-        let quaternion = pose_orientation_quaternion(orientation, self.limits.jaw_closing_axis)
+        let axis = self.limits.jaw_closing_axis.ok_or_else(|| {
+            rejection(
+                RejectionReason::InvalidTarget,
+                "Pose control requires a jaw closing axis",
+            )
+        })?;
+        let quaternion = pose_orientation_quaternion(orientation, axis)
             .map_err(|why| rejection(RejectionReason::InvalidTarget, why.to_string()))?;
         Ok(ReachGoal {
             target: crate::kinematics::pose_from_xyzw(position, quaternion)

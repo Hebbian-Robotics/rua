@@ -391,6 +391,61 @@ fn malformed_profiles_are_refused() {
 }
 
 #[test]
+fn a_joint_only_profile_refuses_incomplete_or_incompatible_pose_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("turntable.toml");
+    let source = include_str!("../../../examples/rotary_joint/turntable.toml");
+    let load = |fields: &str| {
+        std::fs::write(&path, format!("{fields}\n{source}")).unwrap();
+        load_robot_profile(&bundled_profiles(), path.to_str().unwrap())
+    };
+    load(r#"controller = "joints""#).unwrap();
+    for (fields, detail) in [
+        (r#"controller = "ik""#, "requires a tool_frame"),
+        (r#"controller = "policy""#, "requires a tool_frame"),
+        (r#"tool_frame = "platform""#, "requires a jaw_closing_axis"),
+        (r#"jaw_closing_axis = "x""#, "Joint-only control"),
+        (r#"jaw_yaw_roll_joint = "rotation""#, "Joint-only control"),
+    ] {
+        let error = load(fields).unwrap_err();
+        assert!(format!("{error:#}").contains(detail), "{fields}: {error:#}");
+    }
+}
+
+#[test]
+fn a_joint_only_profile_still_validates_urdf_joint_types_without_collision_guards() {
+    use hebbian_rua_controller::planning::Planner;
+
+    let directory = tempfile::tempdir().unwrap();
+    let profile_path = directory.path().join("turntable.toml");
+    let model_path = directory.path().join("turntable.urdf");
+    let profile = include_str!("../../../examples/rotary_joint/turntable.toml").replace(
+        "self_collision_check = true",
+        "self_collision_check = false",
+    );
+    std::fs::write(
+        &profile_path,
+        format!("{profile}\n[surface_guard]\nenabled = false\n"),
+    )
+    .unwrap();
+    let model = include_str!("../../../examples/rotary_joint/turntable.urdf");
+    let load = |joint_type| {
+        std::fs::write(&model_path, model.replace("revolute", joint_type))?;
+        let profile = load_robot_profile(&bundled_profiles(), profile_path.to_str().unwrap())?;
+        let config = controller_config(
+            &profile,
+            "turntable",
+            JointLimitSource::Urdf,
+            directory.path(),
+        )?;
+        Planner::for_control_group(&config)
+    };
+    assert!(load("revolute").unwrap().is_some());
+    let error = load("prismatic").err().unwrap();
+    assert!(format!("{error:#}").contains("Prismatic"), "{error:#}");
+}
+
+#[test]
 fn an_external_simulator_needs_no_engine_or_hardware_settings() {
     let profile = load_robot_profile(&bundled_profiles(), "so101-sim-only-no-real-arm").unwrap();
     assert!(matches!(profile.driver, Driver::Simulator));

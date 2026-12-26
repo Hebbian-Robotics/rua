@@ -14,8 +14,10 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
     let age = view.as_ref().and_then(|view| view.sample_age);
     let controller = if link.has_policy() {
         ControllerKind::Policy
-    } else {
+    } else if link.pose_planner().is_some() {
         ControllerKind::Ik
+    } else {
+        ControllerKind::Joints
     };
     let stale = match age {
         None => Some("No feedback from the control group yet".to_owned()),
@@ -30,7 +32,7 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
         (None, Some(sample)) => sample.mode,
     };
     let tool = sample.as_ref().and_then(|sample| {
-        link.planner()
+        link.pose_planner()
             .and_then(|planner| planner.describe(&sample.positions).ok())
     });
     let sampled_unix_nano = view.as_ref().and_then(|view| view.sample_received_at);

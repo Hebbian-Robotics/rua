@@ -233,6 +233,9 @@ export function WorkspaceApp({
   const controlGroupName = controlGroupNames.includes(selectedControlGroup)
     ? selectedControlGroup
     : (controlGroupNames[0] ?? "");
+  const selectedController = serverState?.control_groups.find(
+    (group) => group.control_group === controlGroupName,
+  )?.controller;
   const cameraNames = useMemo(
     () => cameras.feeds.map((feed) => feed.name),
     [cameras.feeds],
@@ -327,7 +330,8 @@ export function WorkspaceApp({
       ];
       const useMotionLimits = serverState?.control_groups.some(
         ({ control_group: controlGroup, controller }) =>
-          runControlGroups.includes(controlGroup) && controller === "ik",
+          runControlGroups.includes(controlGroup) &&
+          (controller === "ik" || controller === "joints"),
       );
       setRun(
         await agentApi.startRun(
@@ -650,6 +654,11 @@ export function WorkspaceApp({
               {!connected ? (
                 <p className="manual-unavailable">
                   Connect to the RUA server to use manual controls.
+                </p>
+              ) : selectedController === "joints" ? (
+                <p className="manual-unavailable">
+                  This control group has no tool frame for manual pose control.
+                  If it accepts joint moves, use the CLI or SDK.
                 </p>
               ) : !robotSession.connectedToRobot ? (
                 <p className="manual-unavailable">

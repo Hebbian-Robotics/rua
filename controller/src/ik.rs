@@ -8,10 +8,8 @@ pub use hebbian_robot_geometry::ik::{
 pub(crate) fn solver_for_control_group(
     config: &ControllerConfig,
     robot: &Robot,
-) -> anyhow::Result<Option<IkSolver>> {
-    let Some(tool_link) = &config.tool_link else {
-        return Ok(None);
-    };
+    tool_link: &str,
+) -> anyhow::Result<IkSolver> {
     let mut chain = robot.serial_chain(tool_link, config.joint_count)?;
     if let Some(base) = &config.base_pose {
         chain = chain.placed_at(crate::kinematics::base_pose_isometry(base));
@@ -22,5 +20,4 @@ pub(crate) fn solver_for_control_group(
         &config.upper_limits,
         config.joint_limit_recovery_tolerance_radians,
     )
-    .map(Some)
 }

@@ -99,6 +99,11 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
 
     fn try_from(input: ControllerConfigInput) -> anyhow::Result<Self> {
         let recovery_limits = validated_recovery_limits(&input)?;
+        anyhow::ensure!(
+            (input.tool_link.is_none() && input.policy.is_none())
+                || input.jaw_closing_axis.is_some(),
+            "Pose control requires a jaw_closing_axis"
+        );
         let jaw_yaw_roll_index = input
             .jaw_yaw_roll_joint
             .as_ref()

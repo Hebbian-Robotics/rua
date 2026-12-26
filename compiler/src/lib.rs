@@ -206,12 +206,17 @@ fn check_goal(goal: &MoveGoal, target: Option<&CompilationTarget>, report: &mut 
             if position.iter().any(|coordinate| !coordinate.is_finite()) {
                 report("Pose positions must be finite");
             }
-            if target.is_some_and(|target| !target.control_mode.supports_pose_moves()) {
+            let Some(target) = target else {
+                return;
+            };
+            if !target.control_mode.supports_pose_moves() {
                 report("This control group does not support pose movements");
+                return;
             }
-            let axis = target.map_or(hebbian_contracts::JawClosingAxis::X, |target| {
-                target.jaw_closing_axis
-            });
+            let Some(axis) = target.jaw_closing_axis else {
+                report("Pose control requires a jaw closing axis");
+                return;
+            };
             let finite = match orientation {
                 PoseOrientation::Quaternion { quaternion } => {
                     quaternion.iter().all(|value| value.is_finite())
@@ -328,7 +333,7 @@ fn check_action(
                     ),
                     (
                         has_limits,
-                        "Per-move acceleration and jerk require an IK move",
+                        "Per-move acceleration and jerk require a planned move",
                     ),
                 ] {
                     if present {
@@ -350,7 +355,7 @@ fn check_grouped_action(
     report: &mut impl FnMut(&str),
 ) {
     if !planned {
-        report("Grouped motion requires planned IK");
+        report("Grouped motion requires planned joint motion");
     }
     if target.is_some_and(|target| !target.supports_grouped_clearance) {
         report("Grouped motion requires a base pose and collision geometry");
@@ -514,7 +519,7 @@ mod tests {
             configuration_identity: "fixture".into(),
             joint_count: 1,
             joint_limits: vec![[-1.0, 1.0]],
-            jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
+            jaw_closing_axis: Some(hebbian_contracts::JawClosingAxis::X),
             max_joint_speed: 2.0,
             trajectory_limits: hebbian_contracts::TrajectoryLimits {
                 acceleration_limit: 2.0,
@@ -523,6 +528,15 @@ mod tests {
             control_mode: MotionStrategy::PlannedIk,
             has_gripper: true,
             supports_grouped_clearance: true,
+        }
+    }
+
+    fn joint_only_target() -> CompilationTarget {
+        CompilationTarget {
+            control_mode: MotionStrategy::PlannedJoints,
+            jaw_closing_axis: None,
+            has_gripper: false,
+            ..planned_target()
         }
     }
 
@@ -593,6 +607,52 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_only_move_requires_joint_waypoints_without_gripper_commands() {
+        let targets = BTreeMap::from([("turntable".into(), joint_only_target())]);
+        let movement = |at, gripper_opening| Job {
+            steps: vec![hebbian_contracts::JobStep::single(
+                "turntable",
+                ControlGroupCommand::Move {
+                    goal: MoveGoal::Joints { joints: vec![0.2] },
+                    waypoints: vec![JobWaypoint {
+                        at,
+                        at_seconds: Some(1.0),
+                        gripper_opening,
+                    }],
+                    at_seconds: Some(2.0),
+                    gripper_opening: None,
+                    max_joint_speed: None,
+                    max_joint_acceleration: Some(1.0),
+                    max_joint_jerk: Some(5.0),
+                },
+            )],
+        };
+        let joints = MoveGoal::Joints { joints: vec![0.1] };
+        let pose = MoveGoal::Pose {
+            position: [0.0, 0.0, 0.05],
+            orientation: PoseOrientation::Quaternion {
+                quaternion: [0.0, 0.0, 0.0, 1.0],
+            },
+        };
+        assert!(compile(&movement(joints.clone(), None), &targets).is_ok());
+        for (job, reason) in [
+            (movement(pose, None), "does not support pose"),
+            (
+                movement(joints, Some(GripperOpening::try_from(0.5).unwrap())),
+                "no gripper",
+            ),
+        ] {
+            let diagnostics = compile(&job, &targets).unwrap_err();
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|error| error.detail.contains(reason)),
+                "{diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
     fn grouped_steps_require_compatible_planned_motion_without_single_arm_options() {
         let mut targets = BTreeMap::from([
             ("left".into(), planned_target()),
@@ -607,11 +667,18 @@ mod tests {
             }],
         };
         assert!(compile(&job, &targets).is_ok());
+        targets.insert("right".into(), joint_only_target());
+        assert!(compile(&job, &targets).is_ok());
+        targets.insert("right".into(), planned_target());
         targets.get_mut("right").unwrap().controller_group = Some("different".into());
         targets.get_mut("right").unwrap().supports_grouped_clearance = false;
         targets.get_mut("right").unwrap().control_mode = MotionStrategy::LearnedPolicy;
         let diagnostics = compile(&job, &targets).unwrap_err();
-        for detail in ["one controller", "collision geometry", "planned IK"] {
+        for detail in [
+            "one controller",
+            "collision geometry",
+            "planned joint motion",
+        ] {
             assert!(
                 diagnostics
                     .iter()
@@ -667,7 +734,7 @@ mod tests {
             controller_group: None,
             configuration_identity: "config".into(),
             joint_count: 1,
-            jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
+            jaw_closing_axis: Some(hebbian_contracts::JawClosingAxis::X),
             control_mode: MotionStrategy::PlannedIk,
             joint_limits: vec![[-1.0, 1.0]],
             max_joint_speed: 2.0,
@@ -754,7 +821,7 @@ mod tests {
                 controller_group: None,
                 configuration_identity: "policy-config".into(),
                 joint_count: 5,
-                jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
+                jaw_closing_axis: Some(hebbian_contracts::JawClosingAxis::X),
                 control_mode: MotionStrategy::LearnedPolicy,
                 joint_limits: vec![[-1.0, 1.0]],
                 max_joint_speed: 2.0,
@@ -827,11 +894,11 @@ mod tests {
             ),
             (
                 request(None, vec![], Some(2.0), None),
-                "Per-move acceleration and jerk require an IK move",
+                "Per-move acceleration and jerk require a planned move",
             ),
             (
                 request(None, vec![], None, Some(2.0)),
-                "Per-move acceleration and jerk require an IK move",
+                "Per-move acceleration and jerk require a planned move",
             ),
         ] {
             unsupported.steps.insert(0, untimed.steps[0].clone());
@@ -872,7 +939,7 @@ mod tests {
                         controller_group: None,
                         configuration_identity: "fixture".into(),
                         joint_count: 1,
-                        jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
+                        jaw_closing_axis: Some(hebbian_contracts::JawClosingAxis::X),
                         control_mode: MotionStrategy::PlannedIk,
                         joint_limits: vec![[-1.0, 1.0]],
                         max_joint_speed: 2.0,
@@ -916,7 +983,7 @@ mod tests {
                 controller_group: None,
                 configuration_identity: "fixture".into(),
                 joint_count: 1,
-                jaw_closing_axis: hebbian_contracts::JawClosingAxis::X,
+                jaw_closing_axis: Some(hebbian_contracts::JawClosingAxis::X),
                 control_mode: MotionStrategy::PlannedIk,
                 joint_limits: vec![[-1.0, 1.0]],
                 max_joint_speed: 2.0,

@@ -11,6 +11,8 @@ This audit covers the working tree at `acd9cb80` and the subsequent
 The live API now uses control groups. Follow the
 [upgrade guide](control-group-migration.md) to move a deployment and
 convert stored records before starting the new server.
+For current joint-only support, see the
+[turntable example](../examples/rotary_joint/README.md).
 
 ## Reproduced failure at the audited revision
 

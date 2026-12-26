@@ -89,7 +89,9 @@ and restart the server without `--local-only-no-remote-cameras`.
 
 For another robot, supply its URDF, joint order, limits and control profile.
 Use `driver = "simulator"` without a `[feetech]` section. Keep engine-specific
-settings in your simulator application.
+settings in your simulator application. The
+[rotary joint example](../examples/rotary_joint/README.md) uses a single
+angle and `null` for `gripper_angle`.
 
 ## Using an existing MuJoCo simulation
 

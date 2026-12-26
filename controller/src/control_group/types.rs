@@ -47,7 +47,7 @@ pub struct Limits {
     pub joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits,
     pub gripper: Option<(f64, f64)>,
     pub pose_goals: Option<PoseGoalSettings>,
-    pub jaw_closing_axis: JawClosingAxis,
+    pub jaw_closing_axis: Option<JawClosingAxis>,
     pub default_joint_speed: f64,
     pub max_joint_speed: f64,
     pub trajectory_limits: hebbian_contracts::TrajectoryLimits,

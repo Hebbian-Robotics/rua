@@ -6,6 +6,8 @@
 
 The [fixed-feedback example](../docs/controller.md#adding-an-arm-backend) runs
 without a robot and demonstrates an observation-only backend.
+The [turntable example](../examples/rotary_joint/README.md) uses an external
+profile and a single rotary joint without a tool frame.
 
 ## Adding a model
 

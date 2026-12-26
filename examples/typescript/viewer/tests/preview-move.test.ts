@@ -79,6 +79,7 @@ test("IK moves to the preview's solved joints while policies move to the request
     requestedPosition: [0.3, 0, 0.1],
     requestedQuaternion: [0, 1, 0, 0],
   };
+  expect(moveCommandForPreview("joints", preview, 0.5)).toBeNull();
   expect(moveCommandForPreview("ik", preview, 0.5)).toMatchObject({
     kind: "move_to_joints",
     joints: [0.1, 0.2, 0.3, 0.4, 0.5],

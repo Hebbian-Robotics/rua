@@ -22,7 +22,10 @@ clearance separately before motion.
 ## Batch and interactive jobs
 
 Each run has one mode. Batch jobs execute a plan supplied up front. Interactive
-jobs follow the latest tool pose on one arm. Both reserve their control groups automatically
+jobs follow the latest tool pose on one arm. A
+[joint-only control group](controller.md#joint-only-control-groups) accepts
+batch joint moves and rehoming. Interactive jobs require pose support.
+Both modes reserve their control groups automatically
 and share job history, recording, cancellation and controller limits. The server
 keeps the interactive run and its outcome in history. Individual target updates
 are transient. An interactive job has no compiled plan or waypoint detours.
@@ -98,7 +101,7 @@ cannot get home, it stays powered and the command is refused. With
 first. A stop ends an affected job
 while the application still owns its agent loop.
 
-Planned IK motion allows time for the trajectory and tracking speed reductions
+Planned joint and IK motion allows time for the trajectory and tracking speed reductions
 before settling starts. If a trajectory section exceeds its deadline, the
 controller brakes to a hold and reports `timed_out`. The bundled SO-101 profile
 allows two seconds for settling once the reference stops. When that deadline
@@ -138,7 +141,7 @@ starting pan angle is below 10 degrees.
 
 The server resolves Cartesian poses to joints and checks the generated
 joint-space trajectory before execution. Continuous moves support one
-IK-controlled arm per step. Use separate goal steps wherever the arm must
+joint-only or IK control group per step. Use separate goal steps wherever the group must
 stop. An earlier step can complete before a later step is refused.
 
 Server move records report the admitted `destination_joints`
@@ -151,7 +154,7 @@ limited or interrupted.
 ### Optional move timing
 
 Set `at_seconds` alongside `goal` to request a minimum duration for a move
-by one IK-controlled arm. For a continuous move, also set `at_seconds` beside
+by one joint-only or IK control group. For a continuous move, also set `at_seconds` beside
 each waypoint's `at`. These are times from the start of the same step. They
 must be finite and non-negative and increase strictly from waypoint to goal.
 Omit all times for the default motion.
@@ -197,7 +200,7 @@ available for planned moves in single-arm steps.
 
 ### Per-move trajectory caps
 
-Single-arm IK moves accept optional joint speed, acceleration, and jerk caps.
+Single-group joint and IK moves accept optional joint speed, acceleration, and jerk caps.
 In a job, put these fields on the arm's move alongside `goal`
 and `waypoints`.
 
@@ -215,7 +218,7 @@ single-arm moves.
 
 Run `rua job run --help` or `rua preview-pose --help`
 for the supported CLI inputs in degrees or radians. In the viewer, open **Settings →
-Advanced motion limits**. The browser saves these caps for planned IK moves
+Advanced motion limits**. The browser saves these caps for planned joint and IK moves
 and the agent runs it starts. Leave a field blank to use the arm profile.
 
 ## Coordinated arm clearance

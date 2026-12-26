@@ -256,9 +256,8 @@ pub struct ControllerConfigInput {
     pub default_joint_speed: f64,
     pub stream_goal_timeout_seconds: f64,
     pub joint_limit_recovery_tolerance_radians: f64,
-    /// The tool-frame axis the gripper's jaws close along, which jaw yaw is
-    /// measured by.
-    pub jaw_closing_axis: JawClosingAxis,
+    /// The tool-frame axis used to measure jaw yaw. Absent for joint-only control.
+    pub jaw_closing_axis: Option<JawClosingAxis>,
     /// The robot as clients are told about it; none in a bare config.
     #[serde(default)]
     pub server: Option<RobotSetupDescription>,

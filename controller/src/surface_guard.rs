@@ -132,6 +132,52 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "host")]
+    fn a_joint_only_plan_stops_before_its_modeled_bar_hits_the_table() {
+        use crate::planning::Planner;
+        use hebbian_contracts::Waypoint;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("bar.urdf");
+        std::fs::write(&path, BAR_URDF).unwrap();
+        let config = crate::test_support::config(
+            &path,
+            &["lift"],
+            None,
+            &serde_json::json!({
+                "joint_count": 1,
+                "lower_limits": [-3.0],
+                "upper_limits": [3.0],
+                "joint_effort_limits": [1.0],
+                "surface_guard": {"surface_height_meters": -0.05, "leeway_meters": 0.01}
+            }),
+        );
+        let planner = Planner::for_control_group(&config).unwrap().unwrap();
+        let plan = |angle| {
+            planner
+                .plan(
+                    &[0.0],
+                    &[Waypoint::Joints {
+                        joints: vec![angle],
+                    }],
+                    None,
+                    None,
+                )
+                .unwrap()
+        };
+        assert!(plan(-0.5).path_limited.is_none());
+        let downward = plan(0.5);
+        assert!(
+            downward
+                .path_limited
+                .unwrap()
+                .reason
+                .contains("surface guard")
+        );
+        assert!(downward.plan.segments[0].corners[1][0] < 0.03);
+    }
+
+    #[test]
     fn an_arm_already_past_the_limit_can_climb_out_but_not_sink() {
         let guard = guard("climb");
         assert!(guard.path_reason(&[0.5], &[0.2], None).unwrap().is_none());

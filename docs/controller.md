@@ -306,6 +306,20 @@ Unix controllers support learned policy inference, an independent guard,
 and local trace spooling. After connection loss, the firmware stops sending
 setpoints and powered servos can hold their last goal.
 
+## Joint-only control groups
+
+The [turntable example](../examples/rotary_joint/README.md) runs a local
+profile and URDF with one revolute joint. A profile without a tool frame
+defaults to `controller = "joints"`. Omit the jaw settings and gripper.
+Pose controllers and Feetech profiles require both `tool_frame` and
+`jaw_closing_axis`.
+
+A writable joint-only group uses `planned_joints` for compilation. It accepts
+joint goals, joint waypoints and rehoming. It rejects pose goals, pose
+previews, interactive pose jobs and gripper commands. State reports
+`controller: "joints"`, with no tool pose, jaw axis or gripper opening.
+Read-only groups still reject motion regardless of their model.
+
 ## Adding an arm backend
 
 Start with the [robot integration layout](../robots/README.md#adding-a-model).

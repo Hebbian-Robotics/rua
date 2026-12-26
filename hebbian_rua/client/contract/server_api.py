@@ -671,6 +671,7 @@ class ControllerDeploymentMode4(BaseModel):
 
 
 class ControllerKind(StrEnum):
+    joints = "joints"
     ik = "ik"
     policy = "policy"
 
@@ -1326,6 +1327,7 @@ class MembershipChange(StrEnum):
 
 
 class MotionStrategy(StrEnum):
+    planned_joints = "planned_joints"
     planned_ik = "planned_ik"
     learned_policy = "learned_policy"
     gripper_only = "gripper_only"
@@ -2627,7 +2629,7 @@ class CompilationTarget(BaseModel):
     control_mode: MotionStrategy
     controller_group: str | None = None
     has_gripper: bool
-    jaw_closing_axis: JawClosingAxis
+    jaw_closing_axis: JawClosingAxis | None = None
     joint_count: Annotated[int, Field(ge=0)]
     joint_limits: list[JointLimit]
     max_joint_speed: StrictFloat
@@ -4112,7 +4114,10 @@ class RobotState(BaseModel):
         ),
     ]
     jaw_closing_axis: Annotated[
-        JawClosingAxis, Field(description="The tool-frame axis the jaws close along.")
+        JawClosingAxis | None,
+        Field(
+            description="The tool-frame axis the jaws close along, absent for joint-only control."
+        ),
     ]
     joint_names: list[str]
     max_joint_speed: StrictFloat

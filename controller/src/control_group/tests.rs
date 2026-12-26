@@ -22,7 +22,7 @@ fn limits() -> Limits {
             position_tolerance_meters: 0.02,
             orientation_tolerance_radians: 0.1,
         }),
-        jaw_closing_axis: JawClosingAxis::X,
+        jaw_closing_axis: Some(JawClosingAxis::X),
         default_joint_speed: 1.0,
         max_joint_speed: 2.0,
         trajectory_limits: hebbian_contracts::TrajectoryLimits {

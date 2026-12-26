@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "control_groups": {
+        "turntable": {
+          "goal": { "joints_degrees": [30] }
+        }
+      }
+    }
+  ]
+}

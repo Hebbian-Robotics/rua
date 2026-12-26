@@ -51,10 +51,14 @@ fn seven_joint_planner_fixture(name: &str, settings: &Value, roll_axis_z: i32) -
     for (key, value) in settings.as_object().unwrap() {
         planner_settings[key] = value.clone();
     }
-    let planner =
-        Planner::for_control_group(&config(&path, &joint_names, "link7", &planner_settings))
-            .unwrap()
-            .unwrap();
+    let planner = Planner::for_control_group(&config(
+        &path,
+        &joint_names,
+        Some("link7"),
+        &planner_settings,
+    ))
+    .unwrap()
+    .unwrap();
     let _ = std::fs::remove_file(path);
     planner
 }
@@ -90,6 +94,26 @@ fn close(found: &[f64], expected: &[f64]) -> bool {
 
 fn refused(planner: &Planner, start: &[f64], waypoint: Waypoint) -> Rejection {
     planner.plan(start, &[waypoint], None, None).unwrap_err()
+}
+
+#[test]
+fn seven_axis_chain_without_a_tool_plans_joints_and_enforces_the_last_limit() {
+    let planner = seven_joint_planner_with_settings(
+        "joint-only",
+        &json!({
+            "tool_link": null,
+            "jaw_closing_axis": null,
+            "surface_guard": {"surface_height_meters": 0.0, "leeway_meters": 0.0}
+        }),
+    );
+    let goal = [0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 1.0];
+    let motion = planned(&planner, &[joints(&goal)]);
+    assert_eq!(last_corner(&motion), goal);
+    assert_eq!(motion.plan.segments[0].destination_position, None);
+    let mut outside = goal;
+    outside[6] = 1.01;
+    let error = refused(&planner, &[0.0; 7], joints(&outside));
+    assert!(error.detail.contains("outside"), "{error:?}");
 }
 
 #[test]
@@ -143,7 +167,7 @@ fn a_base_pose_moves_and_turns_the_whole_arm_in_the_world() {
     let planner = Planner::for_control_group(&config(
         &path,
         &["turn"],
-        "tool",
+        Some("tool"),
         &json!({
             "joint_count": 1, "lower_limits": [-1.0], "upper_limits": [1.0],
             "joint_effort_limits": [10.0],
@@ -537,9 +561,10 @@ fn the_policy_is_given_the_goal_a_move_would_send() {
     let mut starting_joints = OVER_THE_TABLE;
     starting_joints[0] = 0.6;
     let (free_position, _) = pose_at(&planner, &starting_joints);
+    let pose_solver = planner.pose.as_ref().unwrap();
     assert_ne!(
-        planner.jaw_yaw_ranges(&starting_joints),
-        planner.jaw_yaw_ranges(&OVER_THE_TABLE)
+        pose_solver.jaw_yaw_ranges(&starting_joints),
+        pose_solver.jaw_yaw_ranges(&OVER_THE_TABLE)
     );
     let mut chosen = Vec::new();
     let free = planner.project_by_policy(&starting_joints, free_position, None, |p, q| {
@@ -550,7 +575,10 @@ fn the_policy_is_given_the_goal_a_move_would_send() {
         panic!("rehearsed {} times", chosen.len());
     };
     assert!(close(&free.requested.unwrap().quaternion, quaternion));
-    assert_eq!(free.jaw_yaw_ranges, planner.jaw_yaw_ranges(&OVER_THE_TABLE));
+    assert_eq!(
+        free.jaw_yaw_ranges,
+        pose_solver.jaw_yaw_ranges(&OVER_THE_TABLE)
+    );
 }
 
 const NOMINAL: [f64; 5] = [0.0, -1.0, 1.0, 0.5, 0.0];
@@ -588,7 +616,7 @@ fn a_waypoint_move_can_keep_two_almost_touching_links_still() {
     let config = config(
         &path,
         &["pivot", "wrist", "draw"],
-        "tool",
+        Some("tool"),
         &json!({
             "joint_count": 3,
             "lower_limits": [-2.0, -2.0, -2.0],

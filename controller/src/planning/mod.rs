@@ -16,8 +16,8 @@ use crate::self_collision::SelfCollisionGuard;
 use crate::surface_guard::SurfaceGuard;
 use hebbian_contracts::{
     CornerPlan, IkFailure, IkPose, IkResult, JawClosingAxis, OrientationGoal, PathLimited,
-    PlannedMotion, PoseDescription, PoseLimited, ProjectedPose, ProjectionOutcome, RejectionReason,
-    Segment, Waypoint,
+    PlannedMotion, PoseDescription, PoseLimited, PoseOrientation, ProjectedPose, ProjectionOutcome,
+    RejectionReason, Segment, Waypoint,
 };
 use orientation::{orientation_summary, pose_orientation_quaternion, xyzw};
 use std::sync::Arc;
@@ -26,23 +26,30 @@ const NO_MOVEMENT_JOINT_RADIANS: f64 = 1e-6;
 use crate::control_group::{Rejection, rejection};
 
 pub struct Planner {
-    solver: IkSolver,
-    joint_names: Vec<String>,
+    pose: Option<PoseSolver>,
+    joint_count: usize,
     lower: Vec<f64>,
     upper: Vec<f64>,
     default_joint_speed: f64,
     max_joint_speed: f64,
     self_collision: Option<SelfCollisionGuard>,
     surface: Option<SurfaceGuard>,
+}
+
+struct PoseSolver {
+    solver: IkSolver,
     jaw_axis: JawClosingAxis,
-    jaw_yaw_roll_index: Option<usize>,
+    jaw_yaw_roll_joint: Option<RollJoint>,
+}
+
+struct RollJoint {
+    index: usize,
+    lower: f64,
+    upper: f64,
 }
 
 impl Planner {
     pub fn for_control_group(config: &ControllerConfig) -> anyhow::Result<Option<Self>> {
-        if config.tool_link.is_none() {
-            return Ok(None);
-        }
         let robot = load_shared_robot(config)?;
         Self::with_robot(config, robot.as_ref())
     }
@@ -51,34 +58,45 @@ impl Planner {
         config: &ControllerConfig,
         robot: Option<&Arc<Robot>>,
     ) -> anyhow::Result<Option<Self>> {
-        if config.tool_link.is_none() {
+        // CONSTRAINT: A standalone gripper has no joint motion planner.
+        if config.tool_link.is_none() && config.gripper.is_some() {
             return Ok(None);
         }
-        let robot = robot.context("A tool link loads the robot model")?;
-        let solver = crate::ik::solver_for_control_group(config, robot)?
-            .context("A tool link gives a pose solver")?;
-        let joint_names = config
-            .driven_joints
-            .get(..config.joint_count)
-            .context("The driven joints start with every arm joint")?
-            .to_vec();
+        let pose = if let Some(tool_link) = &config.tool_link {
+            let robot = robot.context("A tool link loads the robot model")?;
+            Some(PoseSolver {
+                solver: crate::ik::solver_for_control_group(config, robot, tool_link)?,
+                jaw_axis: config
+                    .jaw_closing_axis
+                    .context("Pose control requires a jaw closing axis")?,
+                jaw_yaw_roll_joint: config.jaw_yaw_roll_index().map(|index| RollJoint {
+                    index,
+                    lower: config.lower_limits[index],
+                    upper: config.upper_limits[index],
+                }),
+            })
+        } else {
+            None
+        };
+        anyhow::ensure!(
+            config.driven_joints.len() >= config.joint_count,
+            "The driven joints must include every joint in the control group"
+        );
         Ok(Some(Self {
-            solver,
-            jaw_yaw_roll_index: config.jaw_yaw_roll_index(),
-            joint_names,
+            pose,
+            joint_count: config.joint_count,
             lower: config.lower_limits.clone(),
             upper: config.upper_limits.clone(),
             default_joint_speed: config.default_joint_speed,
             max_joint_speed: config.max_joint_speed,
-            self_collision: build_self_collision(config, Some(robot))?,
-            surface: build_guard(config, Some(robot))?,
-            jaw_axis: config.jaw_closing_axis,
+            self_collision: build_self_collision(config, robot)?,
+            surface: build_guard(config, robot)?,
         }))
     }
 
     #[must_use]
-    pub fn solver(&self) -> &IkSolver {
-        &self.solver
+    pub fn solver(&self) -> Option<&IkSolver> {
+        self.pose.as_ref().map(|pose| &pose.solver)
     }
 
     // ROBOT-SAFETY: Cut a colliding segment short at its last clear sample and discard subsequent waypoints. Refuse a start the control group cannot safely leave.
@@ -111,7 +129,7 @@ impl Planner {
                     Waypoint::Joints { joints } => {
                         let target = crate::joint_limits::JointTarget::parse(
                             joints.as_slice(),
-                            self.joint_names.len(),
+                            self.joint_count,
                             &self.lower,
                             &self.upper,
                         )
@@ -124,12 +142,15 @@ impl Planner {
                         position,
                         orientation,
                     } => {
-                        let quaternion = pose_orientation_quaternion(*orientation, self.jaw_axis)
-                            .map_err(|why| {
-                            rejection(RejectionReason::InvalidTarget, why.to_string())
+                        let pose = self.pose.as_ref().ok_or_else(|| {
+                            rejection(
+                                RejectionReason::InvalidTarget,
+                                "This control group does not support pose movements",
+                            )
                         })?;
+                        let quaternion = pose.orientation_quaternion(*orientation)?;
                         let (corner, pose_limited) =
-                            self.solve_waypoint(index, &previous, *position, quaternion)?;
+                            self.solve_waypoint(pose, index, &previous, *position, quaternion)?;
                         (corner, Some(*position), Some(quaternion), pose_limited)
                     }
                 };
@@ -285,17 +306,21 @@ impl Planner {
     pub fn describe(&self, joints: &[f64]) -> Result<PoseDescription, String> {
         self.require_joint_shape(joints)
             .map_err(|refused| refused.detail)?;
-        let (tool, model_points) = self.solver.tool_pose_and_model_points(joints);
+        let pose = self
+            .pose
+            .as_ref()
+            .ok_or("This control group has no tool frame")?;
+        let (tool, model_points) = pose.solver.tool_pose_and_model_points(joints);
         Ok(PoseDescription {
             position: tool.translation.vector.into(),
             quaternion: xyzw(&tool.rotation),
-            orientation: orientation_summary(&tool.rotation, self.jaw_axis, None),
+            orientation: orientation_summary(&tool.rotation, pose.jaw_axis, None),
             model_points,
         })
     }
 
     fn require_joint_shape(&self, joints: &[f64]) -> Result<(), Rejection> {
-        let expected = self.joint_names.len();
+        let expected = self.joint_count;
         if joints.len() != expected {
             return Err(rejection(
                 RejectionReason::InvalidTarget,
@@ -322,19 +347,20 @@ impl Planner {
 
     fn solve_waypoint(
         &self,
+        pose: &PoseSolver,
         index: usize,
         previous: &[f64],
         position: [f64; 3],
         quaternion: [f64; 4],
     ) -> Result<(Vec<f64>, Option<PoseLimited>), Rejection> {
-        let solved = self
+        let solved = pose
             .solver
             .solve(position, OrientationGoal::Required { quaternion }, previous)
             .map_err(|why| rejection(RejectionReason::InvalidTarget, why.to_string()))?;
         match solved {
             IkResult::Solved(pose) => Ok((self.joint_target(&pose.joints)?, None)),
             IkResult::Failed { reason, best } => {
-                let advice = self.unreachable_advice(previous, position, quaternion);
+                let advice = pose.unreachable_advice(previous, position, quaternion);
                 let moves = best
                     .joints
                     .iter()
@@ -393,7 +419,7 @@ impl Planner {
         gripper_angle: Option<f64>,
     ) -> Option<Vec<f64>> {
         let refined = self
-            .solver
+            .solver()?
             .refine_pose(position, quaternion, solved)
             .ok()??;
         matches!(
@@ -421,6 +447,13 @@ impl Planner {
                 format!("{error:#}"),
             )),
         }
+    }
+}
+
+impl PoseSolver {
+    fn orientation_quaternion(&self, orientation: PoseOrientation) -> Result<[f64; 4], Rejection> {
+        pose_orientation_quaternion(orientation, self.jaw_axis)
+            .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))
     }
 
     fn tool_rotation(&self, joints: &[f64]) -> UnitQuaternion<f64> {

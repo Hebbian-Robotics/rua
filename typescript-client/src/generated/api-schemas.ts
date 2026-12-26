@@ -1233,6 +1233,7 @@ export const jobSchema = z
 export type JobSchemaType = z.infer<typeof jobSchema>;
 
 export const motionStrategySchema = z.enum([
+  "planned_joints",
   "planned_ik",
   "learned_policy",
   "gripper_only",
@@ -1252,7 +1253,9 @@ export const compilationTargetSchema = z.object({
   control_mode: motionStrategySchema,
   controller_group: z.string().nullish(),
   has_gripper: z.boolean(),
-  jaw_closing_axis: jawClosingAxisSchema,
+  jaw_closing_axis: z
+    .union([jawClosingAxisSchema, z.null().nullable()])
+    .optional(),
   joint_count: z.int().min(0),
   joint_limits: z.array(z.array(z.number()).min(2).max(2)),
   max_joint_speed: z.number(),
@@ -1526,7 +1529,7 @@ export type ControlGroupRecoveryIssueSchemaType = z.infer<
   typeof controlGroupRecoveryIssueSchema
 >;
 
-export const controllerKindSchema = z.enum(["ik", "policy"]);
+export const controllerKindSchema = z.enum(["joints", "ik", "policy"]);
 
 export type ControllerKindSchemaType = z.infer<typeof controllerKindSchema>;
 
@@ -2795,9 +2798,11 @@ export const robotStateSchema = z
       .describe(
         "What a model is told about this robot: layout, frames, reach.",
       ),
-    jaw_closing_axis: jawClosingAxisSchema.describe(
-      "The tool-frame axis the jaws close along.",
-    ),
+    jaw_closing_axis: z
+      .union([jawClosingAxisSchema, z.null().nullable()])
+      .describe(
+        "The tool-frame axis the jaws close along, absent for joint-only control.",
+      ),
     joint_names: z.array(z.string()),
     max_joint_speed: z.number(),
     robot: z

@@ -15,7 +15,9 @@ from hebbian_rua.simulator import (
 )
 from tests.fixture_server import (
     MUJOCO_PROFILE,
+    REPOSITORY_ROOT,
     ServerProcess,
+    resolve_simulator_control_group,
     robot_url,
     write_server_config,
 )
@@ -63,6 +65,20 @@ def exchange_plant_messages(socket_directory: Path) -> None:
 def test_simulator_rejects_invalid_arm_socket_name(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="socket name"):
         PlantConnection.connect(tmp_path, "../arm")
+
+
+def test_simulator_receives_one_rotation_without_a_tool_or_jaw(
+    server_binary: Path,
+) -> None:
+    profile = REPOSITORY_ROOT / "examples/rotary_joint/turntable.toml"
+    config = resolve_simulator_control_group(
+        server_binary, profile, control_group="turntable"
+    )
+    assert config.driven_joints == ["rotation"]
+    assert config.lower_limits == [-1.57]
+    assert config.upper_limits == [1.57]
+    assert config.tool_link is None
+    assert config.simulation_model.gripper_force_fraction is None
 
 
 def test_simulator_and_server_state_use_the_selected_arm_in_a_reused_directory(

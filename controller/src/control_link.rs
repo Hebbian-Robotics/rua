@@ -341,6 +341,11 @@ impl LinkHandle {
     }
 
     #[must_use]
+    pub fn pose_planner(&self) -> Option<&Planner> {
+        self.planner().filter(|planner| planner.solver().is_some())
+    }
+
+    #[must_use]
     pub fn gripper(&self) -> Option<&crate::config::GripperLimits> {
         self.shared.gripper.as_ref()
     }
@@ -491,7 +496,7 @@ impl LinkHandle {
         joints: &[f64],
         gripper_angle: Option<f64>,
     ) -> Result<PoseProjection, crate::control_group::Rejection> {
-        let planner = self.shared.planner.as_deref().ok_or_else(|| {
+        let planner = self.pose_planner().ok_or_else(|| {
             crate::control_group::rejection(
                 RejectionReason::InvalidTarget,
                 "This control group has no tool link to plan for",

@@ -1,0 +1,40 @@
+name = "rotary-joint"
+description = "Turntable rotating about its vertical axis. Positive rotation is counterclockwise when viewed from above."
+driver = "simulator"
+control_groups = ["turntable"]
+urdf = "turntable.urdf"
+urdf_naming = "plain"
+joint_names = ["rotation"]
+self_collision_check = true
+
+[control]
+frequency_hertz = 50
+loop_deadline_seconds = 0.2
+
+[tracking]
+following_lag_seconds = 0.1
+static_margin_radians = 0.05
+settled_error_radians = 0.01
+settle_dwell_seconds = 0.1
+settle_timeout_seconds = 2
+
+[trajectory]
+acceleration_limit = 4
+jerk_limit = 25
+
+[motion]
+default_joint_speed = 0.75
+max_joint_speed = 1
+
+[effort]
+unit = "newton_metres"
+joint_effort_limits = [2]
+
+[enable]
+preflight_drift_limit_radians = 0.02
+enable_drift_limit_radians = 0.05
+
+[guard]
+heartbeat_timeout_seconds = 0.5
+poll_seconds = 0.05
+hold_limit_seconds = 30

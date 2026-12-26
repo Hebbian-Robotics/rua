@@ -15,6 +15,12 @@ import type { useAgentRun } from "../agent/use-agent-run.js";
 import type { RecordingPolicy } from "../session/session-controls.js";
 import type { ViewerPreferences } from "./preferences.js";
 
+const controllerLabels: Record<ControlGroupState["controller"], string> = {
+  ik: "IK",
+  joints: "Joint control",
+  policy: "Policy",
+};
+
 const motionFields = [
   ["max_joint_speed", "Joint speed (rad/s)"],
   ["max_joint_acceleration", "Joint acceleration (rad/s²)"],
@@ -93,7 +99,7 @@ export function SettingsPage({
           controlGroups.map((controlGroup) => (
             <p key={controlGroup.control_group}>
               {controlGroup.control_group}:{" "}
-              {controlGroup.controller === "ik" ? "IK" : "Policy"}
+              {controllerLabels[controlGroup.controller]}
             </p>
           ))
         ) : (
@@ -133,8 +139,8 @@ export function SettingsPage({
             }}
           >
             <p id="motion-limits-help">
-              Applies to planned IK moves from the viewer and its agent runs.
-              Leave a field blank to use the control group profile.
+              Applies to planned joint and IK moves from the viewer and its
+              agent runs. Leave a field blank to use the control group profile.
             </p>
             <fieldset className="grid gap-2">
               <legend className="sr-only">Per-move caps</legend>

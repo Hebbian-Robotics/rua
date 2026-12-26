@@ -191,7 +191,7 @@ fn planner_or_refuse(planner: Option<&Planner>) -> Result<&Planner, Rejection> {
     planner.ok_or_else(|| {
         rejection(
             RejectionReason::InvalidTarget,
-            "This control group has no tool link to plan for",
+            "This control group has no trajectory planner",
         )
     })
 }

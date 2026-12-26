@@ -1460,7 +1460,14 @@
             "type": "boolean"
           },
           "jaw_closing_axis": {
-            "$ref": "#/components/schemas/JawClosingAxis"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JawClosingAxis"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "joint_count": {
             "format": "uint",
@@ -1493,7 +1500,6 @@
         "required": [
           "configuration_identity",
           "joint_count",
-          "jaw_closing_axis",
           "control_mode",
           "joint_limits",
           "max_joint_speed",
@@ -2688,6 +2694,7 @@
       },
       "ControllerKind": {
         "enum": [
+          "joints",
           "ik",
           "policy"
         ],
@@ -5108,6 +5115,7 @@
       },
       "MotionStrategy": {
         "enum": [
+          "planned_joints",
           "planned_ik",
           "learned_policy",
           "gripper_only",
@@ -7549,12 +7557,15 @@
             ]
           },
           "jaw_closing_axis": {
-            "allOf": [
+            "anyOf": [
               {
                 "$ref": "#/components/schemas/JawClosingAxis"
+              },
+              {
+                "type": "null"
               }
             ],
-            "description": "The tool-frame axis the jaws close along."
+            "description": "The tool-frame axis the jaws close along, absent for joint-only control."
           },
           "joint_names": {
             "items": {

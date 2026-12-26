@@ -15,8 +15,8 @@ struct RobotAssemblySelection {
 #[derive(Deserialize)]
 struct RobotAssemblies {
     joint_names: Vec<String>,
-    tool_frame: String,
-    jaw_closing_axis: JawClosingAxis,
+    tool_frame: Option<String>,
+    jaw_closing_axis: Option<JawClosingAxis>,
     variants: BTreeMap<String, RobotAssembly>,
 }
 
@@ -64,13 +64,18 @@ pub(super) fn apply_robot_assembly(
     for (key, value) in [
         ("urdf", toml::Value::try_from(urdf)?),
         ("joint_names", toml::Value::try_from(manifest.joint_names)?),
-        ("tool_frame", toml::Value::String(manifest.tool_frame)),
-        (
-            "jaw_closing_axis",
-            toml::Value::try_from(manifest.jaw_closing_axis)?,
-        ),
     ] {
         profile.entry(key.to_owned()).or_insert(value);
+    }
+    if let Some(frame) = manifest.tool_frame {
+        profile
+            .entry("tool_frame")
+            .or_insert(toml::Value::String(frame));
+    }
+    if let Some(axis) = manifest.jaw_closing_axis {
+        profile
+            .entry("jaw_closing_axis")
+            .or_insert(toml::Value::try_from(axis)?);
     }
     Ok(())
 }

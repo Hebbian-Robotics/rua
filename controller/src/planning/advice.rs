@@ -2,7 +2,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use nalgebra::Vector3;
 
-use super::Planner;
+use super::PoseSolver;
 use super::orientation::{from_xyzw, grasp_rotation, rounded, tool_orientation, xyzw};
 use hebbian_contracts::{Approach, IkResult, JawYawRange, OrientationGoal, ProjectionOutcome};
 
@@ -72,7 +72,7 @@ fn orientation_json(approach: [f64; 3], yaw: f64) -> String {
     )
 }
 
-impl Planner {
+impl PoseSolver {
     fn joints_reaching(
         &self,
         seed: &[f64],
@@ -106,7 +106,7 @@ impl Planner {
         // WHY: The ranges depend on position and approach only, so any yaw that solves
         // for this approach gives them; the tilt the solve settles at shifts them a
         // little, so each anchor is tried until one suggestion verifies.
-        let anchors: &[f64] = if self.jaw_yaw_roll_index.is_some() {
+        let anchors: &[f64] = if self.jaw_yaw_roll_joint.is_some() {
             &[PI, FRAC_PI_2, PI + FRAC_PI_2]
         } else {
             &[]

@@ -59,7 +59,10 @@ def write_server_config(
 
 
 def resolve_simulator_control_group(
-    executable: Path, profile: Path = MUJOCO_PROFILE
+    executable: Path,
+    profile: Path = MUJOCO_PROFILE,
+    *,
+    control_group: str = CONTROL_GROUP,
 ) -> ControlGroupConfig:
     config = subprocess.run(
         [
@@ -68,7 +71,7 @@ def resolve_simulator_control_group(
             "--profile",
             str(profile),
             "--control-group",
-            CONTROL_GROUP,
+            control_group,
             "--urdf-limits",
         ],
         check=True,

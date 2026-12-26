@@ -1,0 +1,14 @@
+{
+  "controller": "main",
+  "revision": 1,
+  "provisioning": {
+    "deployment": { "mode": "stand_in" },
+    "control_groups": {
+      "turntable": {
+        "source": "profile",
+        "profile": "turntable.toml",
+        "profile_control_group": "turntable"
+      }
+    }
+  }
+}
