@@ -224,7 +224,7 @@ pub(super) fn configured_control_group(
     Ok(configured)
 }
 
-pub(super) fn validate_controller_control_groups(
+pub(super) fn validate_controller_members(
     name: &str,
     control_groups: &[ConfiguredControlGroup],
 ) -> anyhow::Result<()> {

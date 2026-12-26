@@ -26,7 +26,7 @@ export function SettingsPage({
   preferences,
   focusOnMount,
   update,
-  control_groups,
+  controlGroups,
   agent,
   section,
 }: {
@@ -34,7 +34,7 @@ export function SettingsPage({
   preferences: ViewerPreferences;
   focusOnMount: boolean;
   update: (next: ViewerPreferences) => void;
-  control_groups: ControlGroupState[] | null;
+  controlGroups: ControlGroupState[] | null;
   agent: ReturnType<typeof useAgentRun>;
   section: string | undefined;
 }) {
@@ -89,11 +89,11 @@ export function SettingsPage({
         <h2>
           <BotIcon aria-hidden="true" /> ControlGroup controller
         </h2>
-        {control_groups?.length ? (
-          control_groups.map((control_group) => (
-            <p key={control_group.control_group}>
-              {control_group.control_group}:{" "}
-              {control_group.controller === "ik" ? "IK" : "Policy"}
+        {controlGroups?.length ? (
+          controlGroups.map((controlGroup) => (
+            <p key={controlGroup.control_group}>
+              {controlGroup.control_group}:{" "}
+              {controlGroup.controller === "ik" ? "IK" : "Policy"}
             </p>
           ))
         ) : (

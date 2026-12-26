@@ -29,8 +29,8 @@ function steerableConnection() {
       ...stateMessage([{ mode }]).state,
       robot: "sim",
       control_groups: stateMessage([{ mode }]).state.control_groups.map(
-        (control_group) => ({
-          ...control_group,
+        (controlGroup) => ({
+          ...controlGroup,
           interlocks: interlocks.map(({ kind }) => ({ kind, motors: [] })),
         }),
       ),
@@ -82,7 +82,7 @@ function stubCameras() {
 function toolsFor(connection: RuaClient) {
   return createRobotTools({
     connection,
-    control_group: "follower",
+    controlGroup: "follower",
   });
 }
 
@@ -120,7 +120,7 @@ test("an observation carries the note and extra lines above the state, and names
   stubCameras();
   const robot = createRobotTools({
     connection,
-    control_group: "follower",
+    controlGroup: "follower",
     cameras: ["phone"],
   });
   const observation = await robot.observe({
@@ -141,7 +141,7 @@ test("an observation carries the note and extra lines above the state, and names
   expect(modelState.robot).toBe("sim");
   expect(
     modelState.control_groups.map(
-      (control_group: { control_group: string }) => control_group.control_group,
+      (sample: { control_group: string }) => sample.control_group,
     ),
   ).toEqual(["follower"]);
   expect(

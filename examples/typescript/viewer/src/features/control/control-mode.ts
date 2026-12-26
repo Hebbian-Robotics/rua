@@ -5,16 +5,16 @@ export function isPowerOff({ mode }: Pick<ControlGroupState, "mode">): boolean {
 }
 
 export function controlModeLockReason(
-  control_groups: readonly Pick<ControlGroupState, "mode">[],
+  controlGroups: readonly Pick<ControlGroupState, "mode">[],
   agentRunActive: boolean,
   changingControlGroupPower: boolean,
 ): string | null {
-  if (control_groups.length === 0) return "Waiting for control group status.";
+  if (controlGroups.length === 0) return "Waiting for control group status.";
   if (agentRunActive) return "End the agent run before switching modes.";
   if (changingControlGroupPower)
     return "Wait for the control group power change to finish.";
-  if (!control_groups.every(isPowerOff)) {
-    return control_groups.length === 1
+  if (!controlGroups.every(isPowerOff)) {
+    return controlGroups.length === 1
       ? "Disable the control group to switch modes."
       : "Disable all control groups to switch modes.";
   }

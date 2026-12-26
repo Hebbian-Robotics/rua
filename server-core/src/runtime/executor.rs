@@ -1656,7 +1656,7 @@ mod tests {
         assert!(matches!(
             step_status(7, ExecutionAuthority::Current, &records),
             Err(ExecutionFailure::Execution { step: 7, detail })
-                if detail == "control group (move_to_pose): Loop deadline missed: 204ms"
+                if detail == "arm (move_to_pose): Loop deadline missed: 204ms"
         ));
     }
 

@@ -54,12 +54,12 @@ test("builds aligned control group tracks, events and spans from a recorder-writ
     await finalizedRecording(take, 3_000_000_000n),
   );
   expect(timeline.state?.times).toEqual([1, 2]);
-  const [control_group] = timeline.state?.control_groups ?? [];
-  expect(timeline.state?.control_groups).toHaveLength(1);
-  expect(control_group?.measuredJoints).toEqual([[0.2, null]]);
-  expect(control_group?.commandedJoints).toEqual([[0.5, null]]);
-  expect(control_group?.destinationJoints).toEqual([[0.8], null]);
-  expect(control_group?.gripperOpening).toEqual([0.4, null]);
+  const [controlGroup] = timeline.state?.controlGroups ?? [];
+  expect(timeline.state?.controlGroups).toHaveLength(1);
+  expect(controlGroup?.measuredJoints).toEqual([[0.2, null]]);
+  expect(controlGroup?.commandedJoints).toEqual([[0.5, null]]);
+  expect(controlGroup?.destinationJoints).toEqual([[0.8], null]);
+  expect(controlGroup?.gripperOpening).toEqual([0.4, null]);
   expect(timeline.events).toHaveLength(3);
   expect(timeline.events[1]?.data).toMatchObject({
     event: { cameras: ["front"] },

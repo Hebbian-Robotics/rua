@@ -68,7 +68,7 @@ test("formatting views retain full history and measured progress from a failed m
   });
   const robot = createRobotTools({
     connection,
-    control_group: "follower",
+    controlGroup: "follower",
   });
   const calls: RobotToolCall[] = [
     {
@@ -167,10 +167,10 @@ test("output transforms compose before rendering without changing the source dat
 test("observation views select presentation while retaining complete server data", async () => {
   const connection = createRuaClient("http://server");
   const state = robotStateSchema.parse(stateMessage([{}]).state);
-  const control_group = state.control_groups[0];
-  if (!control_group) throw new Error("Missing fixture control group");
-  control_group.measured_joints = [0.123456789];
-  control_group.measured_joint_velocities = [0.5];
+  const controlGroup = state.control_groups[0];
+  if (!controlGroup) throw new Error("Missing fixture control group");
+  controlGroup.measured_joints = [0.123456789];
+  controlGroup.measured_joint_velocities = [0.5];
   const stateSpy = vi.spyOn(connection, "captureObservation").mockResolvedValue(
     observationAnswerSchema.parse({
       status: "observation_captured",
@@ -181,7 +181,7 @@ test("observation views select presentation while retaining complete server data
   );
   const robot = createRobotTools({
     connection,
-    control_group: "follower",
+    controlGroup: "follower",
   });
   try {
     const summary = await robot.observe();
@@ -215,7 +215,7 @@ test("current observation tool results can select different cameras from direct 
   );
   const robot = createRobotTools({
     connection,
-    control_group: "follower",
+    controlGroup: "follower",
     cameras: ["table", "wrist"],
   }).withOutputFormatter((output) => {
     kinds.push(output.kind);

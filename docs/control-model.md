@@ -5,13 +5,14 @@ and camera snapshots while a job runs.
 
 ## Job ownership
 
-An accepted job reserves its arms until the run ends. Competing jobs and
-direct motion commands on those arms receive a busy refusal. The server
+Each named **control group** is a target for feedback and commands.
+An accepted job reserves all its control groups until the run ends. Competing
+jobs and direct motion commands on those groups receive a busy refusal. The server
 monitors any cameras marked as required throughout the run.
 
 Disconnecting a client leaves accepted batch jobs running. Keep the job ID to
 [inspect or cancel the run](reference.md#durable-job-runs) after reconnecting.
-An arm stop also interrupts the job. Pass the arm revision from your last
+Stopping a participating group also interrupts the job. Pass its revision from your last
 observation to prevent a command based on state from before an interruption.
 
 The server's [joint limits and protective stops](control-invariants.md)
@@ -21,7 +22,7 @@ clearance separately before motion.
 ## Batch and interactive jobs
 
 Each run has one mode. Batch jobs execute a plan supplied up front. Interactive
-jobs follow the latest tool pose on one arm. Both reserve their arms automatically
+jobs follow the latest tool pose on one arm. Both reserve their control groups automatically
 and share job history, recording, cancellation and controller limits. The server
 keeps the interactive run and its outcome in history. Individual target updates
 are transient. An interactive job has no compiled plan or waypoint detours.
@@ -46,16 +47,16 @@ then requests a new job. Another client can acquire the arm in between.
 No other run is automatically canceled. Give independent agents distinct
 [named connections](sessions.md#share-one-cli-connection).
 
-- TypeScript exposes `client.startInteractiveJob({ arm, expectedRevision, onError })`.
+- TypeScript exposes `client.startInteractiveJob({ controlGroup, expectedRevision, onError })`.
   Call `job.update(target)` on fresh input, `await job.hold()` between gestures
   and `await job.finish()` to release. Only the newest unsent target is retained.
-- Rust exposes `client.start_interactive_job(arm, revision, None).await?`.
+- Rust exposes `client.start_interactive_job(control_group, revision, None).await?`.
   Await updates, holds and finish. Use `job.run` for status and cancellation.
 - Python exposes `async with client.control_group(name).interactive_job() as job`.
   Await `job.update(target)` and `job.hold()`. Exit to finish.
 
 Both modes use `POST /job-runs`. For interactive jobs, set the program kind to
-`interactive`, include the arm and supply its observed revision in
+`interactive`, include `control_group` and supply its observed revision in
 `expected_revisions`. Only IK controllers accept a `max_joint_speed` override.
 Send `target`, `hold` or `finish` to `POST /job-runs/{id}/input` on the same
 connection. Targets and holds use increasing sequence numbers starting at one.
@@ -106,7 +107,8 @@ reports `stopped_short`.
 
 ## Jobs
 
-A job contains ordered steps with actions for one or more arms.
+A job contains ordered steps. Each step maps one or more control group
+names to actions in `control_groups`.
 The runtime prepares the whole step from current feedback before submitting it
 for coordinated admission. It waits for outcomes before starting the next step.
 A stop, failed or limited action, or interruption can end execution early.

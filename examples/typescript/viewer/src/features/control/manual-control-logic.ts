@@ -36,17 +36,17 @@ export function manualMoveBlockedReason({
 // ROBOT-SAFETY: A confirmation applies only to the control group, target and orientation it solved.
 export function previewMatchesSelection({
   confirmed,
-  control_group,
+  controlGroup,
   projectionControlGroup,
   target,
   orientation,
   motionLimits,
 }: {
   confirmed: {
-    control_group: string;
+    controlGroup: string;
     requestPose: import("hebbian-rua").PreviewPose;
   } | null;
-  control_group: string;
+  controlGroup: string;
   projectionControlGroup: string | null;
   target: number[] | null;
   orientation: import("../../pose-projection.js").Orientation | null;
@@ -55,8 +55,8 @@ export function previewMatchesSelection({
   if (
     !confirmed ||
     !target ||
-    confirmed.control_group !== control_group ||
-    projectionControlGroup !== control_group
+    confirmed.controlGroup !== controlGroup ||
+    projectionControlGroup !== controlGroup
   )
     return false;
   const request = previewRequest(target, orientation, motionLimits);

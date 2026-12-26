@@ -24,7 +24,7 @@ use crate::run::{
 };
 use crate::serve::write_control_group_config;
 
-use super::control_groups::validate_controller_control_groups;
+use super::control_groups::validate_controller_members;
 use super::provisioner::isolated_directory;
 use super::store::Store;
 
@@ -557,7 +557,7 @@ impl Management for GroupManager {
         }
         let control_groups =
             Self::control_groups(provisioned, configuration, &mut deployment, directory)?;
-        validate_controller_control_groups(group, &control_groups)?;
+        validate_controller_members(group, &control_groups)?;
         let mut media = template.media.clone();
         let mut web = template.web.clone();
         web.media_status = MediaStatus::default();

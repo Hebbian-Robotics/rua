@@ -19,7 +19,7 @@ use crate::timing::bus_timing_json;
 
 mod setup;
 pub(crate) use setup::{
-    ControllerControlGroup, HardwareGroup, PlantOptions, PlantStartup, ReadyControlGroups,
+    ConfiguredPlant, HardwareGroup, PlantOptions, PlantStartup, ReadyControlGroups,
 };
 
 pub(crate) trait ControllerPlant: Plant {

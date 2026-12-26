@@ -49,16 +49,16 @@ test("preview safety checks distinguish pending evaluation from a blocked pose",
 test("a confirmed preview cannot be reused for a different control group, target, or orientation", () => {
   const base = {
     confirmed: {
-      control_group: "left",
+      controlGroup: "left",
       requestPose: { position: [0.2, 0, 0.1] },
     },
-    control_group: "left",
+    controlGroup: "left",
     projectionControlGroup: "left",
     target: [0.2, 0, 0.1],
     orientation: null,
   };
   expect(previewMatchesSelection(base)).toBe(true);
-  expect(previewMatchesSelection({ ...base, control_group: "right" })).toBe(
+  expect(previewMatchesSelection({ ...base, controlGroup: "right" })).toBe(
     false,
   );
   expect(

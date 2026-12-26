@@ -47,7 +47,7 @@ test(
     );
 
     const sessionId = "ea636106-13d8-4e1d-9a95-54f4284b4652";
-    const control_group: RobotState["control_groups"][number] = {
+    const controlGroup: RobotState["control_groups"][number] = {
       control_group: "follower",
       controller: "ik",
       mode: "disabled",
@@ -71,7 +71,7 @@ test(
       tool: null,
     };
     const state: RobotState = {
-      control_groups: [control_group],
+      control_groups: [controlGroup],
       description: null,
       jaw_closing_axis: "x",
       joint_names: ["joint"],
@@ -158,13 +158,13 @@ test(
               },
               trace_context: null,
             };
-            control_group.last_command = record;
-            control_group.mode =
+            controlGroup.last_command = record;
+            controlGroup.mode =
               request.action === "enable" ? "holding" : "disabled";
             publishState();
             return Response.json({
               status: "accepted",
-              records: [{ control_group: control_group.control_group, record }],
+              records: [{ control_group: controlGroup.control_group, record }],
             });
           }
           return Response.json(null);
@@ -246,7 +246,7 @@ test(
         { by: "run", record: false },
       ]);
       const secondControlGroup: RobotState["control_groups"][number] = {
-        ...control_group,
+        ...controlGroup,
         control_group: "second",
         mode: "disconnected",
       };
@@ -273,7 +273,7 @@ test(
       expect(button("Disconnect")).toBeDefined();
       for (const mode of ["faulted", "disconnected"] as const) {
         await interact(() => {
-          control_group.mode = mode;
+          controlGroup.mode = mode;
           publishState();
         });
         expect(button("Disconnect")).toBeDefined();

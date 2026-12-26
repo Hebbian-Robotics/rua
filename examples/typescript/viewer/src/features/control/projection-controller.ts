@@ -3,13 +3,13 @@ import { errorMessage } from "../../errors.js";
 import { createLatestOnly } from "../../lib/latest-only.js";
 
 type ProjectionRequest = {
-  control_group: string;
+  controlGroup: string;
   pose: PreviewPose;
   position: number[];
 };
 
 export interface SolvedProjection {
-  control_group: string;
+  controlGroup: string;
   requestPose: PreviewPose;
   projection: PoseProjection;
   requestedPosition: number[];
@@ -19,7 +19,7 @@ export interface SolvedProjection {
 // clearing the target invalidates all outstanding answers.
 export function createProjectionController(dependencies: {
   currentRequest: () => ProjectionRequest | null;
-  preview: (control_group: string, pose: PreviewPose) => Promise<PreviewAnswer>;
+  preview: (controlGroup: string, pose: PreviewPose) => Promise<PreviewAnswer>;
   onPending: () => void;
   onCalculating: () => void;
   onClear: () => void;
@@ -33,7 +33,7 @@ export function createProjectionController(dependencies: {
     async (request) => {
       const askedInEpoch = epoch;
       const answer = await dependencies.preview(
-        request.control_group,
+        request.controlGroup,
         request.pose,
       );
       if (askedInEpoch !== epoch) return;
@@ -41,7 +41,7 @@ export function createProjectionController(dependencies: {
       const current = dependencies.currentRequest();
       dependencies.onSolution(
         {
-          control_group: request.control_group,
+          controlGroup: request.controlGroup,
           requestPose: request.pose,
           projection: answer.projection,
           requestedPosition: request.position,

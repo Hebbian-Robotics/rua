@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use super::control_groups::{
     ControlGroupPlant, ControlGroupProfiles, ControlGroupResolutionInput,
     RegisteredControlGroupBuilder, SimulatorTimeouts, configured_control_group,
-    validate_controller_control_groups,
+    validate_controller_members,
 };
 use crate::controller_setup::{ConfiguredControlGroup, DEFAULT_STAND_IN_LAG_SECONDS};
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
@@ -138,7 +138,7 @@ impl Provisioner {
                 &trace_directory,
             )
             .with_context(|| format!("Controller {name}"))?;
-        validate_controller_control_groups(name, &configured)?;
+        validate_controller_members(name, &configured)?;
         Ok((configured, registered))
     }
 

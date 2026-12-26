@@ -36,7 +36,7 @@ test("parses the API, robot, camera and model flags with a hyphenated task after
   expect(apiUrl).toBe("http://server:8792");
   expect(robot).toBe("bench");
   expect(config).toMatchObject({
-    control_group: "follower",
+    controlGroup: "follower",
     task: "--pick up the cube",
     cameras: ["chest", "wrist_l", "phone_a"],
     provider: "openai",

@@ -20,7 +20,7 @@ export interface InteractiveJob {
 }
 
 export interface InteractiveJobOptions {
-  control_group: string;
+  controlGroup: string;
   expectedRevision: number;
   maxJointSpeed?: number | undefined;
   onError(error: unknown): void;
@@ -38,7 +38,7 @@ export function createInteractiveJob(
   let release: Promise<void> | undefined;
   const id = send({
     kind: "start",
-    control_group: options.control_group,
+    control_group: options.controlGroup,
     expected_revision: options.expectedRevision,
     max_joint_speed: options.maxJointSpeed,
   });

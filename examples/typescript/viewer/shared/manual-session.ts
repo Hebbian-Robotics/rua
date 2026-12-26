@@ -9,7 +9,7 @@ import {
 import { z } from "zod";
 
 const operationId = z.uuid();
-const control_group = z.string();
+const controlGroup = z.string();
 export const DEMONSTRATION_LABEL_LIMIT = 200;
 const demonstrationLabel = z
   .string()
@@ -23,7 +23,7 @@ export const manualRequest = z.discriminatedUnion("kind", [
     input: z.discriminatedUnion("kind", [
       z.object({
         kind: z.literal("start"),
-        control_group,
+        control_group: controlGroup,
         expected_revision: z.int().nonnegative(),
         max_joint_speed: z.number().positive().nullish(),
       }),
@@ -41,7 +41,7 @@ export const manualRequest = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("cancel"), operationId }),
   z.object({
     kind: z.literal("send"),
-    control_group,
+    control_group: controlGroup,
     operationId,
     command: robotCommandSchema,
     expectedRevision: z.int().nonnegative().optional(),
@@ -50,7 +50,7 @@ export const manualRequest = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("power"),
-    control_group,
+    control_group: controlGroup,
     waitForOutcome: z.boolean().optional(),
     action: z.enum([
       "enable",
@@ -63,7 +63,7 @@ export const manualRequest = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("preview"),
-    control_group,
+    control_group: controlGroup,
     pose: previewPoseSchema,
   }),
 ]);

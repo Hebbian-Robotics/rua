@@ -92,10 +92,9 @@ export class ScriptedServer {
 
   private serverStateMessage() {
     return stateMessage(
-      this.controlGroupNames.map((control_group) => ({
-        control_group,
-        mode:
-          this.controlGroupModes.get(control_group) ?? this.controlGroupMode,
+      this.controlGroupNames.map((controlGroup) => ({
+        controlGroup,
+        mode: this.controlGroupModes.get(controlGroup) ?? this.controlGroupMode,
         sampledAt: this.controlGroupSampledAt,
         revision: this.revision,
         ...(this.lastCommandId ? { lastCommandId: this.lastCommandId } : {}),

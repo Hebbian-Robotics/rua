@@ -393,7 +393,7 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_control_group() {
 }
 
 #[test]
-fn grouped_control_groups_share_progress_and_complete_on_the_same_step() {
+fn synchronized_moves_share_progress_and_complete_on_the_same_step() {
     use super::activity::MotionStatus;
     use super::group::ActiveGroup;
     use hebbian_contracts::CornerPlan;

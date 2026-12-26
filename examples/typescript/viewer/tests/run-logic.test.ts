@@ -42,17 +42,17 @@ function ended(
 
 const form = {
   task: "  stack the cups  ",
-  control_group: "follower",
+  controlGroup: "follower",
   cameras: "  chest,wrist_r ",
   provider: "openai",
   model: "gpt-6.2-astra",
   reasoningEffort: "high",
   inferenceMode: "standard",
 } satisfies RunFormValues;
-const control_groups = ["follower", "other"];
+const controlGroups = ["follower", "other"];
 
 test("a described task on a known control group may start, with a trimmed request", () => {
-  const decision = decideStart(form, null, control_groups, false);
+  const decision = decideStart(form, null, controlGroups, false);
   expect(decision.kind).toBe("allowed");
   if (decision.kind !== "allowed") return;
   expect(decision.request).toMatchObject({
@@ -85,17 +85,17 @@ test("runs default to enabled control groups even with a single control group", 
 
 test("a coordinated task includes only the selected control groups in one run", () => {
   const decision = decideStart(
-    { ...form, control_groups },
+    { ...form, controlGroups },
     null,
-    [...control_groups, "spare"],
+    [...controlGroups, "spare"],
     false,
   );
   expect(decision).toMatchObject({
     kind: "allowed",
-    request: { control_groups },
+    request: { control_groups: controlGroups },
   });
   expect(
-    decideStart({ ...form, control_groups }, null, ["follower"], false),
+    decideStart({ ...form, controlGroups }, null, ["follower"], false),
   ).toEqual({
     kind: "blocked",
     reason: "Wait for all selected control groups to connect.",
@@ -107,7 +107,7 @@ test("run state, a blank task, an unknown control group or a missing model choic
     decideStart(
       form,
       ended({ kind: "completed" }, startedAt + 4000),
-      control_groups,
+      controlGroups,
       false,
     ).kind,
   ).toBe("allowed");
@@ -115,36 +115,31 @@ test("run state, a blank task, an unknown control group or a missing model choic
     decideStart(
       form,
       ended({ kind: "stopped" }, startedAt + 4000),
-      control_groups,
+      controlGroups,
       false,
     ).kind,
   ).toBe("allowed");
   for (const run of [running, stopping]) {
-    expect(decideStart(form, run, control_groups, false)).toMatchObject({
+    expect(decideStart(form, run, controlGroups, false)).toMatchObject({
       kind: "blocked",
       reason: expect.stringContaining(run.phase.state),
     });
   }
-  expect(decideStart(form, null, control_groups, true)).toMatchObject({
+  expect(decideStart(form, null, controlGroups, true)).toMatchObject({
     kind: "blocked",
     reason: expect.stringContaining("Starting"),
   });
   expect(
-    decideStart({ ...form, task: "   " }, null, control_groups, false),
+    decideStart({ ...form, task: "   " }, null, controlGroups, false),
   ).toMatchObject({ kind: "blocked", reason: expect.stringContaining("task") });
   expect(
-    decideStart(
-      { ...form, control_group: "ghost" },
-      null,
-      control_groups,
-      false,
-    ),
+    decideStart({ ...form, controlGroup: "ghost" }, null, controlGroups, false),
   ).toMatchObject({ kind: "blocked", reason: "Choose a control group." });
   expect(
     decideStart(
       { ...form, provider: "", model: "" },
       null,
-      control_groups,
+      controlGroups,
       false,
     ),
   ).toEqual({
@@ -152,7 +147,7 @@ test("run state, a blank task, an unknown control group or a missing model choic
     reason: "Choose a model provider.",
   });
   expect(
-    decideStart({ ...form, model: "" }, null, control_groups, false),
+    decideStart({ ...form, model: "" }, null, controlGroups, false),
   ).toEqual({
     kind: "blocked",
     reason: "Choose a model.",
@@ -165,7 +160,7 @@ test("run state, a blank task, an unknown control group or a missing model choic
 
 test("xhigh starts unless the chosen Gemini model lacks it", () => {
   const xhigh = { ...form, reasoningEffort: "xhigh" } as const;
-  expect(decideStart(xhigh, null, control_groups, false)).toMatchObject({
+  expect(decideStart(xhigh, null, controlGroups, false)).toMatchObject({
     kind: "allowed",
     request: { settings: { reasoningEffort: "xhigh" } },
   });
@@ -173,7 +168,7 @@ test("xhigh starts unless the chosen Gemini model lacks it", () => {
     decideStart(
       { ...xhigh, provider: "gemini", model: "gemini-4-hydrogen" },
       null,
-      control_groups,
+      controlGroups,
       false,
     ).kind,
   ).toBe("allowed");
@@ -181,7 +176,7 @@ test("xhigh starts unless the chosen Gemini model lacks it", () => {
     decideStart(
       { ...xhigh, provider: "gemini", model: "gemini-4-carbon" },
       null,
-      control_groups,
+      controlGroups,
       false,
     ),
   ).toMatchObject({
@@ -204,17 +199,12 @@ test("the viewer requests the selected inference mode and blocks an unsupported 
     model: "gpt-6-astra",
     inferenceMode: "ultrafast",
   } as const;
-  expect(decideStart(ultrafast, null, control_groups, false)).toMatchObject({
+  expect(decideStart(ultrafast, null, controlGroups, false)).toMatchObject({
     kind: "allowed",
     request: { settings: { inferenceMode: "ultrafast" } },
   });
   expect(
-    decideStart(
-      { ...ultrafast, model: "gpt-5.6" },
-      null,
-      control_groups,
-      false,
-    ),
+    decideStart({ ...ultrafast, model: "gpt-5.6" }, null, controlGroups, false),
   ).toMatchObject({
     kind: "blocked",
     reason: expect.stringContaining("gpt-5.6"),

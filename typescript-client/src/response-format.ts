@@ -173,7 +173,7 @@ export function conciseOutput(
   if (!isRecord(value)) return value;
   const record = modelCommandRecord(value);
   if ("control_groups" in record && "joint_names" in record) {
-    const control_groups = arrayOrEmpty(record["control_groups"]);
+    const controlGroups = arrayOrEmpty(record["control_groups"]);
     return {
       ...keepFields(record, [
         ...modelResponseFields.state,
@@ -181,10 +181,10 @@ export function conciseOutput(
           ? modelResponseFields.server_context
           : []),
       ]),
-      control_groups: control_groups.map((control_group) =>
+      control_groups: controlGroups.map((controlGroup) =>
         conciseOutput(
-          isRecord(control_group)
-            ? keepFields(control_group, modelResponseFields.control_group)
+          isRecord(controlGroup)
+            ? keepFields(controlGroup, modelResponseFields.control_group)
             : {},
         ),
       ),

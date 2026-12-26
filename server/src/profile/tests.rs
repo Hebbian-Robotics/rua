@@ -377,7 +377,7 @@ fn malformed_profiles_are_refused() {
         (
             "missing port",
             "extends = \"so101\"\ncontrol_groups = [\"arm\", \"spare\"]\n",
-            "Every control group needs a port and a calibration id",
+            "Every arm needs a port and a calibration id",
         ),
     ];
     for (case, text, expected_error) in cases {

@@ -86,8 +86,8 @@ function AgentControlWithPreferences({
     serverState: controlGroupDisabled
       ? {
           ...serverState,
-          control_groups: serverState.control_groups.map((control_group) => ({
-            ...control_group,
+          control_groups: serverState.control_groups.map((controlGroup) => ({
+            ...controlGroup,
             mode: "disabled" as const,
           })),
         }
@@ -139,7 +139,7 @@ afterEach(async () => {
 async function mountAgentControl(
   requests: RunRequest[],
   controlGroupDisabled = false,
-  onRequestEnable: (control_group: string) => void = () => {},
+  onRequestEnable: (controlGroup: string) => void = () => {},
   runAccepted: () => boolean = () => true,
 ) {
   await act(async () => {
@@ -205,8 +205,8 @@ async function enterText(
 
 test("clicking the single disabled control group reveals Enable and leaves it unchecked", async () => {
   const requestedControlGroups: string[] = [];
-  await mountAgentControl([], true, (control_group) =>
-    requestedControlGroups.push(control_group),
+  await mountAgentControl([], true, (controlGroup) =>
+    requestedControlGroups.push(controlGroup),
   );
 
   const enable = requireControl<HTMLButtonElement>(

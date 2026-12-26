@@ -1153,7 +1153,7 @@ mod tests {
         vec![pan, -1.0, 1.0, 0.5, 0.0]
     }
 
-    fn so101_group_control_group(
+    fn so101_member(
         guard: std::sync::Arc<crate::self_collision::SelfCollisionGuard>,
         direction: f64,
         start: f64,
@@ -1211,8 +1211,8 @@ mod tests {
             (0.8, 1.05, 0.0, false),
             (0.8, 1.05, 1.5, false),
         ] {
-            let mut left = so101_group_control_group(guard.clone(), 1.0, start, jaw);
-            let mut right = so101_group_control_group(guard.clone(), -1.0, start, jaw);
+            let mut left = so101_member(guard.clone(), 1.0, start, jaw);
+            let mut right = so101_member(guard.clone(), -1.0, start, jaw);
             let cores = BTreeMap::from([("left", &mut left), ("right", &mut right)]);
             let actions: Vec<_> = [
                 so101_group_move("right", -1.0, start, target),
@@ -1243,8 +1243,8 @@ mod tests {
     #[test]
     fn grouped_admission_refuses_a_path_when_the_checked_jaw_pose_changes() {
         let guard = so101_collision_guard();
-        let mut left = so101_group_control_group(guard.clone(), 1.0, 0.5, 0.0);
-        let mut right = so101_group_control_group(guard, -1.0, 0.5, 0.0);
+        let mut left = so101_member(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_member(guard, -1.0, 0.5, 0.0);
         let actions: Vec<_> = [
             so101_group_move("left", 1.0, 0.5, 0.8),
             so101_group_move("right", -1.0, 0.5, 0.8),
@@ -1315,8 +1315,8 @@ mod tests {
                 "separate steps",
             ),
         ] {
-            let mut left = so101_group_control_group(guard.clone(), 1.0, 0.5, 0.0);
-            let mut right = so101_group_control_group(guard.clone(), -1.0, 0.5, 0.0);
+            let mut left = so101_member(guard.clone(), 1.0, 0.5, 0.0);
+            let mut right = so101_member(guard.clone(), -1.0, 0.5, 0.0);
             let cores = BTreeMap::from([("left", &mut left), ("right", &mut right)]);
             let movement = so101_group_move("left", 1.0, 0.5, 0.8);
             let left_action =
@@ -1443,8 +1443,8 @@ mod tests {
     #[test]
     fn stop_fences_all_control_groups_of_a_delayed_group_step() {
         let guard = so101_collision_guard();
-        let mut left = so101_group_control_group(guard.clone(), 1.0, 0.5, 0.0);
-        let mut right = so101_group_control_group(guard, -1.0, 0.5, 0.0);
+        let mut left = so101_member(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_member(guard, -1.0, 0.5, 0.0);
         let stop = accept_stop_fence(&mut right, 2);
         let actions = [
             so101_group_move("left", 1.0, 0.5, 0.8),
@@ -1480,8 +1480,8 @@ mod tests {
     #[test]
     fn an_out_of_bounds_group_preserves_both_control_groups_and_their_previous_records() {
         let guard = so101_collision_guard();
-        let mut left = so101_group_control_group(guard.clone(), 1.0, 0.5, 0.0);
-        let mut right = so101_group_control_group(guard, -1.0, 0.5, 0.0);
+        let mut left = so101_member(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_member(guard, -1.0, 0.5, 0.0);
         let now = Now::current();
         let left_previous = left.submit(Command::Stop, now).unwrap();
         let right_previous = right.submit(Command::Stop, now).unwrap();

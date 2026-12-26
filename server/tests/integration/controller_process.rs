@@ -849,7 +849,7 @@ fn hardware_controller_refuses_unknown_backends_and_malformed_settings_before_co
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success());
-        assert!(stderr.contains("Group control group"), "{stderr}");
+        assert!(stderr.contains("Control group arm"), "{stderr}");
         assert!(stderr.contains(diagnostic), "{stderr}");
     }
 }
@@ -1489,7 +1489,7 @@ async fn run_gripper_job(
     let expected_revisions = state
         .control_groups
         .into_iter()
-        .map(|control_group| (control_group.control_group, control_group.revision))
+        .map(|sample| (sample.control_group, sample.revision))
         .collect();
     let job = Job {
         steps: vec![JobStep::single(

@@ -153,10 +153,7 @@ fn native_setup_selects_model_and_preserves_arm_settings() {
     let settings = profile.feetech().unwrap();
     assert_eq!(profile.control_groups, ["arm"]);
     assert_eq!(settings.ports["arm"], "/dev/a");
-    assert_eq!(
-        settings.calibration_ids["arm"].as_str(),
-        "so101_CONTROL_GROUP_A"
-    );
+    assert_eq!(settings.calibration_ids["arm"].as_str(), "so101_ARM_A");
     assert_eq!(settings.joint_signs[1].as_integer(), -1);
     assert_eq!(settings.joint_offsets_radians[4], 0.5);
     assert_eq!(profile.gripper.unwrap().closed_position_radians, -0.7);

@@ -71,7 +71,7 @@ async fn check_expected_control_groups(
     // subset is running. Bind the gateway grant to that complete set.
     let expected_memberships = request.headers().get_all("x-rua-expected-control-groups");
     let mut expected_memberships = expected_memberships.iter();
-    let controller_control_groups = match &membership {
+    let controller_members = match &membership {
         ControllerMembership::Optional(control_groups)
         | ControllerMembership::Required(control_groups) => control_groups
             .read()
@@ -84,9 +84,9 @@ async fn check_expected_control_groups(
             expected_memberships.next().is_none()
                 && serde_json::from_slice::<Vec<String>>(expected.as_bytes()).is_ok_and(
                     |control_groups| {
-                        control_groups.len() == controller_control_groups.len()
+                        control_groups.len() == controller_members.len()
                             && control_groups.into_iter().collect::<BTreeSet<_>>()
-                                == controller_control_groups
+                                == controller_members
                     },
                 )
         }

@@ -564,23 +564,17 @@ fn record_state(
 ) -> Result<(), RecorderError> {
     let now = unix_nanoseconds();
     archive.json("/server/state", &serde_json::to_value(state)?, now)?;
-    for control_group in &state.control_groups {
-        if control_group.sampled_unix_nano.is_some()
-            && control_group.measured_joints.len() == state.joint_names.len()
+    for sample in &state.control_groups {
+        if sample.sampled_unix_nano.is_some()
+            && sample.measured_joints.len() == state.joint_names.len()
         {
             archive.joint_states(
-                &control_group.control_group,
+                &sample.control_group,
                 now,
                 &state.joint_names,
-                &control_group.measured_joints,
-                one_per_joint(
-                    &control_group.measured_joint_velocities,
-                    state.joint_names.len(),
-                ),
-                one_per_joint(
-                    &control_group.measured_joint_efforts,
-                    state.joint_names.len(),
-                ),
+                &sample.measured_joints,
+                one_per_joint(&sample.measured_joint_velocities, state.joint_names.len()),
+                one_per_joint(&sample.measured_joint_efforts, state.joint_names.len()),
             )?;
         }
     }

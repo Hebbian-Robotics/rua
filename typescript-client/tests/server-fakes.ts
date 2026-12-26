@@ -43,7 +43,7 @@ export function commandRecord(
 }
 
 interface ControlGroupOptions {
-  control_group?: string;
+  controlGroup?: string;
   mode?: string;
   sampledAt?: number | null;
   activeCommandId?: string;
@@ -57,7 +57,7 @@ function controlGroupState(options: ControlGroupOptions) {
       ? commandRecord(options.activeCommandId)
       : null,
     active_trip: null,
-    control_group: options.control_group ?? "follower",
+    control_group: options.controlGroup ?? "follower",
     base_pose: null,
     commanded_joints: null,
     controller: "ik",
@@ -82,11 +82,11 @@ function controlGroupState(options: ControlGroupOptions) {
   };
 }
 
-export function stateMessage(control_groups: ControlGroupOptions[]) {
+export function stateMessage(controlGroups: ControlGroupOptions[]) {
   return {
     kind: "state",
     state: {
-      control_groups: control_groups.map(controlGroupState),
+      control_groups: controlGroups.map(controlGroupState),
       description: null,
       jaw_closing_axis: "x",
       joint_names: [],

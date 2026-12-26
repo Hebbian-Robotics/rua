@@ -37,7 +37,7 @@ const CAMERA_UP: Position = [0, 0, 1];
 const DEFAULT_CAMERA_POSITION: Position = [0.65, -0.65, 0.55];
 const DEFAULT_CAMERA_TARGET: Position = [0.16, 0, 0.14];
 type SceneControlGroup = {
-  control_group: string;
+  controlGroup: string;
   basePose: RobotState["control_groups"][number]["base_pose"];
   measuredJoints: (number | null)[];
   commandedJoints?: (number | null)[] | null;
@@ -47,7 +47,7 @@ type SceneControlGroup = {
   gripperAngleRadians?: number;
 };
 export type SceneProjection = {
-  control_group: string;
+  controlGroup: string;
   joints: number[];
   opening: number;
   withinTolerance: boolean;
@@ -59,7 +59,7 @@ export type RobotSceneProps = {
   cameraPosition?: Position;
   cameraTarget?: Position;
   jointNames: string[];
-  control_groups: SceneControlGroup[];
+  controlGroups: SceneControlGroup[];
   showTarget: boolean;
   showCommanded: boolean;
   target: Position | null;
@@ -72,7 +72,7 @@ export type RobotSceneProps = {
 
 function ControlGroupModels({
   template,
-  control_group,
+  controlGroup,
   jointNames,
   showTarget,
   showCommanded,
@@ -81,7 +81,7 @@ function ControlGroupModels({
   onProjectionValidityChange,
 }: {
   template: URDFRobot;
-  control_group: SceneControlGroup;
+  controlGroup: SceneControlGroup;
   jointNames: string[];
   showTarget: boolean;
   showCommanded: boolean;
@@ -94,8 +94,8 @@ function ControlGroupModels({
     null,
   );
   const [baseX = 0, baseY = 0, baseZ = 0] =
-    control_group.basePose?.position_meters ?? [];
-  const baseYaw = control_group.basePose?.yaw_radians ?? 0;
+    controlGroup.basePose?.position_meters ?? [];
+  const baseYaw = controlGroup.basePose?.yaw_radians ?? 0;
   const models = useMemo(() => {
     const measured = template.clone() as URDFRobot;
     const commanded = template.clone() as URDFRobot;
@@ -127,18 +127,18 @@ function ControlGroupModels({
   );
   useEffect(() => {
     const measuredAvailable =
-      control_group.measuredJoints.length === jointNames.length &&
-      control_group.measuredJoints.every((joint) => joint !== null);
+      controlGroup.measuredJoints.length === jointNames.length &&
+      controlGroup.measuredJoints.every((joint) => joint !== null);
     models.measured.visible = measuredAvailable;
     if (measuredAvailable)
       setRobotJoints(
         models.measured,
         jointNames,
-        control_group.measuredJoints,
-        control_group.gripperOpening,
-        control_group.gripperAngleRadians,
+        controlGroup.measuredJoints,
+        controlGroup.gripperOpening,
+        controlGroup.gripperAngleRadians,
       );
-    const commanded = control_group.commandedJoints;
+    const commanded = controlGroup.commandedJoints;
     models.commanded.visible = Boolean(
       showCommanded &&
         commanded &&
@@ -150,9 +150,9 @@ function ControlGroupModels({
         models.commanded,
         jointNames,
         commanded,
-        control_group.gripperOpening,
+        controlGroup.gripperOpening,
       );
-    const destination = control_group.destinationJoints;
+    const destination = controlGroup.destinationJoints;
     models.destination.visible = Boolean(
       showTarget &&
         destination &&
@@ -164,17 +164,10 @@ function ControlGroupModels({
         models.destination,
         jointNames,
         destination,
-        control_group.gripperOpening,
+        controlGroup.gripperOpening,
       );
     invalidate();
-  }, [
-    control_group,
-    jointNames,
-    models,
-    showTarget,
-    showCommanded,
-    invalidate,
-  ]);
+  }, [controlGroup, jointNames, models, showTarget, showCommanded, invalidate]);
 
   const jointNamesKey = JSON.stringify(jointNames);
   const surfaceHeight = surfaceGuard?.surface_height_meters;
@@ -182,7 +175,7 @@ function ControlGroupModels({
   useEffect(() => {
     const names = JSON.parse(jointNamesKey) as string[];
     models.preview.visible =
-      projection?.control_group === control_group.control_group &&
+      projection?.controlGroup === controlGroup.controlGroup &&
       projection.joints.length === names.length &&
       projection.joints.every(Number.isFinite);
     if (!models.preview.visible || !projection) {
@@ -237,7 +230,7 @@ function ControlGroupModels({
     invalidate();
   }, [
     projection,
-    control_group.control_group,
+    controlGroup.controlGroup,
     jointNamesKey,
     models,
     baseZ,
@@ -376,11 +369,11 @@ function RobotSceneCanvas(
           rotation={[Math.PI / 2, 0, 0]}
         />
         <axesHelper args={[0.2]} />
-        {props.control_groups.map((control_group) => (
+        {props.controlGroups.map((controlGroup) => (
           <ControlGroupModels
-            key={control_group.control_group}
+            key={controlGroup.controlGroup}
             template={robotModel}
-            control_group={control_group}
+            controlGroup={controlGroup}
             jointNames={props.jointNames}
             showTarget={props.showTarget}
             showCommanded={props.showCommanded}
@@ -404,12 +397,12 @@ function RobotSceneCanvas(
 
 export function RobotScene(props: RobotSceneProps) {
   const resetViewRef = useRef<(() => void) | null>(null);
-  const modelControlGroup = props.control_groups[0]?.control_group;
+  const modelControlGroup = props.controlGroups[0]?.controlGroup;
   const supportedJoints =
     props.jointNames.length === SO101_JOINTS.length &&
     SO101_JOINTS.every((joint, index) => joint === props.jointNames[index]);
-  const destinationControlGroups = props.control_groups.filter(
-    (control_group) => control_group.destinationJoints,
+  const destinationControlGroups = props.controlGroups.filter(
+    (controlGroup) => controlGroup.destinationJoints,
   );
   return (
     <section className="robot-scene" aria-label="Robot visualization">
@@ -440,8 +433,8 @@ export function RobotScene(props: RobotSceneProps) {
               {destinationControlGroups.length > 0
                 ? `Destination: ${destinationControlGroups
                     .map(
-                      (control_group) =>
-                        `${control_group.control_group}${control_group.destinationLimited ? " (limited stop)" : ""}`,
+                      (controlGroup) =>
+                        `${controlGroup.controlGroup}${controlGroup.destinationLimited ? " (limited stop)" : ""}`,
                     )
                     .join(", ")}. Gripper shown at measured opening.`
                 : "\u00a0"}
@@ -453,10 +446,10 @@ export function RobotScene(props: RobotSceneProps) {
               Gray: measured. Purple: commanded. Green: destination. Teal:
               preview (amber if approximate, gray if stale).
             </p>
-            {props.control_groups.map((control_group) => (
-              <div key={control_group.control_group}>
-                <strong>{control_group.control_group}</strong>
-                {control_group.measuredJoints.map((joint, index) => (
+            {props.controlGroups.map((controlGroup) => (
+              <div key={controlGroup.controlGroup}>
+                <strong>{controlGroup.controlGroup}</strong>
+                {controlGroup.measuredJoints.map((joint, index) => (
                   <span key={props.jointNames[index] ?? index}>
                     {" "}
                     {props.jointNames[index] ?? `J${index + 1}`}:{" "}

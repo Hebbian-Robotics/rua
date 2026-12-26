@@ -38,19 +38,19 @@ export function moveCommandForPreview(
 }
 
 export function syncCurrentPosePreview(
-  control_group: Pick<ControlGroupState, "tool" | "gripper_opening">,
+  controlGroup: Pick<ControlGroupState, "tool" | "gripper_opening">,
   setOpening: (opening: number) => void,
   setPosition: (position: number[]) => void,
 ): boolean {
-  const position = control_group.tool?.position;
+  const position = controlGroup.tool?.position;
   if (
     position === undefined ||
     position.length !== 3 ||
     !position.every(Number.isFinite)
   )
     return false;
-  if (control_group.gripper_opening !== null)
-    setOpening(MathUtils.clamp(control_group.gripper_opening, 0, 1));
+  if (controlGroup.gripper_opening !== null)
+    setOpening(MathUtils.clamp(controlGroup.gripper_opening, 0, 1));
   setPosition(position);
   return true;
 }

@@ -486,9 +486,9 @@ def test_job_recovers_as_unattempted_when_dispatch_checkpoint_cannot_commit(
                 assert result.phase.state == "completed"
                 assert result.continuation is not None
                 assert result.continuation.parent_attempted_steps == 0
-                assert [
-                    control_group.control_group for control_group in result.steps[0]
-                ] == [CONTROL_GROUP]
+                assert [entry.control_group for entry in result.steps[0]] == [
+                    CONTROL_GROUP
+                ]
 
     asyncio.run(asyncio.wait_for(check(), timeout=35))
 
@@ -642,9 +642,9 @@ def test_two_arm_job_recovers_by_id_after_losing_reply_and_server(
                     )
                 assert stale.value.status == 409
                 left = next(
-                    control_group
-                    for control_group in after.control_groups
-                    if control_group.control_group == "left"
+                    sample
+                    for sample in after.control_groups
+                    if sample.control_group == "left"
                 )
                 continued = await client.continue_job_execution(
                     request_id,

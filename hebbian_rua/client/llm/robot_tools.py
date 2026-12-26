@@ -224,8 +224,8 @@ class RobotTools:
             assert_never(capture)
         state = capture.state
         if not any(
-            control_group.control_group == self.control_group
-            for control_group in state.control_groups
+            sample.control_group == self.control_group
+            for sample in state.control_groups
         ):
             raise ValueError(f"The server has no control group {self.control_group}")
         captures = {
@@ -257,10 +257,7 @@ class RobotTools:
         return (
             output,
             captures,
-            {
-                control_group.control_group: control_group.revision
-                for control_group in state.control_groups
-            },
+            {sample.control_group: sample.revision for sample in state.control_groups},
         )
 
     async def execute(
@@ -305,8 +302,8 @@ class RobotTools:
                 ):
                     state = RobotState.model_validate(data)
                     observed_revisions = {
-                        control_group.control_group: control_group.revision
-                        for control_group in state.control_groups
+                        sample.control_group: sample.revision
+                        for sample in state.control_groups
                     }
                 return result_from_data(
                     current_call,

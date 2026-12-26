@@ -79,7 +79,10 @@ export class RunManager {
     const settingsProblem =
       unsupportedReasoningEffort(provider, model, reasoningEffort) ??
       unsupportedInferenceMode(provider, model, inferenceMode) ??
-      unsupportedRunMotionLimits(request);
+      unsupportedRunMotionLimits({
+        controlGroups: request.control_groups,
+        motionLimits: request.motionLimits,
+      });
     if (settingsProblem !== null) throw new RunSettingsError(settingsProblem);
     const apiKey =
       configuredApiKey(provider, this.options.environment) ??
@@ -201,9 +204,9 @@ export class RunManager {
       outcome = await runAgent(
         {
           runId: entry.run.id,
-          control_group: request.control_group,
+          controlGroup: request.control_group,
           ...(request.control_groups
-            ? { control_groups: request.control_groups }
+            ? { controlGroups: request.control_groups }
             : {}),
           task: request.task,
           ...(request.promptImages?.length

@@ -222,9 +222,9 @@ class ControlGroup(ControlGroupPowerCommands):
 
     async def state(self) -> ControlGroupState:
         server = await self._client.state()
-        for control_group in server.control_groups:
-            if control_group.control_group == self.name:
-                return control_group
+        for sample in server.control_groups:
+            if sample.control_group == self.name:
+                return sample
         raise LookupError(f"The server has no control group {self.name}")
 
     async def _run_command(
@@ -394,8 +394,7 @@ class RuaClient:
     async def resolve_control_group_name(self, name: str | None = None) -> str:
         """Select a named control group, or the server's sole control group when no name is given."""
         control_group_names = [
-            control_group.control_group
-            for control_group in (await self.state()).control_groups
+            sample.control_group for sample in (await self.state()).control_groups
         ]
         if name is not None and name in control_group_names:
             return name

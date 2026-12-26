@@ -184,8 +184,8 @@ function ViewerNavigation({
     setStopFailed(false);
     setStopMessage("Stopping control groups…");
     const results = await Promise.allSettled(
-      serverState.control_groups.map((control_group) =>
-        groupControl(control_group.control_group).stop(),
+      serverState.control_groups.map((controlGroup) =>
+        groupControl(controlGroup.control_group).stop(),
       ),
     );
     const failures = results.flatMap((result, index) =>

@@ -230,7 +230,7 @@ async fn state_lists_the_control_group_and_no_holder() -> TestResult {
         state
             .control_groups
             .iter()
-            .map(|control_group| control_group.control_group.as_str())
+            .map(|sample| sample.control_group.as_str())
             .collect::<Vec<_>>(),
         [CONTROL_GROUP]
     );
@@ -675,8 +675,8 @@ async fn continuing_with_revised_steps_runs_only_the_new_program() -> TestResult
     let opening = state
         .control_groups
         .iter()
-        .find(|control_group| control_group.control_group == prefix_control_group)
-        .and_then(|control_group| control_group.gripper_opening);
+        .find(|sample| sample.control_group == prefix_control_group)
+        .and_then(|sample| sample.gripper_opening);
     assert!(opening.is_some_and(|opening| (opening - 0.75).abs() < 0.02));
     Ok(())
 }
@@ -2036,7 +2036,7 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
     let left = state
         .control_groups
         .iter()
-        .find(|control_group| control_group.control_group == "left")
+        .find(|sample| sample.control_group == "left")
         .ok_or("missing left arm")?;
     assert!((left.measured_joints[0] - REST[0]).abs() < 1e-6);
     assert_eq!(left.gripper_opening, Some(0.0));
@@ -2068,13 +2068,13 @@ async fn multi_arm_jobs_admit_whole_steps_and_report_each_arms_motion_and_grippe
             .all(|record| record.record.outcome() == Some(CommandOutcome::Completed))
     );
     let state = within(client.wait_for_state(|state| {
-        state.control_groups.iter().all(|control_group| {
-            let target = if control_group.control_group == "left" {
+        state.control_groups.iter().all(|sample| {
+            let target = if sample.control_group == "left" {
                 0.0
             } else {
                 -0.1
             };
-            (control_group.measured_joints[0] - target).abs() < 0.02
+            (sample.measured_joints[0] - target).abs() < 0.02
         })
     }))
     .await??;

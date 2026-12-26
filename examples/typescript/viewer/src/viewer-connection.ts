@@ -174,7 +174,7 @@ function motion(
 }
 const motionRequests = {
   sendCommand: (
-    control_group: string,
+    controlGroup: string,
     command: RobotCommand,
     {
       signal,
@@ -187,7 +187,7 @@ const motionRequests = {
     motion(
       {
         kind: "send",
-        control_group,
+        control_group: controlGroup,
         command,
         gripperOpening,
         expectedRevision,
@@ -230,14 +230,15 @@ export const serverConnection = {
       return id;
     }, options);
   },
-  async preview(control_group: string, pose: PreviewPose) {
-    const answer = await request({ kind: "preview", control_group, pose });
+  async preview(controlGroup: string, pose: PreviewPose) {
+    const answer = await request({
+      kind: "preview",
+      control_group: controlGroup,
+      pose,
+    });
     return previewAnswerSchema.parse(answer);
   },
-  controlGroup(
-    control_group: string,
-    options: ControlGroupCommandOptions = {},
-  ) {
+  controlGroup(controlGroup: string, options: ControlGroupCommandOptions = {}) {
     const power = async (
       action: Extract<ManualRequest, { kind: "power" }>["action"],
     ) =>
@@ -245,7 +246,7 @@ export const serverConnection = {
         await request(
           {
             kind: "power",
-            control_group,
+            control_group: controlGroup,
             action,
             waitForOutcome: options.waitForOutcome,
           },

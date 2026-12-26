@@ -161,7 +161,7 @@ function eventData(topic: string, value: unknown): Record<string, unknown> {
 }
 
 function controlGroupTrack(
-  control_group: string,
+  controlGroup: string,
   snapshots: (ControlGroupSample | null)[],
   jointCount: number,
 ): ControlGroupTrack {
@@ -175,7 +175,7 @@ function controlGroupTrack(
       }),
     );
   return {
-    control_group,
+    controlGroup,
     basePose:
       snapshots.find((snapshot) => snapshot !== null)?.base_pose ?? null,
     measuredJoints: joints((snapshot) => snapshot.measured_joints),
@@ -224,10 +224,10 @@ function stateTrack(
   return {
     times: samples.map((sample) => sample.time),
     jointNames,
-    control_groups: [...snapshotsByControlGroup.entries()]
+    controlGroups: [...snapshotsByControlGroup.entries()]
       .sort(([first], [second]) => first.localeCompare(second))
-      .map(([control_group, snapshots]) =>
-        controlGroupTrack(control_group, snapshots, jointNames.length),
+      .map(([controlGroup, snapshots]) =>
+        controlGroupTrack(controlGroup, snapshots, jointNames.length),
       ),
   };
 }

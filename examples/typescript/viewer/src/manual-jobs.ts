@@ -11,12 +11,12 @@ export const manualJobs = {
     demonstrationLabel = label;
   },
   send(
-    control_group: string,
+    controlGroup: string,
     command: RobotCommand,
     expectedRevision: number,
     gripperOpening?: number,
   ) {
-    return serverConnection.sendCommand(control_group, command, {
+    return serverConnection.sendCommand(controlGroup, command, {
       expectedRevision,
       gripperOpening,
       demonstrationLabel: demonstrationLabel.trim() || undefined,
@@ -24,8 +24,8 @@ export const manualJobs = {
   },
 };
 
-export function groupControl(control_group: string) {
-  return serverConnection.controlGroup(control_group, {
+export function groupControl(controlGroup: string) {
+  return serverConnection.controlGroup(controlGroup, {
     waitForOutcome: false,
   });
 }

@@ -34,9 +34,7 @@ class NamedControlGroupJob:
             or any(not control_group for control_group in self.control_groups)
             or len(set(self.control_groups)) != len(self.control_groups)
         ):
-            raise ValueError(
-                "Named-control group jobs need nonempty, unique control group names"
-            )
+            raise ValueError("Control group names must be nonempty and unique")
 
 
 @dataclass(frozen=True)

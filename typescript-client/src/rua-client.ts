@@ -176,7 +176,7 @@ export interface RuaClient extends JobRequests, LiveServer, RobotConnection {
    * unless `waitForOutcome` is false.
    */
   controlGroup(
-    control_group: string,
+    controlGroup: string,
     options?: ControlGroupCommandOptions,
   ): ReturnType<typeof controlGroupPowerCommands<Promise<CommandAnswer>>>;
   captureObservation(
@@ -278,7 +278,7 @@ export function createRuaClient(
   }
 
   function sendCommand(
-    control_group: string,
+    controlGroup: string,
     command: ControlCommand,
     expectedRevision?: number,
     traceContext?: TraceContext,
@@ -295,7 +295,7 @@ export function createRuaClient(
           commandSubmissionRequestSchema.parse({
             operation_id,
             server_instance_id,
-            control_group,
+            control_group: controlGroup,
             command,
             expected_revision: expectedRevision,
             trace_context: traceContext,
@@ -357,7 +357,7 @@ export function createRuaClient(
   }
 
   function sendAs(
-    control_group: string,
+    controlGroup: string,
     options: ControlGroupCommandOptions,
   ): (
     command: ControlCommand,
@@ -365,7 +365,7 @@ export function createRuaClient(
   ) => Promise<CommandAnswer> {
     return (command, expectedRevision) =>
       runCommand(
-        control_group,
+        controlGroup,
         command,
         expectedRevision,
         options.signal,
@@ -376,7 +376,7 @@ export function createRuaClient(
   }
 
   function runCommand(
-    control_group: string,
+    controlGroup: string,
     command: ControlCommand,
     expectedRevision?: number,
     signal?: AbortSignal,
@@ -385,7 +385,7 @@ export function createRuaClient(
     operationId?: string,
   ): Promise<CommandAnswer> {
     return sendCommand(
-      control_group,
+      controlGroup,
       command,
       expectedRevision,
       traceContext,
@@ -629,8 +629,8 @@ export function createRuaClient(
       runServerEffect(api.getRecordingEnabled(), requestSignal()),
     recordingStatus: () =>
       runServerEffect(api.recordingStatus(), requestSignal()),
-    controlGroup: (control_group, options = {}) =>
-      controlGroupPowerCommands(sendAs(control_group, options)),
+    controlGroup: (controlGroup, options = {}) =>
+      controlGroupPowerCommands(sendAs(controlGroup, options)),
     captureObservation: (selection, signal) =>
       runServerEffect(
         api.captureObservationHttp(selection),

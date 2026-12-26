@@ -11,7 +11,7 @@ import type { RobotToolCall } from "./robot-tool-types.js";
 import type { JobAction, JobScope, RobotToolName } from "./tool-catalog.js";
 
 interface ToolInputContext {
-  readonly control_group: string;
+  readonly controlGroup: string;
   readonly jobScope: JobScope;
   readonly jobActions: ReadonlySet<JobAction>;
   readonly availableToolNames: ReadonlyMap<string, RobotToolName>;
@@ -27,12 +27,12 @@ type ParsedRobotToolCall =
   | {
       readonly kind: "stop";
       readonly call: RobotToolCall;
-      readonly control_group: string;
+      readonly controlGroup: string;
     }
   | {
       readonly kind: "preview";
       readonly call: RobotToolCall;
-      readonly control_group: string;
+      readonly controlGroup: string;
       readonly poses: readonly Omit<
         z.infer<typeof posePreviewCandidateSchema>,
         "id"
@@ -47,7 +47,7 @@ type ParsedRobotToolCall =
   | {
       readonly kind: "rehome";
       readonly call: RobotToolCall;
-      readonly control_group: string;
+      readonly controlGroup: string;
     }
   | {
       readonly kind: "invalid";
@@ -96,8 +96,8 @@ function convertModelArgumentsToServerUnits(value: unknown): unknown {
       !Array.isArray(item)
     ) {
       converted[key] = Object.fromEntries(
-        Object.entries(item).map(([control_group, target]) => [
-          control_group,
+        Object.entries(item).map(([controlGroup, target]) => [
+          controlGroup,
           convertModelArgumentsToServerUnits(target),
         ]),
       );
@@ -139,7 +139,7 @@ function toolControlGroup(
   context: ToolInputContext,
 ): string {
   return context.jobScope.kind === "single"
-    ? context.control_group
+    ? context.controlGroup
     : z.string().parse(args["control_group"]);
 }
 
@@ -150,10 +150,12 @@ function targetedControlGroups(call: ParsedRobotToolCall): string[] {
       { kind: "preview" },
       { kind: "rehome" },
       { kind: "stop" },
-      ({ control_group }) => [control_group],
+      ({ controlGroup }) => [controlGroup],
     )
     .with({ kind: "run_job" }, ({ job }) =>
-      job.steps.flatMap(({ control_groups }) => Object.keys(control_groups)),
+      job.steps.flatMap(({ control_groups: controlGroups }) =>
+        Object.keys(controlGroups),
+      ),
     )
     .with({ kind: "observe_robot" }, { kind: "invalid" }, () => [])
     .exhaustive();
@@ -178,7 +180,7 @@ export function parseRobotToolCall(
           steps: input.steps.map((step) => {
             const controlGroupActions =
               context.jobScope.kind === "single"
-                ? { [context.control_group]: step }
+                ? { [context.controlGroup]: step }
                 : z
                     .object({ control_groups: argumentsObject })
                     .strict()
@@ -245,7 +247,7 @@ export function parseRobotToolCall(
           )
           .min(1)
           .parse(args["poses"]);
-        const control_group = toolControlGroup(args, context);
+        const controlGroup = toolControlGroup(args, context);
         if (
           Object.keys(args).some(
             (key) =>
@@ -258,11 +260,11 @@ export function parseRobotToolCall(
           .omit({
             poses: true,
           })
-          .parse({ control_group });
+          .parse({ control_group: controlGroup });
         return {
           kind: "preview",
           call,
-          control_group: request.control_group,
+          controlGroup: request.control_group,
           poses: poses.map((candidate) =>
             posePreviewCandidateSchema.omit({ id: true }).parse({
               pose: addMovementOrientationKind(candidate.pose),
@@ -271,14 +273,14 @@ export function parseRobotToolCall(
         };
       })
       .with("stop", () => {
-        const control_group = toolControlGroup(args, context);
+        const controlGroup = toolControlGroup(args, context);
         if (context.jobScope.kind === "single") stopArguments.parse(args);
         else z.object({ control_group: z.string() }).strict().parse(args);
-        return { kind: "stop", call, control_group };
+        return { kind: "stop", call, controlGroup };
       })
       .with("rehome", () => {
         stopArguments.parse(args);
-        return { kind: "rehome", call, control_group: context.control_group };
+        return { kind: "rehome", call, controlGroup: context.controlGroup };
       })
       .with("observe_robot", () => {
         const input = observeArguments.parse(args);
@@ -293,7 +295,7 @@ export function parseRobotToolCall(
     const scope = context.jobScope;
     if (scope.kind === "named") {
       const unselectedControlGroup = targetedControlGroups(parsed).find(
-        (control_group) => !scope.control_groups.includes(control_group),
+        (controlGroup) => !scope.controlGroups.includes(controlGroup),
       );
       if (unselectedControlGroup !== undefined)
         throw new Error(

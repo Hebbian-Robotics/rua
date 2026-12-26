@@ -8,6 +8,9 @@ manipulators, their calibration and their physical placement.
 This audit covers the working tree at `acd9cb80` and the subsequent
 [recorder](https://github.com/Hebbian-Robotics/rua/pull/583) and
 [capability](https://github.com/Hebbian-Robotics/rua/pull/582) fixes.
+The live API now uses control groups. Follow the
+[upgrade guide](control-group-migration.md) to move a deployment and
+convert stored records before starting the new server.
 
 ## Reproduced failure at the audited revision
 
@@ -59,7 +62,7 @@ visualization and preview.
 
 ## Which identities should change?
 
-| Current use | Proposed meaning | Evidence |
+| Original use | Meaning after migration | Evidence |
 | --- | --- | --- |
 | Arm name in feedback, revisions, commands and job steps | Control group ID, scoped to the robot | [Events](../controller/src/controller_transport.rs), [job contract](../contracts/src/execution/job.rs) |
 | Controller group, configuration `--group` | Controller membership and availability domain | [Configuration](../contracts/src/server/configuration.rs), [motion authority](../controller/src/motion_authority.rs) |
@@ -75,9 +78,9 @@ two groups without creating a third owner of the same actuators.
 
 ## Control and execution
 
-- [Job compilation](../compiler/src/lib.rs) resolves each step's arm map
-  and requires synchronized members to share a controller. Preserve this
-  check. [Batch admission](../server-core/src/runtime/executor.rs) validates
+- [Job compilation](../compiler/src/lib.rs) resolves each step's `control_groups`
+  map and requires synchronized members to share a controller.
+  [Batch admission](../server-core/src/runtime/executor.rs) validates
   revisions and interlocks, then fences prior submissions while reserving.
   [Interactive jobs](../server-core/src/runtime/interactive.rs) reuse the
   reservation path but also require a holding state. Keep that requirement
@@ -105,7 +108,7 @@ two groups without creating a third owner of the same actuators.
 | [Simulator](simulators.md) | External process and Python connection | Position targets, angle feedback and per-arm stepping. Shared physics must advance once per tick |
 | [Native backend](../server/src/controller_backend.rs) | Reusable Rust traits, validation and independent guard | Static registry selects open, tracking and guard functions. A profile cannot register a new implementation |
 | [Policy](../controller/src/policy/mod.rs) | Explicit model selection | [SO-101 policy](../controller/src/policy/so101.rs) has five-joint metadata and model checks. Keep them local to this policy |
-| [Deployment](../controller-cloud/controller.proto) | Multiple assigned arms on a controller | Cloud assignment and feedback carry arm fields. [ESP32](../firmware/esp32/src/main.rs) explicitly requires one assigned arm |
+| [Deployment](../controller-cloud/controller.proto) | Assignment and feedback for multiple control groups on a controller | [ESP32](../firmware/esp32/src/main.rs) still requires one assigned group |
 
 [Registered discovery](../server/src/profile/discovery.rs) selects SO-101
 profiles and variants. [Provisioning](../server/src/serve/configuration/control_groups.rs)
@@ -124,8 +127,9 @@ Whole-body balance and locomotion remain separate control problems.
 
 ## Breaking migration and stored data
 
-Migrate live clients and servers together without aliases. Treat persisted
-records separately from the public API.
+Upgrade live clients and servers together. There are no live aliases for
+the old selectors. The [migration tool](control-group-migration.md)
+converts stored data offline.
 
 - **Robot identity.** [Composition](../contracts/src/server/robot_registry.rs)
   derives robot identity from serialized fields. Changing `arms` changes the
@@ -141,10 +145,9 @@ records separately from the public API.
   `/<name>/joint_states` and `/<name>/commanded_positions`. Keep those names
   and `/server/control/<name>`. Earlier archives can contain
   `/arms/<name>/joint_states`. Use the channel metadata when reading them.
-  [Telemetry](../livekit-cameras/src/recorder/server_telemetry.rs) also
-  carries arm fields and an expected-arms header. Migrate those producers
-  and consumers together. Keep original archives intact. If conversion is
-  needed, write new files and check timestamps, sample counts and units.
+  [Telemetry](../livekit-cameras/src/recorder/server_telemetry.rs) now uses
+  `x-rua-expected-control-groups`. The [viewer](../examples/typescript/viewer/src/recording-timeline.ts)
+  reads both generations of archived state without modifying the original MCAP.
   [Archive keys](../recordings/src/archive.rs) also use the name in storage
   paths and download IDs. A variable rename must not move stored objects.
 - **Public surface.** Change [Rust contracts](../contracts/src/server/http_api.rs),
@@ -175,6 +178,9 @@ records separately from the public API.
    [lifecycle rules](architecture.md#lifecycle-ownership). Keep powered
    operation gated on independent guard and timing verification.
 
-The audit reproduced read-only discovery at runtime. The remaining findings
-are from source inspection. Physical hardware, cloud deployment, benchmarks
-and stored-data migration need independent verification.
+The local migration check used two simulated groups named `arm` and `arms`.
+The previous server completed a synchronized move and a gripper step.
+On two starts of the upgraded server, the converted trace preserved the
+robot ID, run ID, command outcomes, synchronized move ID and literal names.
+Physical hardware, cloud deployment and benchmark integration still need
+independent verification.

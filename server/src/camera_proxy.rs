@@ -401,7 +401,7 @@ async fn wait_for_observation(
                     let Some(selected) = latest
                         .control_groups
                         .iter()
-                        .find(|control_group| control_group.control_group == wait.control_group)
+                        .find(|sample| sample.control_group == wait.control_group)
                     else {
                         continue;
                     };
@@ -415,16 +415,15 @@ async fn wait_for_observation(
                     // the revision. Refresh the interlocks under the captured revision.
                     let mut state = state;
                     let mut stable = true;
-                    for control_group in &mut state.control_groups {
-                        let (interlocks, revision) =
-                            links[&control_group.control_group].interlocks();
-                        stable &= control_group.revision == revision;
-                        control_group.interlocks = interlocks;
+                    for sample in &mut state.control_groups {
+                        let (interlocks, revision) = links[&sample.control_group].interlocks();
+                        stable &= sample.revision == revision;
+                        sample.interlocks = interlocks;
                     }
                     if stable
-                        && state.control_groups.iter().any(|control_group| {
-                            control_group.control_group == wait.control_group
-                                && control_group.interlocks.is_empty()
+                        && state.control_groups.iter().any(|sample| {
+                            sample.control_group == wait.control_group
+                                && sample.interlocks.is_empty()
                         })
                     {
                         return Ok(ObservationAnswer::ObservationCaptured {
@@ -454,29 +453,29 @@ async fn wait_for_observation(
 }
 
 fn control_group_recovery_outcome(
-    control_group: &hebbian_contracts::ControlGroupState,
+    sample: &hebbian_contracts::ControlGroupState,
 ) -> Option<ObservationAnswer> {
     use hebbian_contracts::Interlock;
     if matches!(
-        control_group.mode,
+        sample.mode,
         ControlGroupMode::Faulted | ControlGroupMode::Disabled
     ) {
         return Some(ObservationAnswer::ObservationRecoveryEnded {
-            control_group: control_group.control_group.clone(),
-            mode: control_group.mode,
+            control_group: sample.control_group.clone(),
+            mode: sample.mode,
         });
     }
     let recovering = matches!(
-        control_group.mode,
+        sample.mode,
         ControlGroupMode::Disconnected | ControlGroupMode::Reconnected
-    ) || control_group.interlocks.iter().any(|interlock| {
+    ) || sample.interlocks.iter().any(|interlock| {
         matches!(
             interlock,
             Interlock::ControlGroupDisconnected | Interlock::RecoveryApprovalRequired { .. }
         )
     });
     recovering.then(|| ObservationAnswer::ObservationControlGroupDisconnected {
-        control_group: control_group.control_group.clone(),
+        control_group: sample.control_group.clone(),
     })
 }
 
@@ -495,26 +494,24 @@ async fn capture_observation(
     let mut state = hebbian_rua_core::runtime::server_state(links)
         .await
         .ok_or_else(state_unavailable)?;
-    state.control_groups.retain(|control_group| {
+    state.control_groups.retain(|sample| {
         selection.control_groups.is_empty()
-            || selection
-                .control_groups
-                .contains(&control_group.control_group)
+            || selection.control_groups.contains(&sample.control_group)
     });
-    for control_group in &state.control_groups {
-        if wait_control_group.is_some_and(|selected| selected != control_group.control_group) {
+    for sample in &state.control_groups {
+        if wait_control_group.is_some_and(|selected| selected != sample.control_group) {
             continue;
         }
         if wait_control_group.is_some() {
-            if let Some(outcome) = control_group_recovery_outcome(control_group) {
+            if let Some(outcome) = control_group_recovery_outcome(sample) {
                 return Ok(outcome);
             }
         } else if matches!(
-            control_group.mode,
+            sample.mode,
             ControlGroupMode::Disconnected | ControlGroupMode::Reconnected
         ) {
             return Ok(ObservationAnswer::ObservationControlGroupDisconnected {
-                control_group: control_group.control_group.clone(),
+                control_group: sample.control_group.clone(),
             });
         }
     }
@@ -558,13 +555,13 @@ async fn capture_observation(
         }
     }
     missing_optional_cameras.sort();
-    for control_group in &state.control_groups {
+    for sample in &state.control_groups {
         let link = links
-            .get(&control_group.control_group)
+            .get(&sample.control_group)
             .ok_or_else(state_unavailable)?;
-        if link.interlocks().1 != control_group.revision {
+        if link.interlocks().1 != sample.revision {
             return Ok(ObservationAnswer::ObservationRevisionChanged {
-                control_group: control_group.control_group.clone(),
+                control_group: sample.control_group.clone(),
             });
         }
     }

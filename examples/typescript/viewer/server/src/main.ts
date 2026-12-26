@@ -58,7 +58,11 @@ const apiUrl =
     : defaultApiUrlForToken(staticToken));
 const workspaceConnection = await workspaceViewerConnection(
   apiUrl,
-  { control_group: values["control-group"], workspace: values.workspace, robot: values.robot ?? environment["RUA_ROBOT"] },
+  {
+    controlGroup: values["control-group"],
+    workspace: values.workspace,
+    robot: values.robot ?? environment["RUA_ROBOT"],
+  },
   environment,
   apiToken ??
     (credentialCommand === undefined

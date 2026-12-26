@@ -38,17 +38,17 @@ export function isRunControlGroupEnabled(
 }
 
 export function defaultRunControlGroups(
-  control_groups: readonly Pick<ControlGroupState, "control_group" | "mode">[],
+  controlGroups: readonly Pick<ControlGroupState, "control_group" | "mode">[],
 ): string[] {
-  return control_groups
+  return controlGroups
     .filter(({ mode }) => isRunControlGroupEnabled(mode))
-    .map(({ control_group }) => control_group);
+    .map(({ control_group: controlGroup }) => controlGroup);
 }
 
 export interface RunFormValues {
   task: string;
-  control_group: string;
-  control_groups?: string[];
+  controlGroup: string;
+  controlGroups?: string[];
   cameras: string;
   provider: Provider | "";
   model: string;
@@ -95,7 +95,7 @@ export function decideStart(
     };
   if (form.task.trim() === "")
     return { kind: "blocked", reason: "Describe the task first." };
-  if (!controlGroupNames.includes(form.control_group))
+  if (!controlGroupNames.includes(form.controlGroup))
     return {
       kind: "blocked",
       reason:
@@ -103,7 +103,7 @@ export function decideStart(
           ? "Waiting for the robot's control groups."
           : "Choose a control group.",
     };
-  if (form.control_groups?.some((name) => !controlGroupNames.includes(name)))
+  if (form.controlGroups?.some((name) => !controlGroupNames.includes(name)))
     return {
       kind: "blocked",
       reason: "Wait for all selected control groups to connect.",
@@ -132,8 +132,8 @@ function buildRunRequest(
   form: RunFormValues & { provider: Provider },
 ): RunRequest {
   return {
-    control_group: form.control_group,
-    ...(form.control_groups ? { control_groups: form.control_groups } : {}),
+    control_group: form.controlGroup,
+    ...(form.controlGroups ? { control_groups: form.controlGroups } : {}),
     task: form.task.trim(),
     cameras: splitNames(form.cameras),
     settings: {

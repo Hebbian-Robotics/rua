@@ -75,7 +75,7 @@ test("retained job images are optional and only exposed on request", async () =>
   }));
   const robot = createRobotTools({
     connection,
-    control_group: "follower",
+    controlGroup: "follower",
     cameras: ["front"],
   });
   try {
@@ -251,7 +251,7 @@ test("a delayed sequence submission reply cannot replace newer image history", a
   });
   const robot = createRobotTools({
     connection,
-    control_group: "follower",
+    controlGroup: "follower",
     cameras: ["front"],
   });
   const sequenceCall = (id: string) => ({

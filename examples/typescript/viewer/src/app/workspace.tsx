@@ -76,10 +76,10 @@ function RecoveryControls({ state }: { state: RobotState | null }) {
   const [messages, setMessages] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<string | null>(null);
   async function recover(controlGroupName: string): Promise<void> {
-    const control_group = state?.control_groups.find(
+    const controlGroup = state?.control_groups.find(
       (candidate) => candidate.control_group === controlGroupName,
     );
-    if (control_group?.mode !== "faulted") return;
+    if (controlGroup?.mode !== "faulted") return;
     const fresh = viewerFeedback.hasRecentSample(controlGroupName, 1_000);
     if (!fresh || pending !== null) return;
     setMessages((previous) => ({ ...previous, [controlGroupName]: "" }));
@@ -98,24 +98,24 @@ function RecoveryControls({ state }: { state: RobotState | null }) {
   }
   return (
     <div className="recovery">
-      {state?.control_groups.map((control_group) => {
+      {state?.control_groups.map((controlGroup) => {
         const fresh = viewerFeedback.hasRecentSample(
-          control_group.control_group,
+          controlGroup.control_group,
           1_000,
         );
-        const issue = control_group.fault || control_group.active_trip;
-        const error = messages[control_group.control_group];
+        const issue = controlGroup.fault || controlGroup.active_trip;
+        const error = messages[controlGroup.control_group];
         return (
-          (issue || error || control_group.mode === "faulted") && (
+          (issue || error || controlGroup.mode === "faulted") && (
             <Alert
-              key={control_group.control_group}
+              key={controlGroup.control_group}
               role="status"
               variant="destructive"
               className="flex flex-wrap items-center gap-3"
             >
-              {(issue || control_group.mode === "faulted") && (
+              {(issue || controlGroup.mode === "faulted") && (
                 <p className="m-0">
-                  {control_group.control_group}:{" "}
+                  {controlGroup.control_group}:{" "}
                   {formatMotionDetail(issue || "Control group faulted.")}{" "}
                   {fresh
                     ? "Address the reported fault before clearing it."
@@ -123,15 +123,15 @@ function RecoveryControls({ state }: { state: RobotState | null }) {
                 </p>
               )}
               {error && <p className="m-0">{formatMotionDetail(error)}</p>}
-              {control_group.mode === "faulted" && (
+              {controlGroup.mode === "faulted" && (
                 <Button
                   variant="outline"
                   disabled={pending !== null || !fresh}
-                  onClick={() => void recover(control_group.control_group)}
+                  onClick={() => void recover(controlGroup.control_group)}
                 >
-                  {pending === control_group.control_group
+                  {pending === controlGroup.control_group
                     ? "Checking…"
-                    : `Clear fault: ${control_group.control_group}`}
+                    : `Clear fault: ${controlGroup.control_group}`}
                 </Button>
               )}
             </Alert>
@@ -228,7 +228,7 @@ export function WorkspaceApp({
   );
   const controlGroupNames =
     serverState?.control_groups.map(
-      (control_group) => control_group.control_group,
+      (controlGroup) => controlGroup.control_group,
     ) ?? [];
   const controlGroupName = controlGroupNames.includes(selectedControlGroup)
     ? selectedControlGroup
@@ -326,8 +326,8 @@ export function WorkspaceApp({
         request.control_group,
       ];
       const useMotionLimits = serverState?.control_groups.some(
-        ({ control_group, controller }) =>
-          runControlGroups.includes(control_group) && controller === "ik",
+        ({ control_group: controlGroup, controller }) =>
+          runControlGroups.includes(controlGroup) && controller === "ik",
       );
       setRun(
         await agentApi.startRun(
@@ -531,19 +531,19 @@ export function WorkspaceApp({
             <RobotScene
               colorScheme={colorScheme}
               jointNames={serverState?.joint_names ?? []}
-              control_groups={
-                serverState?.control_groups.map((control_group) => ({
-                  control_group: control_group.control_group,
-                  basePose: control_group.base_pose,
-                  measuredJoints: control_group.measured_joints,
-                  commandedJoints: control_group.commanded_joints,
+              controlGroups={
+                serverState?.control_groups.map((controlGroup) => ({
+                  controlGroup: controlGroup.control_group,
+                  basePose: controlGroup.base_pose,
+                  measuredJoints: controlGroup.measured_joints,
+                  commandedJoints: controlGroup.commanded_joints,
                   destinationJoints:
-                    commandPlan(control_group.active_command)
+                    commandPlan(controlGroup.active_command)
                       ?.destination_joints ?? null,
                   destinationLimited: commandWasLimited(
-                    control_group.active_command,
+                    controlGroup.active_command,
                   ),
-                  gripperOpening: control_group.gripper_opening,
+                  gripperOpening: controlGroup.gripper_opening,
                 })) ?? []
               }
               showTarget={preferences.showTargetJoints}
@@ -718,7 +718,7 @@ export function WorkspaceApp({
           focusOnMount={navigatedWithinViewer.current}
           preferences={preferences}
           update={updatePreferences}
-          control_groups={
+          controlGroups={
             connected ? (serverState?.control_groups ?? null) : null
           }
           agent={agent}

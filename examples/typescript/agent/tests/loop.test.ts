@@ -21,7 +21,7 @@ import {
 } from "./server-harness.js";
 
 const config: LoopConfig = {
-  control_group: "follower",
+  controlGroup: "follower",
   task: "Touch the block",
   cameras: ["cam"],
   provider: "anthropic",
@@ -713,7 +713,7 @@ test.each(["disconnected", "reconnected"])(
           return turn(["finish", { outcome: "succeeded", reason: "done" }]);
         },
       ],
-      { control_groups: server.controlGroupNames },
+      { controlGroups: server.controlGroupNames },
     );
     expect(incomplete).toBe(true);
     expect(result).toContain("Control group second lost its connection");

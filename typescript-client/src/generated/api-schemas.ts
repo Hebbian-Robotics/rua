@@ -1350,7 +1350,7 @@ export const controlGroupBindingSchema = z.strictObject({
     .regex(/^[A-Za-z0-9_-]{1,64}$/)
     .nullish()
     .describe(
-      "The USB adapter serial of a registered control group. The server loads its profile\nand calibration from the control group registry. Omit it for a control group the server\nprovisions itself under this name, such as a simulated control group.",
+      "The serial selects an SO-101 arm and its calibration from the registry.\nOmit it to use the profile provisioned under this control group name.",
     ),
 });
 

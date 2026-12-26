@@ -13,7 +13,7 @@ import {
 } from "./server-harness.js";
 
 const loopConfig: LoopConfig = {
-  control_group: "follower",
+  controlGroup: "follower",
   task: "Touch the block",
   cameras: ["cam"],
   provider: "anthropic",
@@ -85,7 +85,7 @@ test("a task with no control group name uses the server's sole control group", a
 
 test("a task with no control group name on a multi-group server requires selection", async () => {
   server.controlGroupNames = ["left", "right"];
-  const { control_group: _control_group, ...unnamedConfig } = config;
+  const { controlGroup: _controlGroup, ...unnamedConfig } = config;
   const outcome = await server.run(runAgent(unnamedConfig));
   expect(outcome).toMatchObject({
     kind: "failed",
@@ -97,7 +97,7 @@ test("one viewer agent task submits both named control groups in a coordinated s
   server.controlGroupNames = ["left", "right", "spare"];
   const outcome = await server.run(
     runAgent(
-      { ...config, control_group: "left", control_groups: ["left", "right"] },
+      { ...config, controlGroup: "left", controlGroups: ["left", "right"] },
       {
         openConversation: () =>
           new ScriptedConversation([

@@ -88,7 +88,7 @@ export function AgentControl({
   onStartRun: (request: RunRequest) => Promise<boolean>;
   runError: string;
   controlGroupName: string;
-  onRequestEnable: (control_group: string) => void;
+  onRequestEnable: (controlGroup: string) => void;
   controlGroupSelectionLocked?: boolean;
   modelSelection: AgentModelSelection;
   onModelSelectionChange: (selection: AgentModelSelection) => void;
@@ -155,7 +155,7 @@ export function AgentControl({
   >(null);
   const controllerControlGroups = serverState?.control_groups ?? [];
   const controlGroupNames = controllerControlGroups.map(
-    ({ control_group }) => control_group,
+    ({ control_group: controlGroup }) => controlGroup,
   );
   const hasControlGroupPicker = controlGroupNames.length > 0;
   const runControlGroups =
@@ -163,22 +163,20 @@ export function AgentControl({
     defaultRunControlGroups(controllerControlGroups);
   const unavailableControlGroup =
     controllerControlGroups.find(
-      (control_group) =>
-        runControlGroups.includes(control_group.control_group) &&
-        control_group.mode !== "holding",
+      (controlGroup) =>
+        runControlGroups.includes(controlGroup.control_group) &&
+        controlGroup.mode !== "holding",
     ) ??
     (runControlGroups.length === 0 &&
     controllerControlGroups.every(({ mode }) => !isRunControlGroupEnabled(mode))
       ? (controllerControlGroups.find(
-          (control_group) => control_group.control_group === controlGroupName,
+          (controlGroup) => controlGroup.control_group === controlGroupName,
         ) ?? controllerControlGroups[0])
       : undefined);
   const form: RunFormValues = {
     task,
-    control_group: runControlGroups[0] ?? "",
-    ...(runControlGroups.length > 1
-      ? { control_groups: runControlGroups }
-      : {}),
+    controlGroup: runControlGroups[0] ?? "",
+    ...(runControlGroups.length > 1 ? { controlGroups: runControlGroups } : {}),
     cameras: cameraNames.filter((name) => cameras[name] ?? true).join(","),
     provider: selectedProvider ?? "",
     model,
@@ -379,57 +377,59 @@ export function AgentControl({
                 <legend className="mb-1 font-medium">
                   ControlGroups for this run
                 </legend>
-                {controllerControlGroups.map(({ control_group, mode }) => {
-                  const checked = runControlGroups.includes(control_group);
-                  if (!checked && !isRunControlGroupEnabled(mode)) {
-                    const canEnable =
-                      mode === "disabled" || mode === "reconnected";
+                {controllerControlGroups.map(
+                  ({ control_group: controlGroup, mode }) => {
+                    const checked = runControlGroups.includes(controlGroup);
+                    if (!checked && !isRunControlGroupEnabled(mode)) {
+                      const canEnable =
+                        mode === "disabled" || mode === "reconnected";
+                      return (
+                        <button
+                          key={controlGroup}
+                          type="button"
+                          aria-label={
+                            canEnable
+                              ? `Enable ${controlGroup} before selecting it`
+                              : controlGroup
+                          }
+                          disabled={!canEnable || controlGroupSelectionLocked}
+                          data-reveal-enable-control-group={
+                            canEnable ? "" : undefined
+                          }
+                          className="flex items-center gap-2 disabled:opacity-50"
+                          onClick={() => onRequestEnable(controlGroup)}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="size-3.5 rounded-sm border border-input"
+                          />
+                          {controlGroup}
+                        </button>
+                      );
+                    }
                     return (
-                      <button
-                        key={control_group}
-                        type="button"
-                        aria-label={
-                          canEnable
-                            ? `Enable ${control_group} before selecting it`
-                            : control_group
-                        }
-                        disabled={!canEnable || controlGroupSelectionLocked}
-                        data-reveal-enable-control-group={
-                          canEnable ? "" : undefined
-                        }
-                        className="flex items-center gap-2 disabled:opacity-50"
-                        onClick={() => onRequestEnable(control_group)}
+                      <label
+                        key={controlGroup}
+                        className="flex items-center gap-2"
                       >
-                        <span
-                          aria-hidden="true"
-                          className="size-3.5 rounded-sm border border-input"
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(event) => {
+                            setSelectedRunControlGroups(
+                              event.currentTarget.checked
+                                ? [...runControlGroups, controlGroup]
+                                : runControlGroups.filter(
+                                    (name) => name !== controlGroup,
+                                  ),
+                            );
+                          }}
                         />
-                        {control_group}
-                      </button>
+                        {controlGroup}
+                      </label>
                     );
-                  }
-                  return (
-                    <label
-                      key={control_group}
-                      className="flex items-center gap-2"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(event) => {
-                          setSelectedRunControlGroups(
-                            event.currentTarget.checked
-                              ? [...runControlGroups, control_group]
-                              : runControlGroups.filter(
-                                  (name) => name !== control_group,
-                                ),
-                          );
-                        }}
-                      />
-                      {control_group}
-                    </label>
-                  );
-                })}
+                  },
+                )}
               </fieldset>
             )}
             <label className="sr-only" htmlFor="agent-task">

@@ -28,7 +28,7 @@ const session = await connection.connectToRobot({ record: false });
 const robot = createRobotTools({
   tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],
   connection,
-  control_group: "arm",
+  controlGroup: "arm",
 });
 try {
   const cancellation = new AbortController();
@@ -50,7 +50,7 @@ try {
           reportError: assert.fail,
         },
         async (task) => {
-          const tools = task.robotTools({ control_group: "arm" });
+          const tools = task.robotTools({ controlGroup: "arm" });
           await tools.execute([
             {
               id: "slow-move",
@@ -92,7 +92,7 @@ try {
   assert.ok(context.description);
   const state = await connection.state();
   const enabled = state.control_groups.find(
-    (control_group) => control_group.control_group === "arm",
+    (controlGroup) => controlGroup.control_group === "arm",
   );
   assert.ok(enabled);
   const [stale] = await robot.execute(
@@ -223,7 +223,7 @@ try {
     Math.round(context.maxJointSpeedDegreesPerSecond * 10) / 10,
   );
   const homeJoints = (await connection.state()).control_groups.find(
-    (control_group) => control_group.control_group === "arm",
+    (controlGroup) => controlGroup.control_group === "arm",
   )?.rest_pose;
   assert.ok(homeJoints);
   const displacedJoints = [...homeJoints];
@@ -282,7 +282,7 @@ try {
   assert.equal(missing.isError, true);
   assert.match(missing.text, /404/);
   const beforeRehome = (await connection.state()).control_groups.find(
-    (control_group) => control_group.control_group === "arm",
+    (controlGroup) => controlGroup.control_group === "arm",
   );
   assert.ok(beforeRehome);
   const openingBeforeRehome = beforeRehome.gripper_opening;
@@ -310,7 +310,7 @@ try {
     ),
   );
   const rehomedOpening = (await connection.state()).control_groups.find(
-    (control_group) => control_group.control_group === "arm",
+    (controlGroup) => controlGroup.control_group === "arm",
   )?.gripper_opening;
   assert.ok(rehomedOpening != null);
   assert.ok(Math.abs(rehomedOpening - savedOpening) < 0.02);

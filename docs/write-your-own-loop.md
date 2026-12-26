@@ -155,7 +155,9 @@ async def main():
                 }
             ),
             JobStep(
-                control_groups={"arm": JobMove(goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0]))}
+                control_groups={
+                    "arm": JobMove(goal=JobJointsGoal(joints=[0.0, 0, 0, 0, 0]))
+                }
             ),
         ]
     )
@@ -290,7 +292,7 @@ robot = RobotTools(server, "arm").map_tools(
   and leaves the original unchanged. TypeScript has `mapTools` and
   `filterJobActions`. Rust's `map_tools` takes an owned `FnOnce`.
 - For multiple arms, set the job scope to `NamedControlGroupJob(("left", "right"))`,
-  `{ kind: "named", control_groups: ["left", "right"] }` in TypeScript or `JobScope` in
+  `{ kind: "named", controlGroups: ["left", "right"] }` in TypeScript or `JobScope` in
   Rust. Each step's `control_groups` map is [planned together](control-model.md#jobs).
 - To add the standalone rehome tool, select from
   `all_robot_tool_capabilities()` (`allRobotToolCapabilities()` in TypeScript).

@@ -115,7 +115,7 @@ implicitly. You can use these defaults without a mapping.
 To restrict the model to pose and gripper actions:
 
 ```ts
-const robot = createRobotTools({ connection, control_group: "arm" })
+const robot = createRobotTools({ connection, controlGroup: "arm" })
   .mapTools(filterJobActions((action) => action !== "joints"));
 ```
 
@@ -126,7 +126,7 @@ and accepted arguments. The original view stays unchanged. Close the shared
 views only when finished using them.
 
 A custom transformation can change an `run_job` capability's `scope` to
-`{ kind: "named", control_groups: ["left", "right"] }`. Named arms in a step are admitted
+`{ kind: "named", controlGroups: ["left", "right"] }`. Named arms in a step are admitted
 together, including their grippers; steps run sequentially.
 
 To replace the default mapping, return a selection from
@@ -284,7 +284,7 @@ await runAgentTask(
   connection,
   { description: "Inspect the gripper", reportError: console.warn },
   async (task) => {
-    const robot = task.robotTools({ control_group: "arm" });
+    const robot = task.robotTools({ controlGroup: "arm" });
     const observation = await robot.observe();
     return { result: observation, outcome: "succeeded" };
   },

@@ -30,7 +30,7 @@ pub(crate) use socket::MOTOR_PROTOCOL;
 use super::shutdown_flag;
 use crate::commands::ControllerArguments;
 use crate::controller_backend::{
-    ControllerControlGroup, HardwareGroup, PlantOptions, PlantStartup, ReadyControlGroups,
+    ConfiguredPlant, HardwareGroup, PlantOptions, PlantStartup, ReadyControlGroups,
 };
 use crate::controller_connection::{
     ControllerTarget, claim_saved_connection, default_connection_file,
@@ -372,7 +372,7 @@ impl<Connection: ControllerConnection> ConnectedController<Connection> {
 }
 
 fn run_supervised<Connection: ControllerConnection>(
-    setups: &mut [ControllerControlGroup],
+    setups: &mut [ConfiguredPlant],
     links: &[Link],
     session: Session<Connection>,
     shutdown_requested: &Arc<AtomicBool>,
@@ -419,7 +419,7 @@ fn run_supervised<Connection: ControllerConnection>(
 }
 
 fn run_connected(
-    setups: &mut [ControllerControlGroup],
+    setups: &mut [ConfiguredPlant],
     links: &[Link],
     target: &ControllerTarget,
     configuration_id: Uuid,
@@ -646,7 +646,7 @@ fn run_configured(
 }
 
 fn report_controller_shutdown(
-    setups: Vec<ControllerControlGroup>,
+    setups: Vec<ConfiguredPlant>,
     links: Vec<Link>,
     reports: &[(String, Report)],
 ) {

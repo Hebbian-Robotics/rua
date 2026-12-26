@@ -127,7 +127,7 @@ export function parseCommandLine(
     throw new Error(
       "Choose the control group either with --control-group or before the task",
     );
-  const control_group =
+  const controlGroup =
     values.controlGroup ??
     (taskForNamedControlGroup === undefined ? undefined : controlGroupOrTask);
   const task = taskForNamedControlGroup ?? controlGroupOrTask;
@@ -146,7 +146,7 @@ export function parseCommandLine(
     apiUrl: values.apiUrl ?? environment["RUA_API_URL"] ?? DEFAULT_RUA_URL,
     robot: values.robot ?? environment["RUA_ROBOT"],
     config: {
-      ...(control_group === undefined ? {} : { control_group }),
+      ...(controlGroup === undefined ? {} : { controlGroup }),
       task,
       cameras: cameraNames(values.camera),
       provider,

@@ -17,7 +17,7 @@ const connection = createRuaClient("http://localhost");
 const robot = createRobotTools({
   tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],
   connection,
-  control_group: "follower",
+  controlGroup: "follower",
 });
 
 test("rehome is the only opt-in capability in the robot tool catalog", () => {
@@ -41,17 +41,17 @@ test("public SDK units produce the same server inputs", () => {
 test("the named scope also applies to a tool whose control group is implicit", () => {
   const call = { id: "rehome", name: "rehome", arguments: {} };
   const context = {
-    control_group: "left",
-    jobScope: { kind: "named", control_groups: ["left", "right"] },
+    controlGroup: "left",
+    jobScope: { kind: "named", controlGroups: ["left", "right"] },
     jobActions: new Set(),
     availableToolNames: new Map([["rehome", "rehome"]]),
   } satisfies Parameters<typeof parseRobotToolCall>[1];
   expect(parseRobotToolCall(call, context)).toMatchObject({
     kind: "rehome",
-    control_group: "left",
+    controlGroup: "left",
   });
   expect(
-    parseRobotToolCall(call, { ...context, control_group: "spare" }),
+    parseRobotToolCall(call, { ...context, controlGroup: "spare" }),
   ).toMatchObject({
     kind: "invalid",
     error: expect.stringContaining("Control group spare is not available"),
@@ -80,7 +80,7 @@ test("timed sequences convert angles and retain waypoint and goal seconds", () =
       },
     },
     {
-      control_group: "follower",
+      controlGroup: "follower",
       jobScope: { kind: "single" },
       jobActions: new Set(["joints"]),
       availableToolNames: new Map([["run_job", "run_job"]]),
@@ -128,7 +128,7 @@ test("pose previews convert degree-based joint caps to server units", () => {
       },
     },
     {
-      control_group: "follower",
+      controlGroup: "follower",
       jobScope: { kind: "single" },
       jobActions: new Set(),
       availableToolNames: new Map([["preview_pose", "preview_pose"]]),
@@ -205,7 +205,7 @@ test.each([
     const robot = createRobotTools({
       tools: ["run_job", "preview_pose", "rehome", "stop", "observe_robot"],
       connection,
-      control_group: "follower",
+      controlGroup: "follower",
     });
     try {
       const [stopped] = await robot.execute(
@@ -271,7 +271,7 @@ test("concise views match the shared examples", async () => {
 test("single-group pose/gripper specialization hides and rejects joint targets and standalone actions", async () => {
   const original = createRobotTools({
     connection,
-    control_group: "follower",
+    controlGroup: "follower",
     descriptions: { preview_pose: "Preview poses before moving" },
   });
   const specialized = original

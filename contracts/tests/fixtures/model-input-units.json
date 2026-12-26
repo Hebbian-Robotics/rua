@@ -3,7 +3,7 @@
     "purpose": "Reach for the part and close the gripper",
     "steps": [
       {
-        "arms": {
+        "control_groups": {
           "left": {
             "goal": {
               "position_mm": [250, -125, 0],
@@ -19,7 +19,7 @@
         }
       },
       {
-        "arms": {
+        "control_groups": {
           "left": {"gripper_opening": 0.5}
         }
       }
@@ -29,7 +29,7 @@
     "purpose": "Reach for the part and close the gripper",
     "steps": [
       {
-        "arms": {
+        "control_groups": {
           "left": {
             "kind": "move",
             "goal": {
@@ -48,7 +48,7 @@
         }
       },
       {
-        "arms": {
+        "control_groups": {
           "left": {"kind": "gripper", "gripper_opening": 0.5}
         }
       }

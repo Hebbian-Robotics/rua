@@ -73,14 +73,14 @@ export function GroupControl({
   const busy = pending !== null || change.isPending;
   const canConnect = session?.phase.state !== "ending" && !busy && !runActive;
   const hasControlGroupChoices = (serverState?.control_groups.length ?? 0) > 1;
-  const control_group = serverState?.control_groups.find(
+  const controlGroup = serverState?.control_groups.find(
     (candidate) => candidate.control_group === controlGroupName,
   );
-  const lastOutcome = control_group?.last_command
-    ? describeCommandOutcome(control_group.last_command)
+  const lastOutcome = controlGroup?.last_command
+    ? describeCommandOutcome(controlGroup.last_command)
     : null;
-  const powerOff = control_group && isPowerOff(control_group);
-  const showDisable = control_group && canRequestDisable(control_group);
+  const powerOff = controlGroup && isPowerOff(controlGroup);
+  const showDisable = controlGroup && canRequestDisable(controlGroup);
   const otherControlGroupsOff = serverState?.control_groups.every(
     (item) => item.control_group === controlGroupName || isPowerOff(item),
   );
@@ -89,9 +89,9 @@ export function GroupControl({
     return (
       !!current?.control_groups.length &&
       current.control_groups.every(isPowerOff) &&
-      !!serverState?.control_groups.every(({ control_group }) =>
+      !!serverState?.control_groups.every(({ control_group: controlGroup }) =>
         current.control_groups.some(
-          (item) => item.control_group === control_group,
+          (item) => item.control_group === controlGroup,
         ),
       )
     );
@@ -99,7 +99,7 @@ export function GroupControl({
   const canDisable = showDisable && !busy && !runActive;
 
   async function changePower(kind: PowerChange): Promise<void> {
-    if (!control_group || busy) return;
+    if (!controlGroup || busy) return;
     setPending(kind);
     onPowerTransition(true);
     setMessage("");
@@ -111,10 +111,10 @@ export function GroupControl({
           return;
         }
       }
-      const answer = await groupControl(control_group.control_group)[kind]();
+      const answer = await groupControl(controlGroup.control_group)[kind]();
       if (answer.status === "refused") throw new Error(answer.detail);
       const commandId = answer.records.find(
-        (item) => item.control_group === control_group.control_group,
+        (item) => item.control_group === controlGroup.control_group,
       )?.record.command_id;
       if (!commandId)
         throw new Error(
@@ -123,7 +123,7 @@ export function GroupControl({
       await waitForServerState((state) =>
         state.control_groups.some(
           (item) =>
-            item.control_group === control_group.control_group &&
+            item.control_group === controlGroup.control_group &&
             item.last_command?.command_id === commandId &&
             item.last_command.phase.kind !== "pending",
         ),
@@ -132,7 +132,7 @@ export function GroupControl({
         serverConnection
           .getState()
           ?.control_groups.find(
-            (item) => item.control_group === control_group.control_group,
+            (item) => item.control_group === controlGroup.control_group,
           )?.last_command,
       );
       if (completion?.outcome !== "completed")
@@ -160,8 +160,8 @@ export function GroupControl({
       aria-label="Control group status and power"
     >
       <div className="group-control-heading">
-        <h3>{control_group?.control_group ?? "ControlGroup"}</h3>
-        {control_group && <span>{control_group.mode}</span>}
+        <h3>{controlGroup?.control_group ?? "ControlGroup"}</h3>
+        {controlGroup && <span>{controlGroup.mode}</span>}
       </div>
       {hasControlGroupChoices && (
         <label htmlFor="selected-group">
@@ -186,7 +186,7 @@ export function GroupControl({
         <div className="group-power-control">
           {showDisable ? (
             <>
-              {!connectedToRobot && control_group?.mode === "holding" && (
+              {!connectedToRobot && controlGroup?.mode === "holding" && (
                 <Button
                   id="enable-control-group"
                   disabled={!canConnect}
@@ -244,18 +244,15 @@ export function GroupControl({
         {stopControl}
       </div>
       <div className="group-feedback">
-        {control_group && (
-          <InterlockStatus
-            control_group={control_group}
-            onMessage={setMessage}
-          />
+        {controlGroup && (
+          <InterlockStatus controlGroup={controlGroup} onMessage={setMessage} />
         )}
         {lastOutcome?.text &&
           (lastOutcome.isError ||
-            commandResult(control_group?.last_command)?.outcome ===
+            commandResult(controlGroup?.last_command)?.outcome ===
               "stopped_short") &&
-          !control_group?.fault &&
-          !control_group?.active_trip && <p>{lastOutcome.text}</p>}
+          !controlGroup?.fault &&
+          !controlGroup?.active_trip && <p>{lastOutcome.text}</p>}
         {stopFeedback}
         <p className="empty:hidden" role="status">
           {formatMotionDetail(message)}

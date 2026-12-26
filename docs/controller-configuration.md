@@ -251,6 +251,10 @@ occupied device as `23505`.
 
 ## Upgrade saved controller configurations
 
+If your controller records still use `arms`, follow the
+[control group migration](control-group-migration.md) before starting the
+new server. The procedure below applies to the older `parked` field only.
+
 Before upgrading from a version that wrote `parked`, stop the server and
 back up the configuration directory. Remove any retired groups from the
 startup configuration first. Removing `parked: true` makes a retained group

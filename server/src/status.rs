@@ -152,11 +152,11 @@ async fn check_control_group_feedback(
         let current = read_state(client, state_url).await?;
         let mut modes = Vec::with_capacity(initial.control_groups.len());
         let mut unavailable = Vec::new();
-        for control_group in &initial.control_groups {
+        for initial_sample in &initial.control_groups {
             let sample = current
                 .control_groups
                 .iter()
-                .find(|sample| sample.control_group == control_group.control_group);
+                .find(|sample| sample.control_group == initial_sample.control_group);
             if let Some(sample) = sample {
                 ensure!(
                     !sample.mode.refuses_everything(),
@@ -169,12 +169,12 @@ async fn check_control_group_feedback(
                         .or(sample.active_trip.as_deref())
                         .unwrap_or("No diagnostic detail")
                 );
-                if feedback_advanced(control_group, sample) {
+                if feedback_advanced(initial_sample, sample) {
                     modes.push(format!("{} ({:?})", sample.control_group, sample.mode));
                     continue;
                 }
             }
-            unavailable.push(control_group.control_group.as_str());
+            unavailable.push(initial_sample.control_group.as_str());
         }
         if unavailable.is_empty() {
             return Ok(format!("fresh for {}", modes.join(", ")));

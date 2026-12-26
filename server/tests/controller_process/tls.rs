@@ -342,7 +342,7 @@ fn write_remote_record(
     crate::controller_records::write(
         configuration,
         &serde_json::json!({"main": {
-            "control_groups": {"control_group": crate::controller_records::simulated_control_group(None)},
+            "control_groups": {"arm": crate::controller_records::simulated_control_group(None)},
             "deployment": {
                 "mode": "remote",
                 "address": listening_address,

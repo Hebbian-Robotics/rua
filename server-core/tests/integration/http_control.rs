@@ -187,7 +187,7 @@ fn server_state_reports_and_clears_a_non_hardware_protective_trip() {
     });
 }
 
-fn grouped_control_group_config(x: f64) -> ControllerConfig {
+fn synchronized_member_config(x: f64) -> ControllerConfig {
     let mut input = ControllerConfig::parse(CONFIG).unwrap().into_input();
     input.urdf = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/two_joint.urdf").into();
     input.tool_link = Some("lower".into());
@@ -215,7 +215,7 @@ fn compilation_and_lookup_recover_after_arm_assignment() {
 
     let authority = Arc::new(MotionAuthority::new());
     let (link, _endpoint) =
-        Link::new(&grouped_control_group_config(0.0), Arc::clone(&authority)).unwrap();
+        Link::new(&synchronized_member_config(0.0), Arc::clone(&authority)).unwrap();
     server
         .job_runtime()
         .attach_control_groups(BTreeMap::from([("arm".into(), link.handle())]), authority);
@@ -239,8 +239,8 @@ fn wait_for_both_groups(address: SocketAddr, expected_mode: &str) {
 
 #[test]
 fn cancelling_a_job_stops_both_reserved_control_groups() {
-    let first_config = grouped_control_group_config(0.0);
-    let second_config = grouped_control_group_config(1.0);
+    let first_config = synchronized_member_config(0.0);
+    let second_config = synchronized_member_config(1.0);
     let control = Arc::new(MotionAuthority::new());
     let (first, first_endpoint) = Link::new(&first_config, Arc::clone(&control)).unwrap();
     let (second, second_endpoint) = Link::new(&second_config, Arc::clone(&control)).unwrap();

@@ -9,7 +9,7 @@ import {
 import { createBearerTokenProvider } from "./bearer-token-provider.js";
 
 interface Selection {
-  control_group?: string | undefined;
+  controlGroup?: string | undefined;
   workspace?: string | undefined;
   robot?: string | undefined;
 }
@@ -36,7 +36,7 @@ export async function workspaceViewerConnection(
   )
     throw new Error("The RUA API must be an HTTPS or loopback origin.");
   const apiUrl = origin.origin;
-  if (selection.control_group && selection.robot)
+  if (selection.controlGroup && selection.robot)
     throw new Error("Select either --robot or --control-group.");
   let credential = bearerToken;
   const login = () =>
@@ -135,10 +135,10 @@ async function discoverRobots(
 }
 
 async function chooseRobot(robots: RobotSchemaType[], selection: Selection) {
-  if (selection.control_group !== undefined) {
+  if (selection.controlGroup !== undefined) {
     const matches = robots.filter((robot) =>
       robot.control_groups.some(
-        (control_group) => control_group.id === selection.control_group,
+        (controlGroup) => controlGroup.id === selection.controlGroup,
       ),
     );
     if (matches.length !== 1 || !matches[0])

@@ -16,17 +16,17 @@ export function createFeedbackTracker(
   let samples = new Map<string, ObservedSample>();
 
   return {
-    observe(control_groups: readonly FeedbackSample[]) {
+    observe(controlGroups: readonly FeedbackSample[]) {
       lastStateAt = now();
       const currentSamples = new Map<string, ObservedSample>();
       for (const {
-        control_group,
+        control_group: controlGroup,
         sampled_unix_nano: timestamp,
-      } of control_groups) {
+      } of controlGroups) {
         if (timestamp === null) continue;
-        const previous = samples.get(control_group);
+        const previous = samples.get(controlGroup);
         currentSamples.set(
-          control_group,
+          controlGroup,
           previous?.timestamp === timestamp
             ? previous
             : { timestamp, receivedAt: lastStateAt },
@@ -42,10 +42,10 @@ export function createFeedbackTracker(
       return now() - lastStateAt < STATE_UPDATE_MILLISECONDS;
     },
     hasRecentSample(
-      control_group: string,
+      controlGroup: string,
       maximumAge = LIVE_COMMAND_FEEDBACK_MILLISECONDS,
     ) {
-      const sample = samples.get(control_group);
+      const sample = samples.get(controlGroup);
       return sample !== undefined && now() - sample.receivedAt < maximumAge;
     },
   };

@@ -85,7 +85,7 @@ async fn the_openapi_document_matches_the_routers() {
     super::controller_records::write(
         &scratch.path().join("configurations"),
         &serde_json::json!({"main": {"deployment": {"mode": "stand_in"},
-            "control_groups": {"control_group": super::controller_records::simulated_control_group(None)}}}),
+            "control_groups": {"arm": super::controller_records::simulated_control_group(None)}}}),
     )
     .unwrap();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_hebbian-rua-server"))

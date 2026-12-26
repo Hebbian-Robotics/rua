@@ -5,8 +5,8 @@ import {
   createRuaClient,
 } from "hebbian-rua";
 
-const [serverUrl, control_group, operation] = process.argv.slice(2);
-assert.ok(serverUrl && control_group);
+const [serverUrl, controlGroup, operation] = process.argv.slice(2);
+assert.ok(serverUrl && controlGroup);
 assert.ok(
   operation === "command" ||
     operation === "run_job" ||
@@ -21,13 +21,13 @@ try {
   if (operation !== "command") {
     const gripper = { kind: "gripper" as const, gripper_opening: 1 };
     const source = {
-      steps: [{ control_groups: { [control_group]: gripper } }],
+      steps: [{ control_groups: { [controlGroup]: gripper } }],
     };
     const currentControlGroup = (await connection.state()).control_groups.find(
-      (item) => item.control_group === control_group,
+      (item) => item.control_group === controlGroup,
     );
     assert.ok(currentControlGroup);
-    const revisions = { [control_group]: currentControlGroup.revision };
+    const revisions = { [controlGroup]: currentControlGroup.revision };
     let compilationId: string | undefined;
     const submissionPath = "/job-runs";
     if (operation === "compiled_sequence") {
@@ -49,7 +49,7 @@ try {
         if (new URL(String(input)).pathname.endsWith(submissionPath)) {
           selectedServer = "http://127.0.0.1:1";
           gripper.gripper_opening = 0;
-          revisions[control_group] = currentControlGroup.revision + 1;
+          revisions[controlGroup] = currentControlGroup.revision + 1;
         }
         throw error;
       }
@@ -77,19 +77,19 @@ try {
     await connection.waitForState((state) =>
       state.control_groups.some(
         (item) =>
-          item.control_group === control_group &&
+          item.control_group === controlGroup &&
           Math.abs((item.gripper_opening ?? -1) - 1) < 0.02,
       ),
     );
     process.stdout.write(sequence.id);
   } else {
-    const answer = await connection.controlGroup(control_group).stop();
+    const answer = await connection.controlGroup(controlGroup).stop();
     assert.equal(answer.status, "accepted");
     const record = answer.records[0]?.record;
     assert.ok(record);
     assert.equal(commandResult(record)?.outcome, "completed");
     const state = (await connection.state()).control_groups.find(
-      (item) => item.control_group === control_group,
+      (item) => item.control_group === controlGroup,
     );
     assert.equal(state?.last_command?.command_id, record.command_id);
     process.stdout.write(record.command_id);

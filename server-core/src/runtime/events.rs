@@ -125,15 +125,15 @@ impl EventJournal {
                     return false;
                 };
                 records.iter().all(|record| {
-                    state.control_groups.iter().any(|control_group| {
-                        control_group.control_group == record.control_group
-                            && control_group
+                    state.control_groups.iter().any(|sample| {
+                        sample.control_group == record.control_group
+                            && sample
                                 .active_command
                                 .as_ref()
                                 .is_none_or(|active| active.command_id != record.record.command_id)
-                            && ((control_group.sampled_unix_nano.is_none()
+                            && ((sample.sampled_unix_nano.is_none()
                                 && Some(event.sequence) > previously_published)
-                                || control_group.last_command.as_ref().is_some_and(|last| {
+                                || sample.last_command.as_ref().is_some_and(|last| {
                                     last.command_id == record.record.command_id
                                         || last.finished_unix_nano()
                                             >= record.record.finished_unix_nano()

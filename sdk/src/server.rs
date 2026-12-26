@@ -977,13 +977,13 @@ impl RuaClient {
                     .iter()
                     .filter(|entry| !entry.record.is_pending())
                     .all(|entry| {
-                        state.control_groups.iter().any(|control_group| {
-                            control_group.control_group == entry.control_group
-                                && control_group.active_command.as_ref().is_none_or(|active| {
+                        state.control_groups.iter().any(|sample| {
+                            sample.control_group == entry.control_group
+                                && sample.active_command.as_ref().is_none_or(|active| {
                                     active.command_id != entry.record.command_id
                                 })
-                                && (control_group.sampled_unix_nano.is_none()
-                                    || control_group.last_command.as_ref().is_some_and(|last| {
+                                && (sample.sampled_unix_nano.is_none()
+                                    || sample.last_command.as_ref().is_some_and(|last| {
                                         last.command_id == entry.record.command_id
                                             || last.finished_unix_nano()
                                                 >= entry.record.finished_unix_nano()
@@ -1039,18 +1039,18 @@ impl RuaClient {
                 let Some(state) = &inner.state else {
                     return (!inner.is_connected()).then_some(());
                 };
-                let control_group = state
+                let sample = state
                     .control_groups
                     .iter()
-                    .find(|control_group| control_group.control_group == command_control_group)?;
-                if control_group
+                    .find(|sample| sample.control_group == command_control_group)?;
+                if sample
                     .active_command
                     .as_ref()
                     .is_some_and(|active| active.command_id.as_str() == command_id)
                 {
                     return None;
                 }
-                control_group
+                sample
                     .last_command
                     .as_ref()
                     .is_some_and(|last| {

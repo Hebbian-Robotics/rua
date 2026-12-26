@@ -437,9 +437,11 @@ impl Server {
                     .error_for_status()?
                     .json()
                     .await?;
-                if state.control_groups.iter().any(|control_group| {
-                    control_group.control_group == "left" && control_group.mode == mode
-                }) {
+                if state
+                    .control_groups
+                    .iter()
+                    .any(|sample| sample.control_group == "left" && sample.mode == mode)
+                {
                     return Ok(());
                 }
                 sleep(Duration::from_millis(20)).await;
@@ -462,7 +464,7 @@ async fn assert_single_control_group_discovery(server: &Server) -> Result<()> {
         state
             .control_groups
             .iter()
-            .map(|control_group| control_group.control_group.as_str())
+            .map(|sample| sample.control_group.as_str())
             .collect::<Vec<_>>(),
         ["left"]
     );
@@ -960,7 +962,7 @@ async fn only_the_workspace_that_ran_a_session_can_download_its_recording() -> R
     let response = download(&named).send().await?.error_for_status()?;
     assert_eq!(
         response.headers()["content-disposition"],
-        "attachment; filename=\"left-control group-2026-12-17-1420.mcap\""
+        "attachment; filename=\"left-arm-2026-12-17-1420.mcap\""
     );
     assert_eq!(response.text().await?, "own");
     let resumed = download(path).header("range", "bytes=1-").send().await?;

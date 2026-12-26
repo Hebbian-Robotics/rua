@@ -4,7 +4,7 @@ import { robotToolSpecifications } from "./generated/robot-tools.js";
 export type JobAction = "pose" | "joints" | "gripper";
 export type JobScope =
   | { readonly kind: "single" }
-  | { readonly kind: "named"; readonly control_groups: readonly string[] };
+  | { readonly kind: "named"; readonly controlGroups: readonly string[] };
 export type RobotToolName =
   "run_job" | "preview_pose" | "rehome" | "stop" | "observe_robot";
 export interface RobotToolCatalogConfiguration {
@@ -68,7 +68,7 @@ export function createRobotToolCatalog(
     defaults.jobScope ?? { kind: "single" };
   const jobScope: JobScope =
     requestedScope.kind === "named"
-      ? { kind: "named", control_groups: [...requestedScope.control_groups] }
+      ? { kind: "named", controlGroups: [...requestedScope.controlGroups] }
       : { kind: "single" };
   const requestedToolNames = configuration.tools ?? defaults.tools;
   const toolNames = new Set(requestedToolNames);
@@ -78,15 +78,13 @@ export function createRobotToolCatalog(
     throw new Error("A job needs at least one available action");
   if (
     jobScope.kind === "named" &&
-    (jobScope.control_groups.length === 0 ||
-      jobScope.control_groups.some(
-        (control_group) => control_group.length === 0,
+    (jobScope.controlGroups.length === 0 ||
+      jobScope.controlGroups.some(
+        (controlGroup) => controlGroup.length === 0,
       ) ||
-      new Set(jobScope.control_groups).size !== jobScope.control_groups.length)
+      new Set(jobScope.controlGroups).size !== jobScope.controlGroups.length)
   )
-    throw new Error(
-      "Named-control group jobs need a nonempty set of unique control group names",
-    );
+    throw new Error("Control group names must be nonempty and unique");
   const specificationsByName = new Map(
     robotToolSpecifications.map((tool) => [tool.name, tool]),
   );
@@ -161,8 +159,8 @@ export function createRobotToolCatalog(
               additionalProperties: false,
               minProperties: 1,
               properties: Object.fromEntries(
-                jobScope.control_groups.map((control_group) => [
-                  control_group,
+                jobScope.controlGroups.map((controlGroup) => [
+                  controlGroup,
                   action,
                 ]),
               ),
@@ -176,7 +174,7 @@ export function createRobotToolCatalog(
       if (tool.name === "preview_pose" || tool.name === "stop") {
         properties["control_group"] = {
           type: "string",
-          enum: [...jobScope.control_groups],
+          enum: [...jobScope.controlGroups],
         };
         const required = parameters["required"];
         parameters["required"] = [

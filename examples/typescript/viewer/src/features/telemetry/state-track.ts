@@ -1,7 +1,7 @@
 import type { RobotState } from "hebbian-rua";
 
 export interface ControlGroupTrack {
-  control_group: string;
+  controlGroup: string;
   basePose: RobotState["control_groups"][number]["base_pose"];
 
   measuredJoints: (number | null)[][];
@@ -14,5 +14,5 @@ export interface ControlGroupTrack {
 export interface StateTrack {
   times: number[];
   jointNames: string[];
-  control_groups: ControlGroupTrack[];
+  controlGroups: ControlGroupTrack[];
 }

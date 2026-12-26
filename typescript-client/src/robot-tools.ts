@@ -59,8 +59,8 @@ class RequiredCameraUnavailable extends Error {
 class ObservationWaitTimedOut extends Error {}
 
 class ObservationChanged extends Error {
-  constructor(control_group: string) {
-    super(`Control group ${control_group} changed during observation`);
+  constructor(controlGroup: string) {
+    super(`Control group ${controlGroup} changed during observation`);
   }
 }
 
@@ -181,8 +181,8 @@ function capJob(request: Job, limits: MotionCaps | undefined): Job {
     steps: request.steps.map((step) => ({
       ...step,
       control_groups: Object.fromEntries(
-        Object.entries(step.control_groups).map(([control_group, action]) => [
-          control_group,
+        Object.entries(step.control_groups).map(([controlGroup, action]) => [
+          controlGroup,
           action.kind === "move"
             ? { ...action, ...capMotion(action, limits) }
             : action,
@@ -194,7 +194,7 @@ function capJob(request: Job, limits: MotionCaps | undefined): Job {
 
 export type RobotToolsOptions = {
   readonly connection: RuaClient;
-  readonly control_group: string;
+  readonly controlGroup: string;
 
   /** Sample available images without blocking observations or motion. */
   readonly cameras?: readonly string[];
@@ -264,7 +264,7 @@ function createRobotToolsCore(
   tracking: ToolTracking,
   formatter: OutputFormatter,
 ) {
-  const { connection, control_group } = options;
+  const { connection, controlGroup } = options;
   const signal = options.signal;
   const availableToolNames = new Map(
     catalog.tools.map(({ name }) => [name, name]),
@@ -303,10 +303,10 @@ function createRobotToolsCore(
 
   function controlGroupOf(state: RobotState): ControlGroupState {
     const selected = state.control_groups.find(
-      (candidate) => candidate.control_group === control_group,
+      (candidate) => candidate.control_group === controlGroup,
     );
     if (!selected)
-      throw new Error(`The server has no control group ${control_group}`);
+      throw new Error(`The server has no control group ${controlGroup}`);
     return selected;
   }
 
@@ -314,7 +314,7 @@ function createRobotToolsCore(
     const blocking = selected.interlocks;
     if (blocking.length > 0)
       throw new Error(
-        `Control group ${control_group} is interlocked: ${blocking.map((interlock) => interlock.kind).join(", ")}`,
+        `Control group ${controlGroup} is interlocked: ${blocking.map((interlock) => interlock.kind).join(", ")}`,
       );
   }
 
@@ -323,7 +323,7 @@ function createRobotToolsCore(
       const selection = {
         control_groups:
           catalog.jobScope.kind === "named"
-            ? [...catalog.jobScope.control_groups]
+            ? [...catalog.jobScope.controlGroups]
             : [],
         required_cameras: [...requiredCameras],
         optional_cameras: [...optionalCameras],
@@ -333,7 +333,10 @@ function createRobotToolsCore(
           ? connection.captureObservation(
               {
                 ...selection,
-                wait: { control_group, timeout_milliseconds: 5000 },
+                wait: {
+                  control_group: controlGroup,
+                  timeout_milliseconds: 5000,
+                },
               },
               signal,
             )
@@ -386,7 +389,7 @@ function createRobotToolsCore(
         const output: RobotOutput = {
           ...capture,
           kind: "observation",
-          selectedControlGroup: control_group,
+          selectedControlGroup: controlGroup,
           notes: [
             ...(text.extraLines ?? []),
             ...(text.note ? [text.note] : []),
@@ -424,7 +427,7 @@ function createRobotToolsCore(
         );
         if (observation === null) continue;
         const latest = controlGroupOf(yield* serverState());
-        const revision = observation.revisions[control_group];
+        const revision = observation.revisions[controlGroup];
         if (revision !== undefined && latest.revision <= revision)
           return observation;
       }
@@ -549,7 +552,7 @@ function createRobotToolsCore(
       .with({ kind: "preview" }, (item) =>
         Effect.gen(function* () {
           const previewBatch = {
-            control_group: item.control_group,
+            control_group: item.controlGroup,
             poses: item.poses.map((pose) => ({
               ...pose,
               pose: {
@@ -620,7 +623,7 @@ function createRobotToolsCore(
       .with({ kind: "rehome" }, (item) =>
         fromPromise((signal) =>
           runMotionStep(
-            { control_groups: { [item.control_group]: { kind: "rehome" } } },
+            { control_groups: { [item.controlGroup]: { kind: "rehome" } } },
             revisions,
             "Return the control group to its saved home pose.",
             signal,
@@ -628,10 +631,10 @@ function createRobotToolsCore(
           ),
         ).pipe(Effect.map((run) => motionStepResult(item.call, run))),
       )
-      .with({ kind: "stop" }, ({ control_group, call }) =>
+      .with({ kind: "stop" }, ({ controlGroup, call }) =>
         fromPromise((signal) =>
           connection
-            .controlGroup(control_group, { signal, traceContext })
+            .controlGroup(controlGroup, { signal, traceContext })
             .stop()
             .then((answer) => toolCommandResult(call, answer)),
         ),
@@ -707,7 +710,7 @@ function createRobotToolsCore(
     return Effect.gen(function* () {
       const parsed = calls.map((call) =>
         parseRobotToolCall(call, {
-          control_group,
+          controlGroup,
           jobScope: catalog.jobScope,
           jobActions: catalog.jobActions,
           availableToolNames,

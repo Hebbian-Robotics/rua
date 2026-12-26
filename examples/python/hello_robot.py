@@ -38,7 +38,8 @@ async def main(
     requested_control_group: Annotated[
         str | None,
         Parameter(
-            name="--control-group", help="Select a control group by name when the server has several."
+            name="--control-group",
+            help="Select a control group by name when the server has several.",
         ),
     ] = None,
     record: Annotated[

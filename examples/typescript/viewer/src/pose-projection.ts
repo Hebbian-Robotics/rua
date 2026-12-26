@@ -28,10 +28,10 @@ export function previewRequest(
 }
 
 async function askForProjection(
-  control_group: string,
+  controlGroup: string,
   request: PreviewPose,
 ): Promise<PoseProjection> {
-  const answer = await serverConnection.preview(control_group, request);
+  const answer = await serverConnection.preview(controlGroup, request);
   if (answer.status === "refused") throw new Error(answer.detail);
   return answer.projection;
 }

@@ -15,8 +15,8 @@ use hebbian_rua_simulator::SocketPlant;
 use super::{Backend, ControllerPlant, backend_for};
 use crate::controller_setup::ConfiguredControlGroup;
 
-pub(crate) type ControllerControlGroup = ControlGroupSetup<Box<dyn ControllerPlant>>;
-pub(crate) type ReadyControlGroups = Vec<(ControllerControlGroup, Link)>;
+pub(crate) type ConfiguredPlant = ControlGroupSetup<Box<dyn ControllerPlant>>;
+pub(crate) type ReadyControlGroups = Vec<(ConfiguredPlant, Link)>;
 
 pub(crate) struct PlantOptions {
     pub hardware: bool,
@@ -142,7 +142,7 @@ fn control_group_setup(
     tracking: TrajectoryTracking,
     verify_torque: bool,
     control: &Arc<MotionAuthority>,
-) -> anyhow::Result<(ControllerControlGroup, Link)> {
+) -> anyhow::Result<(ConfiguredPlant, Link)> {
     let (link, endpoint) = Link::for_controller(&control_group.config, Arc::clone(control));
     let mut setup = ControlGroupSetup::new(
         control_group.name.as_str().to_owned(),

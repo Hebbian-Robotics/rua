@@ -14,7 +14,7 @@ export interface RunEnvironment {
   withSpan: SpanRunner;
   tracerProvider: TracerProvider;
   progress: TaskProgress;
-  control_group: string;
+  controlGroup: string;
 
   cameras: readonly string[];
 

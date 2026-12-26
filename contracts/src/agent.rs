@@ -56,9 +56,7 @@ impl JobToolConfiguration {
                 || control_groups.iter().any(String::is_empty)
                 || control_groups.iter().collect::<BTreeSet<_>>().len() != control_groups.len())
         {
-            return Err(
-                "Named-control group jobs need nonempty, unique control group names".into(),
-            );
+            return Err("Control group names must be nonempty and unique".into());
         }
         Ok(())
     }

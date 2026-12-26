@@ -239,14 +239,14 @@ export function manualSessions(serverUrl: string, bearerToken?: BearerToken) {
         await connection.disconnectEveryone();
         return context.body(null, 204);
       case "power": {
-        const control_group = connection.controlGroup(request.control_group, {
+        const controlGroup = connection.controlGroup(request.control_group, {
           waitForOutcome: request.waitForOutcome,
           signal: context.req.raw.signal,
         });
         return context.json(
           request.action === "disableImmediately"
-            ? await control_group.disable({ immediately: true })
-            : await control_group[request.action](),
+            ? await controlGroup.disable({ immediately: true })
+            : await controlGroup[request.action](),
         );
       }
       case "cancel":

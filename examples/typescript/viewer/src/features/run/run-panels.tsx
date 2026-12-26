@@ -56,13 +56,13 @@ function LiveJobRun() {
           const records = jobRun.steps[index];
           const status = records
             ? records
-                .map(({ control_group, record }) => {
+                .map(({ control_group: controlGroup, record }) => {
                   const plan = commandPlan(record);
                   if (plan?.pose_limited)
-                    return `${control_group}: limited: ${plan.pose_limited.advice}`;
+                    return `${controlGroup}: limited: ${plan.pose_limited.advice}`;
                   if (plan?.path_limited)
-                    return `${control_group}: limited: ${plan.path_limited.reason}`;
-                  return `${control_group}: ${
+                    return `${controlGroup}: limited: ${plan.path_limited.reason}`;
+                  return `${controlGroup}: ${
                     commandResult(record)?.outcome.replaceAll("_", " ") ??
                     "interrupted"
                   }`;
@@ -79,16 +79,16 @@ function LiveJobRun() {
                 ? "not executed"
                 : "pending";
           const action = Object.entries(step.control_groups)
-            .map(([control_group, controlGroupAction]) => {
+            .map(([controlGroup, controlGroupAction]) => {
               if (controlGroupAction.kind === "rehome")
-                return `${control_group}: Return home`;
+                return `${controlGroup}: Return home`;
               const move =
                 controlGroupAction.kind === "move"
                   ? controlGroupAction.goal.kind === "pose"
                     ? "Move to pose"
                     : "Move joints"
                   : "";
-              return `${control_group}: ${[
+              return `${controlGroup}: ${[
                 move,
                 controlGroupAction.gripper_opening != null
                   ? `Gripper ${(controlGroupAction.gripper_opening * 100).toFixed(0)}%`

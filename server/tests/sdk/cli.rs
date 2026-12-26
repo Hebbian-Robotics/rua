@@ -841,7 +841,7 @@ async fn installed_cli_discovers_assigned_control_groups_and_keeps_credentials_o
     let run = |subcommand: &str, api: &str, bearer: &str| {
         let mut command = tokio::process::Command::new(&rua);
         command
-            .args(["control_groups", subcommand, "--api-url", api])
+            .args(["control-groups", subcommand, "--api-url", api])
             .env("RUA_API_TOKEN", bearer)
             .env("XDG_CONFIG_HOME", install.path().join("rua-config"))
             .env_remove("RUA_ROBOT")
@@ -994,13 +994,13 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     // INVARIANT: A different loopback origin may accept anonymous requests. It must never
     // receive or refresh credentials for the saved origin.
     let wrong_origin = format!("http://localhost:{}/", address.port());
-    let anonymous = run(&["control_groups", "list", "--api-url", &wrong_origin]).await;
+    let anonymous = run(&["control-groups", "list", "--api-url", &wrong_origin]).await;
     assert_eq!(anonymous.code(), Some(1), "{:?}", anonymous.output);
     assert_eq!(anonymous.stderr_json()["error"]["status"], 401);
     assert!(!used_refresh.load(Ordering::Acquire));
     let (first, second) = tokio::join!(
-        run(&["control_groups", "list"]),
-        run(&["control_groups", "list"])
+        run(&["control-groups", "list"]),
+        run(&["control-groups", "list"])
     );
     for result in [first, second] {
         assert_eq!(result.code(), Some(0), "{:?}", result.output);
@@ -1009,7 +1009,7 @@ async fn installed_cli_refreshes_an_expired_session_once_for_concurrent_commands
     assert!(used_refresh.load(Ordering::Acquire));
     assert_eq!(run(&["auth", "logout"]).await.code(), Some(0));
     assert!(!session_path.exists());
-    assert_eq!(run(&["control_groups", "list"]).await.code(), Some(3));
+    assert_eq!(run(&["control-groups", "list"]).await.code(), Some(3));
     server.abort();
     Ok(())
 }
@@ -1138,7 +1138,7 @@ async fn installed_cli_uses_the_sign_in_origin_only_for_account_commands() -> Te
     let robot_command = run_hosted(
         &rua,
         install.path(),
-        &["control_groups", "list", "--api-url", &dashboard_origin],
+        &["control-groups", "list", "--api-url", &dashboard_origin],
     )
     .await;
     assert_eq!(robot_command.code(), Some(1), "{:?}", robot_command.output);

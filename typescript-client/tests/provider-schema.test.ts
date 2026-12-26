@@ -18,7 +18,7 @@ describe("provider tool schema", () => {
 
     const named = createRobotToolCatalog({
       jobActions: ["joints", "gripper"],
-      jobScope: { kind: "named", control_groups: ["left", "right"] },
+      jobScope: { kind: "named", controlGroups: ["left", "right"] },
     }).tools.find((tool) => tool.name === "run_job")?.description;
     expect(named).toContain("single-group step");
     expect(named).toContain("gripper_opening");

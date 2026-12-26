@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { workspaceViewerConnection } from "../src/workspace-connection.js";
 
-const control_group = (id: string, role: string) => ({
+const controlGroup = (id: string, role: string) => ({
   id,
   name: id,
   role,
@@ -14,7 +14,7 @@ const solo = {
   alias: "picker",
   location_name: "rack-a",
   workspace_id: "a",
-  control_groups: [control_group("one", "left")],
+  control_groups: [controlGroup("one", "left")],
   cameras: null,
   readiness: "offline",
   reservation: "unknown",
@@ -25,10 +25,7 @@ const pair = {
   id: "second",
   location_name: "rack-b",
   workspace_id: "b",
-  control_groups: [
-    control_group("two", "left"),
-    control_group("three", "right"),
-  ],
+  control_groups: [controlGroup("two", "left"), controlGroup("three", "right")],
 };
 const directory = createServer((request, response) => {
   const account = request.headers.authorization;
@@ -71,14 +68,14 @@ describe("workspace viewer startup", () => {
   test("selects a stable control group ID even when two robots use the same local role", async () => {
     const connection = await workspaceViewerConnection(
       apiOrigin,
-      { control_group: "two" },
+      { controlGroup: "two" },
       {},
       async () => "token",
     );
     expect(connection.serverUrl).toBe(`${apiOrigin}/v1/robots/second`);
     expect(await connection.bearerToken?.()).toBe("token");
     await expect(
-      workspaceViewerConnection(apiOrigin, { control_group: "left" }, {}),
+      workspaceViewerConnection(apiOrigin, { controlGroup: "left" }, {}),
     ).rejects.toThrow("assigned control group ID");
   });
   test("disambiguates personal aliases by workspace and lists offline robots", async () => {

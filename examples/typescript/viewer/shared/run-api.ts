@@ -39,8 +39,7 @@ export const runRequestSchema = z.object({
     .array(z.string().min(1))
     .min(2)
     .refine(
-      (control_groups) =>
-        new Set(control_groups).size === control_groups.length,
+      (controlGroups) => new Set(controlGroups).size === controlGroups.length,
       "Control group names must be unique",
     )
     .optional(),

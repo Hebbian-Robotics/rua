@@ -11,7 +11,7 @@ test("a slow link keeps the newest target and release drops any unsent input", a
       return "run";
     },
     {
-      control_group: "arm",
+      controlGroup: "arm",
       expectedRevision: 1,
       onError(error) {
         throw error;
@@ -49,7 +49,7 @@ test("hold follows the pending target and precedes the next gesture", async () =
       return "run";
     },
     {
-      control_group: "arm",
+      controlGroup: "arm",
       expectedRevision: 1,
       onError(error) {
         throw error;
@@ -80,7 +80,7 @@ test("a failed finish can be retried without reopening motion", async () => {
       return "run";
     },
     {
-      control_group: "arm",
+      controlGroup: "arm",
       expectedRevision: 1,
       onError(error) {
         throw error;
@@ -101,7 +101,7 @@ test("hold discards a pose still waiting for admission", async () => {
       return "run";
     },
     {
-      control_group: "arm",
+      controlGroup: "arm",
       expectedRevision: 1,
       onError(error) {
         throw error;

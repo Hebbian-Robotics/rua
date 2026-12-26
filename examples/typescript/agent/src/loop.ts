@@ -43,8 +43,8 @@ import { KIND_ATTRIBUTE, markSpanError, withServerTrace } from "./tracing.js";
 import { estimateModelCost, RunUsage, type UsageSnapshot } from "./usage.js";
 
 export interface LoopConfig {
-  control_group?: string;
-  control_groups?: readonly string[];
+  controlGroup?: string;
+  controlGroups?: readonly string[];
   task: string;
   referenceImagesJpeg?: Uint8Array[];
 
@@ -125,28 +125,28 @@ async function awaitModelTurn(
 const CANCELLED_RESULT = "Run cancelled.";
 
 type ResolvedLoopConfig = LoopConfig & {
-  control_group: string;
-  control_groups: readonly string[];
+  controlGroup: string;
+  controlGroups: readonly string[];
 };
 
 async function resolveSoleControlGroup(connection: RuaClient): Promise<string> {
-  const { control_groups } = await connection.state();
-  const [soleControlGroup, ...otherControlGroups] = control_groups;
+  const { control_groups: controlGroups } = await connection.state();
+  const [soleControlGroup, ...otherControlGroups] = controlGroups;
   if (soleControlGroup === undefined)
     throw new Error("The server reports no control groups");
   if (otherControlGroups.length > 0) {
     throw new Error(
-      `Choose a control group from ${control_groups.map(({ control_group }) => control_group).join(", ")}`,
+      `Choose a control group from ${controlGroups.map(({ control_group: controlGroup }) => controlGroup).join(", ")}`,
     );
   }
   return soleControlGroup.control_group;
 }
 
 export function unsupportedRunMotionLimits({
-  control_groups,
+  controlGroups,
   motionLimits,
-}: Pick<LoopConfig, "control_groups" | "motionLimits">): string | null {
-  return (control_groups?.length ?? 0) > 1 &&
+}: Pick<LoopConfig, "controlGroups" | "motionLimits">): string | null {
+  return (controlGroups?.length ?? 0) > 1 &&
     (motionLimits?.max_joint_acceleration != null ||
       motionLimits?.max_joint_jerk != null)
     ? "Coordinated moves do not support joint acceleration or jerk limits. Select one control group to run with the saved limits."
@@ -196,22 +196,22 @@ async function driveTask(
 ): Promise<DriveResult> {
   const { connection } = endpoints;
   const taskId = task.id;
-  const control_group =
-    requested.control_group ??
-    requested.control_groups?.[0] ??
+  const controlGroup =
+    requested.controlGroup ??
+    requested.controlGroups?.[0] ??
     (await resolveSoleControlGroup(connection));
-  const control_groups = requested.control_groups ?? [control_group];
+  const controlGroups = requested.controlGroups ?? [controlGroup];
   if (
-    !control_groups.includes(control_group) ||
-    new Set(control_groups).size !== control_groups.length
+    !controlGroups.includes(controlGroup) ||
+    new Set(controlGroups).size !== controlGroups.length
   )
     throw new Error(
       "Select distinct run control groups including the primary control group",
     );
-  if (control_groups.length > 1) {
+  if (controlGroups.length > 1) {
     const unavailable = unavailableRunControlGroups(
       await connection.state(),
-      control_groups,
+      controlGroups,
     );
     if (unavailable.length)
       throw new Error(
@@ -220,18 +220,18 @@ async function driveTask(
   }
   const config: ResolvedLoopConfig = {
     ...requested,
-    control_group,
-    control_groups,
+    controlGroup,
+    controlGroups,
   };
   const usage = new RunUsage(taskId);
   const robot = task
     .robotTools({
-      control_group: config.control_group,
-      ...(config.control_groups.length > 1
+      controlGroup: config.controlGroup,
+      ...(config.controlGroups.length > 1
         ? {
             jobScope: {
               kind: "named",
-              control_groups: config.control_groups,
+              controlGroups: config.controlGroups,
             } as const,
           }
         : {}),
@@ -253,7 +253,7 @@ async function driveTask(
         "gen_ai.operation.name": "invoke_agent",
         "gen_ai.provider.name": config.provider,
         "gen_ai.request.model": config.model,
-        "hebbian.control_group": config.control_group,
+        "hebbian.control_group": config.controlGroup,
         "hebbian.task": config.task,
       },
       async (runSpan, withSpan, tracerProvider) => {
@@ -264,7 +264,7 @@ async function driveTask(
           withSpan,
           tracerProvider,
           progress: new TaskProgress(config.task),
-          control_group: config.control_group,
+          controlGroup: config.controlGroup,
           cameras: config.cameras,
           print,
         };
@@ -318,9 +318,9 @@ async function runLoop(
   reportEvent(connection, {
     type: "run_started",
     task: config.task,
-    control_group: config.control_group,
-    ...(config.control_groups.length > 1
-      ? { control_groups: config.control_groups }
+    control_group: config.controlGroup,
+    ...(config.controlGroups.length > 1
+      ? { control_groups: config.controlGroups }
       : {}),
     provider: config.provider,
     model: config.model,
@@ -390,48 +390,48 @@ async function runLoop(
 
 function controlGroupRevisionChangedSinceObservation(
   state: Awaited<ReturnType<RuaClient["state"]>>,
-  control_groups: readonly string[],
+  controlGroups: readonly string[],
   observation: RevisedObservation,
 ): boolean {
   return state.control_groups.some(
     (snapshot) =>
-      control_groups.includes(snapshot.control_group) &&
+      controlGroups.includes(snapshot.control_group) &&
       snapshot.revision !== observation.revisions[snapshot.control_group],
   );
 }
 
 function selectedControlGroupProblem(
   state: Awaited<ReturnType<RuaClient["state"]>>,
-  control_groups: readonly string[],
+  controlGroups: readonly string[],
 ): string | null {
-  for (const control_group of control_groups) {
+  for (const controlGroup of controlGroups) {
     const snapshot = state.control_groups.find(
-      (candidate) => candidate.control_group === control_group,
+      (candidate) => candidate.control_group === controlGroup,
     );
     if (snapshot === undefined)
-      return `Control group ${control_group} is no longer available.`;
+      return `Control group ${controlGroup} is no longer available.`;
     if (snapshot.mode === "faulted")
-      return `Control group fault stopped the loop at ${control_group}: ${snapshot.fault}`;
+      return `Control group fault stopped the loop at ${controlGroup}: ${snapshot.fault}`;
     if (
-      control_groups.length > 1 &&
+      controlGroups.length > 1 &&
       (snapshot.mode === "disconnected" || snapshot.mode === "reconnected")
     )
-      return `Control group ${control_group} lost its connection. Wait for all selected control groups to hold before starting another run.`;
+      return `Control group ${controlGroup} lost its connection. Wait for all selected control groups to hold before starting another run.`;
     if (snapshot.mode === "disabled")
-      return `Control group ${control_group} was disabled.`;
+      return `Control group ${controlGroup} was disabled.`;
   }
   return null;
 }
 
 function unavailableRunControlGroups(
   state: Awaited<ReturnType<RuaClient["state"]>>,
-  control_groups: readonly string[],
+  controlGroups: readonly string[],
 ): string[] {
-  return control_groups.filter(
-    (control_group) =>
+  return controlGroups.filter(
+    (controlGroup) =>
       !state.control_groups.some(
         (snapshot) =>
-          snapshot.control_group === control_group &&
+          snapshot.control_group === controlGroup &&
           snapshot.mode === "holding",
       ),
   );
@@ -508,20 +508,20 @@ async function runTurns(
   toolNames: readonly string[],
 ): Promise<LoopEnding> {
   const { connection, withSpan } = environment;
-  const { control_groups } = config;
+  const { controlGroups } = config;
   let lastObservation = firstObservation;
   while (true) {
     throwIfInterrupted(signal);
     const stateBeforeTurn = await connection.state();
     const beforeTurnProblem = selectedControlGroupProblem(
       stateBeforeTurn,
-      control_groups,
+      controlGroups,
     );
     if (beforeTurnProblem !== null) return incompleteEnding(beforeTurnProblem);
     if (
       controlGroupRevisionChangedSinceObservation(
         stateBeforeTurn,
-        control_groups,
+        controlGroups,
         lastObservation,
       )
     ) {
@@ -599,19 +599,19 @@ async function runTurns(
     const stateAfterTurn = await connection.state();
     const afterTurnProblem = selectedControlGroupProblem(
       stateAfterTurn,
-      control_groups,
+      controlGroups,
     );
     if (afterTurnProblem !== null) return incompleteEnding(afterTurnProblem);
     const controlGroupDisconnected = stateAfterTurn.control_groups.some(
       (snapshot) =>
-        control_groups.includes(snapshot.control_group) &&
+        controlGroups.includes(snapshot.control_group) &&
         (snapshot.mode === "disconnected" || snapshot.mode === "reconnected"),
     );
     if (
       controlGroupDisconnected ||
       controlGroupRevisionChangedSinceObservation(
         stateAfterTurn,
-        control_groups,
+        controlGroups,
         lastObservation,
       )
     ) {
