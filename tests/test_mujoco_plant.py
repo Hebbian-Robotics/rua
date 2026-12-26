@@ -4,7 +4,68 @@ from pathlib import Path
 
 import pytest
 
+from examples.mujoco_sim.settings import MujocoSettings
 from hebbian_rua.simulator import PlantConnection, SimStep
+from tests.fixture_server import resolve_simulator_control_group
+
+
+def test_newton_metre_and_load_profiles_report_different_joint_efforts(
+    server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mujoco = pytest.importorskip("mujoco")
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[1] / "examples/mujoco_sim")
+    )
+    plant = importlib.import_module("sim_plant")
+    profile = tmp_path / "torque.toml"
+    profile.write_text(
+        'extends = "so101-sim-only-no-real-arm"\n'
+        '[effort]\nunit = "newton_metres"\n'
+        "joint_effort_limits = [1, 1, 1, 1, 1]\n"
+    )
+    torque = resolve_simulator_control_group(server_binary, profile)
+    load = resolve_simulator_control_group(server_binary)
+    joint_names = torque.server.joint_names
+    bodies = "".join(
+        f'<body pos="{index} 0 0"><joint name="{name}" type="hinge"/>'
+        '<geom type="sphere" size="0.1" mass="1"/></body>'
+        for index, name in enumerate(joint_names)
+    )
+    actuators = "".join(
+        f'<position joint="{name}" name="{name}" kp="5"/>' for name in joint_names
+    )
+    model = mujoco.MjModel.from_xml_string(
+        f"<mujoco><worldbody>{bodies}</worldbody><actuator>{actuators}</actuator></mujoco>"
+    )
+    for config, expected in [
+        (torque, [0.5] * 5),
+        (load, [24.5, 29.8, 32.8, 27.4, 26.5]),
+    ]:
+        effort_scale = config.simulation_model.effort_per_newton_metre(
+            MujocoSettings().rated_actuator_force
+        )
+        load_slopes = config.reported_load_percent_per_radian_of_lead
+        data = mujoco.MjData(model)
+        simulator_socket, server_socket = socket.socketpair()
+        with server_socket, PlantConnection(simulator_socket) as transport:
+            connection = plant._open(
+                model,
+                data,
+                "arm",
+                plant.PlantControlGroup(
+                    config.server.joint_names,
+                    config.server.joint_names,
+                    effort_per_newton_metre=effort_scale,
+                    reported_load_percent_per_radian_of_lead=load_slopes,
+                ),
+                transport,
+            )
+            step = SimStep(positions=[0.1] * 5, powered=True, seconds=0.01)
+            plant._apply(data, connection, step, 0.0)
+            plant._deliver(data, connection, 0.0)
+            mujoco.mj_forward(model, data)
+            assert data.actuator_force == pytest.approx([0.5] * 5)
+            assert plant._state(data, connection).efforts == pytest.approx(expected)
 
 
 def test_camera_poses_match_the_integrated_joint_position(

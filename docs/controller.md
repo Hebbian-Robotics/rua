@@ -385,7 +385,9 @@ backends, joint limits come from the URDF. Check them against the installed arm.
 
 Before powered motion, verify feedback through the server API. Report joints
 in profile order, positions in radians, velocities in rad/s and effort in
-the profile's units.
+the profile's units. See the
+[profile example](simulators.md#profile-effort-units) for changing effort
+units and supplying compatible limits.
 
 ## Diagnostic logs
 

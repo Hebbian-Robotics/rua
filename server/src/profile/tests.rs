@@ -534,6 +534,7 @@ force_fraction = 0.2
     .unwrap();
     let profile = load_robot_profile(&bundled_profiles(), profile_path.to_str().unwrap()).unwrap();
     let config = controller_config(&profile, "arm", JointLimitSource::Urdf, &directory).unwrap();
+    assert!(config.reported_load_percent_per_radian_of_lead.is_none());
     let resolved = serde_json::to_value(config).unwrap();
     assert_eq!(
         resolved["simulation_model"],
@@ -543,6 +544,25 @@ force_fraction = 0.2
             "gripper_force_fraction": 0.2,
         })
     );
+}
+
+#[test]
+fn changing_effort_units_requires_new_limits_and_compatible_calibration() {
+    let profile = scratch_directory().join("override.toml");
+    for (settings, expected) in [
+        ("", "requires joint_effort_limits in the new unit"),
+        (
+            "joint_effort_limits = [1, 1, 1, 1, 1]\nreported_load_percent_per_radian_of_lead = [1, 1, 1, 1, 1]",
+            "requires percent_of_rated_load",
+        ),
+    ] {
+        std::fs::write(
+            &profile,
+            format!("extends = \"so101-sim-only-no-real-arm\"\n[effort]\nunit = \"newton_metres\"\n{settings}"),
+        ).unwrap();
+        let error = load_robot_profile(&bundled_profiles(), profile.to_str().unwrap()).unwrap_err();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
 }
 
 #[test]
@@ -611,12 +631,14 @@ settings = {{}}
 
 [effort]
 unit = "{unit}"
+joint_effort_limits = [1, 1, 1, 1, 1]
 "#
             ),
         );
         let profile = load_robot_profile(&directory, "named-feetech");
         if accepted {
-            assert!(profile.is_ok(), "{profile:?}");
+            let effort = profile.unwrap().effort;
+            assert!(effort.reported_load_percent_per_radian_of_lead.is_some());
         } else {
             let error = profile.unwrap_err();
             assert!(

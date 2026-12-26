@@ -293,19 +293,40 @@ fn validate_joint_limits(input: &ControllerConfigInput) -> anyhow::Result<JointR
     {
         bail!("Joint effort limits must be positive and finite");
     }
-    if let Some(slopes) = &input.reported_load_percent_per_radian_of_lead
-        && (slopes.len() != n
-            || slopes
-                .iter()
-                .any(|slope| !slope.is_finite() || *slope <= 0.0))
-    {
-        bail!("The reported load per radian of lead needs one positive, finite value per joint");
-    }
+    validate_load_calibration(
+        input
+            .simulation_model
+            .as_ref()
+            .map(|model| model.effort_unit),
+        input.reported_load_percent_per_radian_of_lead.as_deref(),
+        n,
+    )?;
     JointRecoveryLimits::new(
         &input.lower_limits,
         &input.upper_limits,
         input.joint_limit_recovery_tolerance_radians,
     )
+}
+
+pub fn validate_load_calibration(
+    unit: Option<hebbian_contracts::EffortUnit>,
+    slopes: Option<&[f64]>,
+    joint_count: usize,
+) -> anyhow::Result<()> {
+    let Some(slopes) = slopes else {
+        return Ok(());
+    };
+    // WHY: Bare hardware configurations can carry servo calibration without
+    // declaring an effort unit. The calibration alone cannot establish a unit.
+    anyhow::ensure!(
+        unit.is_none_or(|declared| declared == hebbian_contracts::EffortUnit::PercentOfRatedLoad),
+        "reported_load_percent_per_radian_of_lead requires percent_of_rated_load effort units"
+    );
+    anyhow::ensure!(
+        slopes.len() == joint_count && slopes.iter().all(|slope| slope.is_finite() && *slope > 0.0),
+        "The reported load per radian of lead needs one positive, finite value per joint"
+    );
+    Ok(())
 }
 
 fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<JointRecoveryLimits> {
@@ -371,6 +392,19 @@ pub(crate) const TEST_CONFIG: &str = include_str!("../tests/support/minimal_cont
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raw_simulator_configuration_cannot_label_load_percent_as_torque() {
+        let mut input: ControllerConfigInput = serde_json::from_str(TEST_CONFIG).unwrap();
+        input.simulation_model = Some(hebbian_contracts::SimulationModelConfig {
+            effort_unit: hebbian_contracts::EffortUnit::NewtonMetres,
+            initial_joint_positions_radians: None,
+            gripper_force_fraction: None,
+        });
+        input.reported_load_percent_per_radian_of_lead = Some(vec![245.0, 298.0]);
+        let error = ControllerConfig::try_from(input).unwrap_err();
+        assert!(error.to_string().contains("requires percent_of_rated_load"));
+    }
 
     #[test]
     fn jaw_yaw_roll_references_must_name_an_arm_joint() {
