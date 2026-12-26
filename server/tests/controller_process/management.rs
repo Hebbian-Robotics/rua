@@ -1068,15 +1068,9 @@ async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
         Some(media.local_addr()?),
     )
     .await?;
-    server.ready(&["left", "right"]).await?;
-    let instance = server.get("instance").await?;
-    server.connect().await?;
-    server
-        .control("enable", &instance)
-        .await?
-        .error_for_status()?;
-    server.wait_mode(ArmMode::Holding).await?;
-
+    // WHY: ready() also queries /cameras. Serve those requests immediately so a queued
+    // health check cannot signal that the job has reached preflight.
+    let (pause, paused) = tokio::sync::watch::channel(false);
     let pending = std::sync::Arc::new(tokio::sync::Notify::new());
     let resume = std::sync::Arc::new(tokio::sync::Notify::new());
     let inventory = {
@@ -1087,15 +1081,28 @@ async fn a_stop_invalidates_a_job_waiting_on_camera_preflight() -> Result<()> {
             axum::routing::get(move || {
                 let pending = pending.clone();
                 let resume = resume.clone();
+                let wait = *paused.borrow();
                 async move {
-                    pending.notify_one();
-                    resume.notified().await;
+                    if wait {
+                        pending.notify_one();
+                        resume.notified().await;
+                    }
                     axum::Json(json!([{"name":"wrist","available":true}]))
                 }
             }),
         )
     };
     let media = tokio::spawn(async move { axum::serve(media, inventory).await });
+    server.ready(&["left", "right"]).await?;
+    let instance = server.get("instance").await?;
+    server.connect().await?;
+    server
+        .control("enable", &instance)
+        .await?
+        .error_for_status()?;
+    server.wait_mode(ArmMode::Holding).await?;
+
+    pause.send_replace(true);
     let job = tokio::spawn(server.rehome(&instance, &["wrist"]).send());
     timeout(STARTUP, pending.notified()).await?;
     server
