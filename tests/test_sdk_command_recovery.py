@@ -242,7 +242,7 @@ def test_execution_handle_recovers_after_server_restart_at_same_url(
                 "settings": {"temperature": 0},
                 "input": [{"role": "user", "content": "Open the gripper"}],
                 "output": {},
-                "reasoning_summary": "The control group is ready.",
+                "reasoning_summary": "The arm is ready.",
             },
         }
     )

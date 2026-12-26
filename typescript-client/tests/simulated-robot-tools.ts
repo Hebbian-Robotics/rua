@@ -103,7 +103,7 @@ try {
         arguments: {},
       },
     ],
-    { control_group: enabled.revision + 1 },
+    { arm: enabled.revision + 1 },
   );
   assert.equal(stale?.interrupted, true);
   assert.equal(stale.jobOutcome?.kind, "refused");
@@ -295,7 +295,7 @@ try {
     );
   });
   const rehome = await connection.startJobExecution(
-    { steps: [{ control_groups: { control_group: { kind: "rehome" } } }] },
+    { steps: [{ control_groups: { arm: { kind: "rehome" } } }] },
     "Return the control group to its saved home pose.",
   );
   const rehomed = await rehome.wait();
