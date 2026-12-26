@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::Router;
+use axum::body::HttpBody;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Version, header};
 use axum::response::Response;
 use axum::routing::{get, post};
 use hebbian_contracts::{CameraName, ConfigurationRevision, ControllerDescriptor, SessionDevice};
@@ -840,6 +841,20 @@ fn expected_revision_matches(headers: &HeaderMap, active: Option<u64>) -> bool {
 }
 
 async fn dispatch(State(group): State<Arc<Group>>, request: Request) -> Response {
+    let http1_body = matches!(request.version(), Version::HTTP_10 | Version::HTTP_11)
+        && !request.body().is_end_stream();
+    let mut response = dispatch_to_controller(&group, request).await;
+    // WHY: Maintenance and shutdown can reject a request before its body arrives.
+    // HTTP/1 clients must reconnect before asking for an earlier submission's outcome.
+    if http1_body && response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
+async fn dispatch_to_controller(group: &Group, request: Request) -> Response {
     let mut draining = group.draining.subscribe();
     let shutting_down = group.shutdown_requested.load(Ordering::Acquire);
     // INVARIANT: Every mutation enters through this read guard, including recovery and
