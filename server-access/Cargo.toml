@@ -9,8 +9,8 @@ publish = false
 [dependencies]
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["server"] }
 livekit-api = { version = "=0.12.1", default-features = false, features = ["access-token", "services", "rustls-tls-native-roots"] }
-livekit-camera-invite = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "0741f95b1d1abae2f76c396dcf36e0903b8fae9a" }
-livekit-camera-room = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "0741f95b1d1abae2f76c396dcf36e0903b8fae9a" }
+livekit-camera-invite = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "95a7981b6339b25316710ca0f8c44e0f7c039e60" }
+livekit-camera-room = { git = "https://github.com/Hebbian-Robotics/livekit-cameras", rev = "95a7981b6339b25316710ca0f8c44e0f7c039e60" }
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10"
 serde_json = "1"

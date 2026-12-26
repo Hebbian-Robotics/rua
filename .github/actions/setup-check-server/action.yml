@@ -35,7 +35,7 @@ runs:
         if [[ "$INSTALL_MEDIA_TOOLS" == true ]]; then
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
           echo 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' | sudo tee /etc/apt/sources.list.d/llvm.list
-          packages+=(pkg-config libudev-dev libglib2.0-dev clang-21 libclang-21-dev)
+          packages+=(pkg-config libudev-dev libglib2.0-dev clang-21 libclang-21-dev cmake nasm)
           {
             echo 'CC=clang-21'
             echo 'CXX=clang++-21'

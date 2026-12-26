@@ -43,7 +43,7 @@ Install the [native prerequisites](https://github.com/Hebbian-Robotics/livekit-c
 and run the command for your OS. The server looks for `hebbian-rua-media`
 beside its own binary, including when serving local snapshots.
 
-On Linux, use Clang 21.
+On Linux, install Clang 21 and CMake. On x86, also install NASM for TurboJPEG SIMD support.
 
 ```sh
 CC=clang-21 CXX=clang++-21 cargo build --locked -p livekit-cameras
