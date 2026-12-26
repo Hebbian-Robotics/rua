@@ -43,6 +43,10 @@ tokio = { version = "1.54.1", optional = true, features = ["rt-multi-thread", "n
 
 tempfile = { version = "3", optional = true }
 
+# Linux requests resident memory even without the host feature.
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32", features = ["mman"] }
+
 [dev-dependencies]
 tempfile = "3"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
