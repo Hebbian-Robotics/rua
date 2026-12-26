@@ -49,21 +49,42 @@ def launch(
                     child.wait(timeout=5)
 
 
+def checked_assignment(model: Path, mode: Mode) -> Path:
+    # ROBOT-SAFETY: Only the observer uses a registered backend. No physical
+    # actuator may be opened by either mode, even after editing the example.
+    assignment = model / mode
+    (record_file,) = (assignment / "controllers").glob("*.json")
+    record = ControllerProvisioningRevision.model_validate_json(
+        record_file.read_bytes()
+    )
+    deployment = record.provisioning.deployment.mode
+    ((name, group),) = record.provisioning.control_groups.items()
+    if (
+        name != "panda"
+        or group.source != "profile"
+        or group.profile != f"{mode}.toml"
+        or group.profile_control_group != "panda"
+    ):
+        raise ValueError("Expected the example's single Panda profile")
+    profile = tomllib.loads((model / group.profile).read_text())
+    match mode:
+        case Mode.JOINTS:
+            if deployment != "simulator" or profile["driver"] != "simulator":
+                raise ValueError("The joints example requires a simulator deployment")
+        case Mode.OBSERVE:
+            if (
+                deployment != "hardware"
+                or profile["driver"] != "backend"
+                or profile["backends"]["panda"]["name"] != "external_observation"
+            ):
+                raise ValueError("The observe example requires a read-only observer")
+    return assignment
+
+
 @contextmanager
 def private_server(run: Path, mode: Mode, executable: Path) -> Generator[str]:
     model = shutil.copytree(EXAMPLE / "model", run / "model")
-    assignment = model / mode
-    if mode == Mode.JOINTS:
-        # ROBOT-SAFETY: The command demo only starts a simulator and never targets an existing server.
-        record = ControllerProvisioningRevision.model_validate_json(
-            (assignment / "controllers/main.json").read_bytes()
-        )
-        profile = tomllib.loads((model / "joints.toml").read_text())
-        if (
-            record.provisioning.deployment.mode != "simulator"
-            or profile["driver"] != "simulator"
-        ):
-            raise ValueError("The joints example requires a simulator deployment")
+    assignment = checked_assignment(model, mode)
     keys = ["LIBERO_PYTHON", "LIBERO_ROOT", "LIBERO_CONFIG_PATH"]
     if mode == Mode.OBSERVE:
         keys.append("LIBERO_INITIAL_STATE")

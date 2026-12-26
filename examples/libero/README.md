@@ -16,7 +16,20 @@ and joint feedback. Neither attempts the task or reports a benchmark score.
 
 Use Linux, OSMesa and matching RUA SDK and server builds with joint-only
 profiles, `external_observation`, `PlantConnection` and `gripper_access`.
-Run from this directory in the SDK environment.
+The published 0.3.0 Python wheel predates those interfaces. For a local
+build, follow the [wheel instructions](../../docs/external-observation.md#try-the-two-axis-example).
+The example needs only the SDK and server wheels.
+
+Run from this directory in the SDK environment. To try it outside the
+checkout, first copy this directory or export it from the repository root.
+
+```sh
+example="$(mktemp -d /tmp/rua-libero.XXXXXXXX)"
+git archive HEAD:examples/libero | tar -x -C "$example"
+cd "$example"
+```
+
+With the dependencies installed, choose a mode.
 
 ```sh
 export LIBERO_ROOT=/absolute/path/to/LIBERO
