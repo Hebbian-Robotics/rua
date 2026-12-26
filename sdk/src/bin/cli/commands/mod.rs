@@ -278,13 +278,13 @@ pub enum JobCommand {
     ///
     /// Example: rua job run steps.json --purpose "Move to the inspection pose"
     #[command(after_long_help = concat!(
-        "A request (steps run in order; control_groups within a step start together and settle before \
-         the next step; goal and gripper targets on a control group start together):\n",
+        "Steps run in order. Control groups in a step start together and settle before \
+         the next step. A group's goal and gripper targets start together.\n",
         job_request_example!(),
         "\nA pose goal is {\"position_mm\": [x, y, z], \"orientation\": ...}, \
          where orientation is {\"quaternion\": [x, y, z, w]} or \
          {\"approach\": [x, y, z], \"jaw_yaw_degrees\": d}.\n         Use {\"kind\": \"rehome\"} as a control group's action to return it to its saved rest state.\n\
-         For a timed single-control_group move, set at_seconds beside each waypoint's at and the \
+         For a timed move on one control group, set at_seconds beside each waypoint's at and the \
          step's goal. Times are in seconds from the start of the step and must increase."
     ))]
     Run {

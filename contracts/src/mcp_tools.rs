@@ -102,7 +102,7 @@ pub struct McpJobRunArguments {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpToolEffect {
     ReadsOnly,
-    /// Changes something without moving or powering an control group.
+    /// Changes something without moving or powering a control group.
     ChangesConnection,
     MakesSafe,
     MovesOrPowersControlGroup,

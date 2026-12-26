@@ -402,7 +402,7 @@ export function WorkspaceApp({
       <ControllerRecovery groups={controllerGroups} />
       {connected && serverState && !viewerFeedback.receivingState() && (
         <Alert role="status" variant="destructive">
-          The viewer stopped receiving control_group updates. Check your network
+          The viewer stopped receiving robot state updates. Check your network
           and the viewer terminal. Wait for live updates before sending
           commands.
         </Alert>
@@ -572,7 +572,7 @@ export function WorkspaceApp({
                 <legend>
                   Control mode{" "}
                   <span className="font-normal text-xs text-muted-foreground">
-                    (disable control_group before changing)
+                    (disable the selected group before changing)
                   </span>
                 </legend>
                 <div className="control-mode-toggle">
@@ -696,7 +696,7 @@ export function WorkspaceApp({
         <details className="run-diagnostics">
           <summary id="workspace-activity" className="workspace-jump-target">
             Run details{" "}
-            <span>Plan, notes, control_group actions and trace</span>
+            <span>Plan, notes, robot actions and trace</span>
           </summary>
           <RunPanels
             traceOnly

@@ -87,7 +87,7 @@ export function SettingsPage({
       </Card>
       <Card className="my-4 gap-2 p-5">
         <h2>
-          <BotIcon aria-hidden="true" /> ControlGroup controller
+          <BotIcon aria-hidden="true" /> Motion controllers
         </h2>
         {controlGroups?.length ? (
           controlGroups.map((controlGroup) => (

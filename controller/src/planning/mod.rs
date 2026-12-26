@@ -532,7 +532,7 @@ fn limited_summary(reason: IkFailure, best: &IkPose, advice: &str) -> String {
 fn not_reached(reason: IkFailure, best: &IkPose) -> String {
     format!(
         "No joints move the tool toward the pose: {}; the closest is {:.1} mm and {:.1} degrees \
-         away; control_group has not moved",
+         away. The control group has not moved",
         shortfall_cause(reason),
         best.position_error_meters * 1000.0,
         best.orientation_error_radians.to_degrees()

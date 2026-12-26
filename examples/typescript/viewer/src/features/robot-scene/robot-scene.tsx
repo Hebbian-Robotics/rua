@@ -419,7 +419,7 @@ export function RobotScene(props: RobotSceneProps) {
             resetViewRef={resetViewRef}
           />
         )}
-        {!props.jointNames.length && <p>Waiting for control_group data…</p>}
+        {!props.jointNames.length && <p>Waiting for joint feedback…</p>}
         {props.jointNames.length > 0 && !supportedJoints && (
           <p>3D assets are available for the SO-101 only.</p>
         )}

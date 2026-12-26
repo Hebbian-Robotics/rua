@@ -375,7 +375,7 @@ export function AgentControl({
                 disabled={settingsLocked}
               >
                 <legend className="mb-1 font-medium">
-                  ControlGroups for this run
+                  Control groups for this run
                 </legend>
                 {controllerControlGroups.map(
                   ({ control_group: controlGroup, mode }) => {

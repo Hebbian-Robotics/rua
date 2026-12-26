@@ -51,7 +51,7 @@ from hebbian_rua.client.server_types import jobs_traced_with
 CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 
 Set a model-provider key (OPENAI_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY).
-Connect to a server with a real control_group whenever available. Reserve simulation
+Connect to a server with a physical robot whenever available. Reserve simulation
 for testing without hardware.
 Select available views with --camera wrist --camera overhead.
 Use the invite label as the camera name.

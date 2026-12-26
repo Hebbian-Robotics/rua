@@ -20,13 +20,15 @@ covers the API URL, robot selection and credentials when establishing a cloud co
 can help identify an unclear target. [Simulation](https://github.com/Hebbian-Robotics/rua/blob/main/docs/simulation.md)
 works for tasks that can be verified without physical hardware.
 
-A read-only state call can verify arm names and feedback on a new connection.
-Arms on the same controller can share an SDK client.
+A read-only state call verifies the names and feedback in `state.control_groups`.
+Select a target with `client.control_group(name)` in Python or
+`client.controlGroup(name)` in TypeScript. The name can still be `arm`.
+Control groups on the same robot can share an SDK client.
 
-Enabling an arm and running jobs need a
+Enabling a control group and running jobs need a
 [session](https://github.com/Hebbian-Robotics/rua/blob/main/docs/sessions.md).
-Connect for the length of the task, disable the arms you enabled, then
-disconnect. Disabling returns the arm home unless `immediately` is set.
+Connect for the length of the task, disable the groups you enabled, then
+disconnect. Disabling returns the group home unless `immediately` is set.
 
 ## Use feedback and outcomes
 

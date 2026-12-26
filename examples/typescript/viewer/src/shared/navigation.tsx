@@ -309,7 +309,7 @@ function ViewerNavigation({
                 title="Expand group controls"
                 onClick={() => setSidebarExpanded(true)}
               >
-                <span aria-hidden="true">ControlGroup</span>
+                <span aria-hidden="true">Controls</span>
               </Button>
             )}
           </>

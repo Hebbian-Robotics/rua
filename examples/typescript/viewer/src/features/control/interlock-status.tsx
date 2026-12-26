@@ -36,7 +36,7 @@ export function InterlockStatus({
               .catch((error: unknown) => onMessage(errorMessage(error)));
           }}
         >
-          ControlGroup is supported — approve recovery
+          I’m supporting the robot — approve recovery
         </Button>
       )}
     </Alert>

@@ -51,7 +51,7 @@ test("the viewer uses a token from .env without calling the RUA CLI", async () =
               control_groups: [
                 {
                   id: "hardware-id",
-                  name: "ControlGroup",
+                  name: "Left arm",
                   role: "left",
                   feedback_fresh: false,
                 },

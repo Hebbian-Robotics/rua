@@ -5,6 +5,30 @@ to schema 8. Upgrade the server, controllers, simulators and clients together.
 Live requests use `control_group` and `control_groups`. A group can still be
 named `arm` or `arms`.
 
+## Update live clients
+
+Use the new names in the same deployment. The live API has no aliases
+for the old selectors. Keep configured names and the keys in revision maps
+unchanged. For example, a step targeting `arm` now has a `control_groups`
+map with the single key `arm`.
+
+| Surface | Earlier spelling | Current spelling |
+| --- | --- | --- |
+| Commands and observations | `arm`, `arms` | `control_group`, `control_groups` |
+| Recorded synchronized move | `group_id` | `synchronized_move_id` |
+| Profile binding | `profile_arm` | `profile_control_group` |
+| CLI | `rua arms list`, `--arm` | `rua control-groups list`, `--control-group` |
+| Workspace assignment | `rua workspaces assign-arm`, `arm_id` | `rua workspaces assign-control-group`, `control_group_id` |
+| Workspace route | `/v1/workspaces/{workspace_id}/arms` | `/v1/workspaces/{workspace_id}/control-groups` |
+| Python | `client.arm(name)` | `client.control_group(name)` |
+| TypeScript | `client.arm(name)`, `{ arm: name }` | `client.controlGroup(name)`, `{ controlGroup: name }` in SDK options. JSON fields stay in snake case. |
+| Rust | `ArmCommand`, `ArmState` | `ControlGroupCommand`, `ControlGroupState` |
+| MCP | `power_on_arm`, `power_off_arm`, `stop_arm` | `power_on_control_group`, `power_off_control_group`, `stop_control_group` |
+
+The controller's `--group` still selects controller membership.
+MCAP topic paths use the configured name. The viewer can read previous
+`/server/state` records directly. Leave the original recordings intact.
+
 ## Take an offline backup
 
 1. Finish jobs and recordings, [end sessions](sessions.md#how-a-session-ends),
