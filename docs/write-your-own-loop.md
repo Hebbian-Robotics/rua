@@ -19,7 +19,7 @@ to get the API URL, robot and credentials before running an example.
 ## Start with a working example
 
 With the server running, start with the Python SDK's
-[read-only state check](../examples/python/README.md#read-your-arms-state).
+[read-only state check](../examples/python/README.md#read-robot-state).
 Try [hello_robot.py](../examples/python/hello_robot.py) in [MuJoCo](simulation.md)
 or on a [physical arm](getting-started.md). Choose a suitable target and verify
 clearance before running it. The example checks the preview, moves to the
@@ -278,11 +278,15 @@ Pass `expected_revision=revision` on execution. TypeScript's
 The default tools are `run_job`, `preview_pose`, `stop` and `observe_robot`.
 A single-arm job supports pose, joint and gripper actions, with
 [optional move timing](control-model.md#optional-move-timing).
-The reference agents add `finish`. The
+The [Python agent](../examples/python/README.md#run-an-agent) and the
 [TypeScript agent](../examples/typescript/agent/README.md#choose-control-groups)
-uses pose goals where available and joint angles for joint-only groups.
-The Python example filters out joint actions across the job. Its filter
-updates both the advertised schema and the argument parser.
+add `finish`. They use pose goals where available and joint angles for
+joint-only groups. Each offers gripper targets only when the selected
+group can command its gripper. The Python agent selects one group, and the
+TypeScript agent can also coordinate several.
+
+To exclude joint actions from a custom Python loop, apply a filter to both
+the advertised schema and the argument parser.
 
 ```python
 from hebbian_rua import RobotTools, filter_job_actions

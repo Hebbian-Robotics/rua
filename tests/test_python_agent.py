@@ -480,6 +480,8 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
     tools = {tool["name"]: tool for tool in first["tools"]}
     assert set(tools) == {"run_job", "stop", "observe_robot", "task_progress", "finish"}
     assert '["rotation"]' in first["instructions"]
+    assert "rotary-joint" in first["instructions"]
+    assert "counterclockwise" in first["instructions"]
     assert "SO-101" not in first["instructions"]
     schema = json.dumps(tools["run_job"]["parameters"])
     assert "joints_degrees" in schema

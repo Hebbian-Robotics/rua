@@ -744,20 +744,15 @@ async def run_task(
         )
         robot.tracer_provider = tracer_provider
         robot.task = lifecycle
-        # WHY: The general pose conventions include tool frames and jaw orientation.
-        context = (
-            await robot.context() if "pose" in policy.configuration.job_actions else {}
-        )
-        if len(description.control_groups) > 1:
-            # WHY: A robot-wide description may belong to another group's profile.
-            context["server"] = description.control_groups[
-                control_group_name
-            ].model_dump(mode="json")
-        elif not context:
-            context["server"] = {
-                "robot": description.robot,
-                "description": description.description,
-            }
+        selected_group = description.control_groups[control_group_name]
+        context: dict[str, object] = {
+            "control_group": control_group_name,
+            "profile": selected_group.profile,
+            "description": selected_group.description,
+        }
+        # WHY: Tool frames and jaw orientation apply only to Cartesian goals.
+        if "pose" in policy.configuration.job_actions:
+            context["conventions"] = (await robot.context())["conventions"]
         instructions = (
             "Use the robot tools to carry out the task. You are operating in a "
             f"supervised development workspace. {policy.instructions} "

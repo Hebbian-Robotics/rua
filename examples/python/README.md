@@ -1,21 +1,26 @@
 # Python examples
 
-For an assigned arm, follow the [Hebbian RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
+For an assigned robot, follow the [Hebbian RUA Cloud Quickstart](../../docs/cloud-quickstart.md)
 and use its [terminal agent connection steps](../../docs/cloud-quickstart.md#run-a-terminal-agent). For your own
-arm, [start a local server](../../docs/getting-started.md). Use
+robot, [start a local server](../../docs/getting-started.md). Use
 [simulation](../../docs/simulation.md) for testing without hardware. The examples connect to the API at `RUA_API_URL`
 or the local default, and to the robot in `RUA_ROBOT` or the only robot available.
-The example environment installs the published Python SDK pinned in
-`pyproject.toml`. Run a server of the same version. From the repository root:
+Use matching SDK and server builds. The published 0.3.0 SDK predates
+control groups. To try this checkout before the next release, run commands
+from the repository root with `uv run --locked python` and use paths such as
+`examples/python/agent_quickstart.py`.
+
+For a matching release, the example environment installs the Python SDK
+pinned in `pyproject.toml`.
 
 ```sh
 cd examples/python
 uv sync --locked
 ```
 
-## Read your arm's state
+## Read robot state
 
-From this directory, run this check with the arm disabled.
+Run this check with the robot disabled.
 
 ```sh
 uv run python - <<'PYTHON'
@@ -25,8 +30,8 @@ from hebbian_rua import RuaClient
 async def main():
     async with RuaClient() as server:
         state = await server.state()
-        for arm in state.control_groups:
-            print(arm.control_group, arm.mode, arm.measured_joints)
+        for group in state.control_groups:
+            print(group.control_group, group.mode, group.joint_names, group.measured_joints)
 
 asyncio.run(main())
 PYTHON
@@ -54,10 +59,6 @@ uv run agent_quickstart.py --provider openai \
     --camera wrist --camera overhead \
     "Describe what you see. Keep the arm still."
 ```
-
-For a server built from this checkout, use the matching SDK from the
-repository root with `uv run --locked python examples/python/agent_quickstart.py`
-and the same arguments.
 
 Add `--persistent-reasoning` to opt in on GPT-6.3 Astra. The example polls
 OpenAI in background mode and includes the hosted clock on each turn. The
@@ -98,7 +99,7 @@ outcome ends the run.
 
 ## Example scope
 
-- The arm state snippet reads a single snapshot. Continuous monitoring and
+- The robot state snippet reads a single snapshot. Continuous monitoring and
   robot control are outside its scope.
 - `hello_robot.py` previews and executes a scripted move. Camera-based target
   selection and model-driven decisions are outside its scope.

@@ -40,7 +40,7 @@ and run `cargo run --locked -p hebbian-rua-server -- serve --help` for server op
 Import `RobotTools` and `RuaClient` from `hebbian_rua`; use
 `OpenAIRobotTools`, `AnthropicRobotTools` or `GeminiRobotTools` from the matching
 `hebbian_rua.client.llm.openai`, `.anthropic` or `.gemini` module with your model SDK.
-Start with the [read-only state check](../../examples/python/README.md#read-your-arms-state)
+Start with the [read-only state check](../../examples/python/README.md#read-robot-state)
 or run one of the [agent examples](../../examples/python/README.md#run-an-agent).
 `RuaClient()` uses the API at `RUA_API_URL`, else `http://127.0.0.1:8792`,
 for every request, including camera snapshots and observations. Pass
