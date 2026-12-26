@@ -2077,7 +2077,7 @@ class Sample(BaseModel):
     efforts: Annotated[
         list[StrictFloat],
         Field(
-            description="Each arm joint's load, in percent of the servo's rated load."
+            description="Joint efforts in the profile's effort unit, in the same order as positions."
         ),
     ]
     fault: Annotated[

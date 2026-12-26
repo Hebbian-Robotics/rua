@@ -1995,7 +1995,9 @@ export const sampleSchema = z
       ),
     efforts: z
       .array(z.number())
-      .describe("Each arm joint's load, in percent of the servo's rated load."),
+      .describe(
+        "Joint efforts in the profile's effort unit, in the same order as positions.",
+      ),
     fault: z
       .string()
       .nullable()
