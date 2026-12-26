@@ -7,9 +7,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
 use hebbian_contracts::{
-    ControlGroupMode, ControllerStatus, MAX_LIVE_FEEDBACK_AGE, Robot, RobotControlGroup,
+    ControlGroupMode, ControllerStatus, Robot, RobotControlGroup, RobotControlGroupCapabilities,
     RobotReadiness, RobotReservation, SetRobotAliasRequest,
 };
+use hebbian_rua_controller::control_link::FeedbackStatus;
 use hebbian_rua_core::runtime::JobRuntime;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -234,6 +235,10 @@ async fn observe(group: Arc<Group>, mut robot: Robot) -> Robot {
         control_group
             .mode
             .is_some_and(ControlGroupMode::accepts_enable)
+            && control_group
+                .capabilities
+                .as_ref()
+                .is_some_and(RobotControlGroupCapabilities::supports_motion)
     }) {
         RobotReadiness::Disabled
     } else {
@@ -266,15 +271,16 @@ async fn observe_control_groups(
             let observation = tokio::time::timeout(OBSERVATION_BUDGET, link.view())
                 .await
                 .ok()??;
+            let (fresh, age) = match observation.feedback_status() {
+                FeedbackStatus::Waiting | FeedbackStatus::Disconnected => (false, None),
+                FeedbackStatus::Expired { age } => (false, Some(age)),
+                FeedbackStatus::Live { age, .. } => (true, Some(age)),
+            };
+            control_group.feedback_fresh = fresh;
             let sample = observation.sample?;
             control_group.mode = Some(sample.mode);
-            control_group.feedback_age_ms = observation
-                .sample_age
+            control_group.feedback_age_ms = age
                 .map(|age| u64::try_from(age.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
-            control_group.feedback_fresh = sample.mode != ControlGroupMode::Disconnected
-                && observation
-                    .sample_age
-                    .is_some_and(|age| age <= MAX_LIVE_FEEDBACK_AGE);
             Some(Feedback {
                 blocked: sample.mode == ControlGroupMode::Faulted
                     || sample.active_trip.is_some()

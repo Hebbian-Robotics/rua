@@ -34,7 +34,7 @@ use uuid::Uuid;
 use admission::AdmissionOwner;
 use compiled_jobs::CompiledJobStore;
 use events::EventJournal;
-use hebbian_rua_controller::control_link::LinkHandle;
+use hebbian_rua_controller::control_link::{FeedbackStatus, LinkHandle};
 use hebbian_rua_controller::motion_authority::{GenerationTicket, MotionAuthority};
 use job_images::JobImages;
 use submissions::ControlIdLedger;
@@ -272,20 +272,11 @@ impl JobRuntime {
             else {
                 return Err(unavailable);
             };
-            if view
-                .sample_age
-                .is_none_or(|age| age > MAX_LIVE_FEEDBACK_AGE)
-            {
+            let FeedbackStatus::Live { sample, .. } = view.feedback_status() else {
                 return Err(unavailable);
-            }
-            match view.sample.map(|sample| sample.mode) {
-                Some(hebbian_contracts::ControlGroupMode::Faulted) => {
-                    return Err("Resolve the controller fault before starting new work");
-                }
-                None | Some(hebbian_contracts::ControlGroupMode::Disconnected) => {
-                    return Err(unavailable);
-                }
-                Some(_) => {}
+            };
+            if sample.mode == hebbian_contracts::ControlGroupMode::Faulted {
+                return Err("Resolve the controller fault before starting new work");
             }
         }
         Ok(())

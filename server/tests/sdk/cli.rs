@@ -153,7 +153,10 @@ async fn output_is_compact_by_default_and_raw_keeps_si_records() -> TestResult {
     let compact = state.stdout_json();
     let control_group = &compact["control_groups"][0];
     assert_eq!(control_group["control_group"], CONTROL_GROUP);
-    assert_eq!(compact["joint_names"].as_array().map(Vec::len), Some(5));
+    assert_eq!(
+        control_group["joint_names"].as_array().map(Vec::len),
+        Some(5)
+    );
     assert!(control_group["measured_joints_degrees"].is_array());
     assert!(control_group["tool"]["position_mm"].is_array());
     assert!(control_group.get("measured_joints").is_none());
@@ -161,7 +164,10 @@ async fn output_is_compact_by_default_and_raw_keeps_si_records() -> TestResult {
         control_group.get("last_command").is_none(),
         "history is left out"
     );
-    assert!(compact["description"].is_string(), "frames stay in `state`");
+    assert!(
+        control_group["description"].is_string(),
+        "frames stay in `state`"
+    );
     assert!(
         control_group["tool"].get("model_points_mm").is_none(),
         "render geometry is left out"

@@ -19,9 +19,10 @@ import {
 } from "hebbian-rua";
 import * as z from "zod";
 import { ZSTDDecoder } from "zstddec";
-import type {
-  ControlGroupTrack,
-  StateTrack,
+import {
+  type ControlGroupTrack,
+  hasJointMeasurements,
+  type StateTrack,
 } from "./features/telemetry/state-track.js";
 import type { TraceSpan } from "./span-time.js";
 
@@ -64,6 +65,12 @@ const recordedSpanSchema = z
 
 const controlGroupSampleSchema = z.object({
   control_group: z.string(),
+  joint_names: z.array(z.string()),
+  // WHY: Keep other tracks playable when a newer recording uses an unfamiliar feedback mode.
+  mode: controlGroupStateSchema.shape.mode
+    .or(z.string().transform(() => "unknown" as const))
+    .optional(),
+  sampled_unix_nano: unixNanosSchema.nullish(),
   base_pose: controlGroupStateSchema.shape.base_pose.default(null),
   measured_joints: z.array(z.number()),
   commanded_joints: z.array(z.number()).nullish(),
@@ -89,16 +96,25 @@ function archivedGroupSample(value: unknown): unknown {
 }
 
 const serverSampleSchema = z.preprocess(
-  (value) =>
-    isObject(value) &&
-    !("control_groups" in value) &&
-    Array.isArray(value["arms"])
-      ? { ...value, control_groups: value["arms"].map(archivedGroupSample) }
-      : value,
-  z.object({
-    joint_names: z.array(z.string()),
-    control_groups: z.array(controlGroupSampleSchema),
-  }),
+  (value) => {
+    if (!isObject(value)) return value;
+    const groups =
+      value["control_groups"] ??
+      (Array.isArray(value["arms"])
+        ? value["arms"].map(archivedGroupSample)
+        : undefined);
+    if (!Array.isArray(groups) || !Array.isArray(value["joint_names"]))
+      return value;
+    // WHY: Older state messages stored one joint list on the entire robot.
+    return {
+      control_groups: groups.map((sample: unknown) =>
+        isObject(sample)
+          ? { joint_names: value["joint_names"], ...sample }
+          : sample,
+      ),
+    };
+  },
+  z.object({ control_groups: z.array(controlGroupSampleSchema) }),
 );
 type ControlGroupSample = z.infer<typeof controlGroupSampleSchema>;
 
@@ -163,8 +179,11 @@ function eventData(topic: string, value: unknown): Record<string, unknown> {
 function controlGroupTrack(
   controlGroup: string,
   snapshots: (ControlGroupSample | null)[],
-  jointCount: number,
 ): ControlGroupTrack {
+  const jointNames =
+    snapshots.findLast((sample) => sample?.joint_names.length)?.joint_names ??
+    [];
+  const jointCount = jointNames.length;
   const joints = (
     pick: (snapshot: ControlGroupSample) => number[] | null | undefined,
   ): (number | null)[][] =>
@@ -176,9 +195,12 @@ function controlGroupTrack(
     );
   return {
     controlGroup,
+    jointNames,
     basePose:
       snapshots.find((snapshot) => snapshot !== null)?.base_pose ?? null,
-    measuredJoints: joints((snapshot) => snapshot.measured_joints),
+    measuredJoints: joints((snapshot) =>
+      hasJointMeasurements(snapshot) ? snapshot.measured_joints : null,
+    ),
     commandedJoints: joints((snapshot) => snapshot.commanded_joints),
     destinationJoints: snapshots.map((snapshot) => {
       const target = commandPlan(snapshot?.active_command)?.destination_joints;
@@ -187,8 +209,10 @@ function controlGroupTrack(
     destinationLimited: snapshots.map((snapshot) =>
       commandWasLimited(snapshot?.active_command),
     ),
-    gripperOpening: snapshots.map(
-      (snapshot) => snapshot?.gripper_opening ?? null,
+    gripperOpening: snapshots.map((snapshot) =>
+      snapshot && hasJointMeasurements(snapshot)
+        ? (snapshot.gripper_opening ?? null)
+        : null,
     ),
   };
 }
@@ -196,15 +220,11 @@ function controlGroupTrack(
 function stateTrack(
   samples: {
     time: number;
-    jointNames: string[];
     control_groups: ControlGroupSample[];
   }[],
 ): StateTrack | null {
   if (samples.length === 0) return null;
   samples.sort((first, second) => first.time - second.time);
-  const jointNames =
-    samples.findLast((sample) => sample.jointNames.length > 0)?.jointNames ??
-    [];
   const snapshotsByControlGroup = new Map<
     string,
     (ControlGroupSample | null)[]
@@ -223,11 +243,10 @@ function stateTrack(
   }
   return {
     times: samples.map((sample) => sample.time),
-    jointNames,
     controlGroups: [...snapshotsByControlGroup.entries()]
       .sort(([first], [second]) => first.localeCompare(second))
       .map(([controlGroup, snapshots]) =>
-        controlGroupTrack(controlGroup, snapshots, jointNames.length),
+        controlGroupTrack(controlGroup, snapshots),
       ),
   };
 }
@@ -380,7 +399,6 @@ async function buildTimeline(
   const spans = new Map<string, TraceSpan>();
   const samples: {
     time: number;
-    jointNames: string[];
     control_groups: ControlGroupSample[];
   }[] = [];
   const clips = new Map<string, RecordingClip>();
@@ -442,7 +460,6 @@ async function buildTimeline(
         const sample = serverSampleSchema.parse(value);
         samples.push({
           time,
-          jointNames: sample.joint_names,
           control_groups: sample.control_groups,
         });
       } else if (topic === "/trace/spans") {

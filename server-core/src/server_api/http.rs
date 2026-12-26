@@ -1,5 +1,5 @@
 use hebbian_contracts::{ServerMessage, TraceFile};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -295,21 +295,19 @@ async fn read_state(State(server_state): State<Arc<ServerHttpState>>) -> Respons
 
 async fn describe_robot(State(server_state): State<Arc<ServerHttpState>>) -> Response {
     use hebbian_contracts::RobotDescription;
-    let Some(links) = server_state.runtime.control_groups() else {
+    if server_state
+        .runtime
+        .control_groups()
+        .is_none_or(BTreeMap::is_empty)
+    {
         return control_groups_not_set_up();
-    };
-    let Some(first_control_group) = links.values().next() else {
-        return control_groups_not_set_up();
-    };
+    }
     let control_groups = match server_state.runtime.control_group_capabilities() {
         Ok(control_groups) => control_groups,
         Err(error) => return HttpFailure::from(error).into_response(),
     };
-    let configured = first_control_group.config().server.as_ref();
     let cameras = server_state.runtime.camera_inventory().await;
     Json(RobotDescription {
-        robot: configured.map(|server| server.robot.clone()),
-        description: configured.map(|server| server.description.clone()),
         control_groups,
         cameras,
     })

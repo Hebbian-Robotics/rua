@@ -1565,6 +1565,15 @@ export const interlockSchema = z
 
 export type InterlockSchemaType = z.infer<typeof interlockSchema>;
 
+export const surfaceGuardConfigSchema = z.strictObject({
+  leeway_meters: z.number(),
+  surface_height_meters: z.number(),
+});
+
+export type SurfaceGuardConfigSchemaType = z.infer<
+  typeof surfaceGuardConfigSchema
+>;
+
 export const poseDescriptionSchema = z
   .object({
     model_points: z
@@ -1604,6 +1613,12 @@ export const controlGroupStateSchema = z
     controller: controllerKindSchema.describe(
       "Which controller turns commands into motion.",
     ),
+    description: z
+      .string()
+      .nullable()
+      .describe(
+        "What a model is told about this robot: layout, frames, reach.",
+      ),
     fault: z.string().nullable(),
     fixed_joint_origins: z
       .array(fixedJointOriginSchema)
@@ -1621,7 +1636,18 @@ export const controlGroupStateSchema = z
       .describe(
         "Conditions refusing motion on this control group until they clear.",
       ),
+    jaw_closing_axis: z
+      .union([jawClosingAxisSchema, z.null().nullable()])
+      .describe(
+        "The tool-frame axis the jaws close along, absent for joint-only control.",
+      ),
+    joint_names: z
+      .array(z.string())
+      .describe("Names in measurement and command order for this group."),
     last_command: z.union([commandRecordSchema, z.null().nullable()]),
+    max_joint_speed: z
+      .number()
+      .describe("Maximum joint speed for this group, in radians per second."),
     measured_joint_efforts: z
       .array(z.number())
       .describe(
@@ -1634,6 +1660,12 @@ export const controlGroupStateSchema = z
       ),
     measured_joints: z.array(z.number()),
     mode: controlGroupModeSchema,
+    profile: z
+      .string()
+      .nullable()
+      .describe(
+        "The profile name, absent for a bare controller configuration.",
+      ),
     recovery_issue: z.union([
       controlGroupRecoveryIssueSchema,
       z.null().nullable(),
@@ -1653,9 +1685,12 @@ export const controlGroupStateSchema = z
     sampled_unix_nano: z
       .union([unixNanosSchema, z.null().nullable()])
       .describe(
-        "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.",
+        "Server receipt time of live feedback in Unix nanoseconds. Absent before the first measurement,\nwhile disconnected or after feedback expires. Last known readings may remain for diagnostics.",
       ),
     segment: z.string().nullable(),
+    surface_guard: z
+      .union([surfaceGuardConfigSchema, z.null().nullable()])
+      .describe("None when the profile turns the table guard off."),
     tool: z
       .union([poseDescriptionSchema, z.null().nullable()])
       .describe(
@@ -2780,43 +2815,12 @@ export type MoveControlGroupsCommandSchemaType = z.infer<
   typeof moveControlGroupsCommandSchema
 >;
 
-export const surfaceGuardConfigSchema = z.strictObject({
-  leeway_meters: z.number(),
-  surface_height_meters: z.number(),
-});
-
-export type SurfaceGuardConfigSchemaType = z.infer<
-  typeof surfaceGuardConfigSchema
->;
-
 export const robotStateSchema = z
   .object({
     control_groups: z.array(controlGroupStateSchema),
-    description: z
-      .string()
-      .nullable()
-      .describe(
-        "What a model is told about this robot: layout, frames, reach.",
-      ),
-    jaw_closing_axis: z
-      .union([jawClosingAxisSchema, z.null().nullable()])
-      .describe(
-        "The tool-frame axis the jaws close along, absent for joint-only control.",
-      ),
-    joint_names: z.array(z.string()),
-    max_joint_speed: z.number(),
-    robot: z
-      .string()
-      .nullable()
-      .describe(
-        "The profile name, absent for a bare controller configuration.",
-      ),
-    surface_guard: z
-      .union([surfaceGuardConfigSchema, z.null().nullable()])
-      .describe("None when the profile turns the table guard off."),
   })
   .describe(
-    "The whole server, as `GET /state` and the event stream provide it.",
+    "The selected robot as reported by `GET /state` and the event stream.",
   );
 
 export type RobotStateSchemaType = z.infer<typeof robotStateSchema>;
@@ -3376,6 +3380,7 @@ export type RevokeAccountTokenResponseSchemaType = z.infer<
 >;
 
 export const robotControlGroupCapabilitiesSchema = z.object({
+  description: z.string().nullish(),
   gripper_access: z
     .union([plantAccessSchema, z.null().nullable()])
     .optional()
@@ -3384,6 +3389,12 @@ export const robotControlGroupCapabilitiesSchema = z.object({
     ),
   joint_count: z.int().min(0),
   joint_names: z.array(z.string()),
+  profile: z
+    .string()
+    .nullish()
+    .describe(
+      "Profile name for this group, absent for a bare controller configuration.",
+    ),
   supports_joint_moves: z.boolean(),
   supports_pose_moves: z.boolean(),
 });
@@ -3419,7 +3430,7 @@ export type RobotControlGroupSchemaType = z.infer<
 export const robotReadinessSchema = z
   .enum(["offline", "maintenance", "blocked", "busy", "disabled", "ready"])
   .describe(
-    "Availability of the whole coordinated robot, independent of the caller's permissions.",
+    "Availability of the whole coordinated robot, independent of the caller's permissions.\nOnly commandable groups need enabling. A robot can be ready for observation alone.",
   );
 
 export type RobotReadinessSchemaType = z.infer<typeof robotReadinessSchema>;
@@ -3593,8 +3604,6 @@ export const robotDescriptionSchema = z
         "An empty list means there are no cameras. Null means the inventory is unavailable.",
       ),
     control_groups: z.record(z.string(), robotControlGroupCapabilitiesSchema),
-    description: z.string().nullish(),
-    robot: z.string().nullish(),
   })
   .describe(
     "Configured robot and camera capabilities, independent of live control group feedback.",

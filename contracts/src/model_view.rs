@@ -30,7 +30,7 @@ fn scaled(value: Value, factor: f64, round: bool) -> Value {
 /// the server context an agent has no other way to learn.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ConciseOptions {
-    /// Keep a server state's `description` for frames and conventions.
+    /// Keep the profile descriptions for frames and conventions.
     /// Observations leave them out because the model is given the conventions separately.
     pub keep_server_context: bool,
 }
@@ -150,28 +150,6 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
                 .collect(),
         ),
         Value::Object(object)
-            if object.contains_key("control_groups") && object.contains_key("joint_names") =>
-        {
-            let mut state = keep_fields(&object, MODEL_RESPONSE_FIELDS.state);
-            if options.keep_server_context {
-                state.extend(keep_fields(&object, MODEL_RESPONSE_FIELDS.server_context));
-            }
-            let control_groups = object
-                .get("control_groups")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|control_group| {
-                    let fields = control_group.as_object().map_or_default(|control_group| {
-                        keep_fields(control_group, MODEL_RESPONSE_FIELDS.control_group)
-                    });
-                    concise_output(Value::Object(fields), ConciseOptions::default())
-                })
-                .collect();
-            state.insert("control_groups".to_owned(), Value::Array(control_groups));
-            Value::Object(state)
-        }
-        Value::Object(object)
             if object.contains_key("requested_steps") && object.contains_key("steps") =>
         {
             let steps = object["steps"].as_array().cloned().unwrap_or_default();
@@ -203,13 +181,27 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
             );
             Value::Object(summary)
         }
-        Value::Object(object) => Value::Object(
-            model_command_record(object)
-                .into_iter()
-                .filter(|(key, _)| !MODEL_RESPONSE_FIELDS.diagnostic.contains(&key.as_str()))
-                .map(|(key, value)| (key, concise_output(value, options)))
-                .collect(),
-        ),
+        Value::Object(object) => {
+            let fields = if object.contains_key("control_group")
+                && object.contains_key("joint_names")
+                && object.contains_key("measured_joints")
+            {
+                let mut sample = keep_fields(&object, MODEL_RESPONSE_FIELDS.control_group);
+                if options.keep_server_context {
+                    sample.extend(keep_fields(&object, MODEL_RESPONSE_FIELDS.server_context));
+                }
+                sample
+            } else {
+                model_command_record(object)
+            };
+            Value::Object(
+                fields
+                    .into_iter()
+                    .filter(|(key, _)| !MODEL_RESPONSE_FIELDS.diagnostic.contains(&key.as_str()))
+                    .map(|(key, value)| (key, concise_output(value, options)))
+                    .collect(),
+            )
+        }
         other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => other,
     }
 }

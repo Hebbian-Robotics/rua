@@ -2,16 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use hebbian_contracts::{
-    ControlGroupMode, ControlGroupState, ControllerKind, MAX_LIVE_FEEDBACK_AGE, RobotState,
-};
-use hebbian_rua_controller::control_link::LinkHandle;
+use hebbian_contracts::{ControlGroupMode, ControlGroupState, ControllerKind, RobotState};
+use hebbian_rua_controller::control_link::{ControlGroupView, FeedbackStatus, LinkHandle};
 
 pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> ControlGroupState {
     let config = link.config();
     let view = link.view().await;
-    let sample = view.as_ref().and_then(|view| view.sample.clone());
-    let age = view.as_ref().and_then(|view| view.sample_age);
+    let sample = view.as_ref().and_then(|view| view.sample.as_ref());
+    let feedback = view
+        .as_ref()
+        .map_or(FeedbackStatus::Waiting, ControlGroupView::feedback_status);
     let controller = if link.has_policy() {
         ControllerKind::Policy
     } else if link.pose_planner().is_some() {
@@ -19,61 +19,65 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
     } else {
         ControllerKind::Joints
     };
-    let stale = match age {
-        None => Some("No feedback from the control group yet".to_owned()),
-        Some(age) if age > MAX_LIVE_FEEDBACK_AGE => Some(format!(
-            "No feedback for {:.1} s; the control group's state is not live",
-            age.as_secs_f64()
-        )),
-        Some(_) => None,
+    let (mode, sampled_unix_nano, stale) = match feedback {
+        FeedbackStatus::Waiting => (
+            ControlGroupMode::Faulted,
+            None,
+            Some("No feedback from the control group yet".to_owned()),
+        ),
+        FeedbackStatus::Expired { age } => (
+            ControlGroupMode::Faulted,
+            None,
+            Some(format!(
+                "No feedback for {:.1} s; the control group's state is not live",
+                age.as_secs_f64()
+            )),
+        ),
+        FeedbackStatus::Disconnected => (ControlGroupMode::Disconnected, None, None),
+        FeedbackStatus::Live {
+            sample,
+            received_at,
+            ..
+        } => (sample.mode, Some(received_at), None),
     };
-    let mode = match (&stale, &sample) {
-        (Some(_), _) | (None, None) => ControlGroupMode::Faulted,
-        (None, Some(sample)) => sample.mode,
+    let tool = match feedback {
+        FeedbackStatus::Live { sample, .. } => link
+            .pose_planner()
+            .and_then(|planner| planner.describe(&sample.positions).ok()),
+        FeedbackStatus::Waiting | FeedbackStatus::Expired { .. } | FeedbackStatus::Disconnected => {
+            None
+        }
     };
-    let tool = sample.as_ref().and_then(|sample| {
-        link.pose_planner()
-            .and_then(|planner| planner.describe(&sample.positions).ok())
-    });
-    let sampled_unix_nano = view.as_ref().and_then(|view| view.sample_received_at);
     let (interlocks, revision) = link.interlocks();
+    let (profile, description) = config.server_profile();
     ControlGroupState {
         control_group: control_group.to_owned(),
+        profile,
+        description,
+        joint_names: config.server_joint_names().to_vec(),
+        surface_guard: config.surface_guard.clone(),
+        jaw_closing_axis: config.jaw_closing_axis,
+        max_joint_speed: config.max_joint_speed,
         base_pose: config.base_pose,
         fixed_joint_origins: link.fixed_joint_origins().to_vec(),
         interlocks,
         revision,
         mode,
         sampled_unix_nano,
-        measured_joints: sample
-            .as_ref()
-            .map_or_default(|sample| sample.positions.clone()),
-        measured_joint_velocities: sample
-            .as_ref()
-            .map_or_default(|sample| sample.velocities.clone()),
-        measured_joint_efforts: sample
-            .as_ref()
-            .map_or_default(|sample| sample.efforts.clone()),
-        commanded_joints: sample
-            .as_ref()
-            .and_then(|sample| sample.commanded_positions.clone()),
+        measured_joints: sample.map_or_default(|sample| sample.positions.clone()),
+        measured_joint_velocities: sample.map_or_default(|sample| sample.velocities.clone()),
+        measured_joint_efforts: sample.map_or_default(|sample| sample.efforts.clone()),
+        commanded_joints: sample.and_then(|sample| sample.commanded_positions.clone()),
         tool,
         controller,
-        fault: stale.or_else(|| sample.as_ref().and_then(|sample| sample.fault.clone())),
-        active_trip: sample
-            .as_ref()
-            .and_then(|sample| sample.active_trip.clone()),
-        recovery_issue: sample
-            .as_ref()
-            .and_then(|sample| sample.recovery_issue.clone()),
-        rest_pose: sample.as_ref().and_then(|sample| sample.rest_pose.clone()),
-        segment: sample.as_ref().and_then(|sample| sample.segment.clone()),
+        fault: stale.or_else(|| sample.and_then(|sample| sample.fault.clone())),
+        active_trip: sample.and_then(|sample| sample.active_trip.clone()),
+        recovery_issue: sample.and_then(|sample| sample.recovery_issue.clone()),
+        rest_pose: sample.and_then(|sample| sample.rest_pose.clone()),
+        segment: sample.and_then(|sample| sample.segment.clone()),
         active_command: view.as_ref().and_then(|view| view.active_record.clone()),
         last_command: view.as_ref().and_then(|view| view.last_record.clone()),
-        gripper_opening: match (
-            &config.gripper,
-            sample.as_ref().and_then(|s| s.gripper_angle),
-        ) {
+        gripper_opening: match (&config.gripper, sample.and_then(|s| s.gripper_angle)) {
             (Some(gripper), Some(angle)) => Some(gripper.opening(angle)),
             _ => None,
         },
@@ -81,22 +85,11 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
 }
 
 pub async fn server_state(links: &BTreeMap<String, LinkHandle>) -> Option<RobotState> {
-    let first = links.values().next()?;
-    let mut control_groups = Vec::new();
-    for (control_group, link) in links {
-        control_groups.push(control_group_state(control_group, link).await);
+    let mut control_groups = Vec::with_capacity(links.len());
+    for (name, link) in links {
+        control_groups.push(control_group_state(name, link).await);
     }
-    let config = first.config();
-    let server = config.server.clone();
-    Some(RobotState {
-        robot: server.as_ref().map(|server| server.robot.clone()),
-        description: server.as_ref().map(|server| server.description.clone()),
-        joint_names: config.server_joint_names().to_vec(),
-        surface_guard: config.surface_guard.clone(),
-        jaw_closing_axis: config.jaw_closing_axis,
-        max_joint_speed: config.max_joint_speed,
-        control_groups,
-    })
+    (!control_groups.is_empty()).then_some(RobotState { control_groups })
 }
 
 #[cfg(test)]

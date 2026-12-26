@@ -74,8 +74,10 @@ the record carries the outcome and the state achieved where available. Check
 the outcome and limit details before deciding what to do next.
 
 Command records carry `accepted_unix_nano` and terminal phases carry
-`finished_unix_nano`. Arm state carries `sampled_unix_nano` when feedback is
-available. These fields use decimal strings of nanoseconds since the Unix epoch.
+`finished_unix_nano`. Each control group carries `sampled_unix_nano` while its
+feedback is live. The field is null before the first measurement, during a
+disconnect or after feedback expires. Treat any retained angles as diagnostic
+history in those cases. Timestamps use decimal strings of nanoseconds since the Unix epoch.
 Compare their integer values when ordering events.
 
 The record's `command.kind` identifies the target or control action.

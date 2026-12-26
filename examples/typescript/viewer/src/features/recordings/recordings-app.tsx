@@ -209,6 +209,8 @@ function Playback({
     state?.controlGroups.map((controlGroup) => ({
       controlGroup: controlGroup.controlGroup,
       basePose: controlGroup.basePose,
+      jointNames: controlGroup.jointNames,
+      surfaceGuard: null,
       measuredJoints: controlGroup.measuredJoints.map(
         (values) => values[index] ?? null,
       ),
@@ -289,13 +291,11 @@ function Playback({
           >
             <RobotScene
               colorScheme={colorScheme}
-              jointNames={state.jointNames}
               controlGroups={controlGroups}
               showTarget={preferences.showTargetJoints}
               showCommanded={preferences.showCommandedJoints}
               target={null}
               projection={null}
-              surfaceGuard={null}
             />
           </Suspense>
         )}

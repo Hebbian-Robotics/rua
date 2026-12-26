@@ -49,6 +49,12 @@ test(
     const sessionId = "ea636106-13d8-4e1d-9a95-54f4284b4652";
     const controlGroup: RobotState["control_groups"][number] = {
       control_group: "follower",
+      description: null,
+      jaw_closing_axis: "x",
+      joint_names: ["joint"],
+      max_joint_speed: 1,
+      profile: null,
+      surface_guard: null,
       controller: "ik",
       mode: "disabled",
       base_pose: null,
@@ -72,12 +78,6 @@ test(
     };
     const state: RobotState = {
       control_groups: [controlGroup],
-      description: null,
-      jaw_closing_axis: "x",
-      joint_names: ["joint"],
-      max_joint_speed: 1,
-      robot: null,
-      surface_guard: null,
     };
 
     const requests: string[] = [];

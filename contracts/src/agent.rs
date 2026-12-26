@@ -253,7 +253,6 @@ impl ModelOutcome {
 /// Fields selected by the concise model response formatter.
 #[derive(Debug, Serialize)]
 pub struct ModelResponseFields {
-    pub state: &'static [&'static str],
     pub server_context: &'static [&'static str],
     pub control_group: &'static [&'static str],
     pub diagnostic: &'static [&'static str],
@@ -262,10 +261,13 @@ pub struct ModelResponseFields {
 
 /// Shared field selections for server snapshots and command history.
 pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
-    state: &["robot", "joint_names", "max_joint_speed", "surface_guard"],
     server_context: &["description"],
     control_group: &[
         "control_group",
+        "profile",
+        "joint_names",
+        "max_joint_speed",
+        "surface_guard",
         "fixed_joint_origins",
         "mode",
         "fault",

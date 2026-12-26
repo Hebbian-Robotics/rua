@@ -2,7 +2,7 @@ use crate::{BasePose, IkFailure, Interlock, UnixNanos};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SurfaceGuardConfig {
     pub surface_height_meters: f64,
@@ -649,13 +649,26 @@ pub struct FixedJointOrigin {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ControlGroupState {
     pub control_group: String,
+    /// The profile name, absent for a bare controller configuration.
+    pub profile: Option<String>,
+    /// What a model is told about this robot: layout, frames, reach.
+    pub description: Option<String>,
+    /// Names in measurement and command order for this group.
+    pub joint_names: Vec<String>,
+    /// None when the profile turns the table guard off.
+    pub surface_guard: Option<SurfaceGuardConfig>,
+    /// The tool-frame axis the jaws close along, absent for joint-only control.
+    pub jaw_closing_axis: Option<JawClosingAxis>,
+    /// Maximum joint speed for this group, in radians per second.
+    pub max_joint_speed: f64,
     /// The control group's URDF root in the server world frame. None means the world origin.
     #[serde(default)]
     pub base_pose: Option<BasePose>,
     /// Origins of arm joints whose upstream links are rigidly attached to the base.
     pub fixed_joint_origins: Vec<FixedJointOrigin>,
     pub mode: ControlGroupMode,
-    /// Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample.
+    /// Server receipt time of live feedback in Unix nanoseconds. Absent before the first measurement,
+    /// while disconnected or after feedback expires. Last known readings may remain for diagnostics.
     pub sampled_unix_nano: Option<UnixNanos>,
     pub measured_joints: Vec<f64>,
     /// Measured joint velocities in radians per second, in `measured_joints` order.
@@ -690,18 +703,8 @@ pub struct ControlGroupState {
     pub revision: u64,
 }
 
-/// The whole server, as `GET /state` and the event stream provide it.
+/// The selected robot as reported by `GET /state` and the event stream.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RobotState {
-    /// The profile name, absent for a bare controller configuration.
-    pub robot: Option<String>,
-    /// What a model is told about this robot: layout, frames, reach.
-    pub description: Option<String>,
-    pub joint_names: Vec<String>,
-    /// None when the profile turns the table guard off.
-    pub surface_guard: Option<SurfaceGuardConfig>,
-    /// The tool-frame axis the jaws close along, absent for joint-only control.
-    pub jaw_closing_axis: Option<JawClosingAxis>,
-    pub max_joint_speed: f64,
     pub control_groups: Vec<ControlGroupState>,
 }

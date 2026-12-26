@@ -87,6 +87,12 @@ def state_message(
                     "fixed_joint_origins": [],
                     "measured_joint_efforts": [],
                     "measured_joint_velocities": [],
+                    "description": None,
+                    "jaw_closing_axis": "x",
+                    "joint_names": [],
+                    "max_joint_speed": 1,
+                    "profile": None,
+                    "surface_guard": None,
                     "measured_joints": [],
                     "mode": mode,
                     "recovery_issue": None,
@@ -100,12 +106,6 @@ def state_message(
                     "revision": revision,
                 }
             ],
-            "description": None,
-            "jaw_closing_axis": "x",
-            "joint_names": [],
-            "max_joint_speed": 1,
-            "robot": None,
-            "surface_guard": None,
         },
     }
 

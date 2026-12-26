@@ -125,10 +125,14 @@ impl JobRuntime {
             .compilation_targets()?
             .iter()
             .map(|(control_group, target)| {
+                let config = links[control_group].config();
+                let (profile, description) = config.server_profile();
                 (
                     control_group.clone(),
                     RobotControlGroupCapabilities {
-                        joint_names: links[control_group].config().server_joint_names().to_vec(),
+                        profile,
+                        description,
+                        joint_names: config.server_joint_names().to_vec(),
                         joint_count: target.joint_count,
                         supports_joint_moves: target.control_mode.supports_joint_moves(),
                         supports_pose_moves: target.control_mode.supports_pose_moves(),

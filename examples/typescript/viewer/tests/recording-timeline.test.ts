@@ -49,6 +49,70 @@ test.each([true, false])(
   },
 );
 
+test("replays each group's own joint labels and command samples in one recording", async () => {
+  const recording = new TempBuffer();
+  const writer = new McapWriter({ writable: recording, useChunks: false });
+  await writer.start();
+  const channelId = await writer.registerChannel({
+    topic: "/server/state",
+    schemaId: 0,
+    messageEncoding: "json",
+    metadata: new Map(),
+  });
+  const turntable = {
+    control_group: "table",
+    joint_names: ["spin"],
+    measured_joints: [0.25],
+  };
+  const wrist = {
+    control_group: "wrist",
+    joint_names: ["yaw", "pitch"],
+    measured_joints: [1, 2],
+    commanded_joints: [1.2, 2.1],
+  };
+  const snapshots = [
+    [turntable, wrist],
+    [{ ...turntable, mode: "disconnected", sampled_unix_nano: "2" }, wrist],
+    [
+      { ...turntable, mode: "new_sensor_mode", sampled_unix_nano: "3" },
+      { ...wrist, sampled_unix_nano: null, commanded_joints: null },
+    ],
+  ];
+  for (const [sequence, groups] of snapshots.entries()) {
+    const logTime = BigInt(sequence + 1) * 1_000_000_000n;
+    await writer.addMessage({
+      channelId,
+      sequence,
+      logTime,
+      publishTime: logTime,
+      data: new TextEncoder().encode(
+        JSON.stringify({ control_groups: groups }),
+      ),
+    });
+  }
+  await finishRecording(writer, 4_000_000_000n);
+  const { timeline } = await loadRecording(recording);
+  expect(timeline.state?.controlGroups).toMatchObject([
+    {
+      controlGroup: "table",
+      jointNames: ["spin"],
+      measuredJoints: [[0.25, null, null]],
+    },
+    {
+      controlGroup: "wrist",
+      jointNames: ["yaw", "pitch"],
+      measuredJoints: [
+        [1, 1, null],
+        [2, 2, null],
+      ],
+      commandedJoints: [
+        [1.2, 1.2, null],
+        [2.1, 2.1, null],
+      ],
+    },
+  ]);
+});
+
 test("builds aligned control group tracks, events and spans from a recorder-written MCAP", async () => {
   const { timeline } = await loadRecording(
     await finalizedRecording(take, 3_000_000_000n),

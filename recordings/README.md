@@ -22,10 +22,18 @@ opening a finalized file.
 
 Use `/server/job_runs` for job run IDs, steps, and outcomes,
 `/server/command_records` for admitted commands and streamed target updates,
-and `/server/control/<arm>` for controller samples. The
+and `/server/control/<name>` for controller samples. The
 `/<name>/commanded_positions` topic contains a JSON `position` array
 only when the controller sent a joint setpoint, at the sample's emission
 time. Measured positions remain on the joint state topic.
+
+Read the joint order from each control group's `joint_names` in
+`/server/state`. Joint counts and names can differ between groups.
+During a disconnect, `/server/state` retains the last readings for diagnosis
+with `sampled_unix_nano` set to null. The affected joint state topic pauses
+until live measurements resume.
+Earlier snapshots carried a shared list at the top level. The viewer
+uses it only when reading those recordings.
 
 The namespace is the configured name. For example, an arm named
 `left` records `/left/joint_states` and

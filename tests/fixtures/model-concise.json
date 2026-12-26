@@ -3,21 +3,21 @@
     "name": "server state without server context",
     "keep_server_context": false,
     "input": {
-      "robot": "so101-test",
-      "description": "SO-101 arm. World +X forward, +Z up.",
-      "joint_names": [
-        "shoulder_pan",
-        "shoulder_lift"
-      ],
-      "surface_guard": {
-        "surface_height_meters": 0.0,
-        "leeway_meters": 0.01
-      },
-      "jaw_closing_axis": "x",
-      "max_joint_speed": 2.5,
       "control_groups": [
         {
           "control_group": "follower",
+          "profile": "so101-test",
+          "description": "SO-101 arm. World +X forward, +Z up.",
+          "joint_names": [
+            "shoulder_pan",
+            "shoulder_lift"
+          ],
+          "surface_guard": {
+            "surface_height_meters": 0.0,
+            "leeway_meters": 0.01
+          },
+          "jaw_closing_axis": "x",
+          "max_joint_speed": 2.5,
           "fixed_joint_origins": [{"joint": "shoulder_pan", "origin_meters": [0.0388353, 0.0, 0.0624]}],
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
@@ -181,19 +181,19 @@
       ]
     },
     "concise": {
-      "robot": "so101-test",
-      "joint_names": [
-        "shoulder_pan",
-        "shoulder_lift"
-      ],
-      "max_joint_speed": 2.5,
-      "surface_guard": {
-        "surface_height_meters": 0.0,
-        "leeway_meters": 0.01
-      },
       "control_groups": [
         {
           "control_group": "follower",
+          "profile": "so101-test",
+          "joint_names": [
+            "shoulder_pan",
+            "shoulder_lift"
+          ],
+          "max_joint_speed": 2.5,
+          "surface_guard": {
+            "surface_height_meters": 0.0,
+            "leeway_meters": 0.01
+          },
           "fixed_joint_origins": [{"joint": "shoulder_pan", "origin_meters": [0.0388353, 0.0, 0.0624]}],
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
@@ -237,19 +237,19 @@
       ]
     },
     "expected": {
-      "robot": "so101-test",
-      "joint_names": [
-        "shoulder_pan",
-        "shoulder_lift"
-      ],
-      "max_joint_speed_degrees_per_second": 143.2,
-      "surface_guard": {
-        "surface_height_mm": 0.0,
-        "leeway_mm": 10.0
-      },
       "control_groups": [
         {
           "control_group": "follower",
+          "profile": "so101-test",
+          "joint_names": [
+            "shoulder_pan",
+            "shoulder_lift"
+          ],
+          "max_joint_speed_degrees_per_second": 143.2,
+          "surface_guard": {
+            "surface_height_mm": 0.0,
+            "leeway_mm": 10.0
+          },
           "fixed_joint_origins": [{"joint": "shoulder_pan", "origin_mm": [38.8, 0.0, 62.4]}],
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
@@ -295,21 +295,21 @@
     "name": "server state keeping server context",
     "keep_server_context": true,
     "input": {
-      "robot": "so101-test",
-      "description": "SO-101 arm. World +X forward, +Z up.",
-      "joint_names": [
-        "shoulder_pan",
-        "shoulder_lift"
-      ],
-      "surface_guard": {
-        "surface_height_meters": 0.0,
-        "leeway_meters": 0.01
-      },
-      "jaw_closing_axis": "x",
-      "max_joint_speed": 2.5,
       "control_groups": [
         {
           "control_group": "follower",
+          "profile": "so101-test",
+          "description": "SO-101 arm. World +X forward, +Z up.",
+          "joint_names": [
+            "shoulder_pan",
+            "shoulder_lift"
+          ],
+          "surface_guard": {
+            "surface_height_meters": 0.0,
+            "leeway_meters": 0.01
+          },
+          "jaw_closing_axis": "x",
+          "max_joint_speed": 2.5,
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
           "measured_joints": [
@@ -471,20 +471,20 @@
       ]
     },
     "concise": {
-      "robot": "so101-test",
-      "joint_names": [
-        "shoulder_pan",
-        "shoulder_lift"
-      ],
-      "max_joint_speed": 2.5,
-      "surface_guard": {
-        "surface_height_meters": 0.0,
-        "leeway_meters": 0.01
-      },
-      "description": "SO-101 arm. World +X forward, +Z up.",
       "control_groups": [
         {
           "control_group": "follower",
+          "profile": "so101-test",
+          "joint_names": [
+            "shoulder_pan",
+            "shoulder_lift"
+          ],
+          "max_joint_speed": 2.5,
+          "surface_guard": {
+            "surface_height_meters": 0.0,
+            "leeway_meters": 0.01
+          },
+          "description": "SO-101 arm. World +X forward, +Z up.",
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
           "measured_joints": [
@@ -526,20 +526,20 @@
       ]
     },
     "expected": {
-      "robot": "so101-test",
-      "joint_names": [
-        "shoulder_pan",
-        "shoulder_lift"
-      ],
-      "max_joint_speed_degrees_per_second": 143.2,
-      "surface_guard": {
-        "surface_height_mm": 0.0,
-        "leeway_mm": 10.0
-      },
-      "description": "SO-101 arm. World +X forward, +Z up.",
       "control_groups": [
         {
           "control_group": "follower",
+          "profile": "so101-test",
+          "joint_names": [
+            "shoulder_pan",
+            "shoulder_lift"
+          ],
+          "max_joint_speed_degrees_per_second": 143.2,
+          "surface_guard": {
+            "surface_height_mm": 0.0,
+            "leeway_mm": 10.0
+          },
+          "description": "SO-101 arm. World +X forward, +Z up.",
           "mode": "holding",
           "sampled_unix_nano": "1794806421587446200",
           "measured_joints_degrees": [

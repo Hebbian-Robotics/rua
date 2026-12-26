@@ -34,8 +34,6 @@ pub struct ControllerDescriptor {
 /// Configured robot and camera capabilities, independent of live control group feedback.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RobotDescription {
-    pub robot: Option<String>,
-    pub description: Option<String>,
     pub control_groups: std::collections::BTreeMap<String, RobotControlGroupCapabilities>,
     /// An empty list means there are no cameras. Null means the inventory is unavailable.
     pub cameras: Option<Vec<CameraListing>>,
@@ -43,12 +41,24 @@ pub struct RobotDescription {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RobotControlGroupCapabilities {
+    /// Profile name for this group, absent for a bare controller configuration.
+    pub profile: Option<String>,
+    pub description: Option<String>,
     pub joint_names: Vec<String>,
     pub joint_count: usize,
     pub supports_joint_moves: bool,
     pub supports_pose_moves: bool,
     /// None when the group has no gripper. Only a commandable gripper accepts job targets.
     pub gripper_access: Option<crate::PlantAccess>,
+}
+
+impl RobotControlGroupCapabilities {
+    #[must_use]
+    pub fn supports_motion(&self) -> bool {
+        self.supports_joint_moves
+            || self.supports_pose_moves
+            || self.gripper_access == Some(crate::PlantAccess::Commandable)
+    }
 }
 
 /// Search durable task and job history. Text searches task descriptions,

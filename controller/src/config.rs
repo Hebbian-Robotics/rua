@@ -216,6 +216,15 @@ impl ControllerConfig {
 
     #[must_use]
     #[cfg(feature = "host")]
+    pub fn server_profile(&self) -> (Option<String>, Option<String>) {
+        self.server
+            .as_ref()
+            .map(|setup| (setup.robot.clone(), setup.description.clone()))
+            .unzip()
+    }
+
+    #[must_use]
+    #[cfg(feature = "host")]
     pub fn server_joint_names(&self) -> &[String] {
         self.server.as_ref().map_or_else(
             || {

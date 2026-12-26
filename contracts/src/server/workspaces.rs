@@ -131,6 +131,7 @@ pub struct RobotControlGroup {
 }
 
 /// Availability of the whole coordinated robot, independent of the caller's permissions.
+/// Only commandable groups need enabling. A robot can be ready for observation alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RobotReadiness {

@@ -534,10 +534,11 @@ export function WorkspaceApp({
             </section>
             <RobotScene
               colorScheme={colorScheme}
-              jointNames={serverState?.joint_names ?? []}
               controlGroups={
                 serverState?.control_groups.map((controlGroup) => ({
                   controlGroup: controlGroup.control_group,
+                  jointNames: controlGroup.joint_names,
+                  surfaceGuard: controlGroup.surface_guard,
                   basePose: controlGroup.base_pose,
                   measuredJoints: controlGroup.measured_joints,
                   commandedJoints: controlGroup.commanded_joints,
@@ -554,7 +555,6 @@ export function WorkspaceApp({
               showCommanded={preferences.showCommandedJoints}
               target={target}
               projection={projection}
-              surfaceGuard={serverState?.surface_guard ?? null}
               onTargetChange={setTarget}
               onTargetDrag={setDragging}
               onProjectionValidityChange={onProjectionValidityChange}

@@ -1941,6 +1941,7 @@ class RobotControlGroupCapabilities(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    description: str | None = None
     gripper_access: Annotated[
         PlantAccess | None,
         Field(
@@ -1949,6 +1950,12 @@ class RobotControlGroupCapabilities(BaseModel):
     ] = None
     joint_count: Annotated[int, Field(ge=0)]
     joint_names: list[str]
+    profile: Annotated[
+        str | None,
+        Field(
+            description="Profile name for this group, absent for a bare controller configuration."
+        ),
+    ] = None
     supports_joint_moves: bool
     supports_pose_moves: bool
 
@@ -2011,8 +2018,6 @@ class RobotDescription(BaseModel):
         ),
     ] = None
     control_groups: dict[str, RobotControlGroupCapabilities]
-    description: str | None = None
-    robot: str | None = None
 
 
 class RobotReadiness(StrEnum):
@@ -3663,6 +3668,12 @@ class ControlGroupState(BaseModel):
         ControllerKind,
         Field(description="Which controller turns commands into motion."),
     ]
+    description: Annotated[
+        str | None,
+        Field(
+            description="What a model is told about this robot: layout, frames, reach."
+        ),
+    ]
     fault: str | None
     fixed_joint_origins: Annotated[
         list[FixedJointOrigin],
@@ -3686,7 +3697,21 @@ class ControlGroupState(BaseModel):
             description="Conditions refusing motion on this control group until they clear."
         ),
     ]
+    jaw_closing_axis: Annotated[
+        JawClosingAxis | None,
+        Field(
+            description="The tool-frame axis the jaws close along, absent for joint-only control."
+        ),
+    ]
+    joint_names: Annotated[
+        list[str],
+        Field(description="Names in measurement and command order for this group."),
+    ]
     last_command: CommandRecord | None
+    max_joint_speed: Annotated[
+        StrictFloat,
+        Field(description="Maximum joint speed for this group, in radians per second."),
+    ]
     measured_joint_efforts: Annotated[
         list[StrictFloat],
         Field(
@@ -3701,6 +3726,12 @@ class ControlGroupState(BaseModel):
     ]
     measured_joints: list[StrictFloat]
     mode: ControlGroupMode
+    profile: Annotated[
+        str | None,
+        Field(
+            description="The profile name, absent for a bare controller configuration."
+        ),
+    ]
     recovery_issue: ControlGroupRecoveryIssue | None
     rest_pose: Annotated[
         list[StrictFloat] | None,
@@ -3718,10 +3749,14 @@ class ControlGroupState(BaseModel):
     sampled_unix_nano: Annotated[
         UnixNanos | None,
         Field(
-            description="Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample."
+            description="Server receipt time of live feedback in Unix nanoseconds. Absent before the first measurement,\nwhile disconnected or after feedback expires. Last known readings may remain for diagnostics."
         ),
     ]
     segment: str | None
+    surface_guard: Annotated[
+        SurfaceGuardConfig | None,
+        Field(description="None when the profile turns the table guard off."),
+    ]
     tool: Annotated[
         PoseDescription | None,
         Field(
@@ -4117,30 +4152,6 @@ class RobotState(BaseModel):
         frozen=True,
     )
     control_groups: list[ControlGroupState]
-    description: Annotated[
-        str | None,
-        Field(
-            description="What a model is told about this robot: layout, frames, reach."
-        ),
-    ]
-    jaw_closing_axis: Annotated[
-        JawClosingAxis | None,
-        Field(
-            description="The tool-frame axis the jaws close along, absent for joint-only control."
-        ),
-    ]
-    joint_names: list[str]
-    max_joint_speed: StrictFloat
-    robot: Annotated[
-        str | None,
-        Field(
-            description="The profile name, absent for a bare controller configuration."
-        ),
-    ]
-    surface_guard: Annotated[
-        SurfaceGuardConfig | None,
-        Field(description="None when the profile turns the table guard off."),
-    ]
 
 
 class RunSpansRequest(BaseModel):

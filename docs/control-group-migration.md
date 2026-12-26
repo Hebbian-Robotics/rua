@@ -30,6 +30,13 @@ Check each group's `supports_joint_moves` and `supports_pose_moves` before
 offering motion. A joint-only profile has no tool frame and reports
 `controller: "joints"`. Its jaw axis can be null.
 
+For state and observations, read `joint_names`, `max_joint_speed`,
+`surface_guard`, `jaw_closing_axis` and `description` from each
+[control group](reference.md#read-joint-feedback). The old top-level
+`robot` field named the profile. Each group now reports `profile`.
+In `GET /robot`, read `profile` and `description` from each entry in
+`control_groups`. The robot ID from discovery remains the selector for the entire robot.
+
 The controller's `--group` still selects controller membership.
 MCAP topic paths use the configured name. The viewer can read previous
 `/server/state` records directly. Leave the original recordings intact.

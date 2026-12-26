@@ -87,7 +87,10 @@ try {
   } finally {
     stopWatching();
   }
-  const context = await robot.context();
+  const context = (await robot.context()).control_groups.find(
+    (group) => group.name === "arm",
+  );
+  assert.ok(context);
   assert.ok(context.jointNames.length > 0);
   assert.ok(context.description);
   const state = await connection.state();

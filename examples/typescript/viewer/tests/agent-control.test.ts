@@ -17,6 +17,12 @@ const serverState: RobotState = {
       control_group: "follower",
       base_pose: null,
       commanded_joints: [0],
+      description: null,
+      jaw_closing_axis: "x",
+      joint_names: ["joint"],
+      max_joint_speed: 1,
+      profile: null,
+      surface_guard: null,
       controller: "ik",
       fault: null,
       gripper_opening: null,
@@ -35,12 +41,6 @@ const serverState: RobotState = {
       tool: null,
     },
   ],
-  description: null,
-  jaw_closing_axis: "x",
-  joint_names: ["joint"],
-  max_joint_speed: 1,
-  robot: null,
-  surface_guard: null,
 };
 
 const agent: ComponentProps<typeof AgentControl>["agent"] = {

@@ -27,10 +27,10 @@ function steerableConnection() {
   const currentState = () =>
     robotStateSchema.parse({
       ...stateMessage([{ mode }]).state,
-      robot: "sim",
       control_groups: stateMessage([{ mode }]).state.control_groups.map(
         (controlGroup) => ({
           ...controlGroup,
+          profile: "sim",
           interlocks: interlocks.map(({ kind }) => ({ kind, motors: [] })),
         }),
       ),
@@ -138,7 +138,7 @@ test("an observation carries the note and extra lines above the state, and names
   const modelState = JSON.parse(
     stateLine?.slice("Control group state: ".length) ?? "{}",
   );
-  expect(modelState.robot).toBe("sim");
+  expect(modelState.control_groups[0].profile).toBe("sim");
   expect(
     modelState.control_groups.map(
       (sample: { control_group: string }) => sample.control_group,

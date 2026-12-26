@@ -2440,6 +2440,13 @@
             ],
             "description": "Which controller turns commands into motion."
           },
+          "description": {
+            "description": "What a model is told about this robot: layout, frames, reach.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "fault": {
             "type": [
               "string",
@@ -2468,6 +2475,24 @@
             },
             "type": "array"
           },
+          "jaw_closing_axis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JawClosingAxis"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool-frame axis the jaws close along, absent for joint-only control."
+          },
+          "joint_names": {
+            "description": "Names in measurement and command order for this group.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "last_command": {
             "anyOf": [
               {
@@ -2477,6 +2502,11 @@
                 "type": "null"
               }
             ]
+          },
+          "max_joint_speed": {
+            "description": "Maximum joint speed for this group, in radians per second.",
+            "format": "double",
+            "type": "number"
           },
           "measured_joint_efforts": {
             "description": "Measured joint efforts in the hardware profile's effort units, in\n`measured_joints` order.",
@@ -2503,6 +2533,13 @@
           },
           "mode": {
             "$ref": "#/components/schemas/ControlGroupMode"
+          },
+          "profile": {
+            "description": "The profile name, absent for a bare controller configuration.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recovery_issue": {
             "anyOf": [
@@ -2540,13 +2577,24 @@
                 "type": "null"
               }
             ],
-            "description": "Server receipt time of the newest sample in Unix nanoseconds. Absent before the first sample."
+            "description": "Server receipt time of live feedback in Unix nanoseconds. Absent before the first measurement,\nwhile disconnected or after feedback expires. Last known readings may remain for diagnostics."
           },
           "segment": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "surface_guard": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SurfaceGuardConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None when the profile turns the table guard off."
           },
           "tool": {
             "anyOf": [
@@ -2562,6 +2610,12 @@
         },
         "required": [
           "control_group",
+          "profile",
+          "description",
+          "joint_names",
+          "surface_guard",
+          "jaw_closing_axis",
+          "max_joint_speed",
           "base_pose",
           "fixed_joint_origins",
           "mode",
@@ -7276,6 +7330,12 @@
       },
       "RobotControlGroupCapabilities": {
         "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "gripper_access": {
             "anyOf": [
               {
@@ -7297,6 +7357,13 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "profile": {
+            "description": "Profile name for this group, absent for a bare controller configuration.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "supports_joint_moves": {
             "type": "boolean"
@@ -7408,18 +7475,6 @@
               "$ref": "#/components/schemas/RobotControlGroupCapabilities"
             },
             "type": "object"
-          },
-          "description": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "robot": {
-            "type": [
-              "string",
-              "null"
-            ]
           }
         },
         "required": [
@@ -7428,7 +7483,7 @@
         "type": "object"
       },
       "RobotReadiness": {
-        "description": "Availability of the whole coordinated robot, independent of the caller's permissions.",
+        "description": "Availability of the whole coordinated robot, independent of the caller's permissions.\nOnly commandable groups need enabling. A robot can be ready for observation alone.",
         "enum": [
           "offline",
           "maintenance",
@@ -7556,68 +7611,16 @@
         "type": "object"
       },
       "RobotState": {
-        "description": "The whole server, as `GET /state` and the event stream provide it.",
+        "description": "The selected robot as reported by `GET /state` and the event stream.",
         "properties": {
           "control_groups": {
             "items": {
               "$ref": "#/components/schemas/ControlGroupState"
             },
             "type": "array"
-          },
-          "description": {
-            "description": "What a model is told about this robot: layout, frames, reach.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "jaw_closing_axis": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JawClosingAxis"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The tool-frame axis the jaws close along, absent for joint-only control."
-          },
-          "joint_names": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "max_joint_speed": {
-            "format": "double",
-            "type": "number"
-          },
-          "robot": {
-            "description": "The profile name, absent for a bare controller configuration.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "surface_guard": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SurfaceGuardConfig"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "None when the profile turns the table guard off."
           }
         },
         "required": [
-          "robot",
-          "description",
-          "joint_names",
-          "surface_guard",
-          "jaw_closing_axis",
-          "max_joint_speed",
           "control_groups"
         ],
         "type": "object"

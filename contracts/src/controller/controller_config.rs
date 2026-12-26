@@ -263,7 +263,7 @@ pub struct ControllerConfigInput {
     pub server: Option<RobotSetupDescription>,
 }
 
-/// What clients are told about the robot, the same for every control group.
+/// Profile and joint layout for one control group.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RobotSetupDescription {

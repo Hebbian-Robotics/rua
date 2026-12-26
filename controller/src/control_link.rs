@@ -94,6 +94,45 @@ pub struct ControlGroupView {
     pub last_record: Option<CommandRecord>,
 }
 
+// WHY: Disconnection reports can repeat old joint readings with a new receipt time.
+#[derive(Clone, Copy)]
+pub enum FeedbackStatus<'a> {
+    Waiting,
+    Expired {
+        age: Duration,
+    },
+    Disconnected,
+    Live {
+        sample: &'a Sample,
+        received_at: UnixNanos,
+        age: Duration,
+    },
+}
+
+impl ControlGroupView {
+    #[must_use]
+    pub fn feedback_status(&self) -> FeedbackStatus<'_> {
+        let (Some(sample), Some(received_at), Some(age)) = (
+            self.sample.as_ref(),
+            self.sample_received_at,
+            self.sample_age,
+        ) else {
+            return FeedbackStatus::Waiting;
+        };
+        if age > MAX_LIVE_FEEDBACK_AGE {
+            FeedbackStatus::Expired { age }
+        } else if sample.mode == ControlGroupMode::Disconnected {
+            FeedbackStatus::Disconnected
+        } else {
+            FeedbackStatus::Live {
+                sample,
+                received_at,
+                age,
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct LinkHandle {
     shared: Shared,

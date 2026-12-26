@@ -1,6 +1,10 @@
 {
   "control_group": [
     "control_group",
+    "profile",
+    "joint_names",
+    "max_joint_speed",
+    "surface_guard",
     "fixed_joint_origins",
     "mode",
     "fault",
@@ -35,11 +39,5 @@
   ],
   "server_context": [
     "description"
-  ],
-  "state": [
-    "robot",
-    "joint_names",
-    "max_joint_speed",
-    "surface_guard"
   ]
 }

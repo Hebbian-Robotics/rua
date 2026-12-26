@@ -58,6 +58,12 @@ function controlGroupState(options: ControlGroupOptions) {
       : null,
     active_trip: null,
     control_group: options.controlGroup ?? "follower",
+    description: null,
+    jaw_closing_axis: "x",
+    joint_names: [],
+    max_joint_speed: 1,
+    profile: null,
+    surface_guard: null,
     base_pose: null,
     commanded_joints: null,
     controller: "ik",
@@ -87,12 +93,6 @@ export function stateMessage(controlGroups: ControlGroupOptions[]) {
     kind: "state",
     state: {
       control_groups: controlGroups.map(controlGroupState),
-      description: null,
-      jaw_closing_axis: "x",
-      joint_names: [],
-      max_joint_speed: 1,
-      robot: null,
-      surface_guard: null,
     },
   };
 }

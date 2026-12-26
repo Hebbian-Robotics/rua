@@ -225,7 +225,7 @@ async fn state_lists_the_control_group_and_no_holder() -> TestResult {
     let server = TestServer::start().await?;
     let client = server.connect().await?;
     let state = within(client.state()).await??;
-    assert_eq!(state.joint_names.len(), 5);
+    assert_eq!(state.control_groups[0].joint_names.len(), 5);
     assert_eq!(
         state
             .control_groups

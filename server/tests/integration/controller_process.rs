@@ -1288,27 +1288,36 @@ async fn verify_observation_only_job_refusal(
 #[tokio::test]
 async fn an_observation_only_backend_publishes_feedback_and_refuses_enable()
 -> Result<(), Box<dyn std::error::Error>> {
-    exercise_profile_example("observation_only", async |client, initial| {
-        assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
-        let refusal = client.enable("arm").await.unwrap_err();
-        assert!(
-            refusal.to_string().contains("observation-only"),
-            "{refusal}"
-        );
-        verify_observation_only_job_refusal(client).await?;
-        let state = client.get_state().await?;
-        let control_group = &state.control_groups[0];
-        assert_eq!(control_group.mode, ControlGroupMode::Disabled);
-        assert_eq!(control_group.measured_joints, initial.measured_joints);
-        Ok(())
-    })
+    exercise_profile_example(
+        "observation_only",
+        hebbian_contracts::RobotReadiness::Ready,
+        async |client, initial| {
+            assert_eq!(initial.measured_joints, [0.1, -0.4, 0.5, 0.0, 0.0]);
+            let refusal = client.enable("arm").await.unwrap_err();
+            assert!(
+                refusal.to_string().contains("observation-only"),
+                "{refusal}"
+            );
+            verify_observation_only_job_refusal(client).await?;
+            let state = client.get_state().await?;
+            let control_group = &state.control_groups[0];
+            assert_eq!(control_group.mode, ControlGroupMode::Disabled);
+            assert_eq!(control_group.measured_joints, initial.measured_joints);
+            Ok(())
+        },
+    )
     .await
 }
 
 #[tokio::test]
 async fn a_rotary_joint_moves_and_returns_home_without_a_tool()
 -> Result<(), Box<dyn std::error::Error>> {
-    exercise_profile_example("rotary_joint", verify_rotary_joint).await
+    exercise_profile_example(
+        "rotary_joint",
+        hebbian_contracts::RobotReadiness::Disabled,
+        verify_rotary_joint,
+    )
+    .await
 }
 
 async fn verify_joint_only_preview_and_interactive_refusals(
@@ -1351,6 +1360,9 @@ async fn verify_rotary_joint(
 
     let description = client.describe_robot().await?;
     let capabilities = &description.control_groups["turntable"];
+    assert_eq!(capabilities.profile.as_deref(), Some("rotary-joint"));
+    assert_eq!(initial.profile, capabilities.profile);
+    assert_eq!(initial.description, capabilities.description);
     assert_eq!(capabilities.joint_names, ["rotation"]);
     assert!(capabilities.supports_joint_moves);
     assert!(!capabilities.supports_pose_moves);
@@ -1359,7 +1371,7 @@ async fn verify_rotary_joint(
     assert_eq!(initial.measured_joints, [0.0]);
     assert_eq!(initial.tool, None);
     assert_eq!(initial.gripper_opening, None);
-    assert_eq!(client.get_state().await?.jaw_closing_axis, None);
+    assert_eq!(initial.jaw_closing_axis, None);
 
     client.enable("turntable").await?;
     let state = client
@@ -1433,6 +1445,7 @@ async fn verify_rotary_joint(
 
 async fn exercise_profile_example(
     name: &str,
+    expected_readiness: hebbian_contracts::RobotReadiness,
     verify: impl AsyncFnOnce(
         &hebbian_rua::RuaClient,
         hebbian_contracts::ControlGroupState,
@@ -1484,6 +1497,13 @@ async fn exercise_profile_example(
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
         assert_eq!(initial.mode, ControlGroupMode::Disabled);
+        let inventory = hebbian_rua::RuaApi::open(&address, None)?
+            .list_robots()
+            .await?;
+        let [installed_robot] = inventory.as_slice() else {
+            return Err("expected one robot".into());
+        };
+        assert_eq!(installed_robot.readiness, expected_readiness);
         connect_client(&client).await?;
         verify(&client, initial).await
     };

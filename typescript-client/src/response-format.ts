@@ -171,25 +171,17 @@ export function conciseOutput(
   if (Array.isArray(value))
     return value.map((item) => conciseOutput(item, options));
   if (!isRecord(value)) return value;
-  const record = modelCommandRecord(value);
-  if ("control_groups" in record && "joint_names" in record) {
-    const controlGroups = arrayOrEmpty(record["control_groups"]);
-    return {
-      ...keepFields(record, [
-        ...modelResponseFields.state,
-        ...(options.keepServerContext
-          ? modelResponseFields.server_context
-          : []),
-      ]),
-      control_groups: controlGroups.map((controlGroup) =>
-        conciseOutput(
-          isRecord(controlGroup)
-            ? keepFields(controlGroup, modelResponseFields.control_group)
-            : {},
-        ),
-      ),
-    };
-  }
+  const record =
+    "control_group" in value &&
+    "joint_names" in value &&
+    "measured_joints" in value
+      ? keepFields(value, [
+          ...modelResponseFields.control_group,
+          ...(options.keepServerContext
+            ? modelResponseFields.server_context
+            : []),
+        ])
+      : modelCommandRecord(value);
   if ("requested_steps" in record && "steps" in record) {
     const requested = arrayOrEmpty(record["requested_steps"]);
     const steps = arrayOrEmpty(record["steps"]);

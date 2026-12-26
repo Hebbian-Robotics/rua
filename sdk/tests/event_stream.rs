@@ -197,13 +197,7 @@ fn rotation_test_snapshot() -> Event {
             "run_sequence": 0,
             "items": [{
                 "kind": "state",
-                "state": {
-                    "robot": "test-server",
-                    "joint_names": [],
-                    "jaw_closing_axis": "y",
-                    "max_joint_speed": 1.0,
-                    "control_groups": []
-                }
+                "state": { "control_groups": [] }
             }]
         })
         .to_string(),
@@ -339,7 +333,7 @@ async fn planned_rotation_resumes_the_cursor_until_the_reader_is_closed() -> Tes
         }),
     );
     let server = connect_to_router(app).await?;
-    assert_eq!(server.state().await?.robot.as_deref(), Some("test-server"));
+    server.state().await?;
     request_rotation.notify_one();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(2), resume_requested.recv()).await?,

@@ -439,20 +439,20 @@ function createRobotToolsCore(
   const context = serverState().pipe(
     Effect.map((state) => ({
       conventions: { ...robotToolContext },
-      profile: state.robot,
-      description: state.description,
-      jointNames: state.joint_names,
       control_groups: state.control_groups.map((item) => ({
         name: item.control_group,
+        profile: item.profile,
+        description: item.description,
+        jointNames: item.joint_names,
+        maxJointSpeedDegreesPerSecond: (item.max_joint_speed * 180) / Math.PI,
+        jawClosingAxis: item.jaw_closing_axis,
+        surfaceGuard: modelResponse(item.surface_guard),
         hasGripper: item.gripper_opening !== null,
         fixedJointOrigins: item.fixed_joint_origins.map((origin) => ({
           joint: origin.joint,
           originMm: origin.origin_meters.map((coordinate) => coordinate * 1000),
         })),
       })),
-      maxJointSpeedDegreesPerSecond: (state.max_joint_speed * 180) / Math.PI,
-      jawClosingAxis: state.jaw_closing_axis,
-      surfaceGuard: modelResponse(state.surface_guard),
       modelResultUnits:
         "Fields ending in _mm use millimeters and fields ending in _degrees use degrees; speeds use degrees per second in both inputs and outputs.",
     })),

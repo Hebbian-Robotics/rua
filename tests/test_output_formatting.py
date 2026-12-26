@@ -89,11 +89,11 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
     None
 ):
     state = {
-        "robot": "test",
-        "joint_names": ["shoulder"],
-        "max_joint_speed": 0.5,
         "control_groups": [
             {
+                "profile": "test",
+                "joint_names": ["shoulder"],
+                "max_joint_speed": 0.5,
                 "control_group": "left",
                 "mode": "holding",
                 "measured_joints": [0.123456789],

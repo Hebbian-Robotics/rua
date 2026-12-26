@@ -37,6 +37,8 @@ const CAMERA_UP: Position = [0, 0, 1];
 const DEFAULT_CAMERA_POSITION: Position = [0.65, -0.65, 0.55];
 const DEFAULT_CAMERA_TARGET: Position = [0.16, 0, 0.14];
 type SceneControlGroup = {
+  jointNames: string[];
+  surfaceGuard: RobotState["control_groups"][number]["surface_guard"];
   controlGroup: string;
   basePose: RobotState["control_groups"][number]["base_pose"];
   measuredJoints: (number | null)[];
@@ -58,13 +60,11 @@ export type RobotSceneProps = {
   showDetails?: boolean;
   cameraPosition?: Position;
   cameraTarget?: Position;
-  jointNames: string[];
   controlGroups: SceneControlGroup[];
   showTarget: boolean;
   showCommanded: boolean;
   target: Position | null;
   projection: SceneProjection | null;
-  surfaceGuard: RobotState["surface_guard"];
   onTargetChange?: (position: Position) => void;
   onTargetDrag?: (dragging: boolean) => void;
   onProjectionValidityChange?: (valid: boolean) => void;
@@ -73,22 +73,19 @@ export type RobotSceneProps = {
 function ControlGroupModels({
   template,
   controlGroup,
-  jointNames,
   showTarget,
   showCommanded,
   projection,
-  surfaceGuard,
   onProjectionValidityChange,
 }: {
   template: URDFRobot;
   controlGroup: SceneControlGroup;
-  jointNames: string[];
   showTarget: boolean;
   showCommanded: boolean;
   projection: SceneProjection | null;
-  surfaceGuard: RobotState["surface_guard"];
   onProjectionValidityChange?: (valid: boolean) => void;
 }) {
+  const { jointNames, surfaceGuard } = controlGroup;
   const { invalidate } = useThree();
   const lastValidPreview = useRef<{ joints: number[]; opening: number } | null>(
     null,
@@ -374,11 +371,9 @@ function RobotSceneCanvas(
             key={controlGroup.controlGroup}
             template={robotModel}
             controlGroup={controlGroup}
-            jointNames={props.jointNames}
             showTarget={props.showTarget}
             showCommanded={props.showCommanded}
             projection={props.projection}
-            surfaceGuard={props.surfaceGuard}
             onProjectionValidityChange={props.onProjectionValidityChange}
           />
         ))}
@@ -397,10 +392,15 @@ function RobotSceneCanvas(
 
 export function RobotScene(props: RobotSceneProps) {
   const resetViewRef = useRef<(() => void) | null>(null);
-  const modelControlGroup = props.controlGroups[0]?.controlGroup;
-  const supportedJoints =
-    props.jointNames.length === SO101_JOINTS.length &&
-    SO101_JOINTS.every((joint, index) => joint === props.jointNames[index]);
+  const modeledGroups = props.controlGroups.filter(
+    ({ jointNames }) =>
+      jointNames.length === SO101_JOINTS.length &&
+      SO101_JOINTS.every((joint, index) => joint === jointNames[index]),
+  );
+  const modelControlGroup = modeledGroups[0]?.controlGroup;
+  const hasJointData = props.controlGroups.some(
+    (group) => group.jointNames.length,
+  );
   const destinationControlGroups = props.controlGroups.filter(
     (controlGroup) => controlGroup.destinationJoints,
   );
@@ -412,18 +412,26 @@ export function RobotScene(props: RobotSceneProps) {
         </Button>
       </header>
       <div className="robot-scene-canvas">
-        {supportedJoints && modelControlGroup !== undefined && (
+        {modelControlGroup !== undefined && (
           <RobotSceneCanvas
             {...props}
+            controlGroups={modeledGroups}
             modelControlGroup={modelControlGroup}
             resetViewRef={resetViewRef}
           />
         )}
-        {!props.jointNames.length && <p>Waiting for joint feedback…</p>}
-        {props.jointNames.length > 0 && !supportedJoints && (
+        {!hasJointData && <p>Waiting for joint feedback…</p>}
+        {hasJointData && !modeledGroups.length && (
           <p>3D assets are available for the SO-101 only.</p>
         )}
       </div>
+      {modeledGroups.length > 0 &&
+        modeledGroups.length < props.controlGroups.length && (
+          <p className="robot-scene-note">
+            The 3D view shows SO-101 groups only. Joint charts include every
+            group.
+          </p>
+        )}
       {props.showDetails !== false && (
         <>
           {/* WHY: always reserve the note's line so the panel height stays
@@ -450,9 +458,9 @@ export function RobotScene(props: RobotSceneProps) {
               <div key={controlGroup.controlGroup}>
                 <strong>{controlGroup.controlGroup}</strong>
                 {controlGroup.measuredJoints.map((joint, index) => (
-                  <span key={props.jointNames[index] ?? index}>
+                  <span key={controlGroup.jointNames[index] ?? index}>
                     {" "}
-                    {props.jointNames[index] ?? `J${index + 1}`}:{" "}
+                    {controlGroup.jointNames[index] ?? `J${index + 1}`}:{" "}
                     <span className="robot-scene-joint-value">
                       {joint === null
                         ? "—"

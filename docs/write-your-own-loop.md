@@ -55,9 +55,11 @@ its jobs. Keep the arm's asset ID for assignments. Location names can change
 when hardware moves. A personal alias belongs to one account and workspace.
 
 Check each robot's `can_control`, `readiness`, `reservation`, feedback and
-capabilities. Missing cameras or stale feedback on one robot leave the
+capabilities. A robot with only read-only groups can be `ready` when its
+feedback is fresh. Only groups that support commands need enabling.
+Missing cameras or stale feedback on one robot leave the
 others discoverable. Discovery is a snapshot. Submit a job with current
-arm revisions to reserve the robot. For independent robots, use a client
+control group revisions to reserve the robot. For independent robots, use a client
 per robot and handle each submission and result separately. Rediscover
 after a move or disconnection.
 

@@ -566,15 +566,15 @@ fn record_state(
     archive.json("/server/state", &serde_json::to_value(state)?, now)?;
     for sample in &state.control_groups {
         if sample.sampled_unix_nano.is_some()
-            && sample.measured_joints.len() == state.joint_names.len()
+            && sample.measured_joints.len() == sample.joint_names.len()
         {
             archive.joint_states(
                 &sample.control_group,
                 now,
-                &state.joint_names,
+                &sample.joint_names,
                 &sample.measured_joints,
-                one_per_joint(&sample.measured_joint_velocities, state.joint_names.len()),
-                one_per_joint(&sample.measured_joint_efforts, state.joint_names.len()),
+                one_per_joint(&sample.measured_joint_velocities, sample.joint_names.len()),
+                one_per_joint(&sample.measured_joint_efforts, sample.joint_names.len()),
             )?;
         }
     }
@@ -584,6 +584,92 @@ fn record_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn different_joint_layouts_reach_their_own_recording_channels()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use hebbian_rua_controller::{
+            config::ControllerConfig, control_link::Link, motion_authority::MotionAuthority,
+        };
+        use std::sync::Arc;
+
+        let pair_config = ControllerConfig::parse(include_str!(
+            "../../../server-core/tests/support/two_joint_config.json"
+        ))?;
+        let mut axis = pair_config.clone().into_input();
+        axis.driven_joints = vec!["spin".into()];
+        axis.joint_count = 1;
+        axis.lower_limits.truncate(1);
+        axis.upper_limits.truncate(1);
+        axis.joint_effort_limits.truncate(1);
+        axis.max_joint_speed = 2.0;
+        let authority = Arc::new(MotionAuthority::new());
+        let (pair, _pair_server) = Link::for_server(&pair_config, Arc::clone(&authority))?;
+        let (table, _table_server) =
+            Link::for_server(&ControllerConfig::try_from(axis)?, authority)?;
+        let mut sample = hebbian_contracts::Sample::blank();
+        sample.positions = vec![0.1, 0.2];
+        pair.publish_sample(sample);
+        let mut rotation = hebbian_contracts::Sample::blank();
+        rotation.positions = vec![0.75];
+        rotation.velocities = vec![0.5];
+        rotation.efforts = vec![0.25];
+        table.publish_sample(rotation.clone());
+
+        let links = BTreeMap::from([
+            ("pair".into(), pair.handle()),
+            ("table".into(), table.handle()),
+        ]);
+        let state = hebbian_rua_core::runtime::server_state(&links)
+            .await
+            .ok_or("missing state")?;
+        rotation.mode = hebbian_contracts::ControlGroupMode::Disconnected;
+        table.publish_sample(rotation);
+        let outage = hebbian_rua_core::runtime::server_state(&links)
+            .await
+            .ok_or("missing outage state")?;
+        pair.close();
+        table.close();
+        let [pair, table] = state.control_groups.as_slice() else {
+            return Err("expected two groups".into());
+        };
+        assert_eq!(pair.joint_names, ["a", "b"]);
+        assert_eq!(table.joint_names, ["spin"]);
+        assert!(table.max_joint_speed < pair.max_joint_speed);
+        assert_eq!(outage.control_groups[1].measured_joints, [0.75]);
+        assert_eq!(outage.control_groups[1].sampled_unix_nano, None);
+
+        let directory = tempfile::tempdir()?;
+        let archive = RecordingArchive::create(directory.path(), false)?;
+        record_state(&archive, &state)?;
+        record_state(&archive, &outage)?;
+        archive.finish()?;
+        let bytes = std::fs::read(directory.path().join("recording.mcap"))?;
+        let messages = mcap::MessageStream::new(&bytes)?.collect::<Result<Vec<_>, _>>()?;
+        let count = |topic| {
+            messages
+                .iter()
+                .filter(|message| message.channel.topic == topic)
+                .count()
+        };
+        assert_eq!(count("/server/state"), 2);
+        assert_eq!(count("/pair/joint_states"), 2);
+        assert_eq!(count("/table/joint_states"), 1);
+        let recorded = messages
+            .iter()
+            .find(|message| message.channel.topic == "/table/joint_states")
+            .ok_or("missing turntable feedback")?;
+        let expected = hebbian_mcap::messages::joint_state::encode(
+            recorded.log_time,
+            "table",
+            &["spin".into()],
+            &[0.75],
+            &[0.5],
+            &[0.25],
+        )?;
+        assert_eq!(recorded.data.as_ref(), expected);
+        Ok(())
+    }
 
     #[test]
     fn actions_only_include_setpoints_sent_by_the_controller()

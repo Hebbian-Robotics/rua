@@ -4,7 +4,7 @@ import "uplot/dist/uPlot.min.css";
 import { commandPlan, commandWasLimited, type RobotState } from "hebbian-rua";
 import { radiansToDegrees } from "../../shared/measurements.js";
 import { serverConnection } from "../../viewer-connection.js";
-import type { StateTrack } from "./state-track.js";
+import { hasJointMeasurements, type StateTrack } from "./state-track.js";
 
 const JOINT_TICK_INCREMENTS = [15, 30, 45, 90, 180].map(
   (degrees) => (degrees * Math.PI) / 180,
@@ -72,7 +72,6 @@ function createTelemetryPlot(
 
 function JointChart({
   controlGroup,
-  jointNames,
   times,
   startTime,
   currentTime,
@@ -81,7 +80,6 @@ function JointChart({
   onSeek,
 }: {
   controlGroup: StateTrack["controlGroups"][number];
-  jointNames: string[];
   times: number[];
   startTime: number;
   currentTime: number;
@@ -93,6 +91,7 @@ function JointChart({
   const chart = useRef<uPlot | null>(null);
   const seek = useRef(onSeek);
   seek.current = onSeek;
+  const { jointNames } = controlGroup;
   const namesKey = JSON.stringify(jointNames);
   const readSeriesVisibility = useEffectEvent(() => ({
     showTarget,
@@ -284,7 +283,6 @@ export function JointCharts({
         <JointChart
           key={controlGroup.controlGroup}
           controlGroup={controlGroup}
-          jointNames={track.jointNames}
           times={track.times}
           startTime={startTime}
           currentTime={currentTime}
@@ -317,25 +315,28 @@ function appendState(
 ): StateTrack {
   const compatible =
     track &&
-    JSON.stringify([
-      track.jointNames,
-      track.controlGroups.map((controlGroup) => controlGroup.controlGroup),
-    ]) ===
-      JSON.stringify([
-        state.joint_names,
-        state.control_groups.map((controlGroup) => controlGroup.control_group),
-      ]);
+    track.controlGroups.length === state.control_groups.length &&
+    track.controlGroups.every((series, index) => {
+      const group = state.control_groups[index];
+      return (
+        group?.control_group === series.controlGroup &&
+        group.joint_names.length === series.jointNames.length &&
+        series.jointNames.every(
+          (name, index) => name === group.joint_names[index],
+        )
+      );
+    });
   const current: StateTrack =
     compatible && track
       ? track
       : {
           times: [],
-          jointNames: state.joint_names,
           controlGroups: state.control_groups.map((controlGroup) => ({
             controlGroup: controlGroup.control_group,
             basePose: controlGroup.base_pose,
-            measuredJoints: state.joint_names.map(() => []),
-            commandedJoints: state.joint_names.map(() => []),
+            jointNames: controlGroup.joint_names,
+            measuredJoints: controlGroup.joint_names.map(() => []),
+            commandedJoints: controlGroup.joint_names.map(() => []),
             destinationJoints: [],
             destinationLimited: [],
             gripperOpening: [],
@@ -346,8 +347,10 @@ function appendState(
     const controlGroup = state.control_groups.find(
       (candidate) => candidate.control_group === sample.controlGroup,
     );
+    const feedback =
+      controlGroup && hasJointMeasurements(controlGroup) ? controlGroup : null;
     sample.measuredJoints.forEach((series, index) => {
-      series.push(controlGroup?.measured_joints[index] ?? null);
+      series.push(feedback?.measured_joints[index] ?? null);
     });
     sample.commandedJoints.forEach((series, index) => {
       series.push(controlGroup?.commanded_joints?.[index] ?? null);
@@ -358,7 +361,7 @@ function appendState(
     sample.destinationLimited.push(
       commandWasLimited(controlGroup?.active_command),
     );
-    sample.gripperOpening.push(controlGroup?.gripper_opening ?? null);
+    sample.gripperOpening.push(feedback?.gripper_opening ?? null);
   }
   while (current.times.length > 1200 || (current.times[0] ?? now) < now - 30) {
     current.times.shift();

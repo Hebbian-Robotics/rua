@@ -91,11 +91,12 @@ as ordinary disconnects.
 
 ### Robot capabilities
 
-`GET /robot` lists arms, motion types, grippers and cameras without waiting
-for feedback. A null camera inventory means lookup failed. CLI agents can use `rua describe`.
+`GET /robot` lists each control group's profile, joint layout, motion types
+and gripper access without waiting for feedback. A null camera inventory
+means lookup failed. CLI agents can use `rua describe`.
 
-Use `POST /observations` for current state, arm revisions and images. Each
-required camera must return an image. Set `wait` with an arm and a deadline
+Use `POST /observations` for current state, control group revisions and images. Each
+required camera must return an image. Set `wait` with a control group and a deadline
 of up to five seconds for recovery and fresh frames. Pass the revisions
 back with motion requests to reject stale observations. See
 [model observations](model-output.md) for `observe_robot`.
@@ -193,9 +194,18 @@ For a custom SO-101 profile with the standard joint names, use
 `jaw_yaw_roll_joint = "wrist_roll"`. In raw controller JSON, use the exact driven
 URDF joint name, including the arm prefix when present.
 
-Each arm in `GET /state` reports `fixed_joint_origins`. Entries have a `joint` from the server's `joint_names` and
-an `origin_meters` position in the robot world frame. The server applies the
-configured base placement and includes driven arm joints with rigid paths from
+## Read joint feedback
+
+`GET /state` returns a `control_groups` array. Match each group by its
+`control_group` name and use its own `joint_names` to interpret measured
+and commanded values. For example, a turntable can report one rotation
+and a manipulator can report five angles in the same response. Both
+carry their own `profile`, `description`, `max_joint_speed`, `surface_guard`
+and `jaw_closing_axis`. A bare controller can omit profile information.
+
+Each entry in `fixed_joint_origins` has a `joint` from that group's
+`joint_names` and an `origin_meters` position in the robot world frame.
+The server applies the configured base placement and includes driven joints with rigid paths from
 the robot base to their parent links. The list is empty when no fixed origins
 are available. Model-facing tool output uses `origin_mm`.
 

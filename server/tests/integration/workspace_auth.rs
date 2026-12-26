@@ -459,7 +459,10 @@ async fn verify_mcp_robot_tools(
     let state: serde_json::Value =
         serde_json::from_str(observed["content"][0]["text"].as_str().unwrap())?;
     assert_eq!(state["control_groups"][0]["control_group"], "left");
-    assert_eq!(state["surface_guard"]["leeway_mm"], 10.0);
+    assert_eq!(
+        state["control_groups"][0]["surface_guard"]["leeway_mm"],
+        10.0
+    );
 
     for tool in ["connect_robot", "stop_control_group"] {
         let arguments = match tool {
