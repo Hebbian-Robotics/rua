@@ -306,8 +306,9 @@ fn oversized_replies_are_rejected_even_when_the_sample_is_valid() {
         |listener| {
             let (mut stream, connection) = start_reads(&listener, false);
             let mut padded = sample(&connection, 1).to_string().into_bytes();
+            // WHY: A full buffer leaves no room for the required newline. The reader
+            // closes immediately, so writing the delimiter can race with disconnect.
             padded.resize(transport::MAX_FRAME_BYTES, b' ');
-            padded.push(b'\n');
             stream.get_mut().write_all(&padded).unwrap();
         },
         |source| {
