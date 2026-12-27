@@ -450,7 +450,7 @@ mod tests {
         let profiles = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
         let config =
-            controller_config_input(&profile, control_group, JointLimitSource::Urdf, directory)?;
+            controller_config_input(&profile, control_group, JointLimitSource::Urdf, None)?;
         let config_path = directory.join("arm.json");
         std::fs::write(&config_path, serde_json::to_vec(&config)?)?;
         PublishedConfiguration::load(

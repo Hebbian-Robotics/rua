@@ -250,8 +250,7 @@ mod tests {
     fn bundle() -> anyhow::Result<(AssignedControlGroup, ControllerModel)> {
         let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
         let profile = load_robot_profile(&profiles, "so101-sim-only-no-real-arm")?;
-        let mut config =
-            controller_config_input(&profile, "arm", JointLimitSource::Urdf, &profiles)?;
+        let mut config = controller_config_input(&profile, "arm", JointLimitSource::Urdf, None)?;
         let urdf = Path::new(&config.urdf);
         let model = urdf_rs::read_file(urdf)?;
         let model_directory = urdf.parent().context("URDF has no model directory")?;

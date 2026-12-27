@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Context;
 use hebbian_contracts::JawClosingAxis;
@@ -25,17 +25,14 @@ struct RobotAssembly {
     urdf: PathBuf,
 }
 
-pub(super) fn apply_robot_assembly(
-    profile: &mut toml::Table,
-    repository_root: &Path,
-) -> anyhow::Result<()> {
+pub(super) fn apply_robot_assembly(profile: &mut toml::Table) -> anyhow::Result<()> {
     let Some(selection) = profile.remove("robot_assembly") else {
         return Ok(());
     };
     let selection: RobotAssemblySelection = selection
         .try_into()
         .context("Invalid [robot_assembly] selection")?;
-    let manifest_path = std::path::absolute(repository_root.join(selection.manifest))?;
+    let manifest_path = selection.manifest;
     let text = std::fs::read_to_string(&manifest_path).with_context(|| {
         format!(
             "Cannot read robot assemblies manifest {}",

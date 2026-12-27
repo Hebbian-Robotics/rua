@@ -72,12 +72,7 @@ pub(crate) fn print_profile_config(
     } else {
         profile::JointLimitSource::Calibration
     };
-    let config = profile::controller_config(
-        &robot_profile,
-        control_group,
-        joint_limits,
-        &hebbian_rua_so101::calibration::lerobot_calibration_root(),
-    )?;
+    let config = profile::controller_config(&robot_profile, control_group, joint_limits, None)?;
     crate::controller_backend::validate_backend(&config)?;
     println!("{}", serde_json::to_string_pretty(&config)?);
     Ok(())

@@ -1,10 +1,71 @@
-use crate::profile::{Driver, RobotProfile, check_motion_rates, load_robot_profile_with_fragments};
-use anyhow::{Context, bail, ensure};
+use crate::profile::{RobotProfile, check_motion_rates, load_robot_profile_with_fragments};
+use anyhow::{Context, ensure};
+use hebbian_rua_controller::hardware::profile::{
+    EffortUnit, HardwareProfile, ProfileGroup, ProfileLayout, ResolvedHardware,
+};
 use hebbian_rua_so101::discovery::RegisteredController;
 use hebbian_rua_so101::registration::{
     BASE_PROFILE, CONTROL_GROUP_NAME, GUARD_HEARTBEAT_TIMEOUT_SECONDS, RegisteredArm,
 };
+use hebbian_rua_so101::{driver::HardwarePlant, settings::FeetechSettings};
 use std::path::Path;
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(transparent)]
+pub(crate) struct So101Profile(FeetechSettings);
+
+impl HardwareProfile for So101Profile {
+    type Driver = HardwarePlant;
+    type Settings = serde_json::Value;
+
+    fn validate_layout(layout: &ProfileLayout<'_>) -> anyhow::Result<()> {
+        ensure!(
+            layout.has_tool_frame,
+            "Feetech profiles require a tool_frame"
+        );
+        ensure!(
+            layout.effort_unit == EffortUnit::PercentOfRatedLoad,
+            "Feetech effort limits must use percent_of_rated_load"
+        );
+        Ok(())
+    }
+
+    fn validate(&self, layout: &ProfileLayout<'_>) -> anyhow::Result<()> {
+        self.0.validate_profile_mapping(
+            layout.control_groups,
+            layout.joint_names.len(),
+            layout.has_gripper,
+        )
+    }
+
+    fn resolve(
+        &self,
+        group: &ProfileGroup<'_>,
+    ) -> anyhow::Result<ResolvedHardware<Self::Settings>> {
+        let calibration_root = group.calibration_root.map_or_else(
+            hebbian_rua_so101::calibration::lerobot_calibration_root,
+            Path::to_owned,
+        );
+        let calibrated = hebbian_rua_so101::config::calibrated_backend(
+            group.gripper_force_fraction,
+            &self.0,
+            group.name,
+            &calibration_root,
+        )?;
+        Ok(ResolvedHardware {
+            settings: calibrated.backend.settings,
+            calibrated_limits: Some(calibrated.joint_limits),
+        })
+    }
+}
+
+impl RobotProfile {
+    #[must_use]
+    pub fn feetech(&self) -> Option<&FeetechSettings> {
+        self.hardware_profile::<So101Profile>()
+            .map(|profile| &profile.0)
+    }
+}
 
 pub fn load_registered_profile(
     registered: &RegisteredController,
@@ -18,9 +79,10 @@ pub fn load_registered_profile(
     )?;
     profile.name = arm.profile_name();
     profile.control_groups = vec![CONTROL_GROUP_NAME.to_owned()];
-    let Driver::Feetech(settings) = &mut profile.driver else {
-        bail!("SO-101 base profile must use the Feetech driver")
-    };
+    let So101Profile(settings) = profile
+        .driver
+        .hardware_profile_mut::<So101Profile>()
+        .context("SO-101 base profile must use the Feetech driver")?;
     arm.configure_bus(settings);
     settings.validate_profile_mapping(
         &profile.control_groups,

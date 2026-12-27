@@ -533,6 +533,25 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
         example=True,
     )
     profiles = REPOSITORY_ROOT / "examples/rotary_joint"
+    resolved = json.loads(
+        subprocess.check_output(
+            [
+                executable,
+                "config",
+                "--profile-directory",
+                profiles,
+                "--profile",
+                "driver",
+                "--control-group",
+                "turntable",
+            ]
+        )
+    )
+    assert resolved["lower_limits"] == pytest.approx([math.radians(-75)])
+    assert resolved["upper_limits"] == pytest.approx([math.radians(75)])
+    assert resolved["backend"]["settings"]["initial_radians"] == pytest.approx(
+        math.radians(10)
+    )
     with server_process(
         executable,
         "--profile-directory",

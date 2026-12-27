@@ -1,10 +1,9 @@
 extends = "turntable"
-driver = "backend"
-urdf = "turntable.urdf"
+driver = "software_turntable"
 
-[backends.turntable]
-name = "software_turntable"
-settings = {}
+[software_turntable]
+initial_degrees = 10.0
+travel_degrees = [-75.0, 75.0]
 
 [enable]
 preflight_drift_limit_radians = 0.02

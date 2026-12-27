@@ -334,9 +334,17 @@ For powered rotary joints, implement [`Plant`](../controller/src/plant.rs),
 [`GuardedControlGroup`](../controller/src/guard.rs) and
 [`HardwareDriver`](../controller/src/hardware.rs) as in the
 [SO-101 adapter](https://github.com/Hebbian-Robotics/so101/blob/main/rua/src/driver.rs).
-Register the driver through `ServerExtensions` as in the
-[software turntable](../server/examples/rotary_driver.rs) and its
-[profile](../examples/rotary_joint/driver.toml).
+Register the driver through `ServerExtensions` in your own executable.
+
+The [software turntable](../server/examples/rotary_driver.rs) registers
+`Backend::profiled::<TurntableProfile>()`. Its [profile](../examples/rotary_joint/driver.toml)
+sets `driver = "software_turntable"` and puts travel and startup angles in
+`[software_turntable]`. Implement [`HardwareProfile`](../controller/src/hardware/profile.rs)
+to decode that section, check the layout and resolve each group's settings
+and optional calibrated limits without opening the device. RUA uses
+`HardwareDriver::NAME` for both the section and the controller backend.
+Choose a name distinct from shared profile fields. Relative URDF, assembly
+manifest and policy paths resolve beside the TOML file that declares them.
 
 For a standalone executable next to a RUA checkout, use the following Cargo
 manifest entries. Put the patch at the workspace root so every linked driver
@@ -344,6 +352,8 @@ uses the same controller types.
 
 ```toml
 [dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 hebbian-rua-server = { path = "../rua/server" }
 hebbian-rua-controller = { path = "../rua/controller", features = ["host"] }
 
@@ -364,8 +374,9 @@ the same device exclusively, supervise the hold and verify release.
 Check cycle timing under load, controller loss, guard takeover, driver
 failure and link loss. Reconnection must never replay a command or enable torque.
 
-For a custom backend, specify the URDF, joint order, motion and effort limits
-in the profile. Select the backend per arm.
+If users already have controller settings, `Backend::powered::<MyDriver>()`
+needs only the driver. Select backends per group with `driver = "backend"`.
+This form also works with profiled drivers and uses URDF joint limits.
 
 ```toml
 driver = "backend"
@@ -376,12 +387,10 @@ name = "my_registered_backend"
 settings = { device = "example-device" }
 ```
 
-The generated per-arm controller JSON carries that entry as `backend`. The
-same JSON works for a separately launched controller with `--hardware`.
-The stock SO-101 profile resolves its calibration and motor mapping into
-`backend.name = "feetech"` and `backend.settings`. Hardware profiles must use
-`percent_of_rated_load` for Feetech effort limits. For explicit per-arm
-backends, joint limits come from the URDF. Check them against the installed arm.
+Both forms generate controller JSON with a `backend` entry. A separately
+launched controller can receive this JSON directly, so always validate it in
+`HardwareDriver::validate`. Feetech requires `percent_of_rated_load` for effort
+limits.
 
 Before powered motion, verify feedback through the server API. Report joints
 in profile order, positions in radians, velocities in rad/s and effort in

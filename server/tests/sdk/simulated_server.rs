@@ -110,8 +110,7 @@ impl SimulatedServer {
         write_calibration(&directory)?;
         let profile = load_robot_profile(profiles, "so101")?;
         let mut config =
-            controller_config(&profile, CONTROL_GROUP, JointLimitSource::Urdf, &directory)?
-                .into_input();
+            controller_config(&profile, CONTROL_GROUP, JointLimitSource::Urdf, None)?.into_input();
         config.backend = None;
         config.guard = None;
         config.enable_checks = None;

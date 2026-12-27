@@ -2,16 +2,17 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use crate::profile::{HardwareSettings, discovery::So101Profile};
 use anyhow::{Context, ensure};
 use hebbian_contracts::{BackendConfig, EffortUnit, PlantAccess};
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_loop::TrajectoryTracking;
 use hebbian_rua_controller::guard::GuardOutcome;
+use hebbian_rua_controller::hardware::profile::ProfileLayout;
 use hebbian_rua_controller::plant::{
     NoPhysicsStandIn, ObservationOnlyPlant, ObservationSource, Plant,
 };
 use hebbian_rua_simulator::SocketPlant;
-use hebbian_rua_so101::driver::HardwarePlant;
 
 use crate::controller_setup::ConfiguredControlGroup;
 
@@ -38,7 +39,13 @@ type RunGuard = fn(&ControllerConfig, u32) -> anyhow::Result<GuardOutcome>;
 type OpenExternalObserver =
     fn(&ControllerConfig, &str, Duration) -> anyhow::Result<Box<dyn ObservationSource>>;
 
+pub(crate) struct ProfileRegistration {
+    pub parse: fn(toml::Value) -> anyhow::Result<HardwareSettings>,
+    pub validate_layout: fn(&ProfileLayout<'_>) -> anyhow::Result<()>,
+}
+
 pub(crate) struct Hardware {
+    profile: Option<ProfileRegistration>,
     open: OpenPlant,
     pub guard: RunGuard,
     pub inspect: fn(&ControllerConfig) -> anyhow::Result<()>,
@@ -94,7 +101,7 @@ impl Backend {
 }
 
 const BACKENDS: &[Backend] = &[
-    Backend::powered::<HardwarePlant>(),
+    Backend::profiled::<So101Profile>(),
     Backend {
         name: hebbian_rua_observation::BACKEND_NAME,
         validate: hebbian_rua_observation::validate,
@@ -118,6 +125,16 @@ pub(crate) fn install(backends: &'static [Backend]) -> anyhow::Result<()> {
             "Invalid backend name {:?}",
             backend.name
         );
+        if let BackendPlant::Powered(Hardware {
+            profile: Some(_), ..
+        }) = &backend.plant
+        {
+            ensure!(
+                !matches!(backend.name, "simulator" | "backend" | "backends"),
+                "Reserved hardware profile name {:?}",
+                backend.name
+            );
+        }
         ensure!(
             names.insert(backend.name),
             "Duplicate backend name {:?}",
@@ -134,6 +151,13 @@ fn registered_backend(name: &str) -> Option<&'static Backend> {
         .iter()
         .chain(EXTENSIONS.get().copied().unwrap_or_default())
         .find(|backend| backend.name == name)
+}
+
+pub(crate) fn hardware_profile(name: &str) -> Option<&'static ProfileRegistration> {
+    match &registered_backend(name)?.plant {
+        BackendPlant::Powered(hardware) => hardware.profile.as_ref(),
+        BackendPlant::ObservationOnly { .. } => None,
+    }
 }
 
 pub(crate) fn profile_backend(

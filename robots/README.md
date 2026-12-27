@@ -21,8 +21,9 @@ selects a group inside the profile.
   [serve observations](../docs/external-observation.md) on Unix.
 - **Powered hardware** — Implement [`HardwareDriver`](../controller/src/hardware.rs)
   and [link it into your executable](../docs/controller.md#adding-an-arm-backend).
-  The turntable shows registration. Use SO-101 for an example of physical
-  device access, startup checks and recovery.
+  The turntable shows how to register a typed
+  [`HardwareProfile`](../controller/src/hardware/profile.rs) with the driver.
+  See SO-101 for device access, startup checks and recovery.
 
 Check `describe_robot()` for supported goals and verify
 [live measurements](../examples/python/README.md#read-robot-state) against

@@ -256,7 +256,7 @@ fn registry_selection_produces_the_arm_config_without_manual_port_or_calibration
         &profile,
         "arm",
         JointLimitSource::Calibration,
-        calibration_root.path(),
+        Some(calibration_root.path()),
     )
     .unwrap();
     let hardware = hebbian_rua_so101::config::settings(&config).unwrap();
@@ -334,7 +334,7 @@ fn native_setup_routes_scrambled_calibration_to_the_physical_joints() {
         &profile,
         "arm",
         JointLimitSource::Calibration,
-        calibration_root.path(),
+        Some(calibration_root.path()),
     )
     .unwrap();
     let hardware = hebbian_rua_so101::config::settings(&config).unwrap();

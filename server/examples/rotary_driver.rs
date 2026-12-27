@@ -1,11 +1,13 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_loop::TrajectoryTracking;
 use hebbian_rua_controller::guard::GuardedControlGroup;
+use hebbian_rua_controller::hardware::profile::{HardwareProfile, ProfileGroup, ResolvedHardware};
 use hebbian_rua_controller::plant::{Feedback, Plant, PlantWritePermit, RecoveryObservation};
 use hebbian_rua_server::{Backend, HardwareDriver, ServerExtensions, run_server_cli};
+use serde::{Deserialize, Serialize};
 
-static DRIVERS: &[Backend] = &[Backend::powered::<SoftwareTurntable>()];
+static DRIVERS: &[Backend] = &[Backend::profiled::<TurntableProfile>()];
 
 fn main() -> Result<()> {
     run_server_cli(ServerExtensions {
@@ -14,12 +16,60 @@ fn main() -> Result<()> {
     })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurntableProfile {
+    initial_degrees: f64,
+    travel_degrees: [f64; 2],
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurntableSettings {
+    initial_radians: f64,
+}
+
+impl HardwareProfile for TurntableProfile {
+    type Driver = SoftwareTurntable;
+    type Settings = TurntableSettings;
+
+    fn resolve(&self, _: &ProfileGroup<'_>) -> Result<ResolvedHardware<Self::Settings>> {
+        let [lower, upper] = self.travel_degrees.map(f64::to_radians);
+        Ok(ResolvedHardware {
+            settings: TurntableSettings {
+                initial_radians: self.initial_degrees.to_radians(),
+            },
+            calibrated_limits: Some(vec![(lower, upper)]),
+        })
+    }
+}
+
 // CONSTRAINT: This software device exists only while its owner runs. A physical
 // driver must read the actual torque and position when the guard reopens it.
-#[derive(Default)]
 struct SoftwareTurntable {
     angle: f64,
     powered: bool,
+}
+
+impl TurntableSettings {
+    fn from_config(config: &ControllerConfig) -> Result<Self> {
+        let backend = config
+            .backend
+            .as_ref()
+            .context("Missing turntable settings")?;
+        let settings = Self::deserialize(&backend.settings)?;
+        ensure!(
+            config.joint_count == 1
+                && config.driven_joints == ["rotation"]
+                && config.gripper.is_none(),
+            "Expected a single rotation joint"
+        );
+        ensure!(
+            (config.lower_limits[0]..=config.upper_limits[0]).contains(&settings.initial_radians),
+            "Initial angle outside turntable travel"
+        );
+        Ok(settings)
+    }
 }
 
 impl HardwareDriver for SoftwareTurntable {
@@ -27,15 +77,14 @@ impl HardwareDriver for SoftwareTurntable {
     const TRACKING: TrajectoryTracking = TrajectoryTracking::Unadjusted;
 
     fn validate(config: &ControllerConfig) -> Result<()> {
-        ensure!(
-            config.driven_joints == ["rotation"] && config.gripper.is_none(),
-            "Expected a single rotation joint"
-        );
-        Ok(())
+        TurntableSettings::from_config(config).map(drop)
     }
 
-    fn open(_: &ControllerConfig) -> Result<Self> {
-        Ok(Self::default())
+    fn open(config: &ControllerConfig) -> Result<Self> {
+        Ok(Self {
+            angle: TurntableSettings::from_config(config)?.initial_radians,
+            powered: false,
+        })
     }
 
     fn inspect(config: &ControllerConfig) -> Result<()> {

@@ -156,14 +156,14 @@ pub(super) fn configured_control_group(
             so101_config_directory: control_group.so101_config_directory.clone(),
         };
         let (robot, snapshot) = selection.registered_remote_profile(profiles.profile_directory)?;
-        profile::controller_config_input(&robot, "arm", joint_limits, snapshot.path())?
+        profile::controller_config_input(&robot, "arm", joint_limits, Some(snapshot.path()))?
     } else {
         let robot = profiles.load(control_group)?;
         let mut input = profile::controller_config_input(
             &robot,
             &control_group.profile_control_group,
             joint_limits,
-            &hebbian_rua_so101::calibration::lerobot_calibration_root(),
+            None,
         )?;
         if control_group.mirror_so101_serial.is_some()
             || control_group.so101_config_directory.is_some()

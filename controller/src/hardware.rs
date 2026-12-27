@@ -1,5 +1,7 @@
 //! Implement a powered driver without depending on the RUA server.
 
+pub mod profile;
+
 use hdrhistogram::Histogram;
 
 use crate::config::ControllerConfig;

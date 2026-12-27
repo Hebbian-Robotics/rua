@@ -1,5 +1,6 @@
 mod controller_config;
 pub mod discovery;
+mod hardware;
 mod robot_assembly;
 
 use std::collections::{BTreeMap, HashSet};
@@ -9,11 +10,10 @@ use anyhow::{Context, bail, ensure};
 use hebbian_contracts::{BasePose, ControllerKind, EffortUnit, JawClosingAxis, PolicyKind};
 use serde::Deserialize;
 
-use hebbian_rua_so101::settings::FeetechSettings;
-
 pub use controller_config::{
     JointLimitSource, controller_config, controller_config_input, urdf_joint_limits,
 };
+pub use hardware::HardwareSettings;
 pub use hebbian_contracts::{EnableChecks, GuardConfig as GuardTiming};
 
 // CONSTRAINT: A descriptive per-joint reference; it never commands motion or proves support.
@@ -149,17 +149,9 @@ impl Default for SurfaceGuardSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DriverKind {
-    Feetech,
-    Simulator,
-    Backend,
-}
-
 #[derive(Debug, Clone)]
 pub enum Driver {
-    Feetech(Box<FeetechSettings>),
+    Hardware(HardwareSettings),
     Simulator,
     Backend(BTreeMap<String, hebbian_contracts::BackendConfig>),
 }
@@ -173,8 +165,11 @@ fn group_prefixed() -> UrdfNaming {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ProfileTables {
+    driver: String,
+    // INVARIANT: Decode shared fields first so a driver cannot consume a safety setting.
+    #[serde(flatten)]
+    driver_sections: toml::Table,
     name: String,
     #[serde(default)]
     description: String,
@@ -189,9 +184,6 @@ struct ProfileTables {
     controller: Option<ControllerKind>,
     #[serde(default)]
     policy: Option<PolicySettings>,
-    driver: DriverKind,
-    #[serde(default)]
-    backends: BTreeMap<String, hebbian_contracts::BackendConfig>,
     control_groups: Vec<String>,
     urdf: PathBuf,
     #[serde(default = "group_prefixed")]
@@ -218,8 +210,6 @@ struct ProfileTables {
     surface_guard: SurfaceGuardSettings,
     #[serde(default)]
     gripper: Option<GripperSettings>,
-    #[serde(default)]
-    feetech: Option<FeetechSettings>,
 }
 
 #[derive(Debug, Clone)]
@@ -284,14 +274,6 @@ impl RobotProfile {
         self.tool_frame
             .as_ref()
             .map(|tool| self.urdf_name(control_group, &tool.link))
-    }
-
-    #[must_use]
-    pub fn feetech(&self) -> Option<&FeetechSettings> {
-        match &self.driver {
-            Driver::Feetech(settings) => Some(settings),
-            Driver::Simulator | Driver::Backend(_) => None,
-        }
     }
 }
 
@@ -415,17 +397,16 @@ fn profile_tables(directory: &Path, name: &str, depth: usize) -> anyhow::Result<
         .with_context(|| format!("Cannot read the profile {}", path.display()))?;
     let mut tables: toml::Table =
         toml::from_str(&text).with_context(|| format!("Cannot parse {}", path.display()))?;
-    if requested_path.is_absolute() || path.parent() != Some(directory) {
-        let local_directory = path
-            .parent()
-            .context("Profile file has no parent directory")?;
-        resolve_local_asset(&mut tables, "urdf", local_directory);
-        if let Some(toml::Value::Table(policy)) = tables.get_mut("policy") {
-            resolve_local_asset(policy, "onnx", local_directory);
-        }
-        if let Some(toml::Value::Table(model)) = tables.get_mut("robot_assembly") {
-            resolve_local_asset(model, "manifest", local_directory);
-        }
+    // WHY: Resolve assets before merging so inherited paths stay relative to their own file.
+    let local_directory = path
+        .parent()
+        .context("Profile file has no parent directory")?;
+    resolve_local_asset(&mut tables, "urdf", local_directory);
+    if let Some(toml::Value::Table(policy)) = tables.get_mut("policy") {
+        resolve_local_asset(policy, "onnx", local_directory);
+    }
+    if let Some(toml::Value::Table(model)) = tables.get_mut("robot_assembly") {
+        resolve_local_asset(model, "manifest", local_directory);
     }
     let bases = match tables.remove("extends") {
         None => Vec::new(),
@@ -477,13 +458,11 @@ pub fn load_robot_profile_with_fragments(
     for fragment in fragments {
         merge_tables(&mut tables, profile_tables(directory, fragment, 0)?)?;
     }
-    let repository_root = directory.parent().unwrap_or(Path::new("."));
-    robot_assembly::apply_robot_assembly(&mut tables, repository_root)
-        .with_context(|| format!("Profile {name}"))?;
+    robot_assembly::apply_robot_assembly(&mut tables).with_context(|| format!("Profile {name}"))?;
     let parsed: ProfileTables = toml::Value::Table(tables)
         .try_into()
         .with_context(|| format!("Profile {name} does not match the profile schema"))?;
-    let profile = validated(parsed, repository_root).with_context(|| format!("Profile {name}"))?;
+    let profile = validated(parsed).with_context(|| format!("Profile {name}"))?;
     Ok(profile)
 }
 
@@ -560,14 +539,6 @@ fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn resolve(repository_root: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_owned()
-    } else {
-        repository_root.join(path)
-    }
-}
-
 fn check_rest_reference(tables: &ProfileTables) -> anyhow::Result<()> {
     let joint_count = tables.joint_names.len();
     if let Some(reference) = &tables.rest_reference {
@@ -632,56 +603,6 @@ pub fn validate_control_group_names<'a>(
     Ok(())
 }
 
-fn validate_driver(tables: &mut ProfileTables) -> anyhow::Result<Driver> {
-    ensure!(
-        tables.driver == DriverKind::Backend || tables.backends.is_empty(),
-        "[backends] requires driver = \"backend\""
-    );
-    let uses_feetech = tables.driver == DriverKind::Feetech
-        || tables
-            .backends
-            .values()
-            .any(|backend| backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME);
-    ensure!(
-        !uses_feetech || tables.tool_frame.is_some(),
-        "Feetech profiles require a tool_frame"
-    );
-    ensure!(
-        !uses_feetech || tables.effort.unit == EffortUnit::PercentOfRatedLoad,
-        "Feetech effort limits must use percent_of_rated_load"
-    );
-    let driver = match (tables.driver, &tables.feetech) {
-        (DriverKind::Simulator, None) => Driver::Simulator,
-        (DriverKind::Feetech, Some(settings)) => {
-            settings.validate_profile_mapping(
-                &tables.control_groups,
-                tables.joint_names.len(),
-                tables.gripper.is_some(),
-            )?;
-            Driver::Feetech(Box::new(settings.clone()))
-        }
-        (DriverKind::Feetech, None) => bail!("A Feetech profile needs a [feetech] section"),
-        (DriverKind::Simulator, Some(_)) => {
-            bail!("A simulator profile must not contain [feetech] settings")
-        }
-        (DriverKind::Backend, None) => {
-            ensure!(
-                tables.backends.len() == tables.control_groups.len()
-                    && tables
-                        .control_groups
-                        .iter()
-                        .all(|control_group| tables.backends.contains_key(control_group)),
-                "[backends] must configure exactly the control groups listed in the profile"
-            );
-            Driver::Backend(std::mem::take(&mut tables.backends))
-        }
-        (DriverKind::Backend, Some(_)) => {
-            bail!("A profile with driver = \"backend\" must not contain [feetech] settings")
-        }
-    };
-    Ok(driver)
-}
-
 fn validated_power_settings(
     driver: &Driver,
     enable: Option<EnableChecks>,
@@ -693,7 +614,7 @@ fn validated_power_settings(
             // ROBOT-SAFETY: An observer in the same profile cannot waive another
             // group's enable checks or independent guard.
             let required = match driver {
-                Driver::Feetech(_) => true,
+                Driver::Hardware(_) => true,
                 Driver::Simulator => false,
                 Driver::Backend(backends) => backends
                     .values()
@@ -758,7 +679,11 @@ fn validated_tool_frame(
     }))
 }
 
-fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Result<RobotProfile> {
+fn validated(mut tables: ProfileTables) -> anyhow::Result<RobotProfile> {
+    let driver = Driver::parse(&tables.driver, &mut tables.driver_sections)?;
+    if let Some(key) = tables.driver_sections.keys().next() {
+        anyhow::bail!("unknown field `{key}`");
+    }
     let joint_count = tables.joint_names.len();
     ensure!(
         !tables.control_groups.is_empty() && joint_count > 0,
@@ -793,7 +718,7 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
         );
     }
     check_limits(&tables)?;
-    let driver = validate_driver(&mut tables)?;
+    driver.validate(&tables)?;
     let power_settings = validated_power_settings(&driver, tables.enable, tables.guard)?;
     let mut motion = tables.motion;
     let mut control = tables.control;
@@ -808,10 +733,7 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
                 !tables.base_poses.is_empty(),
             )?;
             motion.max_joint_speed = policy.max_joint_speed;
-            Some(PolicySettings {
-                onnx: policy.onnx.map(|onnx| resolve(repository_root, &onnx)),
-                ..policy
-            })
+            Some(policy)
         }
         (ControllerKind::Policy, None) => bail!("Learned control requires a [policy] section"),
     };
@@ -826,7 +748,7 @@ fn validated(mut tables: ProfileTables, repository_root: &Path) -> anyhow::Resul
         policy,
         driver,
         control_groups: tables.control_groups,
-        urdf: resolve(repository_root, &tables.urdf),
+        urdf: tables.urdf,
         urdf_naming: tables.urdf_naming,
         cameras: tables.cameras,
         usb_cameras: BTreeMap::new(),

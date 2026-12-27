@@ -265,7 +265,7 @@ fn a_feetech_arm_takes_its_limits_and_motors_from_its_calibration() {
         &profile,
         "arm",
         JointLimitSource::Calibration,
-        &calibration_root,
+        Some(&calibration_root),
     )
     .unwrap();
     // INVARIANT: Steps 1023..3071 around the 2047 homing pose are -1/4 .. +1/4 turn.
@@ -306,7 +306,6 @@ settings = { endpoint = "SECOND" }
 
 #[test]
 fn omitting_hardware_sections_preserves_simulator_and_observer_configs() -> anyhow::Result<()> {
-    let directory = tempfile::tempdir()?;
     for mut tables in [
         profile_tables(&bundled_profiles(), "so101-sim-only-no-real-arm", 0)?,
         observer_profile_tables()?,
@@ -317,7 +316,7 @@ fn omitting_hardware_sections_preserves_simulator_and_observer_configs() -> anyh
         let omitted = load_profile_tables(&tables)?;
         for group in &inherited.control_groups {
             let resolve = |profile: &RobotProfile| {
-                controller_config(profile, group, JointLimitSource::Urdf, directory.path())
+                controller_config(profile, group, JointLimitSource::Urdf, None)
             };
             let config = resolve(&omitted)?;
             assert!(config.enable_checks.is_none() && config.guard.is_none());
@@ -340,7 +339,7 @@ fn one_powered_or_unknown_backend_requires_both_sections_for_the_profile() -> an
             profile,
             group,
             JointLimitSource::Calibration,
-            directory.path(),
+            Some(directory.path()),
         )
     };
     let hardware = resolve(&load_profile_tables(&feetech)?, "arm")?;
@@ -440,7 +439,7 @@ settings = { endpoint = "SENSOR" }
                 &model,
                 "arm",
                 JointLimitSource::Calibration,
-                directory.path(),
+                Some(directory.path()),
             )?,
             config_path: directory.path().join(format!("{name}.json")),
             adapter_serial: None,
@@ -480,7 +479,7 @@ fn configuration_id_ignores_json_formatting_but_tracks_motor_calibration() -> an
         &profile,
         "arm",
         JointLimitSource::Calibration,
-        directory.path(),
+        Some(directory.path()),
     )?;
     let path = directory.path().join("arm.json");
     let control_groups = [("arm".to_owned(), path.clone())];
@@ -504,7 +503,7 @@ fn a_feetech_arm_without_its_calibration_is_refused() {
         &profile,
         "arm",
         JointLimitSource::Urdf,
-        &scratch_directory(),
+        Some(&scratch_directory()),
     )
     .unwrap_err();
     assert!(format!("{error:#}").contains("calibration"), "{error:#}");
@@ -513,15 +512,7 @@ fn a_feetech_arm_without_its_calibration_is_refused() {
 #[test]
 fn an_unknown_control_group_is_refused() {
     let profile = load_robot_profile(&bundled_profiles(), "so101").unwrap();
-    assert!(
-        controller_config(
-            &profile,
-            "nobody",
-            JointLimitSource::Urdf,
-            &scratch_directory()
-        )
-        .is_err()
-    );
+    assert!(controller_config(&profile, "nobody", JointLimitSource::Urdf, None).is_err());
 }
 
 #[test]
@@ -621,13 +612,8 @@ fn a_joint_only_profile_still_validates_urdf_joint_types_without_collision_guard
     let model = include_str!("../../../examples/rotary_joint/turntable.urdf");
     let load = |joint_type| {
         std::fs::write(&model_path, model.replace("revolute", joint_type))?;
-        let profile = load_robot_profile(&bundled_profiles(), profile_path.to_str().unwrap())?;
-        let config = controller_config(
-            &profile,
-            "turntable",
-            JointLimitSource::Urdf,
-            directory.path(),
-        )?;
+        let profile = load_robot_profile(directory.path(), "turntable")?;
+        let config = controller_config(&profile, "turntable", JointLimitSource::Urdf, None)?;
         Planner::for_control_group(&config)
     };
     assert!(load("revolute").unwrap().is_some());
@@ -640,15 +626,7 @@ fn an_external_simulator_needs_no_engine_or_hardware_settings() {
     let profile = load_robot_profile(&bundled_profiles(), "so101-sim-only-no-real-arm").unwrap();
     assert!(matches!(profile.driver, Driver::Simulator));
     assert!(profile.feetech().is_none());
-    assert!(
-        controller_config(
-            &profile,
-            "arm",
-            JointLimitSource::Urdf,
-            &scratch_directory()
-        )
-        .is_ok()
-    );
+    assert!(controller_config(&profile, "arm", JointLimitSource::Urdf, None).is_ok());
 }
 
 #[test]
@@ -669,7 +647,7 @@ force_fraction = 0.2
     )
     .unwrap();
     let profile = load_robot_profile(&bundled_profiles(), profile_path.to_str().unwrap()).unwrap();
-    let config = controller_config(&profile, "arm", JointLimitSource::Urdf, &directory).unwrap();
+    let config = controller_config(&profile, "arm", JointLimitSource::Urdf, None).unwrap();
     assert_eq!(config.effort_unit(), Some(EffortUnit::NewtonMetres));
     assert!(config.reported_load_percent_per_radian_of_lead.is_none());
     let resolved = serde_json::to_value(config).unwrap();

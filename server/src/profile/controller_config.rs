@@ -8,6 +8,7 @@ use hebbian_rua_controller::config::{
     ControllerConfig, ControllerConfigInput, GripperLimits, MotionLimits, PolicyConfig,
     SelfCollisionConfig,
 };
+use hebbian_rua_controller::hardware::profile::ProfileGroup;
 
 const STREAM_GOAL_TIMEOUT_SECONDS: f64 = 0.5;
 
@@ -83,7 +84,7 @@ pub fn controller_config(
     profile: &RobotProfile,
     control_group: &str,
     joint_limits: JointLimitSource,
-    calibration_root: &Path,
+    calibration_root: Option<&Path>,
 ) -> anyhow::Result<ControllerConfig> {
     ControllerConfig::try_from(controller_config_input(
         profile,
@@ -108,7 +109,7 @@ fn resolve_driver(
     profile: &RobotProfile,
     control_group: &str,
     joint_limits: JointLimitSource,
-    calibration_root: &Path,
+    calibration_root: Option<&Path>,
 ) -> anyhow::Result<ResolvedDriver> {
     ensure!(
         profile
@@ -129,22 +130,23 @@ fn resolve_driver(
             let backend = crate::controller_backend::profile_backend(backend, profile.effort.unit)?;
             (Some(backend), model_limits()?)
         }
-        Driver::Feetech(settings) => {
-            // INVARIANT: Hardware limits and motor settings come from one calibration read.
-            let calibrated = hebbian_rua_so101::config::calibrated_backend(
-                profile
+        Driver::Hardware(settings) => {
+            let resolved = settings.resolve(&ProfileGroup {
+                name: control_group,
+                joint_names: &profile.joint_names,
+                gripper_force_fraction: profile
                     .gripper
                     .as_ref()
                     .map(|gripper| gripper.force_fraction),
-                settings,
-                control_group,
                 calibration_root,
-            )?;
-            let limits = match joint_limits {
-                JointLimitSource::Calibration => calibrated.joint_limits,
-                JointLimitSource::Urdf => model_limits()?,
+            })?;
+            let limits = match (joint_limits, resolved.calibrated_limits) {
+                (JointLimitSource::Calibration, Some(limits)) => limits,
+                (JointLimitSource::Urdf, _) | (JointLimitSource::Calibration, None) => {
+                    model_limits()?
+                }
             };
-            (Some(calibrated.backend), limits)
+            (Some(resolved.settings), limits)
         }
     };
     Ok(ResolvedDriver { backend, limits })
@@ -154,7 +156,7 @@ pub fn controller_config_input(
     profile: &RobotProfile,
     control_group: &str,
     joint_limits: JointLimitSource,
-    calibration_root: &Path,
+    calibration_root: Option<&Path>,
 ) -> anyhow::Result<ControllerConfigInput> {
     let ResolvedDriver { backend, limits } =
         resolve_driver(profile, control_group, joint_limits, calibration_root)?;
