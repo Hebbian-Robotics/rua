@@ -179,6 +179,7 @@ impl TraceWriter {
         directory: &Path,
         group: &str,
         config: &crate::config::ControllerConfig,
+        measured_unit: Option<hebbian_contracts::EffortUnit>,
     ) -> anyhow::Result<Self> {
         let mut metadata = BTreeMap::from([
             (
@@ -188,7 +189,7 @@ impl TraceWriter {
             ("control_group".into(), group.to_owned()),
             ("schema".into(), "rua.motor_cycle.v1".into()),
         ]);
-        if let Some(unit) = config.effort_unit() {
+        if let Some(unit) = measured_unit.or_else(|| config.effort_unit()) {
             metadata.insert(
                 "effort_unit".into(),
                 serde_json::from_value(serde_json::to_value(unit)?)?,

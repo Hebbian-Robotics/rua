@@ -168,3 +168,63 @@ async fn large_trace_archives_accept_new_segments_and_preserve_retries()
     assert_eq!(archive.files().await?.len(), 3);
     Ok(())
 }
+
+#[derive(Debug)]
+struct ReceiptDirectory(std::path::PathBuf);
+
+#[async_trait::async_trait]
+impl recordings::ArchiveObserver for ReceiptDirectory {
+    async fn stored(&self, receipt: recordings::ArchiveReceipt<'_>) -> std::io::Result<()> {
+        let name = match receipt.entry {
+            recordings::ArchiveEntry::Recording(name) => name.to_owned(),
+            recordings::ArchiveEntry::Trace { id, .. } => id,
+        };
+        tokio::fs::write(
+            self.0.join(name),
+            format!("{} {} {}", receipt.key, receipt.size_bytes, receipt.sha256),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn archive_retries_restore_missing_receipts_before_acknowledging()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use sha2::{Digest, Sha256};
+    let objects = tempfile::tempdir()?;
+    let spool = tempfile::tempdir()?;
+    let receipts = spool.path().join("receipts");
+    let store = Arc::new(LocalFileSystem::new_with_prefix(objects.path())?);
+    let archive = RecordingArchive::new(store, "staging/groups/left")?
+        .with_observer(Arc::new(ReceiptDirectory(receipts.clone())));
+    let file = spool.path().join("capture.mcap");
+    mcap::Writer::new(std::fs::File::create(&file)?)?.finish()?;
+    let bytes = std::fs::read(&file)?;
+    let digest = hex::encode(Sha256::digest(&bytes));
+    assert!(archive.upload("take", &file).await.is_err());
+    assert!(
+        archive
+            .traces()
+            .upload("arm", &digest, &file)
+            .await
+            .is_err()
+    );
+    std::fs::create_dir(&receipts)?;
+    archive.upload("take", &file).await?;
+    archive.traces().upload("arm", &digest, &file).await?;
+    assert_eq!(
+        std::fs::read_to_string(receipts.join("take"))?,
+        format!(
+            "staging/groups/left/recordings/take/recording.mcap {} {digest}",
+            bytes.len()
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(receipts.join(format!("archive-arm-m{digest}")))?,
+        format!(
+            "staging/groups/left/traces/arm/controller-{digest}-trace.mcap {} {digest}",
+            bytes.len()
+        )
+    );
+    Ok(())
+}

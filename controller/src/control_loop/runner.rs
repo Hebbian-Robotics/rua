@@ -133,7 +133,7 @@ pub(super) fn runner_for<'a, P: Plant>(
 ) -> Result<Runner<'a, P>, Box<Report>> {
     let mut report = Report::empty();
     let trace = match trace_directory
-        .map(|directory| TraceWriter::open(directory, name, config))
+        .map(|directory| TraceWriter::open(directory, name, config, plant.effort_unit()))
         .transpose()
     {
         Ok(trace) => trace,
