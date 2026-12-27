@@ -27,10 +27,8 @@ and control robots through typed jobs.</p>
   </a>
 </p>
 
-Agents observe the robot and submit **typed jobs** to the RUA server. The
-compiler checks a job and produces an **immutable compiled job**. The runtime
-uses live robot feedback to check and execute each step. Every run produces
-an **execution trace**.
+Agents use RUA to discover what a robot can do, request actions through
+**typed jobs**, and check what happened using camera images and robot feedback.
 
 Use the Python, TypeScript, or Rust SDK with your own model and agent loop, or
 start with the examples for OpenAI, Claude, and Gemini.
@@ -81,24 +79,39 @@ See the [CLI installation guide](cli/README.md#install-and-run-the-cli) for othe
 
 ## How it works
 
-RUA separates robot control into three levels. The agent plans the task,
-the runtime executes jobs, and the motor controller moves the arm. The agent
-uses camera feeds and job outcomes to decide what to do next.
+### Design direction
+
+We want better agents to make existing robots more capable, and new robots
+to work with the agents people already use.
+
+In that future, the **agent** interprets what it sees and chooses the next
+action (System 1). It also plans the task and revises the plan when something
+goes wrong (System 2).
+
+**Robot developers** implement the real-time control that carries out each
+action (System 0). One arm might use inverse kinematics to reach a target.
+Another might use a learned controller.
+
+**RUA** provides the common interface. A developer should be able to expose
+a robot's capabilities once, across agent frameworks. An agent could then
+use the same tools to give either arm a target and check where its gripper
+actually ended up.
 
 ### Example: Sorting defective nuts
 
-[![Watch the sorting demo. System 2 plans the task, System 1 executes jobs, and System 0 controls motion. Camera feeds and task progress return to the planner.](docs/images/rua-control.svg)][sorting-demo]
+[![Watch the sorting demo. The agent chooses an action, RUA checks and coordinates the job, and the controller moves the arm. Camera images and job outcomes return to the agent.](docs/images/rua-control.svg)][sorting-demo]
 
 [sorting-demo]: https://hebbianrobotics.com/videos/nut-sorting-16x.mp4
 
-The agent identifies a defective nut in the camera feed and submits a
-**typed job** to reach for it and close the gripper. It can then inspect
-the grasp before asking the arm to lift.
+In the demo, the agent spots a defective nut and submits a job to
+reach for it and close the gripper. The compiler checks the job and produces
+an **immutable compiled job**. The runtime checks each step against live
+feedback before the controller moves the arm.
 
-The compiler checks the job and produces an **immutable compiled job**.
-The runtime checks each step against live robot feedback, and the controller
-uses measured arm state to carry out the motion. The viewer combines the
-agent’s decisions with the **execution trace** to replay the task.
+The controller reports how far the gripper closed. The agent can use that
+measurement and a fresh camera image to decide whether to lift or try again.
+The viewer combines the agent's decisions with the **execution trace** to
+replay the task.
 
 ## Build an agent
 
@@ -138,14 +151,10 @@ automatically compacts the conversation as it grows. The
 for OpenAI, Claude and Gemini.
 Choose what reaches the model with [output formatters](docs/model-output.md).
 
-RUA compiles jobs automatically. The Robot Use Compiler checks and
-translates the requested actions. The Robot Use Runtime prepares each step
-against live robot state and admits it for execution. Advanced users can
-[compile and inspect before running](docs/control-model.md#compile-before-running).
-See [how execution works](docs/architecture.md#job-system-compiler-and-runtime).
-
-See [write your own loop](docs/write-your-own-loop.md) for more on robot tools,
-observations and execution.
+RUA compiles jobs automatically. You can also
+[inspect a compiled job before running it](docs/control-model.md#compile-before-running).
+See [how execution works](docs/architecture.md#job-system-compiler-and-runtime)
+or [write your own loop](docs/write-your-own-loop.md).
 
 ## In this checkout
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1040" height="392" viewBox="0 0 1040 392" role="img" aria-labelledby="title description">
   <title id="title">Closed-loop robot control example — sorting defective nuts</title>
-  <desc id="description">The planner sends jobs to the compiler and runtime. The motor controller moves the arm. Camera feeds and task progress return to the planner.</desc>
+  <desc id="description">The agent picks a defective nut to remove. RUA checks the job and coordinates the reach and grasp. The robot controller drives the arm and gripper. Camera images and job outcomes return to the agent.</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="12" refX="8" refY="6" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M2 1 8 6 2 11" fill="none" stroke="#ddd" stroke-width="1.8"/>
@@ -26,25 +26,27 @@
     </g>
     <g text-anchor="middle">
       <g font-size="15" font-weight="bold" letter-spacing="2" fill="#b8cae1">
-        <text x="133" y="177">SYSTEM 2</text>
-        <text x="385" y="177">SYSTEM 1</text>
-        <text x="637" y="177">SYSTEM 0</text>
+        <text x="133" y="177">AGENT</text>
+        <text x="385" y="177">RUA</text>
+        <text x="637" y="177">ROBOT CONTROLLER</text>
       </g>
       <g font-size="21" font-weight="bold">
-        <text x="133" y="215">Task planning</text>
-        <text x="385" y="215">Job execution</text>
-        <text x="637" y="215">Motion control</text>
+        <text x="133" y="215">Choose an action</text>
+        <text x="385" y="215">Check the job</text>
+        <text x="637" y="215">Control motion</text>
         <text x="898" y="144" font-size="19">Environment &amp; sensing</text>
       </g>
       <g fill="#d0d0d0">
-        <text x="133" y="253">Claude, GPT, Gemini</text>
-        <text x="385" y="253">Compiler &amp; runtime</text>
-        <text x="637" y="249">AI-based</text>
-        <text x="637" y="272">motor controller</text>
+        <text x="133" y="249">Spot a defect and</text>
+        <text x="133" y="272">plan the grasp</text>
+        <text x="385" y="249">Coordinate the arm</text>
+        <text x="385" y="272">and gripper</text>
+        <text x="637" y="249">Adjust motor targets</text>
+        <text x="637" y="272">using feedback</text>
         <text x="898" y="315">Streaming video feeds</text>
       </g>
       <rect x="347" y="336" width="336" height="35" fill="#111"/>
-      <text x="515" y="360">Camera feeds and task progress</text>
+      <text x="515" y="360">Camera images and job outcomes</text>
     </g>
   </g>
   <!-- Frame at 3.5 seconds from the landing page's nut-sorting-16x.mp4. -->
