@@ -202,7 +202,7 @@ def server_process(
     executable: Path,
     *extra_arguments: str,
     profile: Path = MUJOCO_PROFILE,
-    mode: Literal["stand_in", "simulator"] = "stand_in",
+    mode: Literal["stand_in", "simulator", "hardware"] = "stand_in",
     control_groups: tuple[str, ...] = (CONTROL_GROUP,),
     http_address: str = "127.0.0.1:0",
     work_directory: Path | None = None,

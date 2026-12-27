@@ -12,12 +12,14 @@ pub type RecordingArchiveFactory =
 
 #[derive(Default)]
 pub struct ServerExtensions {
+    pub backends: &'static [crate::Backend],
     pub workspace_catalog: Option<WorkspaceCatalogFactory>,
     pub workspace_identity: Option<WorkspaceIdentityFactory>,
     pub recording_archive: Option<RecordingArchiveFactory>,
 }
 
 pub fn run_server_cli(extensions: ServerExtensions) -> anyhow::Result<()> {
+    crate::controller_backend::install(extensions.backends)?;
     // WHY: Tonic needs a default when AWS-LC and ring are both enabled.
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -112,10 +114,13 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
         } => tools::run_guard(&config, controller_pid),
         Command::Schema {
             sim_plant,
+            observation,
             group_configuration,
             ..
         } => {
-            let kind = if sim_plant {
+            let kind = if observation {
+                tools::SchemaKind::Observation
+            } else if sim_plant {
                 tools::SchemaKind::SimPlant
             } else if group_configuration {
                 tools::SchemaKind::GroupConfiguration

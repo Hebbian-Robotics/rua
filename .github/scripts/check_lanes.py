@@ -80,6 +80,7 @@ FILE_LANES = {
     "schemas/robot-tools.json": WIRE_CONTRACT_LANES | {"documentation"},
     "kubb.config.ts": TYPESCRIPT_LANES | {"contracts"},
     "vite.config.ts": TYPESCRIPT_LANES,
+    "hebbian_rua/adapters/contract.py": WIRE_CONTRACT_LANES,
     "hebbian_rua/simulator/contract.py": WIRE_CONTRACT_LANES,
 }
 

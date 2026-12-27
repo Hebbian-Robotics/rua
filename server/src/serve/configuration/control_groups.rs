@@ -228,29 +228,28 @@ pub(super) fn validate_controller_members(
 ) -> anyhow::Result<()> {
     // ROBOT-SAFETY: A stand-in can command an observer profile. A remote controller
     // can run a different backend build. Only local observers prove the whole loop is passive.
-    let observers_only =
-        match plant {
-            ControlGroupPlant::Hardware => {
-                crate::controller_backend::HardwareBindings::resolve(control_groups)
-                    .with_context(|| format!("Controller {name}"))?
-                    .access()
-                    == PlantAccess::ObservationOnly
-            }
-            ControlGroupPlant::StandIn
-            | ControlGroupPlant::Simulator(_)
-            | ControlGroupPlant::Remote => {
-                for group in control_groups {
-                    if group.config.backend.as_ref().is_some_and(|backend| {
-                        backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME
-                    }) {
-                        crate::controller_backend::validate_backend(&group.config).with_context(
-                            || format!("Invalid config for control group {}", group.name.as_str()),
-                        )?;
-                    }
+    let observers_only = match plant {
+        ControlGroupPlant::Hardware => {
+            crate::controller_backend::HardwareBindings::resolve(control_groups)
+                .with_context(|| format!("Controller {name}"))?
+                .access()
+                == PlantAccess::ObservationOnly
+        }
+        ControlGroupPlant::StandIn
+        | ControlGroupPlant::Simulator(_)
+        | ControlGroupPlant::Remote => {
+            for group in control_groups {
+                if crate::controller_backend::plant_access(&group.config)
+                    == PlantAccess::Commandable
+                {
+                    crate::controller_backend::validate_backend(&group.config).with_context(
+                        || format!("Invalid config for control group {}", group.name.as_str()),
+                    )?;
                 }
-                false
             }
-        };
+            false
+        }
+    };
     if control_groups.len() > 1 && !observers_only {
         for control_group in control_groups {
             ensure!(

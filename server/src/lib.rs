@@ -6,6 +6,7 @@ pub mod child_process_group;
 mod commands;
 mod companion;
 mod controller_backend;
+pub use controller_backend::{Backend, HardwareDriver};
 pub mod controller_bootstrap;
 mod controller_connection;
 pub mod controller_grpc;

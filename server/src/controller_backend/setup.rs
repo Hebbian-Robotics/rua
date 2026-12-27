@@ -107,6 +107,7 @@ impl PlantOptions {
 
 pub(crate) struct HardwareBindings<'a> {
     groups: Vec<(&'a ConfiguredControlGroup, &'static Backend)>,
+    access: PlantAccess,
 }
 
 impl<'a> HardwareBindings<'a> {
@@ -122,26 +123,21 @@ impl<'a> HardwareBindings<'a> {
                 Ok((control_group, backend))
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let bindings = Self { groups };
+        let (_, first) = groups
+            .first()
+            .context("At least one control group is required")?;
+        let access = first.access();
         // ROBOT-SAFETY: An external observer's timing and measurements cannot
         // participate in powered control or collision checks for powered devices.
         ensure!(
-            bindings.access() == PlantAccess::ObservationOnly
-                || !bindings
-                    .groups
-                    .iter()
-                    .any(|(_, backend)| backend.is_independent_observer()),
+            groups.iter().all(|(_, backend)| backend.access() == access),
             "External observations cannot share a controller with powered devices"
         );
-        Ok(bindings)
+        Ok(Self { groups, access })
     }
 
     pub(crate) fn access(&self) -> PlantAccess {
-        if self.groups.iter().any(|(_, backend)| backend.is_powered()) {
-            PlantAccess::Commandable
-        } else {
-            PlantAccess::ObservationOnly
-        }
+        self.access
     }
 }
 

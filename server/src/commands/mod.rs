@@ -117,8 +117,7 @@ pub(crate) enum Command {
         #[arg(long, env = "HEBBIAN_MEDIA")]
         media_executable: Option<PathBuf>,
     },
-    /// Check the servos against the profile and print one reading, with torque
-    /// untouched.
+    /// Inspect the configured hardware without changing torque.
     CheckControlGroup {
         #[arg(long)]
         config: PathBuf,
@@ -148,11 +147,13 @@ pub(crate) enum Command {
         #[arg(long)]
         controller_pid: u32,
     },
-    /// Write the server's `OpenAPI` document to stdout, or the simulator socket schema.
+    /// Write a server or adapter schema to stdout.
     #[command(hide = true)]
     Schema {
         #[arg(long, conflicts_with = "openapi")]
         sim_plant: bool,
+        #[arg(long, conflicts_with_all = ["openapi", "sim_plant", "group_configuration"])]
+        observation: bool,
         #[arg(long, conflicts_with_all = ["openapi", "sim_plant"])]
         group_configuration: bool,
         /// The `OpenAPI` 3.1 document: the one description of the server's API.

@@ -145,6 +145,19 @@ async def _command_result(result: Awaitable[object]) -> CommandResult:
     return CommandResult(CommandRecord.model_validate(record))
 
 
+def _source_readings(
+    state: RobotState, control_groups: tuple[str, ...]
+) -> dict[uuid.UUID, dict[str, ControlGroupState]]:
+    groups = {group.control_group: group for group in state.control_groups}
+    readings: dict[uuid.UUID, dict[str, ControlGroupState]] = {}
+    for name in control_groups:
+        group = groups.get(name)
+        if group is None or group.source_frame_id is None:
+            return {}
+        readings.setdefault(group.source_frame_id, {})[name] = group
+    return readings
+
+
 @dataclass(frozen=True)
 class JobRunHandle:
     """An accepted execution identified by a durable job ID."""
@@ -372,6 +385,42 @@ class RuaClient:
                 state = await self.state()
                 if predicate(state):
                     return state
+                await self.wait_for_change(cursor)
+
+    async def wait_for_source_frame(
+        self, *control_groups: str, previous: uuid.UUID | None = None
+    ) -> tuple[ControlGroupState, ...]:
+        """Wait up to 30 seconds for readings with one shared source frame ID.
+
+        Return groups in argument order, skipping the optional previous ID.
+        Measurements can span adjacent updates. Use state() for current interlocks.
+        """
+        requested = set(control_groups)
+        if not requested or len(requested) != len(control_groups) or "" in requested:
+            raise ValueError("Provide one or more distinct control group names")
+
+        prior: dict[uuid.UUID, dict[str, ControlGroupState]] = {}
+        next_cursor = None
+        async with asyncio.timeout(30):
+            while True:
+                cursor = self.change_stamp()
+                state = await self.state()
+                # WHY: A concurrent update leaves the snapshot's cursor ambiguous.
+                if cursor != self.change_stamp():
+                    continue
+                state_count, generation = cursor
+                if cursor != next_cursor:
+                    prior = {}
+                next_cursor = (state_count + 1, generation)
+
+                current = _source_readings(state, control_groups)
+                for frame, readings in current.items():
+                    if frame == previous:
+                        continue
+                    matched = prior.get(frame, {}) | readings
+                    if len(matched) == len(requested):
+                        return tuple(matched[name] for name in control_groups)
+                prior = current
                 await self.wait_for_change(cursor)
 
     async def run_telemetry(self) -> AsyncGenerator[RunUpdate]:

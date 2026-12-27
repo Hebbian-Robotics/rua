@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from hebbian_rua import RuaClient
+from hebbian_rua.adapters import JointAdapter
 from hebbian_rua.client.contract.server_api import (
     CompiledJob,
     ControlGroupState,
@@ -25,7 +26,6 @@ from hebbian_rua.client.contract.server_api import (
     PreparationFailure,
     RejectionReason,
 )
-from hebbian_rua.observation import serve_observations
 
 
 def available_port() -> int:
@@ -241,7 +241,7 @@ def check_live_installation(server_binary: str) -> None:
 
 def main() -> None:
     assert callable(RuaClient)
-    assert callable(serve_observations)
+    assert callable(JointAdapter)
     for command in (
         ["state", "--help"],
         ["debug", "traces", "--help"],

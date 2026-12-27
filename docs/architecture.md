@@ -72,7 +72,7 @@ flowchart TB
     end
 
     Admission -->|"Prepared step and fencing tokens"| Controller["Motor controller process"]
-    Controller -->|"Plant"| Adapter["SO-101 or simulator adapter"]
+    Controller -->|"Plant"| Adapter["Hardware, observation or simulator adapter"]
     Adapter --> Robot["Robot or simulator"]
     Controller -.->|"Control group feedback"| Runtime
     Runtime -.->|"State and command outcomes"| API

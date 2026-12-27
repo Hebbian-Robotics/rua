@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ObservationContract",
+  "type": "object",
+  "properties": {
+    "description": {
+      "$ref": "#/$defs/ObservationDescription"
+    },
+    "hello": {
+      "$ref": "#/$defs/ObservationHello"
+    },
+    "request": {
+      "$ref": "#/$defs/ObservationReadRequest"
+    },
+    "sample": {
+      "$ref": "#/$defs/ObservationSample"
+    }
+  },
+  "required": [
+    "hello",
+    "description",
+    "request",
+    "sample"
+  ],
+  "$defs": {
+    "EffortUnit": {
+      "description": "The units used for the profile's effort feedback and limits.",
+      "type": "string",
+      "enum": [
+        "newton_metres",
+        "percent_of_rated_load"
+      ]
+    },
+    "ObservationDescription": {
+      "type": "object",
+      "properties": {
+        "angle_unit": {
+          "type": "string",
+          "enum": [
+            "radians"
+          ]
+        },
+        "connection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "control_group": {
+          "type": "string"
+        },
+        "effort_unit": {
+          "$ref": "#/$defs/EffortUnit"
+        },
+        "has_gripper": {
+          "type": "boolean"
+        },
+        "joint_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "protocol_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "velocity_unit": {
+          "type": "string",
+          "enum": [
+            "radians_per_second"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "protocol_version",
+        "connection_id",
+        "control_group",
+        "joint_names",
+        "angle_unit",
+        "velocity_unit",
+        "effort_unit",
+        "has_gripper"
+      ]
+    },
+    "ObservationHello": {
+      "type": "object",
+      "properties": {
+        "connection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "protocol_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "protocol_version",
+        "connection_id"
+      ]
+    },
+    "ObservationReadRequest": {
+      "type": "object",
+      "properties": {
+        "connection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "request_id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "connection_id",
+        "request_id"
+      ]
+    },
+    "ObservationSample": {
+      "description": "The controller borrows each raw vector to decode into its existing feedback buffers.",
+      "type": "object",
+      "properties": {
+        "captured_monotonic_ns": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "connection_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "efforts": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "gripper_radians": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "positions_radians": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "request_id": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "source_frame_id": {
+          "description": "One acquisition identified by a source shared across control groups.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "velocities_radians_per_second": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "connection_id",
+        "request_id",
+        "captured_monotonic_ns",
+        "positions_radians",
+        "velocities_radians_per_second",
+        "efforts"
+      ]
+    }
+  }
+}

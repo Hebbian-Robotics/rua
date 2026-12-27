@@ -4,20 +4,17 @@
     reason = "This adapter translates control-loop operations to the standalone hardware driver."
 )]
 
-use std::io::Read;
-use std::path::Path;
-
 use anyhow::ensure;
 
 use crate::plant::{ServoPlant, controller_error};
 use hebbian_rua_controller::config::ControllerConfig;
-use hebbian_rua_controller::guard::{self, GuardOutcome, GuardedControlGroup, GuardedPlant};
+use hebbian_rua_controller::guard::GuardedControlGroup;
 use hebbian_rua_controller::plant::{CommunicationFailure, Feedback, Plant};
 use hebbian_so101::config::FeetechConfig;
 pub use hebbian_so101::driver::BusTiming;
 use hebbian_so101::driver::{SerialBus, SerialPortFailure, Servos, serial_port_failure};
 
-pub type HardwarePlant = GuardedPlant<ServoPlant<SerialBus>>;
+pub type HardwarePlant = ServoPlant<SerialBus>;
 
 fn hardware_bus(config: &ControllerConfig) -> anyhow::Result<FeetechConfig> {
     ensure!(
@@ -70,10 +67,7 @@ pub fn release_hardware(config: &ControllerConfig) -> anyhow::Result<()> {
     open_servos(config)?.release()
 }
 
-pub fn open_hardware_plant(
-    config: &ControllerConfig,
-    config_path: &Path,
-) -> anyhow::Result<HardwarePlant> {
+pub fn open_hardware_plant(config: &ControllerConfig) -> anyhow::Result<HardwarePlant> {
     let servos = open_servos(config).map_err(|error| {
         if serial_port_failure(&error).is_some() {
             let message = error.to_string();
@@ -82,27 +76,12 @@ pub fn open_hardware_plant(
             error
         }
     })?;
-    let guard_config_path = config.guard.as_ref().map(|_| config_path);
-    Ok(GuardedPlant::new(
-        ServoPlant::new(servos),
-        guard_config_path,
-    ))
+    Ok(ServoPlant::new(servos))
 }
 
 #[must_use]
 pub fn hardware_bus_timing(plant: &HardwarePlant) -> &BusTiming {
-    plant.inner().servos.bus().timing()
-}
-
-pub fn run_hardware_guard(
-    config: &ControllerConfig,
-    controller_pid: u32,
-    heartbeats: impl Read + Send + 'static,
-) -> anyhow::Result<GuardOutcome> {
-    let bus = hardware_bus(config)?;
-    guard::guard(config, controller_pid, heartbeats, || {
-        Servos::open(bus.clone()).map(ServoPlant::new)
-    })
+    plant.servos.bus().timing()
 }
 
 impl GuardedControlGroup for ServoPlant<SerialBus> {
@@ -274,7 +253,7 @@ mod tests {
         config["backend"]["settings"]["port"] =
             serde_json::json!(directory.path().join("missing-tty"));
         let config = ControllerConfig::parse(&config.to_string())?;
-        let failure = open_hardware_plant(&config, Path::new("unused-config.json"))
+        let failure = open_hardware_plant(&config)
             .err()
             .context("Opening a missing serial port should fail")?;
         assert!(failure.is::<CommunicationFailure>(), "{failure:#}");
@@ -292,7 +271,7 @@ mod tests {
         let mut config = feetech_config_json();
         config["backend"]["settings"]["port"] = serde_json::json!(path);
         let config = ControllerConfig::parse(&config.to_string())?;
-        let mut hardware = open_hardware_plant(&config, Path::new("unused-config.json"))?;
+        let mut hardware = open_hardware_plant(&config)?;
         let failure = hardware
             .preflight()
             .err()

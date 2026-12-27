@@ -1,11 +1,97 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
+use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_loop::TrajectoryTracking;
 use hebbian_rua_server::profile::discovery::load_registered_profile;
 use hebbian_rua_server::profile::{RobotProfile, load_robot_profile};
 use hebbian_rua_so101::calibration::{calibrated_joint_limits, lerobot_calibration_root};
 use hebbian_rua_so101::discovery::{self, ControllerSerial};
+use hebbian_rua_so101::driver::{self, HardwareInspection, HardwarePlant};
 use hebbian_rua_so101::registry::{CalibrationInstallation, install_calibration};
+
+use crate::timing::bus_timing_json;
+
+impl crate::HardwareDriver for HardwarePlant {
+    const NAME: &'static str = hebbian_rua_so101::FEETECH_BACKEND_NAME;
+    const TRACKING: TrajectoryTracking = TrajectoryTracking::SlowOnLag;
+
+    fn validate(config: &ControllerConfig) -> anyhow::Result<()> {
+        driver::validate_hardware_config(config)
+    }
+
+    fn open(config: &ControllerConfig) -> anyhow::Result<Self> {
+        driver::open_hardware_plant(config)
+    }
+
+    fn inspect(config: &ControllerConfig) -> anyhow::Result<()> {
+        driver::inspect_hardware(config, print_inspection)
+    }
+
+    fn disable(config: &ControllerConfig) -> anyhow::Result<()> {
+        driver::release_hardware(config)
+    }
+
+    fn bus_timing(&self) -> Option<serde_json::Value> {
+        Some(bus_timing_json(driver::hardware_bus_timing(self)))
+    }
+}
+
+fn print_register_table(ids: &[u8], registers: &[(String, Result<Vec<i64>, String>)]) {
+    eprintln!(
+        "{:<26}{}",
+        "register",
+        ids.iter()
+            .map(|id| format!("{:>8}", format!("id {id}")))
+            .collect::<Vec<String>>()
+            .concat()
+    );
+    for (name, values) in registers {
+        match values {
+            Ok(values) => eprintln!(
+                "{name:<26}{}",
+                values
+                    .iter()
+                    .map(|value| format!("{value:>8}"))
+                    .collect::<Vec<String>>()
+                    .concat()
+            ),
+            Err(error) => eprintln!("{name:<26}unreadable: {error}"),
+        }
+    }
+}
+
+fn print_inspection(inspection: HardwareInspection<'_>) {
+    let HardwareInspection {
+        motor_ids,
+        registers,
+        feedback,
+        bus_timing,
+    } = inspection;
+    print_register_table(motor_ids, &registers);
+    let register_values: serde_json::Map<String, serde_json::Value> = registers
+        .into_iter()
+        .map(|(name, values)| {
+            let value = match values {
+                Ok(values) => serde_json::json!(values),
+                Err(error) => serde_json::json!({ "error": error }),
+            };
+            (name, value)
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({
+            "motor_ids": motor_ids,
+            "registers": register_values,
+            "positions": feedback.positions,
+            "efforts": feedback.efforts,
+            "temperatures_celsius": feedback.temperatures_celsius,
+            "gripper_angle": feedback.gripper_angle,
+            "bus": bus_timing_json(bus_timing),
+        })
+    );
+}
 
 #[derive(clap::Args, Default)]
 pub(crate) struct SelectionArguments {

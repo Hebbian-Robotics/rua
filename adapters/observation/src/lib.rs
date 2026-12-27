@@ -5,7 +5,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
-use hebbian_contracts::{BackendConfig, EffortUnit};
+use hebbian_contracts::{
+    BackendConfig, EffortUnit, ObservationDescription, ObservationHello, ObservationReadRequest,
+    ObservationSample,
+};
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::plant::{Feedback, FeedbackLayout, ObservationSource};
 use nix::sys::time::TimeValLike;
@@ -126,47 +129,6 @@ pub fn open(
     )?))
 }
 
-#[derive(Serialize)]
-struct Hello {
-    protocol_version: u32,
-    connection_id: Uuid,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Description {
-    protocol_version: u32,
-    connection_id: Uuid,
-    control_group: String,
-    joint_names: Vec<String>,
-    angle_unit: String,
-    velocity_unit: String,
-    effort_unit: EffortUnit,
-    has_gripper: bool,
-}
-
-#[derive(Serialize)]
-struct ReadRequest {
-    connection_id: Uuid,
-    request_id: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Sample<'buffer> {
-    connection_id: Uuid,
-    request_id: u64,
-    captured_monotonic_ns: u64,
-    source_frame_id: Option<hebbian_contracts::SourceFrameId>,
-    #[serde(borrow)]
-    positions_radians: &'buffer RawValue,
-    #[serde(borrow)]
-    velocities_radians_per_second: &'buffer RawValue,
-    #[serde(borrow)]
-    efforts: &'buffer RawValue,
-    gripper_radians: Option<f64>,
-}
-
 fn monotonic_nanoseconds() -> anyhow::Result<u64> {
     // CONSTRAINT: The separately started driver and controller share CLOCK_MONOTONIC.
     Ok(u64::try_from(
@@ -176,7 +138,7 @@ fn monotonic_nanoseconds() -> anyhow::Result<u64> {
 
 struct Connection {
     transport: Transport,
-    request: ReadRequest,
+    request: ObservationReadRequest,
 }
 
 struct ExternalObservation {
@@ -222,9 +184,9 @@ impl ExternalObservation {
         let mut transport = Transport::connect(&self.address, deadline)
             .context("Cannot connect to observation driver")?;
         let connection_id = Uuid::new_v4();
-        let description: Description = transport
+        let description: ObservationDescription = transport
             .exchange(
-                &Hello {
+                &ObservationHello {
                     protocol_version: PROTOCOL_VERSION,
                     connection_id,
                 },
@@ -250,9 +212,7 @@ impl ExternalObservation {
             self.joint_names
         );
         ensure!(
-            description.angle_unit == "radians"
-                && description.velocity_unit == "radians_per_second"
-                && description.effort_unit == self.effort_unit,
+            description.effort_unit == self.effort_unit,
             "Observation units disagree with the profile"
         );
         ensure!(
@@ -261,7 +221,7 @@ impl ExternalObservation {
         );
         Ok(Connection {
             transport,
-            request: ReadRequest {
+            request: ObservationReadRequest {
                 connection_id,
                 request_id: 0,
             },
@@ -280,7 +240,7 @@ impl ExternalObservation {
             .checked_add(1)
             .context("Observation sequence exhausted")?;
         let requested_at = monotonic_nanoseconds()?;
-        let sample: Sample<'_> = connection
+        let sample: ObservationSample<&RawValue> = connection
             .transport
             .exchange(request, deadline)
             .context("Reading an observation")?;

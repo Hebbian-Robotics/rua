@@ -6,11 +6,9 @@ use hebbian_rua_controller::kinematics::pose_from_xyzw;
 use hebbian_rua_controller::policy::so101::{self as policy, Policy};
 use hebbian_rua_controller::robot::Robot;
 use hebbian_rua_server::profile;
-use hebbian_rua_so101::driver::{HardwareInspection, inspect_hardware, release_hardware};
 use serde::Deserialize;
 
 use crate::controller_setup::load_config;
-use crate::timing::bus_timing_json;
 
 pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Result<T> {
     let text =
@@ -18,64 +16,9 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> anyhow::Re
     serde_json::from_str(&text).with_context(|| format!("Cannot parse {}", path.display()))
 }
 
-fn print_register_table(ids: &[u8], registers: &[(String, Result<Vec<i64>, String>)]) {
-    eprintln!(
-        "{:<26}{}",
-        "register",
-        ids.iter()
-            .map(|id| format!("{:>8}", format!("id {id}")))
-            .collect::<Vec<String>>()
-            .concat()
-    );
-    for (name, values) in registers {
-        match values {
-            Ok(values) => eprintln!(
-                "{name:<26}{}",
-                values
-                    .iter()
-                    .map(|value| format!("{value:>8}"))
-                    .collect::<Vec<String>>()
-                    .concat()
-            ),
-            Err(error) => eprintln!("{name:<26}unreadable: {error}"),
-        }
-    }
-}
-
 pub(crate) fn check_control_group(config_path: &Path) -> anyhow::Result<()> {
-    inspect_hardware(&load_config(config_path)?, print_inspection)
-}
-
-fn print_inspection(inspection: HardwareInspection<'_>) {
-    let HardwareInspection {
-        motor_ids,
-        registers,
-        feedback,
-        bus_timing,
-    } = inspection;
-    print_register_table(motor_ids, &registers);
-    let register_values: serde_json::Map<String, serde_json::Value> = registers
-        .into_iter()
-        .map(|(name, values)| {
-            let value = match values {
-                Ok(values) => serde_json::json!(values),
-                Err(error) => serde_json::json!({ "error": error }),
-            };
-            (name, value)
-        })
-        .collect();
-    println!(
-        "{}",
-        serde_json::json!({
-            "motor_ids": motor_ids,
-            "registers": register_values,
-            "positions": feedback.positions,
-            "efforts": feedback.efforts,
-            "temperatures_celsius": feedback.temperatures_celsius,
-            "gripper_angle": feedback.gripper_angle,
-            "bus": bus_timing_json(bus_timing),
-        })
-    );
+    let config = load_config(config_path)?;
+    (crate::controller_backend::hardware(&config)?.inspect)(&config)
 }
 
 #[derive(Deserialize)]
@@ -140,7 +83,8 @@ pub(crate) fn replay_policy(trace_path: &Path) -> anyhow::Result<()> {
 }
 
 pub(crate) fn disable_control_group(config_path: &Path) -> anyhow::Result<()> {
-    release_hardware(&load_config(config_path)?)
+    let config = load_config(config_path)?;
+    (crate::controller_backend::hardware(&config)?.disable)(&config)
 }
 
 pub(crate) fn check_config(config_path: &Path) -> anyhow::Result<()> {
@@ -179,7 +123,7 @@ pub(crate) fn print_profile_config(
 
 pub(crate) fn run_guard(config_path: &Path, controller_pid: u32) -> anyhow::Result<()> {
     let config = load_config(config_path)?;
-    let outcome = crate::controller_backend::run_guard(&config, controller_pid)?;
+    let outcome = (crate::controller_backend::hardware(&config)?.guard)(&config, controller_pid)?;
     let _ = writeln!(
         std::io::stderr().lock(),
         "{}",
@@ -190,6 +134,7 @@ pub(crate) fn run_guard(config_path: &Path, controller_pid: u32) -> anyhow::Resu
 
 #[derive(Clone, Copy)]
 pub(crate) enum SchemaKind {
+    Observation,
     SimPlant,
     GroupConfiguration,
     OpenApi,
@@ -198,6 +143,7 @@ pub(crate) enum SchemaKind {
 pub(crate) fn print_schema(kind: SchemaKind) {
     let schema = match kind {
         SchemaKind::GroupConfiguration => hebbian_rua_schema::group_configuration_json(),
+        SchemaKind::Observation => hebbian_rua_schema::observation_json(),
         SchemaKind::SimPlant => hebbian_rua_schema::sim_plant_json(),
         SchemaKind::OpenApi => hebbian_rua_schema::openapi_json(env!("CARGO_PKG_VERSION")),
     };

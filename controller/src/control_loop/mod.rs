@@ -202,10 +202,8 @@ impl<P: Plant> ControlGroupSetup<P> {
                 .plant
                 .inspect_startup()
                 .with_context(|| format!("{}: cannot confirm torque", self.name))?;
-            let expected_motors =
-                self.config.joint_count + usize::from(self.config.gripper.is_some());
             ensure!(
-                observation.motor_torque.len() == expected_motors,
+                observation.motor_torque.len() == self.config.driven_motor_count(),
                 "{}: cannot read torque from every motor",
                 self.name
             );

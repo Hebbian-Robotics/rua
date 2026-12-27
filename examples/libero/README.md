@@ -14,15 +14,7 @@ and joint feedback. Neither attempts the task or reports a benchmark score.
 
 ## Run with existing installations
 
-For the published `hebbian-rua==0.3.1` SDK and matching server, use the
-[v0.3.1 example](https://github.com/Hebbian-Robotics/rua/tree/v0.3.1/examples/libero).
-This revision also checks the effort unit reported for the Panda.
-
-Use Linux, OSMesa and matching RUA SDK and server builds with joint-only
-profiles, `external_observation`, `PlantConnection`, `gripper_access` and
-per-group `effort_unit`. Build the wheels from the same checkout as this
-example using the [wheel instructions](../../docs/external-observation.md#try-the-two-axis-example).
-The example needs only the SDK and server wheels.
+Use Linux, OSMesa and [matching RUA wheels](../../docs/install-from-source.md#build-matching-adapter-wheels).
 
 Run from this directory in the SDK environment. To try it outside the
 checkout, first copy this directory or export it from the repository root.
@@ -75,8 +67,8 @@ weights, demonstrations, GPU, cameras or hardware.
 ## Read the SDK calls
 
 [client.py](rua_libero/client.py) reads `client.control_group("panda").state()` and
-shows the two joint-control jobs. [adapter.py](rua_libero/adapter.py) uses the public
-SDK helpers. [scene.py](rua_libero/scene.py) owns the environment. The two interpreters
+shows the two joint-control jobs. [adapter.py](rua_libero/adapter.py) shares one
+`JointAdapter` and `JointState` across both modes. [scene.py](rua_libero/scene.py) owns the environment. The two interpreters
 exchange [typed messages](rua_libero/protocol.py) over a private pipe.
 
 - **Observe** uses `serve_observations` at 5 Hz. Each read returns the original
@@ -84,7 +76,7 @@ exchange [typed messages](rua_libero/protocol.py) over a private pipe.
   per action with a short pause between actions. The [assignment](model/observe/controllers/main.json)
   uses `hardware` to select the registered read-only socket backend. The
   backend provides no power or motion operations.
-- **Joints** uses `PlantConnection` at 20 Hz in simulated time. For each powered
+- **Joints** uses `serve_simulation` at 20 Hz in simulated time. For each powered
   step the worker converts absolute joint angles to normalized relative actions
   and supplies a neutral gripper input. It rejects out-of-range actions and
   checks the native goal against every RUA target. When unpowered, actuation

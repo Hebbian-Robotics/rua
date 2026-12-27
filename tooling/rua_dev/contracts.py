@@ -9,6 +9,7 @@ from rua_dev.generators import catalog, commands, routes
 from rua_dev.models import SdkTarget
 
 CONFIGURATION_SCHEMA_PATH = Path("schemas/group-configuration.schema.json")
+OBSERVATION_SCHEMA_PATH = Path("schemas/observation.schema.json")
 SIM_SCHEMA_PATH = Path("schemas/sim-plant.schema.json")
 OPENAPI_PATH = Path("schemas/openapi.json")
 CATALOG_PATH = Path("schemas/robot-tools.json")
@@ -17,12 +18,14 @@ RESPONSE_FIELDS_PATH = Path("schemas/robot-model-response-fields.json")
 OUTCOMES_PATH = Path("schemas/robot-tool-outcomes.json")
 OUTPUT_UNITS_PATH = Path("schemas/robot-tool-output-units.json")
 INPUT_UNITS_PATH = Path("schemas/robot-tool-input-units.json")
+OBSERVATION_MODELS_PATH = Path("hebbian_rua/adapters/contract.py")
 SIM_MODELS_PATH = Path("hebbian_rua/simulator/contract.py")
 PYTHON_MODELS_PATH = Path("hebbian_rua/client/contract/server_api.py")
 TYPESCRIPT_MODELS_PATH = Path("typescript-client/src/generated/api-schemas.ts")
 TYPESCRIPT_WIRE_TYPES_PATH = Path("typescript-client/src/generated/api-wire-types.ts")
 SCHEMA_PATHS = (
     CONFIGURATION_SCHEMA_PATH,
+    OBSERVATION_SCHEMA_PATH,
     SIM_SCHEMA_PATH,
     OPENAPI_PATH,
     CATALOG_PATH,
@@ -91,6 +94,7 @@ def write_contracts(targets: frozenset[SdkTarget]) -> None:
     server_version = server_manifest["package"]["version"]
     for schema_arguments, destination in (
         (["--group-configuration"], CONFIGURATION_SCHEMA_PATH),
+        (["--observation"], OBSERVATION_SCHEMA_PATH),
         (["--sim-plant"], SIM_SCHEMA_PATH),
         (["--openapi", server_version], OPENAPI_PATH),
     ):
@@ -168,6 +172,8 @@ def write_contracts(targets: frozenset[SdkTarget]) -> None:
 
 def python_model_schemas() -> list[tuple[Path, str, Path]]:
     schemas = [(OPENAPI_PATH, "openapi", PYTHON_MODELS_PATH)]
+    if OBSERVATION_MODELS_PATH.parent.is_dir():
+        schemas.append((OBSERVATION_SCHEMA_PATH, "jsonschema", OBSERVATION_MODELS_PATH))
     if SIM_MODELS_PATH.parent.is_dir():
         schemas.append((SIM_SCHEMA_PATH, "jsonschema", SIM_MODELS_PATH))
     return schemas
@@ -231,7 +237,7 @@ def generate_python_models() -> None:
                 *(
                     ["--strict-nullable", "--set-default-enum-member"]
                     if input_format == "openapi"
-                    else []
+                    else ["--enum-field-as-literal", "one", "--use-specialized-enum"]
                 ),
             ],
             check=True,

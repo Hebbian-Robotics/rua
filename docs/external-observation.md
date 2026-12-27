@@ -15,15 +15,7 @@ The [example package](../examples/external_observation) supplies a pan and
 tilt model, controller assignment and Python driver. Two virtual dials in
 `angles.json` stand in for stationary, unloaded sensors. No hardware is needed.
 
-RUA 0.3.1 includes this backend and `hebbian_rua.observation`. The
-[public Python release](releasing.md) contains the client and SDK. Use the
-matching server from your runtime provider. For multiple passive groups
-without base poses or [shared frame IDs](#match-readings-from-one-scene),
-build both components from this revision. Self-hosters can produce the two
-wheels once from a [prepared checkout](install-from-source.md) with
-`uv run rua-dev package component sdk dist` and
-`uv run rua-dev package component server dist`.
-
+Build [matching SDK and server wheels](install-from-source.md#build-matching-adapter-wheels).
 To package the vendor example from source, run
 `uv build --wheel --out-dir dist examples/external_observation`. Reuse the
 RUA wheels for future drivers. Put the three wheels in one directory
@@ -115,7 +107,7 @@ settings = { endpoint = "HEAD" }
 Set `RUA_OBSERVATION_SOCKET_<endpoint>` to an absolute Unix stream socket
 path in an operator-controlled private directory. Use a short path to fit
 the Unix socket name limit. Start the driver before the controller. The
-[Python helper](../hebbian_rua/observation.py) refuses to overwrite any path.
+[Python helper](../hebbian_rua/adapters/__init__.py) refuses to overwrite any path.
 The example cleans up on `SIGINT` or `SIGTERM`. Arrange orderly shutdown for
 your driver or let its supervisor manage a private runtime directory.
 After a crash, verify the old driver has exited before removing a stale socket.
@@ -129,12 +121,12 @@ Remote controllers and controllers that can move still require base poses
 and collision models for all groups when they have more than one group.
 This includes stand-ins and simulators.
 
-Use `hebbian_rua.observation.serve_observations` as in the
-[example driver](../examples/external_observation/src/rua_head_example/__init__.py).
-Pass the assigned API control group (`bench` here), which can differ from
-the profile key (`head`). Supply the driver's independent joint order,
-effort unit and gripper presence. On every callback, acquire one new sample
-and return an `Observation`. Call `capture_time_ns()` at acquisition.
+Create a `hebbian_rua.adapters.JointAdapter` with the assigned control group
+(`bench` here), the driver's joint order, effort unit and optional gripper
+joint. The profile key (`head`) can differ. Call `adapter.serve_observations`
+as in the [example driver](../examples/external_observation/src/rua_head_example/__init__.py).
+Each read returns an `Observation` containing a `JointState` and the
+`capture_time_ns()` timestamp taken at acquisition.
 Never give a cached reading a new timestamp. A sensor with no new
 measurement must fail the read. Bound the sensor call in the driver.
 Sensor errors propagate out of the helper. The helper drops a controller
@@ -143,111 +135,40 @@ new controller connection after the previous one closes.
 
 ## Match readings from one scene
 
-RUA updates each group independently. A single state response can contain
-the left arm from one physics step and the right arm from the next. Neither
-server receipt times nor per-group cycle counts prove the readings came
-from the same step.
+Give each shared physics step or sensor frame one fresh `uuid.uuid4()`.
+Pass it as `source_frame_id` on every `Observation` from that frame, and
+timestamp each acquisition separately with `capture_time_ns()`. Never
+reuse an ID after a reset. Leave it unset for independent sensors.
 
-When your source can identify a shared frame, generate one `uuid.uuid4()`
-per frame in the source. Pass it as `source_frame_id` on every `Observation`
-from that frame. For example, hold a simulator at one step while each
-callback reads its own joints, then advance physics once. Timestamp each
-actual acquisition with `capture_time_ns()`. Give the next step a new UUID,
-including after a reset. Leave the field unset for independent sensors
-or when the source cannot establish a match.
-
-The SDK might always receive updates between the two reads. For example,
-one update contains left frame 4 and right frame 3. The next contains
-left frame 5 and right frame 4. Match the first left reading with the
-second right reading by ID. Keep just one previous update and discard it
-if either group loses its label or live feedback.
-
-This example uses groups named `left` and `right`. With a connected client,
-call `left, right = await next_pair(client)`. Pass `left.source_frame_id`
-as `previous` on the next call to skip repeat readings.
+Groups update independently. With a connected `RuaClient`, match readings
+by ID across up to two consecutive updates. Results follow argument order.
+Pass `previous` to skip a repeated frame.
 
 ```python
-import asyncio
-from uuid import UUID
-
-from hebbian_rua import RuaClient
-from hebbian_rua.client.contract.server_api import ControlGroupState
-
-Pair = tuple[ControlGroupState, ControlGroupState]
-
-
-async def next_pair(client: RuaClient, previous: UUID | None = None) -> Pair:
-    prior: Pair | None = None
-    async with asyncio.timeout(30):
-        while True:
-            cursor = client.change_stamp()
-            state = await client.state()
-            live = {
-                group.control_group: group
-                for group in state.control_groups
-                if group.source_frame_id is not None
-            }
-            if "left" in live and "right" in live:
-                left, right = live["left"], live["right"]
-                candidates = [(left, right)]
-                if prior is not None:
-                    prior_left, prior_right = prior
-                    candidates.extend([(prior_left, right), (left, prior_right)])
-                for candidate_left, candidate_right in candidates:
-                    frame = candidate_left.source_frame_id
-                    if frame != previous and frame == candidate_right.source_frame_id:
-                        return candidate_left, candidate_right
-                prior = left, right
-            else:
-                prior = None
-            await client.wait_for_change(cursor)
+left, right = await client.wait_for_source_frame("left", "right")
+left, right = await client.wait_for_source_frame(
+    "left", "right", previous=left.source_frame_id
+)
 ```
 
-Use the pair for the measured values. Each reading keeps its original
-receipt time. Read the current state separately for command status and
-interlocks. RUA clears the ID when feedback expires or disconnects.
-Matching depends on correct source labels. Readers can miss frames, and
-the function raises `TimeoutError` if no pair arrives within 30 seconds.
-Other groups continue reporting during an outage, and the controller
-never waits for a match.
+The SDK discards buffered readings on missing labels, lost feedback,
+skipped updates or reconnects. It raises `TimeoutError` if no match arrives
+within 30 seconds. Use the readings for measurements and `await client.state()`
+for current command status and interlocks.
 
 ## Wire protocol v1
 
-Each frame is one UTF-8 JSON object followed by LF, at most 65,536 bytes
-including LF. Send exactly one reply per request. Extra fields are rejected.
-The controller opens a fresh Unix connection and sends a greeting with a
-random UUID.
+For other languages, use the [generated schema](../schemas/observation.schema.json)
+or run `hebbian-rua-server schema --observation`. Send one UTF-8 JSON
+object per line, at most 65,536 bytes including LF, with no extra fields.
 
-```json
-{"protocol_version":1,"connection_id":"4059ae71-7b61-4fc9-9e8c-a7664c25f46d"}
-```
-
-The driver answers with its own layout. Use unprefixed profile joint names
-in order, excluding the optional gripper. Efforts must use the profile's
-`newton_metres` or `percent_of_rated_load` unit. Position and gripper units
-are radians. A mismatch prevents the controller from requesting samples.
-
-```json
-{"protocol_version":1,"connection_id":"4059ae71-7b61-4fc9-9e8c-a7664c25f46d","control_group":"bench","joint_names":["pan","tilt"],"angle_unit":"radians","velocity_unit":"radians_per_second","effort_unit":"newton_metres","has_gripper":false}
-```
-
-Each read on this connection gets a strictly increasing unsigned 64-bit
-request number starting at one.
-
-```json
-{"connection_id":"4059ae71-7b61-4fc9-9e8c-a7664c25f46d","request_id":1}
-```
-
-Echo both IDs and provide one finite number per joint in each vector.
-For [a shared frame](#match-readings-from-one-scene), include an optional
-`source_frame_id` as a UUID v4 string in the measurement reply.
-Provide a finite `gripper_radians` when configured. Otherwise omit it or
-send `null`. Use the host's `CLOCK_MONOTONIC` in nanoseconds as an integer.
-The example timestamp is illustrative.
-
-```json
-{"connection_id":"4059ae71-7b61-4fc9-9e8c-a7664c25f46d","request_id":1,"captured_monotonic_ns":3546147773088406,"positions_radians":[0.125,-0.25],"velocities_radians_per_second":[0,0],"efforts":[0,0],"gripper_radians":null}
-```
+1. Answer the controller's hello with a description echoing version 1 and
+   the connection UUID. List unprefixed joints in order, excluding the jaw.
+   The controller checks group, order, units and jaw presence before polling.
+2. For each read, echo the connection UUID and request number (starting at
+   one). Return one finite value per joint in each vector, a finite jaw
+   angle when configured and the host's `CLOCK_MONOTONIC` timestamp in
+   nanoseconds. A shared source frame ID must be a UUID v4.
 
 The timestamp must advance and fall between the read request and validation
 of its reply. The controller divides the shortest of its period, configured

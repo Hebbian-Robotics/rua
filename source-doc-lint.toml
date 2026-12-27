@@ -28,6 +28,7 @@ exclude = [
     "typescript-client/src/generated/**",
     "hebbian_rua/client/contract/server_api.py",
     "hebbian_rua/client/contract/arm_commands.py",
+    "hebbian_rua/adapters/contract.py",
     "hebbian_rua/simulator/contract.py",
     "examples/typescript/viewer/shared/media-status-schema.ts",
     "examples/typescript/viewer/shared/recording-status-schema.ts",
@@ -36,11 +37,12 @@ exclude = [
 [public_interface]
 directories = [
     "hebbian_rua/client",
-    "hebbian_rua/observation.py",
+    "hebbian_rua/adapters",
     "hebbian_rua/simulator",
     "typescript-client",
     "sdk",
     "controller/src/plant.rs",
+    "server/src/controller_backend/driver.rs",
     "contracts",
     "cli/src/commands",
     "server/src/commands",

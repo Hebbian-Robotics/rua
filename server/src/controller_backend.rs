@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
@@ -9,16 +10,13 @@ use hebbian_rua_controller::guard::GuardOutcome;
 use hebbian_rua_controller::plant::{
     NoPhysicsStandIn, ObservationOnlyPlant, ObservationSource, Plant,
 };
-use hebbian_rua_simulator::{SocketPlant, fixed_feedback};
-use hebbian_rua_so101::FEETECH_BACKEND_NAME;
-use hebbian_rua_so101::driver::{
-    HardwarePlant, hardware_bus_timing, open_hardware_plant, run_hardware_guard,
-    validate_hardware_config,
-};
+use hebbian_rua_simulator::SocketPlant;
+use hebbian_rua_so101::driver::HardwarePlant;
 
 use crate::controller_setup::ConfiguredControlGroup;
-use crate::timing::bus_timing_json;
 
+mod driver;
+pub use driver::HardwareDriver;
 mod setup;
 pub(crate) use setup::{
     ConfiguredPlant, HardwareBindings, HardwareGroup, PlantOptions, PlantStartup,
@@ -35,34 +33,28 @@ impl ControllerPlant for NoPhysicsStandIn {}
 impl ControllerPlant for SocketPlant {}
 impl ControllerPlant for ObservationOnlyPlant {}
 
-impl ControllerPlant for HardwarePlant {
-    fn bus_timing(&self) -> Option<serde_json::Value> {
-        Some(bus_timing_json(hardware_bus_timing(self)))
-    }
-}
-
 type OpenPlant = fn(&ControllerConfig, &Path) -> anyhow::Result<Box<dyn ControllerPlant>>;
 type RunGuard = fn(&ControllerConfig, u32) -> anyhow::Result<GuardOutcome>;
 
 type OpenExternalObserver =
     fn(&ControllerConfig, &str, Duration) -> anyhow::Result<Box<dyn ObservationSource>>;
 
-enum Observer {
-    BuiltIn {
-        open: fn(&ControllerConfig) -> anyhow::Result<Box<dyn ObservationSource>>,
-    },
-    Independent {
+pub(crate) struct Hardware {
+    open: OpenPlant,
+    pub guard: RunGuard,
+    pub inspect: fn(&ControllerConfig) -> anyhow::Result<()>,
+    pub disable: fn(&ControllerConfig) -> anyhow::Result<()>,
+}
+
+enum BackendPlant {
+    Powered(Hardware),
+    ObservationOnly {
         configure: fn(&BackendConfig, EffortUnit) -> anyhow::Result<BackendConfig>,
         open: OpenExternalObserver,
     },
 }
 
-enum BackendPlant {
-    Powered { open: OpenPlant, guard: RunGuard },
-    ObservationOnly(Observer),
-}
-
-struct Backend {
+pub struct Backend {
     name: &'static str,
     validate: fn(&ControllerConfig) -> anyhow::Result<()>,
     trajectory_tracking: TrajectoryTracking,
@@ -76,80 +68,73 @@ impl Backend {
         read_budget: Duration,
     ) -> anyhow::Result<Box<dyn ControllerPlant>> {
         match &self.plant {
-            BackendPlant::Powered { open, .. } => {
+            BackendPlant::Powered(Hardware { open, .. }) => {
                 open(&control_group.config, &control_group.config_path)
             }
-            BackendPlant::ObservationOnly(observer) => {
-                let source = match observer {
-                    Observer::BuiltIn { open } => open(&control_group.config)?,
-                    Observer::Independent { open, .. } => open(
-                        &control_group.config,
-                        control_group.name.as_str(),
-                        read_budget,
-                    )?,
-                };
+            BackendPlant::ObservationOnly { open, .. } => {
+                let source = open(
+                    &control_group.config,
+                    control_group.name.as_str(),
+                    read_budget,
+                )?;
                 Ok(Box::new(ObservationOnlyPlant::new(source)))
             }
         }
     }
 
-    fn guard(&self) -> Option<RunGuard> {
-        match self.plant {
-            BackendPlant::Powered { guard, .. } => Some(guard),
-            BackendPlant::ObservationOnly(_) => None,
-        }
-    }
-
     fn access(&self) -> PlantAccess {
         match self.plant {
-            BackendPlant::Powered { .. } => PlantAccess::Commandable,
-            BackendPlant::ObservationOnly(_) => PlantAccess::ObservationOnly,
+            BackendPlant::Powered(_) => PlantAccess::Commandable,
+            BackendPlant::ObservationOnly { .. } => PlantAccess::ObservationOnly,
         }
     }
 
     fn is_powered(&self) -> bool {
         self.access() == PlantAccess::Commandable
     }
-
-    fn is_independent_observer(&self) -> bool {
-        matches!(
-            self.plant,
-            BackendPlant::ObservationOnly(Observer::Independent { .. })
-        )
-    }
 }
 
 const BACKENDS: &[Backend] = &[
-    Backend {
-        name: FEETECH_BACKEND_NAME,
-        validate: validate_hardware_config,
-        trajectory_tracking: TrajectoryTracking::SlowOnLag,
-        plant: BackendPlant::Powered {
-            open: |config, path| Ok(Box::new(open_hardware_plant(config, path)?)),
-            guard: |config, pid| run_hardware_guard(config, pid, std::io::stdin()),
-        },
-    },
-    Backend {
-        name: "fixed_feedback",
-        validate: fixed_feedback::validate,
-        trajectory_tracking: TrajectoryTracking::Unadjusted,
-        plant: BackendPlant::ObservationOnly(Observer::BuiltIn {
-            open: fixed_feedback::open,
-        }),
-    },
+    Backend::powered::<HardwarePlant>(),
     Backend {
         name: hebbian_rua_observation::BACKEND_NAME,
         validate: hebbian_rua_observation::validate,
         trajectory_tracking: TrajectoryTracking::Unadjusted,
-        plant: BackendPlant::ObservationOnly(Observer::Independent {
+        plant: BackendPlant::ObservationOnly {
             configure: hebbian_rua_observation::profile_backend,
             open: hebbian_rua_observation::open,
-        }),
+        },
     },
 ];
 
+// INVARIANT: Install the same immutable registry before dispatch in every
+// process, including re-executed controller and guard children.
+static EXTENSIONS: OnceLock<&'static [Backend]> = OnceLock::new();
+
+pub(crate) fn install(backends: &'static [Backend]) -> anyhow::Result<()> {
+    let mut names = std::collections::HashSet::new();
+    for backend in BACKENDS.iter().chain(backends) {
+        ensure!(
+            !backend.name.is_empty() && backend.name.trim() == backend.name,
+            "Invalid backend name {:?}",
+            backend.name
+        );
+        ensure!(
+            names.insert(backend.name),
+            "Duplicate backend name {:?}",
+            backend.name
+        );
+    }
+    EXTENSIONS
+        .set(backends)
+        .map_err(|_| anyhow::anyhow!("Backends already installed"))
+}
+
 fn registered_backend(name: &str) -> Option<&'static Backend> {
-    BACKENDS.iter().find(|backend| backend.name == name)
+    BACKENDS
+        .iter()
+        .chain(EXTENSIONS.get().copied().unwrap_or_default())
+        .find(|backend| backend.name == name)
 }
 
 pub(crate) fn profile_backend(
@@ -157,13 +142,8 @@ pub(crate) fn profile_backend(
     effort_unit: EffortUnit,
 ) -> anyhow::Result<BackendConfig> {
     match registered_backend(&selection.name).map(|backend| &backend.plant) {
-        Some(BackendPlant::ObservationOnly(Observer::Independent { configure, .. })) => {
-            configure(selection, effort_unit)
-        }
-        Some(
-            BackendPlant::Powered { .. } | BackendPlant::ObservationOnly(Observer::BuiltIn { .. }),
-        )
-        | None => Ok(selection.clone()),
+        Some(BackendPlant::ObservationOnly { configure, .. }) => configure(selection, effort_unit),
+        Some(BackendPlant::Powered(_)) | None => Ok(selection.clone()),
     }
 }
 
@@ -206,12 +186,9 @@ pub(crate) fn validate_backend(config: &ControllerConfig) -> anyhow::Result<()> 
     backend_for(config).map(|_| ())
 }
 
-pub(crate) fn run_guard(
-    config: &ControllerConfig,
-    controller_pid: u32,
-) -> anyhow::Result<GuardOutcome> {
-    let run_guard = backend_for(config)?
-        .and_then(Backend::guard)
-        .context("The configured backend has no hardware guard")?;
-    run_guard(config, controller_pid)
+pub(crate) fn hardware(config: &ControllerConfig) -> anyhow::Result<&'static Hardware> {
+    match backend_for(config)?.map(|backend| &backend.plant) {
+        Some(BackendPlant::Powered(hardware)) => Ok(hardware),
+        _ => anyhow::bail!("The configured backend has no powered hardware"),
+    }
 }

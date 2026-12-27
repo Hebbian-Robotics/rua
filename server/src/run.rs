@@ -580,6 +580,7 @@ pub(crate) fn run_supervised(
         workspace_catalog,
         workspace_identity,
         recording_archive,
+        ..
     } = extensions;
     let archive_routes = management
         .as_ref()

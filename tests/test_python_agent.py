@@ -1,15 +1,16 @@
 import asyncio
 import json
 import math
+import multiprocessing
 import os
 import subprocess
 import sys
+import tempfile
 from base64 import b64encode
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Sequence
-from contextlib import aclosing, asynccontextmanager, contextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import aclosing, asynccontextmanager
 from functools import partial
 from pathlib import Path
-from typing import Literal
 
 import pytest
 from opentelemetry import trace
@@ -25,17 +26,29 @@ from examples.python.agent_quickstart import (
     run_task,
 )
 from hebbian_rua import (
+    HttpError,
     RobotToolCall,
     RobotTools,
     RuaClient,
     agent_task,
     create_robot_tool_catalog,
 )
+from hebbian_rua.adapters import (
+    EffortUnit,
+    JointAdapter,
+    JointState,
+    Observation,
+    capture_time_ns,
+)
 from hebbian_rua.client.contract.server_api import (
     AgentTaskFinished,
     AgentTaskStarted,
     ControlGroupMode,
     HistoryQuery,
+    JobGripper,
+    JobJointsGoal,
+    JobMove,
+    JobRehome,
     JobRunCanceled,
     JobRunRunning,
     PlantAccess,
@@ -45,11 +58,12 @@ from hebbian_rua.client.contract.server_api import (
 from tests.fixture_server import (
     CONTROL_GROUP,
     REPOSITORY_ROOT,
-    ServerProcess,
     running_server,
+    server_process,
     wait_until_server_live,
 )
 from tests.fixture_server_http import scripted_http_server, state_message
+from tests.fixture_wait import wait_until
 
 
 @pytest.mark.server
@@ -333,42 +347,6 @@ async def scripted_provider(
         yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
 
 
-@contextmanager
-def example_server(
-    executable: Path,
-    directory: Path,
-    example: Literal["rotary_joint", "observation_only"],
-) -> Generator[str]:
-    profile = REPOSITORY_ROOT / "examples" / example
-    server = ServerProcess(
-        [
-            "--config",
-            str(profile / "server.json"),
-            "--configuration-directory",
-            str(profile / "configuration"),
-            "--work-directory",
-            str(directory / "work"),
-            "--recordings-directory",
-            str(directory / "recordings"),
-            "--trace-directory",
-            str(directory / "traces"),
-            "--local-only-no-remote-cameras",
-            "--http-address",
-            "127.0.0.1:0",
-            "--media-address",
-            "127.0.0.1:0",
-        ],
-        executable,
-        directory / "workspaces.sqlite3",
-    )
-    try:
-        address = server.http_server()
-        wait_until_server_live(address)
-        yield address
-    finally:
-        server.stop()
-
-
 def test_agent_prefers_pose_goals_and_scopes_gripper_access_by_group() -> None:
     def pose_group(access: PlantAccess) -> RobotControlGroupCapabilities:
         return RobotControlGroupCapabilities(
@@ -398,6 +376,32 @@ def test_agent_prefers_pose_goals_and_scopes_gripper_access_by_group() -> None:
         assert ("gripper_opening" in schema) == (group_name == "left")
 
 
+def serve_observed_arm(socket_path: Path) -> None:
+    JointAdapter(
+        control_group="arm",
+        joint_names=(
+            "shoulder_pan",
+            "shoulder_lift",
+            "elbow_flex",
+            "wrist_flex",
+            "wrist_roll",
+        ),
+        effort_unit=EffortUnit.percent_of_rated_load,
+        gripper_joint="gripper",
+    ).serve_observations(
+        socket_path,
+        read=lambda: Observation(
+            captured_monotonic_ns=capture_time_ns(),
+            state=JointState(
+                positions=[0.1, -0.4, 0.5, 0.0, 0.0],
+                velocities=[0.0] * 5,
+                efforts=[0.0] * 5,
+                gripper_angle=0.75,
+            ),
+        ),
+    )
+
+
 @pytest.mark.server
 def test_agent_rejects_read_only_feedback_before_enable_or_model_call(
     server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -422,18 +426,58 @@ def test_agent_rejects_read_only_feedback_before_enable_or_model_call(
                     [],
                     tracer_provider=trace.NoOpTracerProvider(),
                 )
-            state = await client.control_group("arm").state()
-            assert state.mode == ControlGroupMode.disabled
+            group = client.control_group("arm")
+            state = await group.state()
+            assert state.mode == ControlGroupMode.disabled, state.fault
             assert state.last_command is None
             assert requests == []
+            description = (await client.describe_robot()).control_groups["arm"]
+            assert description.gripper_access == PlantAccess.observation_only
+            assert state.gripper_opening == pytest.approx(0.5)
+            assert state.tool is not None
+            for command in (
+                JobMove(goal=JobJointsGoal(joints=[0.2, -0.4, 0.5, 0.0, 0.0])),
+                JobGripper(gripper_opening=1.0),
+                JobRehome(),
+            ):
+                with pytest.raises(HttpError, match="observation-only"):
+                    await group.run_job([command], purpose="Verify read-only access")
+            assert (await group.state()).mode == ControlGroupMode.disabled
 
-    with example_server(server_binary, tmp_path, "observation_only") as address:
-        asyncio.run(exercise(address))
+    profile = tmp_path / "arm.toml"
+    profile.write_text(
+        """extends = "so101-sim-only-no-real-arm"
+driver = "backend"
+[backends.arm]
+name = "external_observation"
+settings = { endpoint = "SENSOR" }
+[control]
+frequency_hertz = 10
+"""
+    )
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        socket_path = Path(directory) / "arm.sock"
+        monkeypatch.setenv("RUA_OBSERVATION_SOCKET_SENSOR", str(socket_path))
+        driver = multiprocessing.get_context("spawn").Process(
+            target=serve_observed_arm, args=(socket_path,)
+        )
+        driver.start()
+        try:
+            wait_until(socket_path.is_socket)
+            with server_process(
+                server_binary, profile=profile, mode="hardware"
+            ) as server:
+                address = server.http_server()
+                wait_until_server_live(address)
+                asyncio.run(exercise(address))
+        finally:
+            driver.terminate()
+            driver.join(timeout=5)
 
 
 @pytest.mark.server
 def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
-    server_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    server_binary: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     requests: list[str] = []
     reply = partial(
@@ -474,7 +518,13 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
             state = await client.control_group("turntable").state()
             assert state.measured_joints == pytest.approx([math.pi / 6], abs=0.01)
 
-    with example_server(server_binary, tmp_path, "rotary_joint") as address:
+    with server_process(
+        server_binary,
+        profile=REPOSITORY_ROOT / "examples/rotary_joint/turntable.toml",
+        control_groups=("turntable",),
+    ) as server:
+        address = server.http_server()
+        wait_until_server_live(address)
         asyncio.run(exercise(address))
     first, second = map(json.loads, requests)
     tools = {tool["name"]: tool for tool in first["tools"]}

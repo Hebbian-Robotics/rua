@@ -115,14 +115,17 @@ impl GuardReading {
             .measured_positions(config)
             .context("Guard received malformed feedback; releasing the control group")?;
         anyhow::ensure!(
-            !torque.is_empty(),
-            "Motor torque state is unavailable; the control group may still be powered"
+            torque.len() == config.driven_motor_count(),
+            "Cannot confirm torque for every motor; the control group may still be powered"
         );
         Ok(Self { feedback, torque })
     }
 }
 
-fn release_and_confirm<A: GuardedControlGroup>(control_group: &mut A) -> anyhow::Result<()> {
+fn release_and_confirm(
+    control_group: &mut impl GuardedControlGroup,
+    config: &ControllerConfig,
+) -> anyhow::Result<()> {
     control_group
         .release()
         .context("The guard could not release the control group; it may still be powered")?;
@@ -130,7 +133,7 @@ fn release_and_confirm<A: GuardedControlGroup>(control_group: &mut A) -> anyhow:
         "Could not confirm motor torque after release; the control group may still be powered",
     )?;
     anyhow::ensure!(
-        !torque.is_empty() && torque.iter().all(|enabled| !enabled),
+        torque.len() == config.driven_motor_count() && torque.iter().all(|enabled| !enabled),
         "Could not confirm that all motors released; the control group may still be powered: {torque:?}"
     );
     Ok(())
@@ -412,7 +415,7 @@ pub fn guard<A: GuardedControlGroup>(
         }
     })();
     let release = control_group.take().map_or(Ok(()), |mut control_group| {
-        release_and_confirm(&mut control_group)
+        release_and_confirm(&mut control_group, config)
             .inspect_err(|error| {
                 reports.report(&format!(
                     "Release failed; the control group may still be powered: {error:#}"
@@ -636,6 +639,10 @@ impl<P: Plant> GuardedPlant<P> {
 }
 
 impl<P: Plant> Plant for GuardedPlant<P> {
+    fn effort_unit(&self) -> Option<hebbian_contracts::EffortUnit> {
+        self.inner.effort_unit()
+    }
+
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
         self.inner.read_feedback_into(feedback)
     }
@@ -1095,17 +1102,26 @@ mod tests {
     #[test]
     fn missing_torque_feedback_cannot_confirm_the_arm_was_released() {
         let config = config();
-        let released = Arc::new(Mutex::new(false));
-        let control_group = Arc::new(Mutex::new(Some(ScriptedControlGroup {
-            readings: vec![(feedback(&[0.0]), Vec::new())],
-            released: Arc::clone(&released),
-        })));
-        let error = guard(&config, u32::MAX, &[][..], || {
-            Ok(control_group.lock().unwrap().take().expect("opened once"))
-        })
-        .unwrap_err();
-        assert!(*released.lock().unwrap());
-        assert!(format!("{error:#}").contains("may still be powered"));
+        for (takeover, after_release) in [
+            (vec![], vec![]),
+            (vec![false], vec![false, false]),
+            (vec![false, false], vec![false]),
+        ] {
+            let released = Arc::new(Mutex::new(false));
+            let mut control_group = Some(ScriptedControlGroup {
+                readings: vec![
+                    (feedback(&[0.0, 0.0]), takeover),
+                    (feedback(&[0.0, 0.0]), after_release),
+                ],
+                released: Arc::clone(&released),
+            });
+            let error = guard(&config, u32::MAX, &[][..], || {
+                Ok(control_group.take().expect("opened once"))
+            })
+            .unwrap_err();
+            assert!(*released.lock().unwrap());
+            assert!(format!("{error:#}").contains("may still be powered"));
+        }
     }
 
     #[test]
@@ -1114,7 +1130,7 @@ mod tests {
 
         impl GuardedControlGroup for TorqueRemainsEnabled {
             fn read(&mut self) -> anyhow::Result<(Feedback, Vec<bool>)> {
-                Ok((feedback(&[0.0]), vec![true]))
+                Ok((feedback(&[0.0, 0.0]), vec![false, true]))
             }
 
             fn release(&mut self) -> anyhow::Result<()> {
@@ -1122,7 +1138,7 @@ mod tests {
             }
         }
 
-        let error = release_and_confirm(&mut TorqueRemainsEnabled).unwrap_err();
+        let error = release_and_confirm(&mut TorqueRemainsEnabled, &config()).unwrap_err();
         assert!(format!("{error:#}").contains("may still be powered"));
     }
 

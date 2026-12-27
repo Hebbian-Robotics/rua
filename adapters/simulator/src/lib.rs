@@ -1,7 +1,5 @@
 // INVARIANT: Read step replies at the next cycle’s start so every control group sharing a scene can submit its step before the simulator advances the common physics.
 
-pub mod fixed_feedback;
-
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};

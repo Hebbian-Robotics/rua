@@ -4,7 +4,13 @@ import shutil
 import signal
 from pathlib import Path
 
-from hebbian_rua.observation import Observation, capture_time_ns, serve_observations
+from hebbian_rua.adapters import (
+    EffortUnit,
+    JointAdapter,
+    JointState,
+    Observation,
+    capture_time_ns,
+)
 
 
 def main() -> None:
@@ -22,20 +28,20 @@ def main() -> None:
         positions = json.loads((directory / "angles.json").read_text())
         return Observation(
             captured_monotonic_ns=capture_time_ns(),
-            positions_radians=positions,
-            velocities_radians_per_second=[0.0, 0.0],
-            efforts=[0.0, 0.0],
+            state=JointState(
+                positions=positions, velocities=[0.0, 0.0], efforts=[0.0, 0.0]
+            ),
         )
 
     try:
         # WHY: Let the helper clean up its socket on a service manager's normal stop.
         signal.signal(signal.SIGTERM, signal.default_int_handler)
-        serve_observations(
-            directory / "head.sock",
+        JointAdapter(
             control_group="bench",
-            joint_names=["pan", "tilt"],
-            effort_unit="newton_metres",
-            has_gripper=False,
+            joint_names=("pan", "tilt"),
+            effort_unit=EffortUnit.newton_metres,
+        ).serve_observations(
+            directory / "head.sock",
             read=read,
         )
     except KeyboardInterrupt:

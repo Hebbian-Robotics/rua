@@ -37,6 +37,20 @@ need no network access for builds or runs. Installed wheels need no setup step.
 Sync the separate [Python example environment](../examples/python/README.md)
 when you want to run those examples.
 
+## Build matching adapter wheels
+
+For the [robot examples](../robots/README.md#adding-a-model), build the SDK
+and server from the same revision. Run these commands from the prepared checkout.
+
+```sh
+uv run rua-dev package component sdk dist
+uv run rua-dev package component server dist
+```
+
+Install both local wheels in the adapter environment. The published
+`0.3.1` SDK predates `JointAdapter`. Use [its tagged examples](https://github.com/Hebbian-Robotics/rua/tree/v0.3.1/examples)
+with that release.
+
 ## Build the media companion
 
 Install the [native prerequisites](https://github.com/Hebbian-Robotics/livekit-cameras/blob/main/CONTRIBUTING.md#native-rust)

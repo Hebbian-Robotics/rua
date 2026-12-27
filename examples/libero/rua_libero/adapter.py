@@ -5,46 +5,52 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
-from hebbian_rua.observation import Observation, serve_observations
-from hebbian_rua.simulator import PlantConnection, PlantDisconnected, SimState
+from hebbian_rua.adapters import (
+    EffortUnit,
+    JointAdapter,
+    JointState,
+    Observation,
+    SimStep,
+)
+from hebbian_rua.simulator import PlantDisconnected
 
 from .protocol import JointSample, Mode, Ready, State, ToolSample
 
 Exchange = Callable[[str], str]
 
 
-def observe(run: Path, ready: Ready, exchange: Exchange) -> None:
+def joint_state(state: State) -> JointState:
+    return JointState.model_validate(state.model_dump())
+
+
+def serve(mode: Mode, run: Path, ready: Ready, exchange: Exchange) -> None:
+    adapter = JointAdapter(
+        control_group="panda",
+        joint_names=tuple(ready.joint_names),
+        effort_unit=EffortUnit.newton_metres,
+    )
+
     def read() -> Observation:
         sample = ToolSample.model_validate_json(exchange("read")).reading
         return Observation(
             captured_monotonic_ns=sample.captured_monotonic_ns,
-            positions_radians=sample.state.positions,
-            velocities_radians_per_second=sample.state.velocities,
-            efforts=sample.state.efforts,
+            state=joint_state(sample.state),
         )
 
-    serve_observations(
-        run / "panda.sock",
-        control_group="panda",
-        joint_names=ready.joint_names,
-        effort_unit="newton_metres",
-        has_gripper=False,
-        read=read,
-    )
+    def step(command: SimStep) -> JointState:
+        reply = JointSample.model_validate_json(exchange(command.model_dump_json()))
+        return joint_state(reply.reading.state)
 
-
-def simulate(run: Path, ready: Ready, exchange: Exchange) -> None:
-    def simulator_state(state: State) -> SimState:
-        return SimState.model_validate(state.model_dump())
-
-    with PlantConnection.connect(
-        run / "work", "panda", step_timeout_seconds=20
-    ) as plant:
-        plant.send_hello(ready.joint_names, simulator_state(ready.state))
-        while True:
-            command = plant.read_step()
-            reply = JointSample.model_validate_json(exchange(command.model_dump_json()))
-            plant.send_state(simulator_state(reply.reading.state))
+    match mode:
+        case Mode.OBSERVE:
+            adapter.serve_observations(run / "panda.sock", read=read)
+        case Mode.JOINTS:
+            adapter.serve_simulation(
+                run / "work",
+                initial=joint_state(ready.state),
+                step=step,
+                step_timeout_seconds=20,
+            )
 
 
 def main(mode: Mode, run: Path) -> None:
@@ -72,11 +78,7 @@ def main(mode: Mode, run: Path) -> None:
             if ready.controller != mode.controller:
                 raise ValueError("Unexpected LIBERO controller")
             (run / "initial.json").write_text(ready.model_dump_json(indent=2) + "\n")
-            match mode:
-                case Mode.OBSERVE:
-                    observe(run, ready, exchange)
-                case Mode.JOINTS:
-                    simulate(run, ready, exchange)
+            serve(mode, run, ready, exchange)
         finally:
             requests.close()
 

@@ -330,50 +330,38 @@ For live read-only feedback, use the
 [external observation protocol](external-observation.md). Vendor drivers
 can run outside the checkout with an installed server.
 
-Start with the [robot integration layout](../robots/README.md#adding-a-model).
-Put the device implementation in a crate under [adapters](../adapters).
-Depend on the [controller](../controller/Cargo.toml) and register the backend
-in [`controller_backend.rs`](../server/src/controller_backend.rs).
-The registry calls the adapter's validation for each arm before opening a device.
+For powered rotary joints, build your own executable. Depend on
+`hebbian-rua-server` and `hebbian-rua-controller` (feature `host`) from the
+same source revision. In your crate, implement [`Plant`](../controller/src/plant.rs),
+[`GuardedControlGroup`](../controller/src/guard.rs) and
+[`HardwareDriver`](../server/src/controller_backend/driver.rs) for your device.
+The [SO-101 implementation](../server/src/so101.rs) uses the same registration path.
 
-- For feedback only, implement [`ObservationSource`](../controller/src/plant.rs)
-  and register an `ObservationOnly` backend. Open the device using read-only
-  operations. The controller wraps the source and refuses enable and actuator
-  commands. The adapter supplies feedback and has no actuator command methods.
-- For powered operation, implement `Plant`, choose a tracking policy, and
-  provide an independent guard. Report torque for every motor at
-  [startup](../controller/src/control_loop/mod.rs). Reject mixed torque.
-  A normal enable starts with torque off. If all motors already have torque,
-  the [runner](../controller/src/control_loop/runner.rs) starts supervision
-  and verifies the existing hold before accepting motion. A backend that
-  cannot support this recovery must refuse powered startup.
-  Check timing under load and exercise controller, driver and link loss
-  separately. Verify guard takeover and release. Reconnection must never
-  replay a command or enable torque.
+```rust
+use hebbian_rua_server::{Backend, ServerExtensions, run_server_cli};
 
-The [fixed feedback adapter](../adapters/simulator/src/fixed_feedback.rs)
-is a runnable example that uses no hardware. Its deployment mode is
-`hardware` because that mode selects a registered backend. Run it from a
-prepared source checkout.
+static DRIVERS: &[Backend] = &[Backend::powered::<MyDevice>()];
 
-```sh
-cargo run --locked -p hebbian-rua-server -- serve \
-  --config examples/observation_only/server.json \
-  --configuration-directory examples/observation_only/configuration \
-  --local-only-no-remote-cameras
+fn main() -> anyhow::Result<()> {
+    run_server_cli(ServerExtensions {
+        backends: DRIVERS,
+        ..Default::default()
+    })
+}
 ```
 
-Check `control_groups[].measured_joints` in `GET /v1/robots/{robot_id}/state`.
-In `GET /v1/robots/{robot_id}/robot`, the example reports
-`supports_joint_moves` and `supports_pose_moves` as false. Its
-`gripper_access` is `observation_only`, so the opening is observable.
-Offer gripper commands only for `commandable`. A group with no gripper
-reports null. The server
-refuses enable and rejects motion jobs, including gripper-only jobs,
-during compilation. A writable gripper can still accept gripper-only jobs
-without a pose planner. Its compilation target uses `gripper_only` when
-there is no planner or learned policy. Disabling a powered arm leaves its
-capabilities intact.
+Use that executable for the local server, controller and guard. A profile
+selects a linked driver by name. It cannot load code or override a built-in
+backend. Automatic USB assignment remains specific to Feetech.
+
+Validate settings before opening the device. Opening must preserve torque
+and targets. Report torque for every joint and optional jaw at startup.
+RUA refuses mixed torque. On powered startup the [runner](../controller/src/control_loop/runner.rs)
+starts supervision and verifies the hold. Reject powered startup if your
+driver cannot recover it. The independent guard must be able to reopen
+the same device exclusively, supervise the hold and verify release.
+Check cycle timing under load, controller loss, guard takeover, driver
+failure and link loss. Reconnection must never replay a command or enable torque.
 
 For a custom backend, specify the URDF, joint order, motion and effort limits
 in the profile. Select the backend per arm.

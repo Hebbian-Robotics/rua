@@ -166,6 +166,10 @@ impl TryFrom<ControllerConfigInput> for ControllerConfig {
 }
 
 impl ControllerConfig {
+    pub(crate) fn driven_motor_count(&self) -> usize {
+        self.joint_count + usize::from(self.gripper.is_some())
+    }
+
     pub(crate) fn policy_lead_law(&self) -> crate::policy::TargetLeadLaw {
         let mut load_limited_radians = vec![f64::INFINITY; self.joint_count];
         if let Some(slopes) = &self.reported_load_percent_per_radian_of_lead {

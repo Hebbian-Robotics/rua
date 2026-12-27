@@ -89,10 +89,10 @@ def assemble_bundle(
                         copied_entry.external_attr = entry.external_attr
                         copied_entry.compress_type = entry.compress_type
                         bundle.writestr(copied_entry, content)
-            bundle.write(
-                str(repository / "schemas/sim-plant.schema.json"),
-                "hebbian_rua/sim-plant.schema.json",
-            )
+            for schema in ("sim-plant.schema.json", "observation.schema.json"):
+                bundle.write(
+                    str(repository / "schemas" / schema), f"hebbian_rua/{schema}"
+                )
         staged_wheel.replace(destination)
     return destination
 

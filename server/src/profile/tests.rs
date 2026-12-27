@@ -297,8 +297,8 @@ control_groups = ["sensor", "second"]
 name = "external_observation"
 settings = { endpoint = "SENSOR" }
 [backends.second]
-name = "fixed_feedback"
-settings = { positions_radians = [0, 0, 0, 0, 0], gripper_radians = 0 }
+name = "external_observation"
+settings = { endpoint = "SECOND" }
 "#,
     )?);
     Ok(tables)

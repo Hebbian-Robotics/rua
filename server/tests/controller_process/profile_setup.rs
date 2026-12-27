@@ -84,10 +84,6 @@ fn a_powered_group_still_needs_geometry_and_cannot_share_an_external_observer_lo
         json!({"id":id, "drive_mode":0, "homing_offset":10*id, "range_min":1023, "range_max":3071}),
     )).collect::<serde_json::Map<_, _>>();
     std::fs::write(calibration.join("arm.json"), serde_json::to_vec(&motors)?)?;
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/observation_only/arm.toml"),
-        files.join("fixed.toml"),
-    )?;
     std::fs::write(
         files.join("external.toml"),
         r#"extends = "so101-sim-only-no-real-arm"
@@ -99,7 +95,7 @@ settings = { endpoint = "SENSOR" }
     )?;
     let hardware = json!({"mode":"hardware"});
     let group = |profile: &str| json!({"source":"profile", "profile":profile, "profile_control_group":"arm"});
-    let mut groups = json!({"arm":group("so101"), "sensor":group("fixed.toml")});
+    let mut groups = json!({"arm":group("so101"), "sensor":group("so101")});
     assert_rejected(
         &check_controller(files, &hardware, &groups)?,
         "base pose and collision model",

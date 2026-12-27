@@ -4,9 +4,9 @@ RUA controls a robot model. You choose, install and run the physics engine.
 No simulator, scene or renderer is included in `hebbian-rua`.
 
 The [LIBERO Panda example](../examples/libero/README.md) connects a
-seven-joint arm using the Python SDK. It shows both an
-[external observer](external-observation.md) for the benchmark's native
-controller and a `PlantConnection` for an alternate joint-position controller.
+seven-joint arm using the Python SDK. One `hebbian_rua.adapters.JointAdapter`
+can [read the benchmark's native controller](external-observation.md)
+or step an alternate joint-position controller.
 
 Use [a real arm](getting-started.md) whenever available. Reserve a simulator
 profile for testing without hardware.
@@ -82,12 +82,12 @@ the values you send.
 
 ## Adapter contract
 
-The installed Python package provides `hebbian_rua.simulator.PlantConnection`
-and the `SimState` and `SimStep` message models. Connect once per control group, call
-`send_hello(joint_names, state)`, then repeatedly call `read_step()`, advance
-your engine, and call `send_state(state)`. Use the connection as a context
-manager to close it when your simulator stops. For a shared multi-arm scene,
-read every group's step before advancing physics once and send each group's state after.
+For one group, call `adapter.serve_simulation(directory, initial=state, step=step)`.
+The callback takes a `SimStep` and returns a measured `JointState`.
+For [shared MuJoCo scenes](simulation.md), open a
+`hebbian_rua.simulator.PlantConnection` per group. Call `send_hello` on each,
+collect every `read_step()`, advance physics once, then `send_state` for each
+group. Use substeps when the engine timestep is shorter than the requested duration.
 
 For other languages, connect to the RUA socket and exchange one UTF-8 JSON
 object per line. Use the [simulator schema](../schemas/sim-plant.schema.json)
@@ -120,18 +120,3 @@ Use `driver = "simulator"` without a `[feetech]` section. You can omit both
 Keep engine-specific settings in your simulator application. The
 [rotary joint example](../examples/rotary_joint/README.md) uses a single
 angle and `null` for `gripper_angle`.
-
-## Using an existing MuJoCo simulation
-
-Keep your MJCF, scene setup and simulation process. Use the shared Python
-connection above and add engine-specific code: map the configured
-joint names to your model, set actuator targets from each step, advance MuJoCo
-for the requested duration, and return measured joint state. Use physics substeps
-when your model's timestep is shorter than the requested duration. In a shared
-multi-arm scene, collect every arm's targets before advancing physics once for
-that duration, then reply to each arm.
-
-Start RUA with a simulator profile and run your application separately. Your
-application owns actuator gains, initial pose, rendering and its run loop.
-The [MuJoCo quickstart](simulation.md) shows how the source example uses the
-shared connection. The wheel provides the same Python connection API.

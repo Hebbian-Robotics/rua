@@ -21,6 +21,11 @@ fn schema_of<T: JsonSchema>(generator: &mut SchemaGenerator) -> Value {
 }
 
 #[must_use]
+pub fn observation_json() -> String {
+    schema_json::<hebbian_contracts::ObservationContract>()
+}
+
+#[must_use]
 pub fn sim_plant_json() -> String {
     schema_json::<SimPlantContract>()
 }

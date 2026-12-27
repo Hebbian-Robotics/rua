@@ -101,7 +101,8 @@ def test_failed_bundle_assembly_preserves_previous_release(tmp_path: Path) -> No
     (repository / "hebbian_rua").mkdir()
     (repository / "hebbian_rua/__init__.py").write_text("")
     (repository / "schemas").mkdir()
-    (repository / "schemas/sim-plant.schema.json").write_text("{}")
+    for schema in ("sim-plant.schema.json", "observation.schema.json"):
+        (repository / "schemas" / schema).write_text("{}")
     cli_wheel = tmp_path / "hebbian_rua_cli-0.1.0-py3-none-linux_x86_64.whl"
     with ZipFile(cli_wheel, "w") as archive:
         archive.writestr("hebbian_rua_cli-0.1.0.data/scripts/rua", b"cli executable")

@@ -1985,7 +1985,6 @@ dependencies = [
  "anyhow",
  "hebbian-rua-contracts",
  "hebbian-rua-controller",
- "serde",
  "serde_json",
 ]
 
