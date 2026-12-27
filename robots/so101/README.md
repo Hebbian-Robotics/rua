@@ -4,14 +4,14 @@ Start with the [hardware quickstart](../../docs/getting-started.md) or
 [MuJoCo](../../docs/simulation.md). Both support one or two arms. A single
 arm can also use a compatible [learned pose policy](../../docs/hardware.md#learned-policies).
 
-The [SO-101 repository](https://github.com/Hebbian-Robotics/so101) owns
-[servo control and discovery](https://github.com/Hebbian-Robotics/so101/tree/main/runtime),
-[calibration](https://github.com/Hebbian-Robotics/so101/tree/main/setup)
-and robot models. The [RUA adapter](../../adapters/so101/src) maps that
-driver to the controller's joint measurements, commands and guard operations.
+The [SO-101 repository](https://github.com/Hebbian-Robotics/so101) contains the
+[driver](https://github.com/Hebbian-Robotics/so101/tree/main/runtime),
+[calibration tool](https://github.com/Hebbian-Robotics/so101/tree/main/setup) and
+[RUA integration](https://github.com/Hebbian-Robotics/so101/tree/main/rua). The
+[hardware](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101.toml) and
+[simulator](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-sim-only-no-real-arm.toml)
+profiles share [control settings](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-common.toml).
 
-The [hardware](profiles/so101.toml) and [simulator](profiles/so101-sim-only-no-real-arm.toml)
-profiles share [control settings](profiles/so101-common.toml).
 [Source setup](../../docs/install-from-source.md#prepare-the-checkout)
-stages the [pinned models](assets.toml) in `model/`. The setup CLI has a
+stages the pinned profiles and models. The setup CLI has a
 [separate version pin](cli.toml).

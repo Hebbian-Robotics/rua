@@ -25,15 +25,14 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and
 - **macOS** — Xcode Command Line Tools (`xcode-select --install`) and Homebrew's
   `protobuf`. Use the default Apple Clang compiler.
 
-Prepare the model assets from the checkout root.
+Prepare the robot profiles and models from the checkout root.
 
 ```sh
 uv run rua-dev setup
 ```
 
-Setup prepares the checksum-pinned SO-101 models in ignored `robots/so101/model` and
-caches their pinned Git snapshot under `.cache/so101`. Once prepared, model assets
-need no network access for builds or runs. Installed wheels need no setup step.
+Setup stages the pinned SO-101 profiles and models under `robots/so101/`.
+Builds and runs can then use those files offline. Installed wheels need no setup step.
 Sync the separate [Python example environment](../examples/python/README.md)
 when you want to run those examples.
 

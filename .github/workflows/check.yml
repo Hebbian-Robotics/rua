@@ -238,8 +238,6 @@ jobs:
             cargo test --locked -p hebbian-rua-controller --no-default-features
             cargo test --locked -p hebbian-rua-core --no-default-features
             if [[ "$RUNNER_OS" == Linux ]]; then
-              cargo check --locked -p hebbian-rua-so101 --no-default-features
-              cargo test --locked -p hebbian-rua-so101 --features host
               cargo test --locked -p hebbian-rua-compiler
             fi
           ) &

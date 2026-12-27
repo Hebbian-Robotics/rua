@@ -186,9 +186,9 @@ before opening a device. The controller binds all simulator sockets before
 waiting for any simulator. For hardware, it connects to the server first so
 it can report a delay in obtaining motor feedback. The
 server uses the profile's model and limits for planning and passes each control group's
-configuration to its controller. The [SO-101 adapter](../adapters/so101/src/plant.rs)
+configuration to its controller. The [SO-101 adapter](https://github.com/Hebbian-Robotics/so101/blob/main/rua/src/plant.rs)
 connects the same servo driver to embedded UART and to the
-[host serial bus](../adapters/so101/src/driver.rs). The adapter implements
+[host serial bus](https://github.com/Hebbian-Robotics/so101/blob/main/rua/src/driver.rs). The adapter implements
 the controller's [hardware interface](../controller/src/hardware.rs).
 The server registers the adapter and the shared guard manages readiness,
 takeover and torque release.
@@ -215,7 +215,7 @@ Use a trusted network because reachable clients can issue a stop. See the
 | Server host | [Configuration](../server/src/serve.rs) and [server startup](../server/src/run.rs) | Connect each runtime to history, cameras, HTTP and controller supervisors |
 | Controller host | [Controller startup](../server/src/run/controller.rs) | Connect configured arms, run the motor loop and manage reconnection |
 | Motor controller | [Motor loop](../controller/src/control_loop/mod.rs) | Feedback, setpoints, protective checks and plant commands |
-| Plant adapters | [SO-101](../adapters/so101/src/lib.rs), [external observation](../adapters/observation/src/lib.rs) and [simulator](../adapters/simulator/src/lib.rs) | Device settings, feedback and supported commands for each transport |
+| Plant adapters | [SO-101](https://github.com/Hebbian-Robotics/so101/tree/main/rua), [external observation](../adapters/observation/src/lib.rs) and [simulator](../adapters/simulator/src/lib.rs) | Device settings, feedback and supported commands for each transport |
 | Profile resolution | [Profile loader](../server/src/profile/mod.rs) | Models, per-arm hardware mapping and configured limits |
 | Robot geometry | [Geometry library](../robot-geometry/README.md) | Robot models, kinematics and collision queries used by the planner |
 | Camera access | [Server access](../server-access/README.md) | Camera credentials, token grants and invites |

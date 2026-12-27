@@ -1103,6 +1103,7 @@ dependencies = [
 [[package]]
 name = "hebbian-rua-so101"
 version = "0.3.1"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=798b32f2282193c0eed2320753aa165ddf719cf4#798b32f2282193c0eed2320753aa165ddf719cf4"
 dependencies = [
  "anyhow",
  "hebbian-rua-controller",
@@ -1114,7 +1115,7 @@ dependencies = [
 [[package]]
 name = "hebbian-so101"
 version = "0.1.0"
-source = "git+https://github.com/Hebbian-Robotics/so101?rev=18ae879bc080e28bc3aa82bbabf57f5e2c8cf072#18ae879bc080e28bc3aa82bbabf57f5e2c8cf072"
+source = "git+https://github.com/Hebbian-Robotics/so101?rev=798b32f2282193c0eed2320753aa165ddf719cf4#798b32f2282193c0eed2320753aa165ddf719cf4"
 dependencies = [
  "anyhow",
  "hdrhistogram",

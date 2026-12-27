@@ -13,7 +13,7 @@ The `so101_pose_v1` policy requires one SO-101, an untransformed base and
 50 Hz control. Install ONNX Runtime on the Unix controller host and set
 `ORT_DYLIB_PATH` if needed. Set `controller = "policy"` in the profile.
 Under `[policy]`, set `kind = "so101_pose_v1"` and `onnx` as in the
-[policy settings](../robots/so101/profiles/so101-policy-settings.toml).
+[policy settings](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-policy-settings.toml).
 
 The [adapter](../controller/src/policy/so101.rs) checks geometry, observation
 and action formats, and target lead limits. Test the policy before powered

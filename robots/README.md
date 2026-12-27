@@ -2,7 +2,7 @@
 
 | Robot or example | What you can run | Code to adapt |
 | --- | --- | --- |
-| [SO-101](so101/README.md) | [Physical control](../docs/getting-started.md) and [MuJoCo](../docs/simulation.md) with one or two arms | [SO-101 driver and setup](https://github.com/Hebbian-Robotics/so101), [RUA adapter](../adapters/so101/src/driver.rs) and [profiles](so101/profiles) |
+| [SO-101](so101/README.md) | [Physical control](../docs/getting-started.md) and [MuJoCo](../docs/simulation.md) with one or two arms | [SO-101 integration](https://github.com/Hebbian-Robotics/so101/tree/main/rua), [Rust adapter](https://github.com/Hebbian-Robotics/so101/blob/main/rua/src/driver.rs) and [profiles](https://github.com/Hebbian-Robotics/so101/tree/main/rua/profiles) |
 | [Franka Panda in LIBERO](../examples/libero/README.md) | Simulation only. Observe native control or run joint targets with a different controller. | [Python adapter](../examples/libero/rua_libero/adapter.py) and [profiles](../examples/libero/model) |
 | [Pan and tilt head](../docs/external-observation.md) | Read-only feedback from a virtual sensor | [Standalone Python package](../examples/external_observation) |
 | [Turntable](../examples/rotary_joint/README.md) | One rotary joint on the stand-in or a software device with a supervised driver | [Minimal profile](../examples/rotary_joint/turntable.toml), [driver profile](../examples/rotary_joint/driver.toml) and [Rust executable](../server/examples/rotary_driver.rs) |

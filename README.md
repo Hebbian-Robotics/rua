@@ -165,7 +165,7 @@ for supported platforms, installation and updates.
 ## Robot support
 
 The [robot catalog](robots/README.md) lists supported hardware, simulator integrations and driver examples.
-The bundled SO-101 integration uses the [standalone SO-101 driver and setup tools](https://github.com/Hebbian-Robotics/so101).
+For a complete integration in its own repository, see the [SO-101 adapter and profiles](https://github.com/Hebbian-Robotics/so101/tree/main/rua).
 
 The API can move a real arm. Run it on a trusted network, verify clearance,
 supervise initial motions and keep a physical power cutoff accessible. Support

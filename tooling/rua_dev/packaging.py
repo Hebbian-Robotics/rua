@@ -11,7 +11,7 @@ from pathlib import Path
 from rua_dev.licenses.rust import collect_rust_licenses
 from rua_dev.licenses.webrtc import collect_webrtc_license
 from rua_dev.models import WheelComponent
-from rua_dev.robot_assets import asset_path, prepare_robot_model
+from rua_dev.robot_assets import asset_path, prepare_robot_bundle
 from rua_dev.so101_cli import stage_so101_cli
 from rua_dev.versions import check_release_versions
 
@@ -41,7 +41,7 @@ def tracked_robot_assets(repository: Path) -> list[Path]:
     ]
 
 
-def robot_model_manifests(assets: Iterable[Path]) -> Iterator[Path]:
+def robot_asset_manifests(assets: Iterable[Path]) -> Iterator[Path]:
     return (asset for asset in assets if asset.match("robots/*/assets.toml"))
 
 
@@ -85,8 +85,8 @@ def stage_robot_assets(repository_directory: Path, asset_directory: Path) -> Non
     ]
     robot_assets = tuple(
         source
-        for manifest in robot_model_manifests(tracked_assets)
-        for source in prepare_robot_model(
+        for manifest in robot_asset_manifests(tracked_assets)
+        for source in prepare_robot_bundle(
             repository_directory / manifest,
             repository_directory / ".cache" / manifest.parent.name,
         )

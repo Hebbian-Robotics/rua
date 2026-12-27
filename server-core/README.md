@@ -17,9 +17,9 @@ The [controller crate](../controller/Cargo.toml) owns the motor loop and
 controller transport. Its `host` feature supplies the planner, the Unix guard
 and learned policy execution. Firmware and the cloud connection crate use the
 portable build directly.
-The server resolves [profiles](../server/src/profile/mod.rs) and selects the
-[SO-101](../adapters/so101/src/lib.rs) or [simulator](../adapters/simulator/src/lib.rs)
-adapter. The job runtime has no device dependencies.
+The server resolves [profiles](../server/src/profile/mod.rs) and
+[selects the adapter](../server/src/controller_backend.rs). The job
+runtime has no device dependencies.
 
 A controller runner supplies a `Plant` and connects its transport to the loop
 through `ControllerEndpoint`. See [job development](../docs/development.md#where-job-behavior-lives)

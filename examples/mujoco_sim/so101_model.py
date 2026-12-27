@@ -32,7 +32,7 @@ class So101MujocoModelPin:
         return cls(
             f"https://github.com/{pin['repository']}.git",
             pin["revision"],
-            pin["asset_directory"],
+            pin["directories"]["model"],
             assembly["mjcf"],
             assembly["urdf"],
             assembly["camera_board_frame"],

@@ -330,15 +330,26 @@ For live read-only feedback, use the
 [external observation protocol](external-observation.md). Vendor drivers
 can run outside the checkout with an installed server.
 
-For powered rotary joints, the adapter crate needs `hebbian-rua-controller`
-with feature `host`. Implement [`Plant`](../controller/src/plant.rs),
+For powered rotary joints, implement [`Plant`](../controller/src/plant.rs),
 [`GuardedControlGroup`](../controller/src/guard.rs) and
 [`HardwareDriver`](../controller/src/hardware.rs) as in the
-[SO-101 adapter](../adapters/so101/src/driver.rs).
-In your executable, link `hebbian-rua-server` from the same source revision
-and register the driver through `ServerExtensions`. See the
+[SO-101 adapter](https://github.com/Hebbian-Robotics/so101/blob/main/rua/src/driver.rs).
+Register the driver through `ServerExtensions` as in the
 [software turntable](../server/examples/rotary_driver.rs) and its
 [profile](../examples/rotary_joint/driver.toml).
+
+For a standalone executable next to a RUA checkout, use the following Cargo
+manifest entries. Put the patch at the workspace root so every linked driver
+uses the same controller types.
+
+```toml
+[dependencies]
+hebbian-rua-server = { path = "../rua/server" }
+hebbian-rua-controller = { path = "../rua/controller", features = ["host"] }
+
+[patch."https://github.com/Hebbian-Robotics/rua"]
+hebbian-rua-controller = { path = "../rua/controller" }
+```
 
 Use that executable for the local server, controller and guard. A profile
 selects a linked driver by name. It cannot load code or override a built-in
@@ -444,7 +455,7 @@ path geometry and stuck arms.
 
 ## Learned control
 
-The [SO-101 adapter](../controller/src/policy/so101.rs) evaluates the policy
+The [SO-101 policy adapter](../controller/src/policy/so101.rs) evaluates the policy
 synchronously from pose goals and recent feedback. Its joint targets pass
 through the same [setpoint guards](../controller/src/motion_guards.rs).
 See [model requirements](hardware.md#learned-policies) and
@@ -529,7 +540,7 @@ These estimates are for monitoring only. Small movements can go uncounted.
 ### Measure cycle timing
 
 From the checkout root, supply the deadline from the profile used for the
-run. The bundled [SO-101 profile](../robots/so101/profiles/so101-common.toml)
+run. The bundled [SO-101 profile](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-common.toml)
 uses 200 ms. Timing accepts plain JSONL or gzip.
 
 ```sh

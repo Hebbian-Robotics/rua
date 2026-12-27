@@ -6,6 +6,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from rua_dev.robot_assets import RobotAssetSource
+
 
 def check_example_pins(repository: Path) -> None:
     versions: dict[str, Version] = {}
@@ -51,7 +53,6 @@ def check_release_versions(repository: Path, *, tag: str | None = None) -> None:
         "controller": ("controller/Cargo.toml", "package"),
         "observation-adapter": ("adapters/observation/Cargo.toml", "package"),
         "simulator-adapter": ("adapters/simulator/Cargo.toml", "package"),
-        "so101-adapter": ("adapters/so101/Cargo.toml", "package"),
         "server-core": ("server-core/Cargo.toml", "package"),
         "media": ("rua-media/Cargo.toml", "package"),
         "python-bindings": ("python-bindings/Cargo.toml", "package"),
@@ -79,6 +80,19 @@ def check_release_versions(repository: Path, *, tag: str | None = None) -> None:
         raise SystemExit(
             "The Rust SDK dependency must match the contracts crate version"
         )
+    assets = RobotAssetSource.load(repository / "robots/so101/assets.toml")
+    for filename in ("server/Cargo.toml", "firmware/esp32/Cargo.toml"):
+        dependencies = tomllib.loads((repository / filename).read_text())[
+            "dependencies"
+        ]
+        adapter = dependencies["hebbian-rua-so101"]
+        if (
+            adapter.get("git") != f"https://github.com/{assets.repository}"
+            or adapter.get("rev") != assets.revision
+        ):
+            raise SystemExit(
+                f"{filename}: pin the SO-101 adapter to the robot asset revision"
+            )
     expected_tag = f"v{versions['rua']}"
     if tag is not None and tag != expected_tag:
         raise SystemExit(f"Release tag {tag} must equal {expected_tag}")

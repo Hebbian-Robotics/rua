@@ -249,8 +249,8 @@ a second motor connection without first safely stopping the disabled controller.
 
 ## Hardware validation
 
-Bundled limits are starting values. Their current values live in
-[`profiles/so101.toml`](../robots/so101/profiles/so101.toml); per-arm profiles may override them.
+The [SO-101 profile](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101.toml)
+provides starting limits. Per-arm profiles may override them.
 Servo gains are defined by joint in the pinned so101 runtime.
 Validate tracking, settling, bus timing, load, temperature and supply voltage on
 the actual arm before increasing speed. Encoder-based forward kinematics is not

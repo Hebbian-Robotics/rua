@@ -68,7 +68,6 @@ def check_rust_architecture() -> None:
     check_minimal_dependencies("hebbian-rua-controller", host | hardware)
     check_minimal_dependencies("hebbian-rua-observation", host | hardware)
     check_minimal_dependencies("hebbian-rua-simulator", host | hardware)
-    check_minimal_dependencies("hebbian-rua-so101", host)
     subprocess.run(
         [
             "cargo",
@@ -96,7 +95,6 @@ def check_rust_architecture() -> None:
         ("compiler/Cargo.toml", "compiler"),
         ("controller/Cargo.toml", "controller"),
         ("controller-cloud/Cargo.toml", "controller"),
-        ("adapters/so101/Cargo.toml", "adapter"),
         ("adapters/observation/Cargo.toml", "adapter"),
         ("adapters/simulator/Cargo.toml", "adapter"),
         ("server-core/Cargo.toml", "server"),

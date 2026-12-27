@@ -17,7 +17,7 @@ undocumented_unsafe_blocks = "deny"
 xiao-esp32s3 = []
 
 [dependencies]
-hebbian-rua-so101 = { path = "../../adapters/so101", default-features = false }
+hebbian-rua-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "798b32f2282193c0eed2320753aa165ddf719cf4", default-features = false }
 anyhow = "1"
 esp-idf-hal = "0.48.0"
 esp-idf-svc = "0.54.2"
@@ -39,3 +39,7 @@ embuild = { version = "0.33.7", features = ["espidf"] }
 
 [profile.release]
 opt-level = "s"
+
+# WHY: The external adapter and host must share the same controller types.
+[patch."https://github.com/Hebbian-Robotics/rua"]
+hebbian-rua-controller = { path = "../../controller" }

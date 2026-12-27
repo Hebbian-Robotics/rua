@@ -12,6 +12,14 @@ from zipfile import BadZipFile, ZipFile
 MAXIMUM_ARCHIVE_BYTES = 64 * 1024 * 1024
 
 
+def valid_relative_path(path: str) -> bool:
+    return (
+        "\\" not in path
+        and ":" not in path
+        and all(part not in {"", ".", ".."} for part in path.split("/"))
+    )
+
+
 def parse_digest(value: object) -> str:
     if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
         raise ValueError("Asset checksums must be lowercase SHA-256 digests")
@@ -22,7 +30,7 @@ def parse_digest(value: object) -> str:
 class RobotAssetSource:
     repository: str
     revision: str
-    asset_directory: str
+    directories: dict[str, str]
     files: dict[str, str]
 
     @property
@@ -39,13 +47,13 @@ class RobotAssetSource:
         if set(manifest) != {
             "repository",
             "revision",
-            "asset_directory",
+            "directories",
             "files",
         }:
             raise ValueError(f"Unexpected asset manifest fields: {manifest_path}")
         repository = manifest["repository"]
         revision = manifest["revision"]
-        asset_directory = manifest["asset_directory"]
+        directories = manifest["directories"]
         file_digests = manifest["files"]
         if (
             not isinstance(repository, str)
@@ -60,31 +68,34 @@ class RobotAssetSource:
             or re.fullmatch(r"[0-9a-f]{40}", revision) is None
         ):
             raise ValueError("Robot asset revision must be a full Git commit")
-        if (
-            not isinstance(asset_directory, str)
-            or "\\" in asset_directory
-            or any(part in {"", ".", ".."} for part in asset_directory.split("/"))
+        if not isinstance(directories, dict) or not (
+            {"model"} <= directories.keys() <= {"model", "profiles"}
         ):
-            raise ValueError("Robot asset directory must be a relative path")
+            raise ValueError(
+                "Expected a model directory and optional profiles directory"
+            )
+        for directory in directories.values():
+            if not isinstance(directory, str) or not valid_relative_path(directory):
+                raise ValueError("Robot asset directory must be a relative path")
         if not isinstance(file_digests, dict) or not {
-            "robot.urdf",
-            "LICENSE.txt",
-            "README.md",
+            "model/robot.urdf",
+            "model/LICENSE.txt",
+            "model/README.md",
         }.issubset(file_digests):
             raise ValueError("Robot assets require a URDF, license and attribution")
         files: dict[str, str] = {}
         for filename, digest in file_digests.items():
+            directory, _, relative_path = filename.partition("/")
+            suffix = PurePosixPath(relative_path).suffix
             if (
-                not isinstance(filename, str)
-                or "\\" in filename
-                or PurePosixPath(filename).is_absolute()
-                or any(part in {"", ".", ".."} for part in filename.split("/"))
-                or PurePosixPath(filename).suffix
-                not in {".urdf", ".stl", ".txt", ".md", ".toml"}
+                directory not in directories
+                or not valid_relative_path(filename)
+                or suffix not in {".urdf", ".stl", ".txt", ".md", ".toml"}
+                or (directory == "profiles" and suffix != ".toml")
             ):
                 raise ValueError(f"Unsupported robot asset filename: {filename}")
             files[filename] = parse_digest(digest)
-        return cls(repository, revision, asset_directory, files)
+        return cls(repository, revision, directories, files)
 
     def matches(self, directory: Path) -> bool:
         return all(
@@ -108,8 +119,9 @@ def asset_path(directory: Path, filename: str) -> Path:
 def extract_assets(source: RobotAssetSource, archive: Path, destination: Path) -> None:
     with ZipFile(archive) as source_archive:
         for filename, digest in source.files.items():
+            directory, _, relative_path = filename.partition("/")
             entry = source_archive.getinfo(
-                f"{source.archive_stem}/{source.asset_directory}/{filename}"
+                f"{source.archive_stem}/{source.directories[directory]}/{relative_path}"
             )
             if entry.file_size > MAXIMUM_ARCHIVE_BYTES:
                 raise ValueError(
@@ -143,19 +155,26 @@ def prepare_robot_assets(repository: Path) -> tuple[Path, ...]:
     return tuple(
         asset
         for manifest in sorted((repository / "robots").glob("*/assets.toml"))
-        for asset in prepare_robot_model(
+        for asset in prepare_robot_bundle(
             manifest, repository / ".cache" / manifest.parent.name
         )
     )
 
 
-def prepare_robot_model(manifest: Path, cache: Path) -> tuple[Path, ...]:
+def prepare_robot_bundle(manifest: Path, cache: Path) -> tuple[Path, ...]:
     source = RobotAssetSource.load(manifest)
-    destination = manifest.parent / "model"
+    destination = manifest.parent
     if destination.is_symlink():
         raise ValueError(
             f"Generated asset directory must not be a symlink: {destination}"
         )
+    if "profiles" in source.directories:
+        # WHY: The server discovers every top-level TOML here, including retired profiles.
+        for profile in asset_path(destination, "profiles").glob("*.toml"):
+            if profile.relative_to(destination).as_posix() not in source.files:
+                raise ValueError(
+                    f"Move unpinned profile {profile} out of the managed directory before setup"
+                )
     if source.matches(destination):
         # WHY: A complete pinned checkout does not need network access.
         return tuple(destination / filename for filename in sorted(source.files))

@@ -41,17 +41,14 @@ cargo test --locked -p hebbian-rua-core --test integration -- preview:: --includ
 
 ### Controller and plant adapters
 
-For a controller or plant change, check each target independently. The
-simulator needs only the portable controller. The SO-101 adapter adds
-serial discovery and guard supervision on the host. Both host and
-embedded builds use only the controller layer of the shared contracts.
+For controller or plant changes, check each target independently. The
+simulator needs only the portable controller. For host and embedded adapter
+checks, see the [SO-101 integration](https://github.com/Hebbian-Robotics/so101/tree/main/rua).
 
 ```sh
 cargo test --locked -p hebbian-rua-controller --no-default-features
 cargo test --locked -p hebbian-rua-observation
 cargo test --locked -p hebbian-rua-simulator
-cargo check --locked -p hebbian-rua-so101 --no-default-features
-cargo test --locked -p hebbian-rua-so101 --features host
 ```
 
 ### CI and local feedback
@@ -235,7 +232,7 @@ Keep private calibration, credentials, configuration, and recordings local.
 
 ### SO-101 dependency
 
-Update the [hardware runtime pin](../adapters/so101/Cargo.toml), refresh `Cargo.lock`,
-and run the affected server tests. To update robot models, change the revision
-and checksums in [the asset manifest](../robots/so101/assets.toml), run
-`uv run rua-dev setup`, and check the affected profiles and geometry.
+Pin the [server](../server/Cargo.toml), [firmware](../firmware/esp32/Cargo.toml)
+and [asset manifest](../robots/so101/assets.toml) to one SO-101 commit.
+Refresh both Cargo locks and the checksums for changed profiles and models.
+Run `uv run rua-dev setup` before testing the server, simulation and firmware.
