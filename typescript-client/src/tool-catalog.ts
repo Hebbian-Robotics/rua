@@ -1,16 +1,12 @@
 import { z } from "zod";
 import type { RobotControlGroupCapabilitiesSchemaType } from "./generated/api-schemas.js";
-import { robotToolSpecifications } from "./generated/robot-tools.js";
-import { modelInputScale } from "./units.js";
+import {
+  defaultToolNames,
+  jobActionNames,
+  robotToolSpecifications,
+} from "./generated/robot-tools.js";
+import { modelUnitsPerServerUnit } from "./units.js";
 
-const jobActionNames = [
-  "pose",
-  "joints",
-  "gripper",
-  "planar",
-  "scalar",
-  "binary",
-] as const;
 export type JobAction = (typeof jobActionNames)[number];
 
 export function isDirectGoal(action: JobAction): boolean {
@@ -30,8 +26,7 @@ export type JobScope =
       readonly controlGroups: readonly string[];
       readonly targets?: Readonly<Record<string, JobTarget>>;
     };
-export type RobotToolName =
-  "run_job" | "preview_pose" | "rehome" | "stop" | "observe_robot";
+export type RobotToolName = (typeof robotToolSpecifications)[number]["name"];
 export interface RobotToolCatalogConfiguration {
   readonly jobActions?: readonly JobAction[];
   readonly jobScope?: JobScope;
@@ -41,12 +36,6 @@ export interface RobotToolCatalogConfiguration {
 type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
 type JsonObject = { [key: string]: JsonValue };
 const jsonObjectSchema = z.record(z.string(), z.json());
-const defaultToolNames: readonly RobotToolName[] = [
-  "run_job",
-  "preview_pose",
-  "stop",
-  "observe_robot",
-];
 
 function schemaObject(value: JsonValue | undefined): JsonObject {
   if (value === null || typeof value !== "object" || Array.isArray(value))
@@ -108,6 +97,7 @@ export function jobTargetFor(
     jointNames: capabilities?.joint_names,
     commandSpace,
     hasGoal: [...actions].some((action) => action !== "gripper"),
+    supportsGroupedMoves: supported.joints || commandSpace != null,
     supportsPlannedMoves:
       supported.joints && (actions.has("pose") || actions.has("joints")),
     tools: {
@@ -120,16 +110,13 @@ export function jobTargetFor(
   };
 }
 
-/** Named jobs without target metadata historically rehome the primary control group. */
 export function requiresControlGroup(
   scope: JobScope,
   name: RobotToolName,
 ): boolean {
   return (
     scope.kind === "named" &&
-    (name === "preview_pose" ||
-      name === "stop" ||
-      (name === "rehome" && scope.targets !== undefined))
+    (name === "preview_pose" || name === "stop" || name === "rehome")
   );
 }
 
@@ -184,10 +171,11 @@ function jobActionSchema(
         if ("forward_mm" in movementProperties) {
           if (commandSpace?.kind === "planar") {
             const distance =
-              commandSpace.max_translation_meters /
-              modelInputScale("forward_mm");
+              commandSpace.max_translation_meters *
+              modelUnitsPerServerUnit("forward_mm");
             const yaw =
-              commandSpace.max_yaw_radians / modelInputScale("yaw_degrees");
+              commandSpace.max_yaw_radians *
+              modelUnitsPerServerUnit("yaw_degrees");
             for (const [field, limit] of [
               ["forward_mm", distance],
               ["left_mm", distance],
@@ -254,16 +242,13 @@ function jobActionSchema(
 export function createRobotToolCatalog(
   configuration: RobotToolCatalogConfiguration = {},
 ) {
-  const defaults = configurationFromCapabilities(
-    defaultRobotToolMapping(allRobotToolCapabilities()),
-  );
-  const configuredActions = new Set(
-    configuration.jobActions ?? defaults.jobActions ?? [],
-  );
+  const configuredActions = new Set(configuration.jobActions ?? jobActionNames);
   if ([...configuredActions].some((action) => !jobActionNames.includes(action)))
     throw new Error("Unknown job action");
-  const jobScope = structuredClone(configuration.jobScope ?? defaults.jobScope);
-  const requestedToolNames = configuration.tools ?? defaults.tools;
+  const jobScope = structuredClone<JobScope>(
+    configuration.jobScope ?? { kind: "single" },
+  );
+  const requestedToolNames = configuration.tools ?? defaultToolNames;
   const toolNames = new Set(requestedToolNames);
   if (toolNames.size !== requestedToolNames.length)
     throw new Error("A tool appears more than once");
@@ -405,12 +390,14 @@ function robotToolCapabilities(
 /** Start from the complete available set when replacing the default mapping. */
 export function allRobotToolCapabilities(): readonly RobotToolCapability[] {
   return robotToolCapabilities({
-    tools: robotToolSpecifications.map((tool) => tool.name as RobotToolName),
+    tools: robotToolSpecifications.map((tool) => tool.name),
   });
 }
 
 export const defaultRobotToolMapping: ToolTransformation = (capabilities) =>
-  capabilities.filter((tool) => defaultToolNames.includes(tool.name));
+  capabilities.filter((tool) =>
+    defaultToolNames.some((name) => name === tool.name),
+  );
 
 /** Filter typed job actions before deriving either schemas or runtime permissions. */
 export function filterJobActions(

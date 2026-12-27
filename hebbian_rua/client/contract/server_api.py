@@ -12,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     RootModel,
+    StrictBool,
     StrictFloat,
     StringConstraints,
 )
@@ -67,7 +68,7 @@ class AppToolCall(BaseModel):
         ),
     ]
     arguments: Any
-    is_error: bool
+    is_error: StrictBool
     kind: Literal["app_tool_call"] = "app_tool_call"
     result: Any
     tool: str
@@ -112,7 +113,7 @@ class AssignWorkspaceControlGroupResponse(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    assigned: bool
+    assigned: StrictBool
 
 
 class BasePose(BaseModel):
@@ -170,7 +171,7 @@ class CameraListing(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    available: bool
+    available: StrictBool
     name: str
 
 
@@ -544,7 +545,7 @@ class ConnectRequest(BaseModel):
         ),
     ]
     record: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="Record a session that this client starts. An active session keeps its choice."
         ),
@@ -582,7 +583,7 @@ class DisableControl(BaseModel):
         frozen=True,
     )
     immediately: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="Turn torque off where the control group is. An unsupported control group will fall."
         ),
@@ -806,7 +807,7 @@ class ControllerStatus5(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    guard_released: bool
+    guard_released: StrictBool
     phase: Literal["unavailable"] = "unavailable"
     reason: str
     reports: list[str]
@@ -1152,7 +1153,7 @@ class JawYawRange(BaseModel):
         frozen=True,
     )
     from_radians: Annotated[StrictFloat, Field(ge=0.0, le=6.283185307179586)]
-    reachable: bool
+    reachable: StrictBool
     reason: str | None = None
     to_radians: Annotated[StrictFloat, Field(ge=0.0, le=6.283185307179586)]
 
@@ -1264,7 +1265,7 @@ class JobRunCanceling(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    dispatch_started: bool
+    dispatch_started: StrictBool
     state: Literal["canceling"] = "canceling"
     step: Annotated[int, Field(ge=0)]
 
@@ -1416,7 +1417,7 @@ class JobBinaryGoal(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    binary: bool
+    binary: StrictBool
     kind: Literal["binary"] = "binary"
 
 
@@ -1701,7 +1702,7 @@ class ReconnectRequest(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    supported: bool
+    supported: StrictBool
 
 
 class RecordedMove(BaseModel):
@@ -1801,7 +1802,7 @@ class RecordedJobRequest1(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: bool
+    await_first_admission: StrictBool
     capture_cameras: list[CaptureCamera] | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     required_cameras: list[RequiredCamera] | None = None
@@ -1817,7 +1818,7 @@ class RecordedJobRequest3(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: bool
+    await_first_admission: StrictBool
     capture_cameras: list[CaptureCamera] | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     required_cameras: list[RequiredCamera] | None = None
@@ -1911,7 +1912,7 @@ class RevokeAccountTokenResponse(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    revoked: bool
+    revoked: StrictBool
 
 
 class RobotAlias(BaseModel):
@@ -1945,7 +1946,7 @@ class DisableCommand(BaseModel):
         frozen=True,
     )
     immediately: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="Turn torque off where the control group is. An unsupported control group will fall."
         ),
@@ -2054,8 +2055,8 @@ class RobotControlGroupCapabilities(BaseModel):
             description="Profile name for this group, absent for a bare controller configuration."
         ),
     ] = None
-    supports_joint_moves: bool
-    supports_pose_moves: bool
+    supports_joint_moves: StrictBool
+    supports_pose_moves: StrictBool
 
 
 class Robot1(RootModel[str]):
@@ -2165,7 +2166,7 @@ class Sample(BaseModel):
         Field(description="Joint setpoint successfully sent this cycle, if any."),
     ]
     contacts: Annotated[
-        dict[str, bool] | None,
+        dict[str, StrictBool] | None,
         Field(
             description="Named contact sensors in this measurement. An absent sensor has no reading."
         ),
@@ -2173,7 +2174,7 @@ class Sample(BaseModel):
     cycle: Annotated[int, Field(ge=0)]
     cycle_seconds: StrictFloat
     disconnected_while_disabled: Annotated[
-        bool | None,
+        StrictBool | None,
         Field(
             description="Positive evidence from the motor loop that the bus was lost with torque\ndisabled. A powered hold under inspection also reports disconnected."
         ),
@@ -2239,16 +2240,16 @@ class ServerCapabilities(BaseModel):
         frozen=True,
     )
     recording: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="Whether the server is configured to capture new recordings."
         ),
     ]
     recording_required: Annotated[
-        bool, Field(description="Whether every session must be recorded.")
+        StrictBool, Field(description="Whether every session must be recorded.")
     ] = False
     remote_cameras: Annotated[
-        bool, Field(description="Whether the remote camera service is enabled.")
+        StrictBool, Field(description="Whether the remote camera service is enabled.")
     ]
 
 
@@ -2760,12 +2761,12 @@ class CompilationTarget(BaseModel):
     configuration_identity: str
     control_mode: MotionStrategy
     controller_group: str | None = None
-    has_gripper: bool
+    has_gripper: StrictBool
     jaw_closing_axis: JawClosingAxis | None = None
     joint_count: Annotated[int, Field(ge=0)]
     joint_limits: list[JointLimit]
     max_joint_speed: StrictFloat
-    supports_grouped_clearance: bool
+    supports_grouped_clearance: StrictBool
     trajectory_limits: TrajectoryLimits
 
 
@@ -2916,7 +2917,7 @@ class HistoryQuery(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    failures_only: bool = False
+    failures_only: StrictBool = False
     from_unix_nano: Annotated[
         UnixNanos | None,
         Field(
@@ -3195,7 +3196,7 @@ class ProjectedPoseOutcome(BaseModel):
         ),
     ] = None
     within_tolerance: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="The solver or controller met the target without a path constraint."
         ),
@@ -3373,7 +3374,7 @@ class RobotControlGroup(BaseModel):
             ge=0,
         ),
     ] = None
-    feedback_fresh: bool
+    feedback_fresh: StrictBool
     id: str
     mode: ControlGroupMode | None = None
     name: str
@@ -3507,7 +3508,7 @@ class SessionRecordings(BaseModel):
         frozen=True,
     )
     archive_unavailable: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="The archive cannot be reached, so recordings stored only there are missing."
         ),
@@ -3781,7 +3782,7 @@ class ControlGroupState(BaseModel):
         ),
     ]
     contacts: Annotated[
-        dict[str, bool] | None,
+        dict[str, StrictBool] | None,
         Field(
             description="Named contact sensors in this measurement. An absent sensor has no reading."
         ),
@@ -3842,7 +3843,7 @@ class ControlGroupState(BaseModel):
         Field(description="Maximum joint speed for this group, in radians per second."),
     ]
     measured_binary: Annotated[
-        bool | None,
+        StrictBool | None,
         Field(
             description="Live binary position. Absent between endpoints or without live feedback."
         ),
@@ -4028,7 +4029,7 @@ class HistoryMatches(BaseModel):
     jobs: list[HistoryJobMatch]
     tasks: list[HistoryTaskMatch]
     truncated: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="Further matches exist. Narrow the filters to retrieve a different set."
         ),
@@ -4048,7 +4049,7 @@ class JobCameraHistory(BaseModel):
     ]
     images: list[JobCameraImage]
     missed_samples: Annotated[int, Field(ge=0)]
-    truncated: bool
+    truncated: StrictBool
 
 
 class PlanUpdateEvent(BaseModel):
@@ -4222,7 +4223,7 @@ class RelatedRobot(BaseModel):
         ),
     ] = None
     corrected: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="A correction, not a shared part, makes this robot the same setup."
         ),
@@ -4251,7 +4252,7 @@ class Robot(BaseModel):
         Field(description="None if the media inventory could not be observed."),
     ] = None
     can_control: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="Whether this credential has control scope in addition to read access."
         ),
@@ -4384,7 +4385,7 @@ class SessionConnection(BaseModel):
     ]
     session: RobotSession
     started: Annotated[
-        bool, Field(description="False when the session was already active.")
+        StrictBool, Field(description="False when the session was already active.")
     ]
 
 
@@ -4395,7 +4396,7 @@ class SessionMatches(BaseModel):
     )
     sessions: list[RobotSession]
     truncated: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="Further matches exist. Narrow the time range to retrieve them."
         ),
@@ -4821,7 +4822,7 @@ class RecordedJobRequest2(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: bool
+    await_first_admission: StrictBool
     capture_cameras: list[CaptureCamera] | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     required_cameras: list[RequiredCamera] | None = None
@@ -4834,7 +4835,7 @@ class RecordedJobRequest4(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: bool
+    await_first_admission: StrictBool
     capture_cameras: list[CaptureCamera] | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty]
     required_cameras: list[RequiredCamera] | None = None
@@ -4857,7 +4858,7 @@ class SubmitJobRunRequest(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    await_first_admission: bool = False
+    await_first_admission: StrictBool = False
     capture_cameras: list[CaptureCamera] | None = None
     demonstration_label: str | None = None
     expected_revisions: dict[str, ExpectedRevisionsAdditionalProperty] = {}

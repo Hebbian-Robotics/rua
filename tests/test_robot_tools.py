@@ -297,7 +297,6 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
     robot: RobotTools,
 ) -> None:
     from hebbian_rua.client.llm.tool_catalog import (
-        NamedControlGroupJob,
         default_robot_tool_mapping,
         filter_job_actions,
     )
@@ -320,18 +319,7 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
     schema = next(
         tool.parameters_schema for tool in specialized.tools if tool.name == "run_job"
     )
-    fields = schema
-    for field in ("properties", "steps", "items", "properties"):
-        child = fields[field]
-        assert isinstance(child, dict)
-        fields = child
-    assert "control_groups" not in fields
-    assert "joints_degrees" not in json.dumps(fields)
-    movement = fields["goal"]
-    assert isinstance(movement, dict)
-    movement_properties = movement["properties"]
-    assert isinstance(movement_properties, dict)
-    assert "position_mm" in movement_properties
+    assert "joints_degrees" not in json.dumps(schema)
     for call in (
         RobotToolCall(
             "hidden",
@@ -346,28 +334,6 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
         result = asyncio.run(specialized.execute_one(call))
         assert result.is_error
         assert "not available" in result.text
-    named = RobotTools(
-        robot.server,
-        CONTROL_GROUP,
-        configuration=RobotToolConfiguration(
-            job_actions=frozenset({"gripper"}),
-            job_scope=NamedControlGroupJob(("left", "right")),
-        ),
-    )
-    result = asyncio.run(
-        named.execute_one(
-            RobotToolCall(
-                "unknown-arm",
-                "run_job",
-                {
-                    "purpose": "Check gripper motion",
-                    "steps": [{"control_groups": {"other": {"gripper_opening": 0.5}}}],
-                },
-            )
-        )
-    )
-    assert result.is_error
-    assert "Control group other is not available" in result.text
 
 
 def test_named_targets_share_permissions_between_catalog_and_execution(

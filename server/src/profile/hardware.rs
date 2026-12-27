@@ -13,11 +13,16 @@ use super::{Driver, ProfileTables};
 
 // WHY: Profiles can have unrelated settings types. Erase them only after typed TOML decoding.
 trait BoundProfile: std::fmt::Debug + Send + Sync + Any {
+    fn adapter_serial(&self, group: &str) -> Option<&str>;
     fn validate(&self, layout: &ProfileLayout<'_>) -> anyhow::Result<()>;
     fn resolve(&self, group: &ProfileGroup<'_>) -> anyhow::Result<ResolvedHardware<BackendConfig>>;
 }
 
 impl<Profile: HardwareProfile> BoundProfile for Profile {
+    fn adapter_serial(&self, group: &str) -> Option<&str> {
+        HardwareProfile::adapter_serial(self, group)
+    }
+
     fn validate(&self, layout: &ProfileLayout<'_>) -> anyhow::Result<()> {
         Profile::validate_layout(layout)?;
         HardwareProfile::validate(self, layout)
@@ -53,6 +58,21 @@ impl HardwareSettings {
 }
 
 impl super::RobotProfile {
+    pub fn adapter_serial(
+        &self,
+        group: &str,
+    ) -> anyhow::Result<Option<hebbian_contracts::AdapterSerial>> {
+        let Driver::Hardware(profile) = &self.driver else {
+            return Ok(None);
+        };
+        profile
+            .0
+            .adapter_serial(group)
+            .map(|serial| serial.to_owned().try_into())
+            .transpose()
+            .map_err(anyhow::Error::msg)
+    }
+
     #[must_use]
     pub fn hardware_profile<Profile: HardwareProfile>(&self) -> Option<&Profile> {
         let Driver::Hardware(profile) = &self.driver else {

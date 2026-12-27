@@ -65,12 +65,10 @@ impl Preview {
             return Ok(None);
         };
         let robot = load_shared_robot(config)?;
-        let runtime = crate::policy::build_runtime(
+        let runtime = crate::policy::configured_runtime(
+            config,
             settings,
-            std::path::Path::new(&config.urdf),
             &config.policy_lead_law(),
-            &config.lower_limits,
-            &config.upper_limits,
             robot.as_ref(),
         )?;
         Ok(Some(Self {
@@ -90,7 +88,6 @@ impl Preview {
             request.joints.len()
         );
         let interval = 1.0 / config.frequency_hertz;
-        let target = request.goal.target;
         let settings = config
             .policy
             .as_ref()
@@ -129,24 +126,20 @@ impl Preview {
                     PreviewOutcome::TimedOut,
                     Some("The policy did not settle on the pose before the deadline".to_owned()),
                 )),
-                ReachStatus::Running => None,
-            };
-            if ending.is_none() && still_seconds >= STALL_SECONDS {
-                ending = Some((
+                ReachStatus::Running if still_seconds >= STALL_SECONDS => Some((
                     PreviewOutcome::TimedOut,
                     Some("The policy stopped short of the pose".to_owned()),
-                ));
-            }
-            if ending.is_none() && started.elapsed() > WALL_LIMIT {
-                ending = Some((
+                )),
+                ReachStatus::Running if started.elapsed() > WALL_LIMIT => Some((
                     PreviewOutcome::TimedOut,
                     Some("The preview's time limit passed before the policy settled".to_owned()),
-                ));
-            }
+                )),
+                ReachStatus::Running => None,
+            };
             if ending.is_none() {
                 let joint_goal = self
                     .runtime
-                    .joint_goal(&feedback, &target)
+                    .joint_goal(&feedback, &request.goal.target)
                     .context("The policy failed")?;
                 match guard_command(
                     config,
@@ -165,49 +158,23 @@ impl Preview {
                 }
             }
             if let Some((outcome, reason)) = ending {
-                return self.result(
+                let position = tool.translation.vector;
+                let rotation = tool.rotation;
+                let (position_error_meters, orientation_error_radians) =
+                    request.goal.pose_errors(&tool);
+                return Ok(ReachPreview {
                     outcome,
-                    reason,
-                    &feedback,
-                    &request.goal,
+                    joints: feedback.positions,
+                    position: [position.x, position.y, position.z],
+                    quaternion: [rotation.i, rotation.j, rotation.k, rotation.w],
+                    position_error_meters,
+                    orientation_error_radians,
                     steps,
-                    f64::from(steps) * interval,
-                );
+                    simulated_seconds: f64::from(steps) * interval,
+                    reason,
+                });
             }
             steps += 1;
         }
     }
-
-    fn result(
-        &self,
-        outcome: PreviewOutcome,
-        reason: Option<String>,
-        feedback: &crate::plant::Feedback,
-        goal: &ReachGoal,
-        steps: u32,
-        simulated_seconds: f64,
-    ) -> anyhow::Result<ReachPreview> {
-        let tool = self.runtime.tool_pose(feedback)?;
-        let position = tool.translation.vector;
-        let rotation = tool.rotation;
-        let (position_error_meters, orientation_error_radians) = pose_errors(&tool, goal);
-        Ok(ReachPreview {
-            outcome,
-            joints: feedback.positions.clone(),
-            position: [position.x, position.y, position.z],
-            quaternion: [rotation.i, rotation.j, rotation.k, rotation.w],
-            position_error_meters,
-            orientation_error_radians,
-            steps,
-            simulated_seconds,
-            reason,
-        })
-    }
-}
-
-fn pose_errors(tool: &nalgebra::Isometry3<f64>, goal: &ReachGoal) -> (f64, f64) {
-    (
-        (tool.translation.vector - goal.target.translation.vector).norm(),
-        tool.rotation.angle_to(&goal.target.rotation),
-    )
 }

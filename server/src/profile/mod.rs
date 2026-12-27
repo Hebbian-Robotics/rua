@@ -75,6 +75,8 @@ pub struct EffortLimits {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GripperSettings {
+    #[serde(default = "default_gripper_joint")]
+    pub joint_name: String,
     pub closed_position_radians: f64,
     pub open_position_radians: f64,
     pub force_fraction: f64,
@@ -87,6 +89,10 @@ pub struct GripperSettings {
 pub enum UrdfNaming {
     GroupPrefixed,
     Plain,
+}
+
+fn default_gripper_joint() -> String {
+    "gripper".to_owned()
 }
 
 fn default_policy_max_joint_speed() -> f64 {
@@ -540,18 +546,15 @@ fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
         "Tolerances must be finite and nonnegative"
     );
     if let Some(gripper) = &tables.gripper {
+        gripper.limits().validate().map_err(anyhow::Error::msg)?;
         ensure!(
-            gripper.closed_position_radians.is_finite()
-                && gripper.open_position_radians.is_finite(),
-            "Gripper open and closed positions must be finite"
+            gripper.force_fraction > 0.0 && gripper.force_fraction <= 1.0,
+            "Gripper force fraction must be positive and at most 1"
         );
+        let name = &gripper.joint_name;
         ensure!(
-            positive_and_finite(&[
-                gripper.force_fraction,
-                gripper.position_tolerance_radians,
-                gripper.contact_dwell_seconds,
-            ]) && gripper.force_fraction <= 1.0,
-            "Gripper tolerances and force fraction must be positive; the force at most 1"
+            !name.trim().is_empty() && !tables.joint_names.contains(name),
+            "The gripper needs its own nonempty joint name"
         );
     }
     Ok(())

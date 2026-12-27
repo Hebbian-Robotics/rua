@@ -1,28 +1,23 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, ensure};
+use hebbian_rua_controller::hardware::profile::HardwareProfile;
 use hebbian_rua_server::profile::RobotProfile;
 use hebbian_rua_server::profile::discovery::load_registered_profile;
-use hebbian_rua_so101::calibration::calibrated_joint_limits;
 use hebbian_rua_so101::registration::CONTROL_GROUP_NAME;
-use hebbian_rua_so101::selection;
+use hebbian_rua_so101::{So101Profile, selection};
 
-pub(crate) struct RegisteredArmSelection {
-    pub(crate) so101_config_directory: Option<PathBuf>,
-    pub(crate) so101_serial: Option<String>,
+pub(crate) struct RegisteredArmSelection<'a> {
+    pub(crate) registry_directory: Option<&'a Path>,
+    pub(crate) serial: &'a str,
 }
 
-impl RegisteredArmSelection {
+impl RegisteredArmSelection<'_> {
     pub(crate) fn registered_remote_profile(
         &self,
         profile_directory: &Path,
     ) -> anyhow::Result<(RobotProfile, tempfile::TempDir)> {
-        let registered = selection::select_remote(
-            self.so101_config_directory.as_deref(),
-            self.so101_serial
-                .as_deref()
-                .context("Missing SO-101 serial")?,
-        )?;
+        let registered = selection::select_remote(self.registry_directory, self.serial)?;
         let profile = load_registered_profile(&registered, profile_directory)?;
         let settings = profile
             .feetech()
@@ -35,36 +30,36 @@ impl RegisteredArmSelection {
         &self,
         profile: &RobotProfile,
         profile_directory: &Path,
-    ) -> anyhow::Result<Option<Vec<(f64, f64)>>> {
-        let Some(serial) = self.so101_serial.as_deref() else {
-            ensure!(
-                self.so101_config_directory.is_none(),
-                "so101_config_directory for a simulated arm needs mirror_so101_serial"
-            );
-            return Ok(None);
+    ) -> anyhow::Result<Vec<(f64, f64)>> {
+        let [group] = profile.control_groups.as_slice() else {
+            anyhow::bail!("Mirroring a registered SO-101 needs a profile with one arm");
         };
-        ensure!(
-            profile.control_groups.len() == 1,
-            "Mirroring a registered SO-101 needs a profile with one arm"
-        );
         let (registered_profile, calibration_root) =
             self.registered_remote_profile(profile_directory)?;
         ensure!(
-            registered_profile.urdf == profile.urdf,
+            registered_profile.urdf.canonicalize()? == profile.urdf.canonicalize()?,
             "SO-101 {} is set up as {}, but profile {} is for {}",
-            serial,
+            self.serial,
             registered_profile.urdf.display(),
             profile.name,
             profile.urdf.display()
         );
-        let settings = registered_profile
-            .feetech()
+        ensure!(
+            registered_profile.motion_joint_names(CONTROL_GROUP_NAME)
+                == profile.motion_joint_names(group),
+            "SO-101 {} and profile {} must use the same joints in the same order",
+            self.serial,
+            profile.name
+        );
+        let hardware = registered_profile
+            .hardware_profile::<So101Profile>()
             .context("Registered SO-101 profile has no Feetech settings")?;
-        Ok(Some(calibrated_joint_limits(
-            settings,
-            CONTROL_GROUP_NAME,
-            calibration_root.path(),
-        )?))
+        let group =
+            registered_profile.profile_group(CONTROL_GROUP_NAME, Some(calibration_root.path()));
+        hardware
+            .resolve(&group)?
+            .calibrated_limits
+            .context("Registered SO-101 profile has no calibrated limits")
     }
 }
 
@@ -109,10 +104,10 @@ mod tests {
             Self(root)
         }
 
-        fn selection(&self) -> RegisteredArmSelection {
+        fn selection(&self) -> RegisteredArmSelection<'_> {
             RegisteredArmSelection {
-                so101_config_directory: Some(self.0.path().to_owned()),
-                so101_serial: Some("ARM_A".to_owned()),
+                registry_directory: Some(self.0.path()),
+                serial: "ARM_A",
             }
         }
     }
@@ -165,12 +160,23 @@ mod tests {
         let limits = registry
             .selection()
             .mirrored_arm_joint_limits(&profile, &profiles())
-            .unwrap()
             .unwrap();
         for (lower, upper) in limits {
             assert!((lower + std::f64::consts::FRAC_PI_2).abs() < 1e-3);
             assert!((upper - std::f64::consts::FRAC_PI_2).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn a_mirror_cannot_apply_calibration_to_reordered_joints() {
+        let registry = Registry::with_arm("soft-gripper-camera");
+        let mut profile = simulated_camera_arm();
+        profile.joint_names.swap(0, 1);
+        let error = registry
+            .selection()
+            .mirrored_arm_joint_limits(&profile, &profiles())
+            .unwrap_err();
+        assert!(error.to_string().contains("same order"), "{error:#}");
     }
 
     #[test]

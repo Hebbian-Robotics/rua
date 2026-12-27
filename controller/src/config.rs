@@ -468,12 +468,7 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
         if input.driven_joints.len() != n + 1 {
             bail!("A gripper needs one more driven joint than the control group's");
         }
-        if !(gripper.closed_radians.is_finite()
-            && gripper.open_radians.is_finite()
-            && gripper.minimum_radians() < gripper.maximum_radians())
-        {
-            bail!("The gripper's range is empty or not finite");
-        }
+        gripper.validate().map_err(anyhow::Error::msg)?;
     }
     #[cfg(not(feature = "host"))]
     anyhow::ensure!(
@@ -565,6 +560,27 @@ mod tests {
         assert!(ControllerConfig::try_from(config.clone()).is_err());
         config.joint_limit_recovery_tolerance_radians = 0.0;
         assert!(ControllerConfig::try_from(config.clone()).is_ok());
+    }
+
+    #[test]
+    fn raw_controller_configs_require_reachable_gripper_thresholds() {
+        let mut input: ControllerConfigInput = serde_json::from_str(TEST_CONFIG).unwrap();
+        input.driven_joints.push("gripper".into());
+        let mut limits = GripperLimits {
+            closed_radians: 1.0,
+            open_radians: 0.0,
+            position_tolerance_radians: 0.02,
+            contact_dwell_seconds: 0.2,
+        };
+        input.gripper = Some(limits.clone());
+        assert!(ControllerConfig::try_from(input.clone()).is_ok());
+        limits.position_tolerance_radians = -0.02;
+        input.gripper = Some(limits.clone());
+        assert!(ControllerConfig::try_from(input.clone()).is_err());
+        limits.position_tolerance_radians = 0.02;
+        limits.contact_dwell_seconds = 0.0;
+        input.gripper = Some(limits);
+        assert!(ControllerConfig::try_from(input).is_err());
     }
 
     #[test]

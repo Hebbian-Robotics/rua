@@ -3,16 +3,16 @@ import { robotToolInputUnits } from "./generated/robot-tools.js";
 export type LengthUnit = "m" | "mm";
 export type AngleUnit = "rad" | "deg";
 
-export function modelInputScale(
+export function modelUnitsPerServerUnit(
   field: (typeof robotToolInputUnits)[number]["model_field"],
 ): number {
   const unit = robotToolInputUnits.find((entry) => entry.model_field === field);
   if (unit === undefined) throw new Error(`Missing motion unit for ${field}`);
-  return unit.scale_to_server;
+  return unit.model_units_per_server_unit;
 }
 
-const metresPerMillimetre = modelInputScale("position_mm");
-const radiansPerDegree = modelInputScale("jaw_yaw_degrees");
+const millimetresPerMetre = modelUnitsPerServerUnit("position_mm");
+const degreesPerRadian = modelUnitsPerServerUnit("jaw_yaw_degrees");
 
 /** Convert a world position to the metres expected by server motion commands. */
 export function positionMetres(
@@ -25,9 +25,9 @@ export function positionMetres(
       return [x, y, z];
     case "mm":
       return [
-        x * metresPerMillimetre,
-        y * metresPerMillimetre,
-        z * metresPerMillimetre,
+        x / millimetresPerMetre,
+        y / millimetresPerMetre,
+        z / millimetresPerMetre,
       ];
   }
   throw new RangeError(`Invalid length unit: ${unit satisfies never}`);
@@ -39,7 +39,7 @@ export function angularRadians(value: number, unit: AngleUnit): number {
     case "rad":
       return value;
     case "deg":
-      return value * radiansPerDegree;
+      return value / degreesPerRadian;
   }
   throw new RangeError(`Invalid angle unit: ${unit satisfies never}`);
 }
@@ -48,7 +48,7 @@ export function angularRadians(value: number, unit: AngleUnit): number {
 export function angularDegrees(value: number, unit: AngleUnit): number {
   switch (unit) {
     case "rad":
-      return value * (1 / radiansPerDegree);
+      return value * degreesPerRadian;
     case "deg":
       return value;
   }

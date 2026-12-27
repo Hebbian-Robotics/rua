@@ -378,8 +378,8 @@ fn admission_yields_at_its_budget_and_resumes_with_the_next_control_group() {
 
 #[test]
 fn synchronized_moves_share_progress_and_complete_on_the_same_step() {
-    use super::activity::MotionStatus;
     use super::group::ActiveGroup;
+    use crate::corner_path::MotionEnd;
     use hebbian_contracts::CornerPlan;
     use serde_json::json;
 
@@ -408,7 +408,7 @@ fn synchronized_moves_share_progress_and_complete_on_the_same_step() {
     // WHY: Advance simulated control time directly; host scheduling cannot change
     // either control group's progress or which step completes the motion.
     for _ in 0..1000 {
-        let shares = group.step(&measured, 0.01).unwrap();
+        let shares = group.step(&measured, 0.01, 1.0, false).unwrap();
         let left = &shares[0];
         let right = &shares[1];
         assert!(
@@ -420,17 +420,17 @@ fn synchronized_moves_share_progress_and_complete_on_the_same_step() {
         let left_progress = left.reference.positions[0] / 0.6;
         let right_progress = right.reference.positions[1] / -0.3;
         assert!((left_progress - right_progress).abs() < 1e-10);
-        assert_eq!(left.status, right.status);
+        assert_eq!(left.progress.end, right.progress.end);
         let first_intermediate_step =
             !saw_intermediate_progress && left_progress > 0.1 && left_progress < 0.9;
         saw_intermediate_progress |= first_intermediate_step;
-        if left.status == MotionStatus::Reached {
+        if left.progress.end == Some(MotionEnd::Reached) {
             assert!(saw_intermediate_progress);
-            assert_eq!(left.final_pose, vec![0.6, 0.0]);
-            assert_eq!(right.final_pose, vec![0.0, -0.3]);
+            assert_eq!(left.progress.final_pose, vec![0.6, 0.0]);
+            assert_eq!(right.progress.final_pose, vec![0.0, -0.3]);
             return;
         }
-        assert_eq!(left.status, MotionStatus::Running);
+        assert_eq!(left.progress.end, None);
         measured = shares
             .iter()
             .flat_map(|share| share.reference.positions.iter().copied())
@@ -438,6 +438,81 @@ fn synchronized_moves_share_progress_and_complete_on_the_same_step() {
         group.confirm_step();
     }
     panic!("the grouped motion did not complete in 10 simulated seconds");
+}
+
+#[test]
+fn grouped_settling_tracks_each_members_dwell_and_drift_until_jaw_confirmation() {
+    use super::group::ActiveGroup;
+    use crate::corner_path::{MotionEnd, ValidatedPlan};
+
+    let member = |tolerance, dwell, timeout| {
+        let mut input = config().into_input();
+        input.motion.settled_error_radians = tolerance;
+        input.motion.settle_dwell_seconds = dwell;
+        input.motion.settle_timeout_seconds = timeout;
+        ControllerConfig::try_from(input).unwrap()
+    };
+    let loose = member(0.08, 0.01, 0.02);
+    let strict = member(0.01, 0.03, 0.10);
+    let hold = ValidatedPlan::new(
+        serde_json::from_value(serde_json::json!({
+            "peak_speed": 1.0,
+            "segments": [{"label": "hold", "corners": [[0.0, 0.0], [0.0, 0.0]]}]
+        }))
+        .unwrap(),
+        2,
+    )
+    .unwrap();
+    let form = || {
+        ActiveGroup::form(
+            &"group".into(),
+            vec![0, 1],
+            &[&hold, &hold],
+            &[&loose, &strict],
+        )
+        .unwrap()
+    };
+    let settled = [0.04, 0.0, 0.0, 0.0];
+    let drifted = [0.04, 0.0, 0.04, 0.0];
+    for recovers in [true, false] {
+        let mut group = form();
+        // INVARIANT: The loose member is in tolerance throughout, even past its own deadline.
+        for _ in 0..5 {
+            let shares = group.step(&settled, 0.01, 1.0, true).unwrap();
+            assert!(
+                shares
+                    .iter()
+                    .all(|share| share.progress.end.is_none()
+                        && share.progress.checkpoints.is_empty())
+            );
+        }
+        assert!(
+            group.step(&drifted, 0.01, 1.0, true).unwrap()[1]
+                .progress
+                .end
+                .is_none()
+        );
+        let measured = if recovers { &settled } else { &drifted };
+        for _ in 0..2 {
+            assert!(
+                group.step(measured, 0.01, 1.0, false).unwrap()[1]
+                    .progress
+                    .end
+                    .is_none()
+            );
+        }
+        let end = if recovers {
+            MotionEnd::Reached
+        } else {
+            MotionEnd::StoppedShort
+        };
+        let interval = if recovers { 0.01 } else { 0.04 };
+        let shares = group.step(measured, interval, 1.0, false).unwrap();
+        for (share, joints) in shares.iter().zip(measured.as_chunks::<2>().0) {
+            assert_eq!(share.progress.end, Some(end));
+            assert_eq!(share.progress.checkpoints[0].measured_joints, joints);
+        }
+    }
 }
 
 fn test_link(

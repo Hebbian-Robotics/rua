@@ -87,7 +87,9 @@ pub(crate) fn print_profile_config(
 }
 
 pub(crate) fn run_guard(config_path: &Path, controller_pid: u32) -> anyhow::Result<()> {
-    let config = load_config(config_path)?;
+    let config = hebbian_rua_controller::config::ControllerConfig::try_from(
+        crate::controller_setup::read_config(config_path)?,
+    )?;
     let outcome = (crate::controller_backend::hardware(&config)?.guard)(&config, controller_pid)?;
     let _ = writeln!(
         std::io::stderr().lock(),

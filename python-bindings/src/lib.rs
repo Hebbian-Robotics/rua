@@ -2,7 +2,7 @@ mod error;
 mod model_tools;
 mod server;
 use hebbian_rua::ConciseOptions;
-use hebbian_rua::contracts::{METRES_PER_MILLIMETRE, RADIANS_PER_DEGREE};
+use hebbian_rua::contracts::{DEGREES_PER_RADIAN, MILLIMETRES_PER_METRE};
 use pyo3::prelude::*;
 use pythonize::{depythonize, pythonize};
 
@@ -42,8 +42,8 @@ fn concise_response<'py>(
 
 #[pymodule(name = "_native")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("METRES_PER_MILLIMETRE", METRES_PER_MILLIMETRE)?;
-    module.add("RADIANS_PER_DEGREE", RADIANS_PER_DEGREE)?;
+    module.add("MILLIMETRES_PER_METRE", MILLIMETRES_PER_METRE)?;
+    module.add("DEGREES_PER_RADIAN", DEGREES_PER_RADIAN)?;
     module.add("HttpError", module.py().get_type::<error::HttpError>())?;
     module.add(
         "CommandRefused",
@@ -57,7 +57,6 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "MissingCamera",
         module.py().get_type::<error::MissingCamera>(),
     )?;
-    module.add_function(wrap_pyfunction!(model_tools::tool_names, module)?)?;
     module.add_class::<model_tools::NativeTools>()?;
     module.add_function(wrap_pyfunction!(model_tools::tool_catalog, module)?)?;
     module.add_class::<server::NativeRuaClient>()?;

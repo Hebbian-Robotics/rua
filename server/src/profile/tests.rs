@@ -642,6 +642,7 @@ joint_positions_radians = [0.0, -0.8, 1.0, 0.5, 0.0]
 unit = "newton_metres"
 joint_effort_limits = [1.0, 1.0, 1.0, 1.0, 1.0]
 [gripper]
+joint_name = "finger"
 force_fraction = 0.2
 "#,
     )
@@ -650,6 +651,7 @@ force_fraction = 0.2
     let config = controller_config(&profile, "arm", JointLimitSource::Urdf, None).unwrap();
     assert_eq!(config.effort_unit(), Some(EffortUnit::NewtonMetres));
     assert!(config.reported_load_percent_per_radian_of_lead.is_none());
+    assert_eq!(config.driven_joints.last().unwrap(), "finger");
     let resolved = serde_json::to_value(config).unwrap();
     assert_eq!(
         resolved["simulation_model"],

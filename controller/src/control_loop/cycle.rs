@@ -44,7 +44,11 @@ impl Loop<'_> {
         feedback: &Feedback,
         detail: String,
     ) {
-        outputs.trip = Some(self.prepare_trip(Trip::InterGroup(detail), feedback));
+        self.reject_cycle(outputs, feedback, Trip::InterGroup(detail));
+    }
+
+    fn reject_cycle(&mut self, outputs: &mut CycleOutputs, feedback: &Feedback, failure: Trip) {
+        outputs.trip = Some(self.prepare_trip(failure, feedback));
         self.next_command.clone_from(&feedback.positions);
         if matches!(&outputs.gripper, GripperEffect::Write(_))
             && let Some(measured) = feedback.gripper_angle
@@ -92,40 +96,25 @@ impl Loop<'_> {
     pub(super) fn finish_cycle_plan(
         &mut self,
         motion: Result<MotionOutput, Trip>,
-        GripperPlan {
-            mut gripper,
-            mut trip,
-        }: GripperPlan,
+        GripperPlan { gripper, trip }: GripperPlan,
         feedback: &Feedback,
         interval: f64,
         check: impl FnOnce(&Self) -> Result<(), Trip>,
     ) -> CycleOutputs {
-        let motion = match motion.and_then(|effects| {
+        let mut outputs = CycleOutputs {
+            motion: MotionOutput::None,
+            gripper,
+            trip,
+        };
+        match motion.and_then(|effects| {
             self.guard_setpoint(&effects, interval, feedback)?;
             check(self)?;
             Ok(effects)
         }) {
-            Ok(effects) => effects,
-            Err(failure) => {
-                trip = Some(self.prepare_trip(failure, feedback));
-                self.next_command.clone_from(&feedback.positions);
-                if matches!(gripper, GripperEffect::Write(_))
-                    && let Some(measured) = feedback.gripper_angle
-                    && let Some(jaw) = &mut self.gripper
-                {
-                    jaw.hold(measured);
-                    gripper = GripperEffect::Refused(
-                        "The control group tripped before the gripper write".into(),
-                    );
-                }
-                MotionOutput::None
-            }
-        };
-        CycleOutputs {
-            motion,
-            gripper,
-            trip,
+            Ok(effects) => outputs.motion = effects,
+            Err(failure) => self.reject_cycle(&mut outputs, feedback, failure),
         }
+        outputs
     }
 
     fn plan_gripper_write(

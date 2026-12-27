@@ -109,7 +109,7 @@ fn configuration_for_control_groups(
 struct ProvisionedGroup {
     provisioning: ControllerProvisioning,
     deployment: ApiDeployment,
-    registered_control_groups: super::control_groups::RegisteredControlGroupBuilder,
+    group_builder: super::control_groups::ControlGroupBuilder,
     initial: ConfigurationRevision,
 }
 
@@ -398,7 +398,7 @@ impl GroupManager {
             let serial = binding.serial.as_ref().with_context(|| {
                 format!("Control group {name} is not provisioned here. Name its adapter serial.")
             })?;
-            control_groups.push(provisioned.registered_control_groups.build(
+            control_groups.push(provisioned.group_builder.build_registered(
                 name,
                 serial,
                 binding.base_pose,
@@ -406,17 +406,6 @@ impl GroupManager {
             )?);
             if let ControllerDeployment::Remote(remote) = deployment {
                 remote.usb_serials.insert(name.clone(), serial.to_string());
-            }
-        }
-        // INVARIANT: One adapter drives one control group, including adapters a
-        // provisioned control group holds without naming them in the configuration.
-        let mut adapters = std::collections::BTreeSet::new();
-        for control_group in &control_groups {
-            if let Some(serial) = &control_group.adapter_serial {
-                ensure!(
-                    adapters.insert(serial.as_str().to_ascii_lowercase()),
-                    "Adapter {serial} is assigned to more than one control group"
-                );
             }
         }
         Ok(control_groups)
@@ -476,7 +465,7 @@ impl ControllerSource for GroupManager {
             ProvisionedGroup {
                 provisioning: provisioning.clone(),
                 deployment: template.deployment,
-                registered_control_groups: template.registered_control_groups,
+                group_builder: template.group_builder,
                 initial: initial.clone(),
             },
         );
@@ -576,11 +565,7 @@ impl Management for GroupManager {
         }
         let control_groups =
             Self::control_groups(provisioned, configuration, &mut deployment, directory)?;
-        validate_controller_members(
-            group,
-            &provisioned.registered_control_groups.plant,
-            &control_groups,
-        )?;
+        validate_controller_members(group, &provisioned.group_builder.plant, &control_groups)?;
         let mut media = template.media.clone();
         let mut web = template.web.clone();
         web.media_status = MediaStatus::default();

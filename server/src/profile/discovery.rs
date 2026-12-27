@@ -1,81 +1,11 @@
 use crate::profile::{RobotProfile, check_motion_rates, load_hardware_profile};
 use anyhow::{Context, ensure};
-use hebbian_rua_controller::config::ControllerConfigInput;
-use hebbian_rua_controller::hardware::profile::{
-    DeviceSource, EffortUnit, HardwareProfile, ProfileGroup, ProfileLayout, ResolvedHardware,
-};
-use hebbian_rua_so101::discovery::{
-    ControllerMatch, ControllerSerial, RegisteredController, select_controller,
-};
+use hebbian_rua_so101::discovery::{ControllerMatch, RegisteredController};
 use hebbian_rua_so101::registration::{
     BASE_PROFILE, CONTROL_GROUP_NAME, GUARD_HEARTBEAT_TIMEOUT_SECONDS, RegisteredArm,
 };
-use hebbian_rua_so101::selection;
-use hebbian_rua_so101::{driver::HardwarePlant, settings::FeetechSettings};
+use hebbian_rua_so101::{So101Profile, selection, settings::FeetechSettings};
 use std::path::Path;
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(transparent)]
-pub(crate) struct So101Profile(FeetechSettings);
-
-impl So101Profile {
-    pub(crate) fn bind_device(
-        input: &mut ControllerConfigInput,
-        source: DeviceSource<'_>,
-    ) -> anyhow::Result<()> {
-        match source {
-            DeviceSource::Configured => selection::resolve_configured_usb(input),
-            DeviceSource::Assigned { serial, shutdown } => {
-                selection::resolve_assigned_usb(input, serial, shutdown)
-            }
-        }
-    }
-}
-
-impl HardwareProfile for So101Profile {
-    type Driver = HardwarePlant;
-    type Settings = serde_json::Value;
-
-    fn validate_layout(layout: &ProfileLayout<'_>) -> anyhow::Result<()> {
-        ensure!(
-            layout.has_tool_frame,
-            "Feetech profiles require a tool_frame"
-        );
-        ensure!(
-            layout.effort_unit == EffortUnit::PercentOfRatedLoad,
-            "Feetech effort limits must use percent_of_rated_load"
-        );
-        Ok(())
-    }
-
-    fn validate(&self, layout: &ProfileLayout<'_>) -> anyhow::Result<()> {
-        self.0.validate_profile_mapping(
-            layout.control_groups,
-            layout.joint_names.len(),
-            layout.has_gripper,
-        )
-    }
-
-    fn resolve(
-        &self,
-        group: &ProfileGroup<'_>,
-    ) -> anyhow::Result<ResolvedHardware<Self::Settings>> {
-        let calibration_root = group.calibration_root.map_or_else(
-            hebbian_rua_so101::calibration::lerobot_calibration_root,
-            Path::to_owned,
-        );
-        let calibrated = hebbian_rua_so101::config::calibrated_backend(
-            group.gripper_force_fraction,
-            &self.0,
-            group.name,
-            &calibration_root,
-        )?;
-        Ok(ResolvedHardware {
-            settings: calibrated.backend.settings,
-            calibrated_limits: Some(calibrated.joint_limits),
-        })
-    }
-}
 
 impl crate::HardwareDiscovery for So101Profile {
     type Profile = Self;
@@ -90,8 +20,7 @@ impl crate::HardwareDiscovery for So101Profile {
         device: Option<&str>,
         profile_directory: &Path,
     ) -> anyhow::Result<RobotProfile> {
-        let requested = device.map(ControllerSerial::parse).transpose()?;
-        let selected = select_controller(&inventory, requested.as_ref())?;
+        let selected = selection::select_connected(&inventory, device)?;
         let profile = load_registered_profile(&selected, profile_directory)?;
         let settings = profile
             .feetech()

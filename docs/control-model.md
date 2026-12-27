@@ -242,7 +242,10 @@ and the agent runs it starts. Leave a field blank to use the arm profile.
 
 Put [several groups in one step](controller-configuration.md#drive-a-base-with-two-arms)
 to start them together. A group can move, operate its gripper while
-holding position, or do both. The controller waits for all participants.
+holding position, or do both. If a controller slows down to follow a
+lagging joint, the whole step slows with it. Each group must settle within
+its own tolerance and deadline and stay in tolerance until the last
+gripper finishes.
 Use one controller with planned trajectories, known mounts, collision
 geometry and fresh feedback. Keep waypoints, timing, acceleration and
 jerk overrides in single-group steps.

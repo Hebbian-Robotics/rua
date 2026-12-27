@@ -19,7 +19,7 @@ use hebbian_contracts::{Checkpoint, CommandOutcome};
 pub(super) use learned::policy_failure;
 use nalgebra::Isometry3;
 use trajectory::ActiveMotion;
-pub(super) use trajectory::{ActiveGroupMember, GroupReference, MotionStatus};
+pub(super) use trajectory::{ActiveGroupMember, GroupReference, MotionProgress};
 
 #[derive(Clone, Copy)]
 pub(super) enum PolicySession {
@@ -210,9 +210,9 @@ impl Loop<'_> {
                             active.speed_fraction,
                         ))
                     }
+                    Activity::Group(member) => member.motion_speed,
                     Activity::Idle
                     | Activity::Motion(_)
-                    | Activity::Group(_)
                     | Activity::Stream(_)
                     | Activity::Reach(_) => None,
                 };
@@ -585,12 +585,10 @@ pub(super) fn initialize_loop<'a>(
             .policy
             .as_ref()
             .map(|settings| {
-                crate::policy::build_runtime(
+                crate::policy::configured_runtime(
+                    config,
                     settings,
-                    std::path::Path::new(&config.urdf),
                     &policy_lead_law,
-                    &config.lower_limits,
-                    &config.upper_limits,
                     robot.as_ref(),
                 )
             })

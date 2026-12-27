@@ -48,6 +48,10 @@ impl HardwareProfile for TurntableProfile {
         Ok(Some(DEVICE.to_owned()))
     });
 
+    fn adapter_serial(&self, _: &str) -> Option<&str> {
+        self.device.as_deref()
+    }
+
     fn resolve(&self, _: &ProfileGroup<'_>) -> Result<ResolvedHardware<Self::Settings>> {
         let [lower, upper] = self.travel_degrees.map(f64::to_radians);
         Ok(ResolvedHardware {

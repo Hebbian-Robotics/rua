@@ -368,7 +368,9 @@ Choose a name distinct from shared fields. Assets resolve beside their TOML file
   `load_hardware_profile` to fill in its address before validation.
 - For automatic controller downloads, opt in with `HardwareProfile::BIND_DEVICE`.
   Verify the device identity from the profile settings and any assigned serial.
-  Leave resolved settings unchanged when the guard reloads them.
+  If the profile knows a stable device ID, return it from `adapter_serial`
+  so provisioning can reserve it and verify remote assignments.
+  The guard uses a private snapshot of the controller’s bound settings.
 
 For a standalone executable next to a RUA checkout, use the following Cargo
 manifest entries. Put the patch at the workspace root so every linked driver

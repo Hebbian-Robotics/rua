@@ -28,6 +28,24 @@ pub struct GripperLimits {
 }
 
 impl GripperLimits {
+    /// # Errors
+    /// The jaw must have finite travel and positive arrival and contact thresholds.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.closed_radians.is_finite()
+            || !self.open_radians.is_finite()
+            || self.minimum_radians() >= self.maximum_radians()
+        {
+            return Err("The gripper's range is empty or not finite");
+        }
+        if [self.position_tolerance_radians, self.contact_dwell_seconds]
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err("Gripper position tolerance and contact dwell must be positive and finite");
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn minimum_radians(&self) -> f64 {
         self.closed_radians.min(self.open_radians)

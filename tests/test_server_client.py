@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from hebbian_rua.client.contract.server_api import (
     CompiledJob,
     Job,
+    JobBinaryGoal,
     JobCompiled,
     JobGripper,
     JobJointsGoal,
@@ -35,6 +36,13 @@ from tests.fixture_server import (
     server_process,
     wait_until_server_live,
 )
+
+
+def test_binary_commands_require_an_explicit_boolean() -> None:
+    assert JobBinaryGoal(binary=False).binary is False
+    for value in (1, "on"):
+        with pytest.raises(ValidationError, match="binary"):
+            JobBinaryGoal.model_validate({"binary": value})
 
 
 @pytest.fixture(scope="module")

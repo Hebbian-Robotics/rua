@@ -1,8 +1,8 @@
-use super::activity::{ActiveGroupMember, Activity, GroupReference, MotionStatus};
+use super::activity::{ActiveGroupMember, Activity, GroupReference, MotionProgress};
 use super::runner::{GroupWrite, PendingCycle, Runner};
 use crate::config::ControllerConfig;
 use crate::control_group::{Now, SynchronizedMoveMembership};
-use crate::corner_path::{MotionSupervisor, ValidatedPlan};
+use crate::corner_path::{MotionEnd, MotionSupervisor, ValidatedPlan};
 use crate::limits::Trip;
 use crate::motion_values::SynchronizedMoveId;
 use crate::plant::Plant;
@@ -45,7 +45,6 @@ const GROUP_SEGMENT_LABEL: &str = "group_target";
 pub(super) struct ActiveGroup {
     id: SynchronizedMoveId,
     members: Vec<usize>,
-    joint_counts: Vec<usize>,
     supervisor: MotionSupervisor,
     checkpoints_sent: usize,
     awaiting_write_confirmation: bool,
@@ -103,21 +102,11 @@ impl ActiveGroup {
                 .fold(f64::INFINITY, f64::min),
             trajectory_limits: None,
         };
-        let joint_count = configs.iter().map(|config| config.joint_count).sum();
-        let mut motion_limits = configs[0].motion.clone();
-        motion_limits.acceleration_limit = configs
-            .iter()
-            .map(|config| config.motion.acceleration_limit)
-            .fold(f64::INFINITY, f64::min);
-        motion_limits.jerk_limit = configs
-            .iter()
-            .map(|config| config.motion.jerk_limit)
-            .fold(f64::INFINITY, f64::min);
-        let supervisor = MotionSupervisor::new(plan, &motion_limits, joint_count)?;
+        let supervisor = MotionSupervisor::for_group(plan, configs)?;
+        let peak_speed = supervisor.planned_peak_joint_speed();
         Ok(Self {
             id: id.clone(),
             members,
-            joint_counts: configs.iter().map(|config| config.joint_count).collect(),
             supervisor,
             checkpoints_sent: 0,
             awaiting_write_confirmation: false,
@@ -125,10 +114,9 @@ impl ActiveGroup {
                 .iter()
                 .map(|config| GroupReference {
                     reference: Reference::at_rest(&config.lower_limits, None),
-                    checkpoints: Vec::new(),
                     segment: None,
-                    status: MotionStatus::Running,
-                    final_pose: Vec::new(),
+                    progress: MotionProgress::default(),
+                    motion_speed: (peak_speed, 1.0),
                 })
                 .collect(),
         })
@@ -138,21 +126,23 @@ impl ActiveGroup {
         &mut self,
         measured: &[f64],
         interval: f64,
+        speed_fraction: f64,
+        pending_jaw: bool,
     ) -> Result<&[GroupReference], Trip> {
-        self.supervisor.advance(measured, interval)?;
+        self.supervisor
+            .advance_motion(measured, interval, speed_fraction, pending_jaw)?;
         self.awaiting_write_confirmation = true;
         let checkpoints = self.supervisor.new_checkpoints(self.checkpoints_sent);
         let segment = self.supervisor.segment_label().map(|_| GROUP_SEGMENT_LABEL);
-        let status = MotionStatus::of(&self.supervisor);
-        let final_pose = (status != MotionStatus::Running).then(|| self.supervisor.final_pose());
-        let mut start = 0;
-        for (count, share) in self.joint_counts.iter().zip(&mut self.shares) {
-            let part = start..start + count;
-            start += count;
+        let end = self.supervisor.end();
+        let final_pose = end.map(|_| self.supervisor.final_pose());
+        for (part, share) in self.supervisor.member_joints().zip(&mut self.shares) {
             self.supervisor
                 .copy_joint_reference_to(part.clone(), &mut share.reference);
-            share.checkpoints.clear();
-            share
+            share.motion_speed.1 = speed_fraction;
+            let progress = &mut share.progress;
+            progress.checkpoints.clear();
+            progress
                 .checkpoints
                 .extend(checkpoints.iter().map(|checkpoint| Checkpoint {
                     measured_joints: checkpoint.measured_joints[part.clone()].to_vec(),
@@ -161,17 +151,17 @@ impl ActiveGroup {
                     destination_quaternion: checkpoint.destination_quaternion,
                 }));
             share.segment = segment;
-            share.status = status;
-            share.final_pose.clear();
+            progress.end = end;
+            progress.final_pose.clear();
             if let Some(positions) = final_pose {
-                share.final_pose.extend_from_slice(&positions[part]);
+                progress.final_pose.extend_from_slice(&positions[part]);
             }
         }
         Ok(&self.shares)
     }
 
     pub(super) fn confirm_step(&mut self) {
-        self.checkpoints_sent += self.shares[0].checkpoints.len();
+        self.checkpoints_sent += self.shares[0].progress.checkpoints.len();
     }
 
     pub(super) fn member_reference(&self, index: usize) -> &GroupReference {
@@ -232,29 +222,33 @@ impl ActiveGroup {
                 .iter()
                 .flat_map(|index| runners[*index].feedback.positions.iter().copied()),
         );
-        match self.step(measured, interval) {
+        // INVARIANT: Slow the shared path clock for the most constrained
+        // member. Independently retiming each arm would change the checked sweep.
+        let peak_speed = self.supervisor.planned_peak_joint_speed();
+        let speed_fraction = self
+            .members
+            .iter()
+            .map(|&index| {
+                let runner = &runners[index];
+                runner.state.tracking_fraction(&runner.feedback, peak_speed)
+            })
+            .fold(1.0, f64::min);
+        let pending_jaw = self
+            .members
+            .iter()
+            .any(|&index| runners[index].state.core.gripper_command_pending());
+        match self.step(measured, interval, speed_fraction, pending_jaw) {
             Ok(_) => {
-                // ROBOT-SAFETY: Keep every member reserved, including a holding
-                // arm, until the last jaw has a confirmed terminal receipt.
-                let pending_jaw = self
-                    .members
-                    .iter()
-                    .any(|&index| runners[index].state.core.gripper_command_pending());
+                let stopped = matches!(
+                    self.supervisor.end(),
+                    Some(MotionEnd::StoppedShort | MotionEnd::TrajectoryTimedOut)
+                );
                 for (member, index) in self.members.iter().enumerate() {
-                    if pending_jaw {
-                        match self.shares[member].status {
-                            MotionStatus::Reached => {
-                                self.shares[member].checkpoints.clear();
-                                self.shares[member].status = MotionStatus::Running;
-                            }
-                            MotionStatus::StoppedShort | MotionStatus::TrajectoryTimedOut => {
-                                runners[*index].state.core.stop_pending_gripper(
-                                    "The synchronized move stopped short",
-                                    Now::current(),
-                                );
-                            }
-                            MotionStatus::Running => {}
-                        }
+                    if pending_jaw && stopped {
+                        runners[*index].state.core.stop_pending_gripper(
+                            "The synchronized move stopped short",
+                            Now::current(),
+                        );
                     }
                     steps[*index] = Some(Ok(GroupMemberReferenceIndex {
                         group: group_index,

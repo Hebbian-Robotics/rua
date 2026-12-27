@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, ensure};
 
-use super::{Driver, PolicySettings, RobotProfile};
+use super::{Driver, GripperSettings, PolicySettings, RobotProfile};
 use hebbian_contracts::{BackendConfig, SimulationModelConfig, SurfaceGuardConfig};
 use hebbian_rua_controller::config::{
     ControllerConfig, ControllerConfigInput, GripperLimits, MotionLimits, PolicyConfig,
@@ -105,6 +105,32 @@ struct ResolvedDriver {
     limits: Vec<(f64, f64)>,
 }
 
+impl GripperSettings {
+    pub(super) fn limits(&self) -> GripperLimits {
+        GripperLimits {
+            closed_radians: self.closed_position_radians,
+            open_radians: self.open_position_radians,
+            position_tolerance_radians: self.position_tolerance_radians,
+            contact_dwell_seconds: self.contact_dwell_seconds,
+        }
+    }
+}
+
+impl RobotProfile {
+    pub(crate) fn profile_group<'a>(
+        &'a self,
+        name: &'a str,
+        calibration_root: Option<&'a Path>,
+    ) -> ProfileGroup<'a> {
+        ProfileGroup {
+            name,
+            joint_names: &self.joint_names,
+            gripper_force_fraction: self.gripper.as_ref().map(|gripper| gripper.force_fraction),
+            calibration_root,
+        }
+    }
+}
+
 fn resolve_driver(
     profile: &RobotProfile,
     control_group: &str,
@@ -131,15 +157,8 @@ fn resolve_driver(
             (Some(backend), model_limits()?)
         }
         Driver::Hardware(settings) => {
-            let resolved = settings.resolve(&ProfileGroup {
-                name: control_group,
-                joint_names: &profile.joint_names,
-                gripper_force_fraction: profile
-                    .gripper
-                    .as_ref()
-                    .map(|gripper| gripper.force_fraction),
-                calibration_root,
-            })?;
+            let resolved =
+                settings.resolve(&profile.profile_group(control_group, calibration_root))?;
             let limits = match (joint_limits, resolved.calibrated_limits) {
                 (JointLimitSource::Calibration, Some(limits)) => limits,
                 (JointLimitSource::Urdf, _) | (JointLimitSource::Calibration, None) => {
@@ -175,7 +194,12 @@ pub fn controller_config_input(
         driven_joints: profile
             .motion_joint_names(control_group)
             .into_iter()
-            .chain(profile.gripper.as_ref().map(|_| "gripper".to_owned()))
+            .chain(
+                profile
+                    .gripper
+                    .as_ref()
+                    .map(|jaw| profile.urdf_name(control_group, &jaw.joint_name)),
+            )
             .collect(),
         surface_guard: profile.surface_guard.enabled.then_some(SurfaceGuardConfig {
             surface_height_meters: profile.surface_guard.surface_height_meters,
@@ -205,12 +229,7 @@ pub fn controller_config_input(
             .as_ref()
             .map(|policy| policy_config(profile, policy, control_group))
             .transpose()?,
-        gripper: profile.gripper.as_ref().map(|gripper| GripperLimits {
-            closed_radians: gripper.closed_position_radians,
-            open_radians: gripper.open_position_radians,
-            position_tolerance_radians: gripper.position_tolerance_radians,
-            contact_dwell_seconds: gripper.contact_dwell_seconds,
-        }),
+        gripper: profile.gripper.as_ref().map(GripperSettings::limits),
         trace_directory: hebbian_rua_controller::config::default_trace_directory(),
         motion: MotionLimits {
             acceleration_limit: profile.trajectory.acceleration_limit,

@@ -1,8 +1,7 @@
-use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::profile::{HardwareSettings, discovery::So101Profile};
+use crate::profile::HardwareSettings;
 use anyhow::{Context, ensure};
 use hebbian_contracts::{BackendConfig, EffortUnit, PlantAccess};
 use hebbian_rua_controller::config::ControllerConfig;
@@ -13,6 +12,7 @@ use hebbian_rua_controller::plant::{
     NoPhysicsStandIn, ObservationOnlyPlant, ObservationSource, Plant,
 };
 use hebbian_rua_simulator::SocketPlant;
+use hebbian_rua_so101::So101Profile;
 
 use crate::controller_setup::ConfiguredControlGroup;
 
@@ -34,7 +34,7 @@ impl ControllerPlant for NoPhysicsStandIn {}
 impl ControllerPlant for SocketPlant {}
 impl ControllerPlant for ObservationOnlyPlant {}
 
-type OpenPlant = fn(&ControllerConfig, &Path) -> anyhow::Result<Box<dyn ControllerPlant>>;
+type OpenPlant = fn(&ControllerConfig) -> anyhow::Result<Box<dyn ControllerPlant>>;
 type RunGuard = fn(&ControllerConfig, u32) -> anyhow::Result<GuardOutcome>;
 
 type OpenExternalObserver =
@@ -77,9 +77,7 @@ impl Backend {
         read_budget: Duration,
     ) -> anyhow::Result<Box<dyn ControllerPlant>> {
         match &self.plant {
-            BackendPlant::Powered(Hardware { open, .. }) => {
-                open(&control_group.config, &control_group.config_path)
-            }
+            BackendPlant::Powered(Hardware { open, .. }) => open(&control_group.config),
             BackendPlant::ObservationOnly { open, .. } => {
                 let source = open(
                     &control_group.config,
@@ -111,7 +109,7 @@ impl Backend {
 }
 
 const BACKENDS: &[Backend] = &[
-    Backend::discoverable::<So101Profile>().with_binding(So101Profile::bind_device),
+    Backend::discoverable::<So101Profile>(),
     Backend {
         name: hebbian_rua_observation::BACKEND_NAME,
         validate: hebbian_rua_observation::validate,

@@ -96,7 +96,8 @@ installed wheel.
 
 1. Send a hello with `protocol_version: 1`, `joint_names` and initial `state`.
    Joint names must match the configured driven joints, including the gripper
-   when present. For SO-101: `shoulder_pan`, `shoulder_lift`, `elbow_flex`,
+   when present. The profile’s `gripper.joint_name` defaults to `gripper`
+   and follows the `urdf_naming` rule. For SO-101: `shoulder_pan`, `shoulder_lift`, `elbow_flex`,
    `wrist_flex`, `wrist_roll`, `gripper`.
 2. Read a step containing arm target `positions`, `gripper_angle`, `seconds`
    and `powered`. Apply these targets to your actuators and advance your engine

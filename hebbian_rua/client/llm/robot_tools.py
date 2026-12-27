@@ -25,11 +25,8 @@ from hebbian_rua.client.llm.response_format import (
 from hebbian_rua.client.llm.tool_catalog import (
     RobotToolConfiguration,
     ToolTransformation,
-    all_robot_tool_capabilities,
     capabilities_from_configuration,
     configuration_from_capabilities,
-    create_robot_tool_catalog,
-    default_robot_tool_mapping,
     native_configuration,
 )
 from hebbian_rua.client.llm.types import (
@@ -104,17 +101,11 @@ class RobotTools:
         self.optional_cameras = [*cameras, *optional_cameras]
         self.required_cameras = list(required_cameras)
         self.descriptions = dict(descriptions or {})
-        self.configuration = (
-            configuration
-            if configuration is not None
-            else configuration_from_capabilities(
-                default_robot_tool_mapping(all_robot_tool_capabilities())
-            )
-        )
-        self._catalog = create_robot_tool_catalog(self.configuration)
+        self.configuration = configuration or RobotToolConfiguration()
         self._native = _native.NativeTools(
             server._native, control_group, self.required_cameras, self.optional_cameras
         ).configured(native_configuration(self.configuration))
+        self._catalog = self._native.definitions()
 
     async def cancel_active_jobs(self) -> None:
         """Explicitly cancel jobs submitted by these tools."""
@@ -130,11 +121,10 @@ class RobotTools:
             configuration = replace(
                 configuration, job_scope=self.configuration.job_scope
             )
-        catalog = create_robot_tool_catalog(configuration)
         mapped = copy(self)
         mapped.configuration = configuration
-        mapped._catalog = catalog
         mapped._native = self._native.configured(native_configuration(configuration))
+        mapped._catalog = mapped._native.definitions()
         return mapped
 
     def with_output_formatter(self, formatter: OutputFormatter) -> Self:
@@ -156,9 +146,9 @@ class RobotTools:
     def tools(self) -> list[RobotToolSpec]:
         return [
             RobotToolSpec(
-                name=tool.name,
-                description=self.descriptions.get(tool.name, tool.description),
-                parameters_schema=deepcopy(tool.parameters_schema),
+                name=tool["name"],
+                description=self.descriptions.get(tool["name"], tool["description"]),
+                parameters_schema=deepcopy(tool["parameters"]),
             )
             for tool in self._catalog
         ]

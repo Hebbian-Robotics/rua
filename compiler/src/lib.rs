@@ -373,36 +373,8 @@ fn check_grouped_action(
     if target.is_some_and(|target| !target.supports_grouped_clearance) {
         report("Grouped motion requires a base pose and collision geometry");
     }
-    match action {
-        ControlGroupCommand::Rehome => report("Returning home requires its own step"),
-        ControlGroupCommand::Gripper { .. } => {}
-        ControlGroupCommand::Move {
-            waypoints,
-            at_seconds,
-            max_joint_acceleration,
-            max_joint_jerk,
-            ..
-        } => {
-            for (present, detail) in [
-                (
-                    !waypoints.is_empty(),
-                    "Waypoints require a single-group step",
-                ),
-                (at_seconds.is_some(), "Timing requires a single-group step"),
-                (
-                    max_joint_acceleration.is_some(),
-                    "Custom acceleration requires a single-group step",
-                ),
-                (
-                    max_joint_jerk.is_some(),
-                    "Custom jerk requires a single-group step",
-                ),
-            ] {
-                if present {
-                    report(detail);
-                }
-            }
-        }
+    for error in action.grouped_option_errors() {
+        report(error);
     }
 }
 

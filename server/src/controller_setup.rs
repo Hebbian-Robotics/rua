@@ -15,13 +15,24 @@ use std::io::{Read, Write};
 
 pub(crate) const DEFAULT_STAND_IN_LAG_SECONDS: f64 = 0.05;
 
-pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
+pub(crate) fn read_config(path: &Path) -> anyhow::Result<ControllerConfigInput> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("Cannot read the config {}", path.display()))?;
-    let mut config: ControllerConfigInput = serde_json::from_str(&text)
+    serde_json::from_str(&text).with_context(|| format!("Invalid config {}", path.display()))
+}
+
+fn bound_config(
+    path: &Path,
+) -> anyhow::Result<(ControllerConfig, Option<hebbian_contracts::AdapterSerial>)> {
+    let mut input = read_config(path)?;
+    let serial = crate::Backend::bind_device(&mut input, DeviceSource::Configured)?;
+    let config = ControllerConfig::try_from(input)
         .with_context(|| format!("Invalid config {}", path.display()))?;
-    crate::Backend::bind_device(&mut config, DeviceSource::Configured)?;
-    ControllerConfig::try_from(config).with_context(|| format!("Invalid config {}", path.display()))
+    Ok((config, serial))
+}
+
+pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
+    Ok(bound_config(path)?.0)
 }
 
 #[derive(Clone)]
@@ -37,17 +48,38 @@ pub(crate) struct ConfiguredControlGroup {
 pub(crate) fn load_control_groups(
     control_groups: &[(String, PathBuf)],
 ) -> anyhow::Result<Vec<ConfiguredControlGroup>> {
-    control_groups
+    let groups = control_groups
         .iter()
         .map(|(name, path)| {
+            let (config, adapter_serial) =
+                bound_config(path).with_context(|| format!("Control group {name}"))?;
             Ok(ConfiguredControlGroup {
                 name: name.parse()?,
-                config: load_config(path).with_context(|| format!("Control group {name}"))?,
+                config,
                 config_path: path.clone(),
-                adapter_serial: None,
+                adapter_serial,
             })
         })
-        .collect()
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    validate_adapter_assignments(&groups)?;
+    Ok(groups)
+}
+
+pub(crate) fn validate_adapter_assignments(
+    control_groups: &[ConfiguredControlGroup],
+) -> anyhow::Result<()> {
+    // INVARIANT: One adapter drives one control group, including adapters a
+    // provisioned control group holds without naming them in the configuration.
+    let mut adapters = std::collections::BTreeSet::new();
+    for control_group in control_groups {
+        if let Some(serial) = &control_group.adapter_serial {
+            ensure!(
+                adapters.insert(serial.as_str().to_ascii_lowercase()),
+                "Adapter {serial} is assigned to more than one control group"
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(crate) struct DownloadedControlGroups {

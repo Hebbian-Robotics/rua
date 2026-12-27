@@ -22,13 +22,10 @@ const robot = createRobotTools({
 });
 
 test("rehome is the only opt-in capability in the robot tool catalog", () => {
-  expect(allRobotToolCapabilities().map((tool) => tool.name)).toEqual([
-    "run_job",
-    "preview_pose",
-    "rehome",
-    "stop",
-    "observe_robot",
-  ]);
+  const defaults = createRobotToolCatalog().tools.map(({ name }) => name);
+  expect(
+    allRobotToolCapabilities().filter(({ name }) => !defaults.includes(name)),
+  ).toEqual([{ name: "rehome" }]);
 });
 
 test("public SDK units produce the same server inputs", () => {
@@ -37,26 +34,6 @@ test("public SDK units produce the same server inputs", () => {
   expect(angularRadians(90, "deg")).toBeCloseTo(Math.PI / 2);
   expect(angularDegrees(Math.PI / 2, "rad")).toBeCloseTo(90);
   expect(jointRadians([90, -180], "deg")).toEqual([Math.PI / 2, -Math.PI]);
-});
-
-test("the named scope also applies to a tool whose control group is implicit", () => {
-  const call = { id: "rehome", name: "rehome", arguments: {} };
-  const context = {
-    controlGroup: "left",
-    jobScope: { kind: "named", controlGroups: ["left", "right"] },
-    jobActions: new Set(),
-    availableToolNames: new Map([["rehome", "rehome"]]),
-  } satisfies Parameters<typeof parseRobotToolCall>[1];
-  expect(parseRobotToolCall(call, context)).toMatchObject({
-    kind: "rehome",
-    controlGroup: "left",
-  });
-  expect(
-    parseRobotToolCall(call, { ...context, controlGroup: "spare" }),
-  ).toMatchObject({
-    kind: "invalid",
-    error: expect.stringContaining("Control group spare is not available"),
-  });
 });
 
 function jobContext(
@@ -85,6 +62,24 @@ function namedJobParser(context: ReturnType<typeof jobContext>) {
       { ...context, hasJointLimits },
     );
 }
+
+test("named jobs require an explicit rehome target even without metadata", () => {
+  const catalog = createRobotToolCatalog({
+    tools: ["rehome"],
+    jobScope: { kind: "named", controlGroups: ["left", "right"] },
+  });
+  const rehome = (args: Record<string, string>) =>
+    parseRobotToolCall(
+      { id: "home", name: "rehome", arguments: args },
+      jobContext(catalog, "left"),
+    );
+  expect(rehome({ control_group: "right" })).toMatchObject({
+    kind: "rehome",
+    controlGroup: "right",
+  });
+  expect(rehome({}).kind).toBe("invalid");
+  expect(rehome({ control_group: "other" }).kind).toBe("invalid");
+});
 
 test("named jobs reserve rehome and planned move options for groups with joint control", () => {
   const turntable = {
@@ -150,6 +145,10 @@ test("named jobs reserve rehome and planned move options for groups with joint c
   expect(runJob({ jaw: { gripper_opening: 0.5 } }).kind).toBe("run_job");
   expect(runJob({ jaw: { goal: pose } }).kind).toBe("invalid");
   expect(runJob({ policy: { goal: pose } }).kind).toBe("run_job");
+  const rotation = { goal: { joints_degrees: [30] } };
+  expect(runJob({ turntable: rotation, policy: { goal: pose } }).kind).toBe(
+    "invalid",
+  );
   for (const unsupported of [
     { waypoints: [{ at: pose }] },
     { at_seconds: 2 },
@@ -182,7 +181,7 @@ test("standard command spaces select their own goals and reject incompatible opt
             command_space: {
               kind: "planar",
               meters_per_radian: 0.1,
-              max_translation_meters: 0.25,
+              max_translation_meters: 0.35,
               max_yaw_radians: Math.PI / 2,
             },
           },
@@ -209,10 +208,10 @@ test("standard command spaces select their own goals and reject incompatible opt
   );
   expect(schema).toHaveProperty(
     "properties.steps.items.properties.control_groups.properties.base.properties.goal.properties.forward_mm.maximum",
-    250,
+    350,
   );
   const run = namedJobParser(jobContext(catalog, "base"));
-  const drive = { forward_mm: 150, left_mm: -200, yaw_degrees: 90 };
+  const drive = { forward_mm: 350, left_mm: 0, yaw_degrees: 90 };
   const valid = {
     base: { goal: drive },
     lift: { goal: { scalar: 0.5 } },
@@ -227,8 +226,8 @@ test("standard command spaces select their own goals and reject incompatible opt
             base: {
               goal: {
                 kind: "planar",
-                forward_meters: 0.15,
-                left_meters: -0.2,
+                forward_meters: 0.35,
+                left_meters: 0,
                 yaw_radians: Math.PI / 2,
               },
             },
@@ -241,7 +240,7 @@ test("standard command spaces select their own goals and reject incompatible opt
   });
   expect(run(valid, true).kind).toBe("invalid");
   for (const invalid of [
-    { base: { goal: { ...drive, forward_mm: 200 } } },
+    { base: { goal: { ...drive, left_mm: 1 } } },
     { base: { goal: { ...drive, yaw_degrees: 91 } } },
     { base: { goal: drive, max_joint_speed_degrees_per_second: 5 } },
     { lift: { goal: { scalar: -0.1 } } },
@@ -250,6 +249,18 @@ test("standard command spaces select their own goals and reject incompatible opt
     { light: { goal: { binary: false }, at_seconds: 2 } },
   ])
     expect(run(invalid).kind).toBe("invalid");
+});
+
+test("timing is available only to a move in its own step", () => {
+  const catalog = createRobotToolCatalog({
+    jobScope: { kind: "named", controlGroups: ["left", "right"] },
+  });
+  const run = namedJobParser(jobContext(catalog, "left"));
+  const move = { goal: { joints_degrees: [30] } };
+  const timed = { ...move, at_seconds: 1 };
+  expect(run({ left: timed }).kind).toBe("run_job");
+  expect(run({ left: move, right: move }).kind).toBe("run_job");
+  expect(run({ left: move, right: timed }).kind).toBe("invalid");
 });
 
 test("timed sequences convert angles and retain waypoint and goal seconds", () => {

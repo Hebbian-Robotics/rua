@@ -239,7 +239,7 @@ pub enum Stage {
     Done,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MotionEnd {
     Reached,
     StoppedShort,
@@ -383,6 +383,25 @@ impl OnlineSection {
     }
 }
 
+struct SettlingMember {
+    joints: std::ops::Range<usize>,
+    limits: MotionLimits,
+    settled_seconds: f64,
+}
+
+impl SettlingMember {
+    fn update(&mut self, measured: &[f64], target: &[f64], interval: f64) -> bool {
+        let error =
+            max_joint_deviation(&measured[self.joints.clone()], &target[self.joints.clone()]);
+        if error > self.limits.settled_error_radians {
+            self.settled_seconds = 0.0;
+            return false;
+        }
+        self.settled_seconds += interval;
+        self.settled_seconds >= self.limits.settle_dwell_seconds
+    }
+}
+
 pub struct MotionSupervisor {
     plan: ValidatedPlan,
     limits: MotionLimits,
@@ -398,7 +417,7 @@ pub struct MotionSupervisor {
     section: Option<OnlineSection>,
     checkpoints: Vec<Checkpoint>,
     end: Option<MotionEnd>,
-    settled_seconds: f64,
+    settling: Vec<SettlingMember>,
     settling_seconds: f64,
 }
 
@@ -409,6 +428,39 @@ impl MotionSupervisor {
         joint_count: usize,
     ) -> anyhow::Result<Self> {
         Self::from_validated(ValidatedPlan::new(plan, joint_count)?, limits, 0.0, 0.0)
+    }
+
+    pub(crate) fn for_group(
+        plan: CornerPlan,
+        configs: &[&crate::config::ControllerConfig],
+    ) -> anyhow::Result<Self> {
+        // ROBOT-SAFETY: One generator must respect every member's motion limits.
+        // Measure settling independently on each member's joints.
+        let mut limits = configs
+            .first()
+            .context("Missing group configuration")?
+            .motion
+            .clone();
+        let mut offset = 0;
+        let mut members = Vec::with_capacity(configs.len());
+        for config in configs {
+            let member = &config.motion;
+            limits.acceleration_limit = limits.acceleration_limit.min(member.acceleration_limit);
+            limits.jerk_limit = limits.jerk_limit.min(member.jerk_limit);
+            limits.settle_timeout_seconds = limits
+                .settle_timeout_seconds
+                .min(member.settle_timeout_seconds);
+            let end = offset + config.joint_count;
+            members.push(SettlingMember {
+                joints: offset..end,
+                limits: member.clone(),
+                settled_seconds: 0.0,
+            });
+            offset = end;
+        }
+        let mut supervisor = Self::new(plan, &limits, offset)?;
+        supervisor.settling = members;
+        Ok(supervisor)
     }
 
     pub(crate) fn from_validated(
@@ -444,6 +496,11 @@ impl MotionSupervisor {
         };
         let reference = Reference::at_rest(plan.initial_corner(), None);
         Ok(Self {
+            settling: vec![SettlingMember {
+                joints: 0..reference.positions.len(),
+                limits: limits.clone(),
+                settled_seconds: 0.0,
+            }],
             plan,
             limits,
             stage: Stage::Moving,
@@ -458,7 +515,6 @@ impl MotionSupervisor {
             section: None,
             checkpoints: Vec::new(),
             end: None,
-            settled_seconds: 0.0,
             settling_seconds: 0.0,
         })
     }
@@ -685,6 +741,10 @@ impl MotionSupervisor {
         destination.copy_from(&self.reference);
     }
 
+    pub(crate) fn member_joints(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
+        self.settling.iter().map(|member| member.joints.clone())
+    }
+
     pub(crate) fn copy_joint_reference_to(
         &self,
         joints: std::ops::Range<usize>,
@@ -726,7 +786,9 @@ impl MotionSupervisor {
     }
 
     fn restart_stage(&mut self) {
-        self.settled_seconds = 0.0;
+        for member in &mut self.settling {
+            member.settled_seconds = 0.0;
+        }
         self.settling_seconds = 0.0;
     }
 
@@ -736,33 +798,46 @@ impl MotionSupervisor {
 
     // ROBOT-SAFETY: Tracking remains the control loop’s per-cycle check regardless of which trajectory is running.
     pub fn step(&mut self, measured: &[f64], interval: f64) -> Result<Reference, Trip> {
-        self.advance(measured, interval)?;
+        self.advance_with_speed_fraction(measured, interval, 1.0)?;
         Ok(self.reference.clone())
     }
 
     // WHY: Reuse the retained reference and caller buffers rather than allocating a snapshot every cycle.
-    pub(crate) fn advance(&mut self, measured: &[f64], interval: f64) -> Result<(), Trip> {
-        self.advance_with_speed_fraction(measured, interval, 1.0)
-    }
-
     pub(crate) fn advance_with_speed_fraction(
         &mut self,
         measured: &[f64],
         interval: f64,
         speed_fraction: f64,
     ) -> Result<(), Trip> {
+        self.advance_motion(measured, interval, speed_fraction, false)
+    }
+
+    pub(crate) fn advance_motion(
+        &mut self,
+        measured: &[f64],
+        interval: f64,
+        speed_fraction: f64,
+        waiting_for_jaw: bool,
+    ) -> Result<(), Trip> {
         if self.stage == Stage::Settling {
-            let endpoint_error = max_joint_deviation(measured, &self.reference.positions);
-            self.settled_seconds = if endpoint_error <= self.limits.settled_error_radians {
-                self.settled_seconds + interval
-            } else {
-                0.0
-            };
-            // WHY: Briefly entering tolerance at the deadline cannot extend settling.
+            if measured.len() != self.reference.positions.len() {
+                return Err(Trip::Trajectory(
+                    "Unexpected joint count during settling".into(),
+                ));
+            }
             self.settling_seconds += interval;
-            let settled = self.settled_seconds >= self.limits.settle_dwell_seconds;
-            if settled || self.settling_seconds >= self.limits.settle_timeout_seconds {
-                self.settled(measured, !settled)
+            let mut settled = true;
+            let mut stopped_short = false;
+            // ROBOT-SAFETY: Accumulate dwell concurrently. While waiting for a
+            // peer or jaw receipt, keep checking even previously settled members.
+            for member in &mut self.settling {
+                if !member.update(measured, &self.reference.positions, interval) {
+                    settled = false;
+                    stopped_short |= self.settling_seconds >= member.limits.settle_timeout_seconds;
+                }
+            }
+            if stopped_short || (settled && !waiting_for_jaw) {
+                self.settled(measured, stopped_short)
                     .map_err(|e| Self::internal(&e))?;
                 self.restart_stage();
             }

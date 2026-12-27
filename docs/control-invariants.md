@@ -59,7 +59,7 @@ link pairs.
 Before admitting a synchronized step, the [clearance check](../robot-geometry/src/self_collision/grouped.rs)
 bounds link travel over the shared path and each jaw's independent range.
 It includes stationary siblings with usable feedback and refuses the step
-if it cannot establish clearance within the check budget. Mounts share one
+if that set changes during the check or the check exceeds its budget. Mounts share one
 chassis frame, so its rigid motion leaves relative clearances unchanged.
 
 For groups with collision geometry and configured base poses, the

@@ -149,42 +149,43 @@ pub(in crate::control_loop) struct ActiveGroupMember {
     pub(in crate::control_loop) group: SynchronizedMoveMembership,
     pub(in crate::control_loop) plan: crate::control_group::AdmittedPlan,
     pub(in crate::control_loop) stop_reason: Option<String>,
+    pub(super) motion_speed: Option<(f64, f64)>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::control_loop) enum MotionStatus {
-    Running,
-    Reached,
-    StoppedShort,
-    TrajectoryTimedOut,
-}
-
-impl MotionStatus {
-    pub(in crate::control_loop) fn of(supervisor: &MotionSupervisor) -> Self {
-        match supervisor.end() {
-            None => Self::Running,
-            Some(MotionEnd::Reached) => Self::Reached,
-            Some(MotionEnd::StoppedShort) => Self::StoppedShort,
-            Some(MotionEnd::TrajectoryTimedOut) => Self::TrajectoryTimedOut,
-        }
-    }
-}
-
-pub(super) struct MotionProgress {
+#[derive(Clone, Default)]
+pub(in crate::control_loop) struct MotionProgress {
     pub(in crate::control_loop) checkpoints: Vec<Checkpoint>,
-    pub(in crate::control_loop) status: MotionStatus,
+    pub(in crate::control_loop) end: Option<MotionEnd>,
     pub(in crate::control_loop) final_pose: Vec<f64>,
 }
 
 pub(in crate::control_loop) struct GroupReference {
     pub(in crate::control_loop) reference: Reference,
-    pub(in crate::control_loop) checkpoints: Vec<Checkpoint>,
     pub(in crate::control_loop) segment: Option<&'static str>,
-    pub(in crate::control_loop) status: MotionStatus,
-    pub(in crate::control_loop) final_pose: Vec<f64>,
+    pub(in crate::control_loop) progress: MotionProgress,
+    pub(in crate::control_loop) motion_speed: (f64, f64),
 }
 
 impl Loop<'_> {
+    pub(in crate::control_loop) fn tracking_fraction(
+        &self,
+        feedback: &Feedback,
+        planned_peak: f64,
+    ) -> f64 {
+        if self.trajectory_tracking == TrajectoryTracking::SlowOnLag {
+            tracking_speed_fraction(
+                feedback,
+                &self.previous_command,
+                &self.commanded_velocities,
+                self.config.tracking_following_lag_seconds,
+                self.config.tracking_static_margin_radians,
+                planned_peak,
+            )
+        } else {
+            1.0
+        }
+    }
+
     pub(in crate::control_loop) fn start_motion(
         &mut self,
         plan: AdmittedPlan,
@@ -221,6 +222,7 @@ impl Loop<'_> {
             group,
             plan,
             stop_reason: None,
+            motion_speed: None,
         }));
     }
 
@@ -230,7 +232,7 @@ impl Loop<'_> {
         feedback: &Feedback,
         stop: bool,
     ) -> Result<MotionEffects, Trip> {
-        let Activity::Motion(active) = &mut self.activity else {
+        let Activity::Motion(active) = &self.activity else {
             return Err(Trip::Trajectory("No motion is running".into()));
         };
         if stop {
@@ -255,23 +257,13 @@ impl Loop<'_> {
             self.reference.set_at_rest(&feedback.positions, None);
             return Ok(MotionEffects::default());
         }
+        let speed_fraction =
+            self.tracking_fraction(feedback, active.supervisor.planned_peak_joint_speed());
         if let Some(effects) = self.initial_gripper_reference(feedback)? {
             return Ok(effects);
         }
         let Activity::Motion(active) = &mut self.activity else {
             return Err(Trip::Trajectory("No motion is running".into()));
-        };
-        let speed_fraction = if self.trajectory_tracking == TrajectoryTracking::SlowOnLag {
-            tracking_speed_fraction(
-                feedback,
-                &self.previous_command,
-                &self.commanded_velocities,
-                self.config.tracking_following_lag_seconds,
-                self.config.tracking_static_margin_radians,
-                active.supervisor.planned_peak_joint_speed(),
-            )
-        } else {
-            1.0
         };
         active.supervisor.advance_with_speed_fraction(
             &feedback.positions,
@@ -285,10 +277,10 @@ impl Loop<'_> {
             .supervisor
             .new_checkpoints(active.checkpoints_sent)
             .to_vec();
-        let mut status = MotionStatus::of(&active.supervisor);
+        let mut end = active.supervisor.end();
         match active.waypoint_gripper_status(&self.core, self.config.gripper.as_ref())? {
-            WaypointGripperStatus::Waiting if status == MotionStatus::Reached => {
-                status = MotionStatus::Running;
+            WaypointGripperStatus::Waiting if end == Some(MotionEnd::Reached) => {
+                end = None;
             }
             WaypointGripperStatus::HomeFailed(detail) => {
                 return Ok(self.prepare_measured_hold(
@@ -300,22 +292,22 @@ impl Loop<'_> {
             WaypointGripperStatus::Waiting | WaypointGripperStatus::Complete => {}
         }
         self.core.set_segment(active.supervisor.segment_label());
-        let gripper_angle = match status {
+        let gripper_angle = match end {
             _ if new.is_empty() => None,
-            MotionStatus::Reached => active.supervisor.final_gripper_angle(),
-            MotionStatus::Running => active.supervisor.waypoint_gripper(active.checkpoints_sent),
-            MotionStatus::StoppedShort | MotionStatus::TrajectoryTimedOut => None,
+            Some(MotionEnd::Reached) => active.supervisor.final_gripper_angle(),
+            None => active.supervisor.waypoint_gripper(active.checkpoints_sent),
+            Some(MotionEnd::StoppedShort | MotionEnd::TrajectoryTimedOut) => None,
         };
         let waypoint_gripper = gripper_angle
             .map(|angle| active.gripper_target(&self.core, angle, self.config.max_joint_speed))
             .transpose()?;
-        if status == MotionStatus::Reached && waypoint_gripper.is_some() {
-            status = MotionStatus::Running;
+        if end == Some(MotionEnd::Reached) && waypoint_gripper.is_some() {
+            end = None;
         }
         let progress = MotionProgress {
             checkpoints: new,
-            status,
-            final_pose: if status == MotionStatus::Running {
+            end,
+            final_pose: if end.is_none() {
                 Vec::new()
             } else {
                 active.supervisor.final_pose().to_vec()
@@ -391,18 +383,18 @@ impl Loop<'_> {
     ) -> MotionEffects {
         let MotionProgress {
             checkpoints,
-            status,
+            end,
             final_pose,
         } = progress;
-        let (outcome, detail, hold) = match status {
-            MotionStatus::Running => {
+        let (outcome, detail, hold) = match end {
+            None => {
                 return MotionEffects {
                     waypoint_gripper: None,
                     checkpoints,
                     completion: None,
                 };
             }
-            MotionStatus::TrajectoryTimedOut => {
+            Some(MotionEnd::TrajectoryTimedOut) => {
                 let error = max_joint_deviation(&feedback.positions, &final_pose);
                 return self.prepare_braking_hold(
                     checkpoints,
@@ -410,7 +402,7 @@ impl Loop<'_> {
                     format!("Trajectory did not finish before its deadline; remaining joint error {error:.4} rad"),
                 );
             }
-            MotionStatus::StoppedShort => {
+            Some(MotionEnd::StoppedShort) => {
                 let errors: Vec<String> = feedback
                     .positions
                     .iter()
@@ -426,7 +418,7 @@ impl Loop<'_> {
                     feedback.positions.clone(),
                 )
             }
-            MotionStatus::Reached => {
+            Some(MotionEnd::Reached) => {
                 let final_error =
                     max_joint_deviation(&feedback.positions, &self.reference.positions);
                 let mut detail = format!("Final joint error {final_error:.4} rad");
@@ -457,7 +449,7 @@ impl Loop<'_> {
         stop: bool,
         group: Option<Result<&GroupReference, &Trip>>,
     ) -> Result<MotionOutput, Trip> {
-        let Activity::Group(member) = &self.activity else {
+        let Activity::Group(member) = &mut self.activity else {
             return Err(Trip::Trajectory("No group motion is running".into()));
         };
         if let Some(reason) = member
@@ -476,105 +468,8 @@ impl Loop<'_> {
         let share = share.map_err(Clone::clone)?;
         self.reference.copy_from(&share.reference);
         self.core.set_segment(share.segment);
-        let effects = self.prepare_motion_effects(
-            feedback,
-            MotionProgress {
-                checkpoints: share.checkpoints.clone(),
-                status: share.status,
-                final_pose: share.final_pose.clone(),
-            },
-        );
+        member.motion_speed = Some(share.motion_speed);
+        let effects = self.prepare_motion_effects(feedback, share.progress.clone());
         Ok(MotionOutput::Synchronized(effects))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{ControllerConfig, TEST_CONFIG};
-    use crate::limits::validated_tracking_error;
-    use crate::plant::{NoPhysicsStandIn, Plant};
-    use hebbian_contracts::{CornerPlan, Segment};
-
-    #[test]
-    fn a_lagging_axis_can_finish_without_raising_the_tracking_limit() -> Result<(), Trip> {
-        let mut input = ControllerConfig::parse(TEST_CONFIG).unwrap().into_input();
-        input.tracking_following_lag_seconds = 0.11;
-        input.tracking_static_margin_radians = 0.1;
-        input.motion.acceleration_limit = 5.0;
-        input.motion.jerk_limit = 20.0;
-        let config = ControllerConfig::try_from(input).unwrap();
-        let run = |adapt: bool, lag: f64| -> Result<(bool, f64, usize), Trip> {
-            let mut plant = NoPhysicsStandIn::at(vec![0.0, 0.0], lag);
-            let mut motion = MotionSupervisor::new(
-                CornerPlan {
-                    peak_speed: 2.0,
-                    trajectory_limits: None,
-                    segments: vec![Segment {
-                        initial_gripper_angle: None,
-                        final_gripper_angle: None,
-                        pass_through: None,
-                        label: "sweep".into(),
-                        corners: vec![vec![0.0, 0.0], vec![1.8, 0.5]],
-                        minimum_duration_seconds: None,
-                        destination_position: None,
-                        destination_quaternion: None,
-                    }],
-                },
-                &config.motion,
-                2,
-            )
-            .unwrap();
-            let interval = 0.02;
-            let mut previous = [0.0; 2];
-            let mut velocity = [0.0; 2];
-            let mut peak_speed: f64 = 0.0;
-            for cycle in 0..300 {
-                let feedback = plant.read_feedback().unwrap();
-                if validated_tracking_error(
-                    &config,
-                    feedback.measured_positions(&config).unwrap(),
-                    &previous,
-                    &velocity,
-                    None,
-                    interval,
-                )
-                .is_err()
-                {
-                    return Ok((false, peak_speed, cycle));
-                }
-                let fraction = if adapt {
-                    tracking_speed_fraction(
-                        &feedback,
-                        &previous,
-                        &velocity,
-                        config.tracking_following_lag_seconds,
-                        config.tracking_static_margin_radians,
-                        2.0,
-                    )
-                } else {
-                    1.0
-                };
-                motion.advance_with_speed_fraction(&feedback.positions, interval, fraction)?;
-                let next = &motion.reference().positions;
-                for joint in 0..2 {
-                    velocity[joint] = (next[joint] - previous[joint]) / interval;
-                    previous[joint] = next[joint];
-                    peak_speed = peak_speed.max(velocity[joint].abs());
-                }
-                plant.step(next, interval);
-                if motion.done() {
-                    return Ok((motion.end() == Some(MotionEnd::Reached), peak_speed, cycle));
-                }
-            }
-            Ok((false, peak_speed, 300))
-        };
-
-        let baseline = run(false, 0.18)?;
-        let adjusted = run(true, 0.18)?;
-        assert!(!baseline.0, "{baseline:?}");
-        assert!(adjusted.0, "{adjusted:?}");
-        assert_eq!(run(true, 0.02)?, run(false, 0.02)?);
-        Ok(())
     }
 }

@@ -61,14 +61,6 @@ impl ToolConfiguration {
 }
 
 #[pyfunction]
-pub fn tool_names() -> Vec<&'static str> {
-    hebbian_rua::contracts::all_robot_tool_capabilities()
-        .iter()
-        .map(RobotToolCapability::name)
-        .collect()
-}
-
-#[pyfunction]
 pub fn tool_catalog<'py>(configuration: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let (scope, capabilities) = depythonize::<ToolConfiguration>(configuration)?.capabilities()?;
     let definitions = capabilities
@@ -120,6 +112,10 @@ impl NativeTools {
 
     fn history<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         Ok(pythonize(py, &self.tools.job_images())?)
+    }
+
+    fn definitions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(pythonize(py, &self.tools.definitions())?)
     }
 
     fn cancel_active_jobs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {

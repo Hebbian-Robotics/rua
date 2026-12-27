@@ -620,7 +620,21 @@ export const robotToolSpecifications = [
       type: "object",
     },
   },
-];
+] as const;
+export const jobActionNames = [
+  "pose",
+  "joints",
+  "gripper",
+  "planar",
+  "scalar",
+  "binary",
+] as const;
+export const defaultToolNames = [
+  "run_job",
+  "preview_pose",
+  "stop",
+  "observe_robot",
+] as const;
 export const robotToolContext = {
   frames:
     "Use the shared robot frame for tool poses. On a mobile robot this frame moves with the chassis. Odometry poses use the odometry frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
@@ -640,47 +654,47 @@ export const robotToolContext = {
 export const robotToolInputUnits = [
   {
     model_field: "forward_mm",
-    scale_to_server: 0.001,
+    model_units_per_server_unit: 1000.0,
     server_field: "forward_meters",
   },
   {
     model_field: "left_mm",
-    scale_to_server: 0.001,
+    model_units_per_server_unit: 1000.0,
     server_field: "left_meters",
   },
   {
     model_field: "yaw_degrees",
-    scale_to_server: 0.017453292519943295,
+    model_units_per_server_unit: 57.29577951308232,
     server_field: "yaw_radians",
   },
   {
     model_field: "position_mm",
-    scale_to_server: 0.001,
+    model_units_per_server_unit: 1000.0,
     server_field: "position",
   },
   {
     model_field: "jaw_yaw_degrees",
-    scale_to_server: 0.017453292519943295,
+    model_units_per_server_unit: 57.29577951308232,
     server_field: "jaw_yaw_radians",
   },
   {
     model_field: "joints_degrees",
-    scale_to_server: 0.017453292519943295,
+    model_units_per_server_unit: 57.29577951308232,
     server_field: "joints",
   },
   {
     model_field: "max_joint_speed_degrees_per_second",
-    scale_to_server: 0.017453292519943295,
+    model_units_per_server_unit: 57.29577951308232,
     server_field: "max_joint_speed",
   },
   {
     model_field: "max_joint_acceleration_degrees_per_second_squared",
-    scale_to_server: 0.017453292519943295,
+    model_units_per_server_unit: 57.29577951308232,
     server_field: "max_joint_acceleration",
   },
   {
     model_field: "max_joint_jerk_degrees_per_second_cubed",
-    scale_to_server: 0.017453292519943295,
+    model_units_per_server_unit: 57.29577951308232,
     server_field: "max_joint_jerk",
   },
 ] as const;

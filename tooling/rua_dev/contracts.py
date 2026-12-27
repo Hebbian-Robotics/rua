@@ -13,6 +13,7 @@ OBSERVATION_SCHEMA_PATH = Path("schemas/observation.schema.json")
 SIM_SCHEMA_PATH = Path("schemas/sim-plant.schema.json")
 OPENAPI_PATH = Path("schemas/openapi.json")
 CATALOG_PATH = Path("schemas/robot-tools.json")
+TOOL_DEFAULTS_PATH = Path("schemas/robot-tool-defaults.json")
 CONTEXT_PATH = Path("schemas/robot-context.json")
 RESPONSE_FIELDS_PATH = Path("schemas/robot-model-response-fields.json")
 OUTCOMES_PATH = Path("schemas/robot-tool-outcomes.json")
@@ -29,6 +30,7 @@ SCHEMA_PATHS = (
     SIM_SCHEMA_PATH,
     OPENAPI_PATH,
     CATALOG_PATH,
+    TOOL_DEFAULTS_PATH,
     CONTEXT_PATH,
     INPUT_UNITS_PATH,
     OUTPUT_UNITS_PATH,
@@ -36,7 +38,7 @@ SCHEMA_PATHS = (
     RESPONSE_FIELDS_PATH,
 )
 SDK_PATHS = {
-    SdkTarget.PYTHON: (commands.PYTHON_PATH,),
+    SdkTarget.PYTHON: (commands.PYTHON_PATH, catalog.PYTHON_PATH),
     SdkTarget.RUST: (commands.RUST_PATH, routes.RUST_PATH),
     SdkTarget.TYPESCRIPT: (
         TYPESCRIPT_MODELS_PATH,
@@ -116,6 +118,7 @@ def write_contracts(targets: frozenset[SdkTarget]) -> None:
         Path(destination).write_text(result.stdout)
     for arguments, destination in (
         ([], CATALOG_PATH),
+        (["--", "--defaults"], TOOL_DEFAULTS_PATH),
         (["--", "--context"], CONTEXT_PATH),
         (["--", "--response-fields"], RESPONSE_FIELDS_PATH),
         (["--", "--outcomes"], OUTCOMES_PATH),
@@ -143,6 +146,7 @@ def write_contracts(targets: frozenset[SdkTarget]) -> None:
     openapi_document = json.loads(OPENAPI_PATH.read_text())
     catalog.generate(
         json.loads(CATALOG_PATH.read_text()),
+        json.loads(TOOL_DEFAULTS_PATH.read_text()),
         json.loads(CONTEXT_PATH.read_text()),
         json.loads(INPUT_UNITS_PATH.read_text()),
         json.loads(OUTPUT_UNITS_PATH.read_text()),
@@ -217,6 +221,7 @@ def generate_python_models() -> None:
                 "pydantic_v2.BaseModel",
                 "--strict-types",
                 "float",
+                "bool",
                 "--formatters",
                 "ruff-format",
                 "ruff-check",
@@ -243,7 +248,7 @@ def generate_python_models() -> None:
             check=True,
         )
     allow_declared_extra_fields(OPENAPI_PATH, PYTHON_MODELS_PATH)
-    python_outputs = [str(commands.PYTHON_PATH)]
+    python_outputs = [str(commands.PYTHON_PATH), str(catalog.PYTHON_PATH)]
     subprocess.run(["ruff", "check", "--fix", *python_outputs], check=True)
     subprocess.run(["ruff", "format", *python_outputs], check=True)
 

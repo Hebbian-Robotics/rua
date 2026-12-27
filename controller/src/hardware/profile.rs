@@ -32,7 +32,7 @@ pub struct ResolvedHardware<Settings> {
 #[derive(Clone, Copy, Debug)]
 pub enum DeviceSource<'a> {
     /// Resolve only deferred references. Leave resolved settings unchanged, including
-    /// those from an assignment. The controller and guard each load this file.
+    /// those from an assignment. The guard inherits the bound settings.
     Configured,
     /// Bind downloaded settings to a local device. Honor shutdown if waiting for it.
     Assigned {
@@ -54,6 +54,12 @@ pub trait HardwareProfile: DeserializeOwned + std::fmt::Debug + Send + Sync + 's
 
     /// Without a binder, only explicitly configured devices are accepted.
     const BIND_DEVICE: Option<DeviceBinder<Self::Settings>> = None;
+
+    /// A stable device identifier known before opening the controller-side bus.
+    /// Used for exclusive assignments and checked by `BIND_DEVICE` on remote controllers.
+    fn adapter_serial(&self, _group: &str) -> Option<&str> {
+        None
+    }
 
     /// Requirements shared with explicit per-group backend configurations.
     fn validate_layout(_layout: &ProfileLayout<'_>) -> anyhow::Result<()> {

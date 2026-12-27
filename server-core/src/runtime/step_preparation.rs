@@ -99,7 +99,6 @@ pub(super) fn lower_compiled_step(
     snapshot: &StepSnapshot,
     targets: &StepLoweringContext<'_>,
 ) -> Result<Vec<PreparedControlGroupAction>, StepLoweringError> {
-    use hebbian_contracts::{CompiledStep, CompiledSynchronizedTarget};
     let lower = |control_group: &str| {
         let target = *targets.control_groups.get(control_group).ok_or_else(|| {
             rejection(
@@ -113,46 +112,7 @@ pub(super) fn lower_compiled_step(
                 format!("Missing step feedback for {control_group}"),
             )
         })?;
-        match step {
-            CompiledStep::SingleControlGroup { op, .. } => {
-                prepare_compiled_action(target, sample, control_group, op)
-            }
-            CompiledStep::SynchronizedGroup { moves, .. } => match &moves[control_group] {
-                CompiledSynchronizedTarget::Move {
-                    goal,
-                    gripper_opening,
-                    max_joint_speed,
-                } => prepare_compiled_action(
-                    target,
-                    sample,
-                    control_group,
-                    &CompiledSingleControlGroupOp::DirectMove {
-                        goal: goal.clone(),
-                        gripper_opening: *gripper_opening,
-                        max_joint_speed: *max_joint_speed,
-                        minimum_duration_seconds: None,
-                        trajectory_limits: None,
-                    },
-                ),
-                CompiledSynchronizedTarget::Gripper {
-                    opening,
-                    max_joint_speed,
-                } => {
-                    HoldingFeedback::try_from(sample)?;
-                    let joint_speed =
-                        JointSpeed::new(target.config.default_joint_speed).map_err(|error| {
-                            rejection(RejectionReason::InvalidTarget, error.to_string())
-                        })?;
-                    let gripper =
-                        prepare_gripper(target, control_group, *opening, *max_joint_speed)?;
-                    Ok(PreparedControlGroupAction::movement(
-                        control_group.to_owned(),
-                        PreparedMovement::Hold { joint_speed },
-                        Some(gripper),
-                    ))
-                }
-            },
-        }
+        prepare_compiled_action(target, sample, control_group, step)
     };
     step.control_groups()
         .map(|control_group| {
@@ -349,10 +309,12 @@ fn direct_movement(
 #[deny(clippy::disallowed_methods)]
 fn plan_server_movement(
     movement: ServerMovement,
-    config: &ControllerConfig,
-    planner: Option<&Planner>,
+    target: ControlGroupTarget<'_>,
     sample: &Sample,
+    duration: Option<hebbian_contracts::MinimumSectionDuration>,
+    limits: Option<hebbian_contracts::TrajectoryLimits>,
 ) -> Result<PreparedMovement, Rejection> {
+    let config = target.config;
     let is_rehome = matches!(movement, ServerMovement::Rehome);
     let release_angle = if is_rehome {
         config
@@ -399,7 +361,7 @@ fn plan_server_movement(
             )
         }
     };
-    let planner = planner_or_refuse(planner)?;
+    let planner = planner_or_refuse(target.planner)?;
     let mut holding = HoldingFeedback::try_from(sample)?;
     // WHY: Check the path with the jaw geometry that will be present during travel.
     if let Some(angle) = release_angle {
@@ -427,6 +389,10 @@ fn plan_server_movement(
         if let Some(final_segment) = motion.plan.segments.last_mut() {
             final_segment.final_gripper_angle = final_gripper_angle;
         }
+    }
+    motion.plan.trajectory_limits = limits;
+    if let Some(section) = motion.plan.segments.last_mut() {
+        section.minimum_duration_seconds = duration.map(f64::from);
     }
     prepare_trajectory(label, motion)
 }
@@ -553,17 +519,58 @@ fn continuous_movement(
     })
 }
 
+fn prepare_hold(config: &ControllerConfig, sample: &Sample) -> Result<PreparedMovement, Rejection> {
+    HoldingFeedback::try_from(sample)?;
+    let joint_speed = JointSpeed::new(config.default_joint_speed)
+        .map_err(|error| rejection(RejectionReason::InvalidTarget, error.to_string()))?;
+    Ok(PreparedMovement::Hold { joint_speed })
+}
+
 fn prepare_compiled_action(
     target: ControlGroupTarget<'_>,
     sample: &Sample,
     control_group: &str,
-    action: &CompiledSingleControlGroupOp,
+    step: &hebbian_contracts::CompiledStep,
 ) -> Result<PreparedControlGroupAction, ActionPreparationError> {
-    let plan = |movement| plan_server_movement(movement, target.config, target.planner, sample);
-    let direct = |goal, speed| plan(direct_movement(goal, speed, target.config, sample)?);
-    let (mut movement, opening, speed, limits, duration, waypoints) = match action {
+    use hebbian_contracts::{CompiledStep, CompiledSynchronizedTarget};
+    let gripper = |opening, speed| prepare_gripper(target, control_group, opening, speed);
+    let prepare_move = |movement, opening: Option<GripperOpening>, speed| {
+        Ok(PreparedControlGroupAction::movement(
+            control_group.to_owned(),
+            movement,
+            opening.map(|opening| gripper(opening, speed)).transpose()?,
+        ))
+    };
+    let plan = |movement, duration, limits| {
+        plan_server_movement(movement, target, sample, duration, limits)
+    };
+    let direct = |goal, opening, speed, duration, limits| {
+        let movement = direct_movement(goal, speed, target.config, sample)?;
+        prepare_move(plan(movement, duration, limits)?, opening, speed)
+    };
+    let action = match step {
+        CompiledStep::SingleControlGroup { op, .. } => op,
+        CompiledStep::SynchronizedGroup { moves, .. } => {
+            return match &moves[control_group] {
+                CompiledSynchronizedTarget::Move {
+                    goal,
+                    gripper_opening,
+                    max_joint_speed,
+                } => direct(goal, *gripper_opening, *max_joint_speed, None, None),
+                CompiledSynchronizedTarget::Gripper {
+                    opening,
+                    max_joint_speed,
+                } => prepare_move(
+                    prepare_hold(target.config, sample)?,
+                    Some(*opening),
+                    *max_joint_speed,
+                ),
+            };
+        }
+    };
+    match action {
         CompiledSingleControlGroupOp::Rehome => {
-            (plan(ServerMovement::Rehome)?, None, None, None, None, None)
+            prepare_move(plan(ServerMovement::Rehome, None, None)?, None, None)
         }
         CompiledSingleControlGroupOp::DirectMove {
             goal,
@@ -571,13 +578,12 @@ fn prepare_compiled_action(
             gripper_opening,
             max_joint_speed,
             trajectory_limits,
-        } => (
-            direct(goal, *max_joint_speed)?,
+        } => direct(
+            goal,
             *gripper_opening,
             *max_joint_speed,
-            *trajectory_limits,
             *minimum_duration_seconds,
-            None,
+            *trajectory_limits,
         ),
         CompiledSingleControlGroupOp::ContinuousMove {
             waypoints,
@@ -587,15 +593,17 @@ fn prepare_compiled_action(
             max_joint_speed,
             trajectory_limits,
         } => {
-            let movement = continuous_movement(waypoints.as_slice(), goal, *max_joint_speed)?;
-            (
-                plan(movement)?,
+            let movement = continuous_movement(waypoints, goal, *max_joint_speed)?;
+            let mut prepared = plan(movement, *minimum_duration_seconds, *trajectory_limits)?;
+            prepare_waypoint_crossings(
+                target,
+                sample,
+                control_group,
+                &mut prepared,
+                waypoints,
                 *gripper_opening,
-                *max_joint_speed,
-                *trajectory_limits,
-                *minimum_duration_seconds,
-                Some(waypoints.as_slice()),
-            )
+            )?;
+            prepare_move(prepared, *gripper_opening, *max_joint_speed)
         }
         CompiledSingleControlGroupOp::PolicyReach {
             position,
@@ -604,7 +612,7 @@ fn prepare_compiled_action(
             gripper_joint_speed,
         } => {
             HoldingFeedback::try_from(sample)?;
-            (
+            prepare_move(
                 PreparedMovement::PolicyPose {
                     label: "move_to_pose".into(),
                     position: *position,
@@ -612,46 +620,16 @@ fn prepare_compiled_action(
                 },
                 *gripper_opening,
                 *gripper_joint_speed,
-                None,
-                None,
-                None,
             )
         }
         CompiledSingleControlGroupOp::Gripper {
             opening,
             max_joint_speed,
-        } => {
-            let gripper = prepare_gripper(target, control_group, *opening, *max_joint_speed)?;
-            return Ok(PreparedControlGroupAction::gripper(
-                control_group.to_owned(),
-                gripper,
-            ));
-        }
-    };
-    if let PreparedMovement::Trajectory { plan, .. } = &mut movement {
-        plan.trajectory_limits = limits;
-        if let Some(section) = plan.segments.last_mut() {
-            section.minimum_duration_seconds = duration.map(f64::from);
-        }
+        } => Ok(PreparedControlGroupAction::gripper(
+            control_group.to_owned(),
+            gripper(*opening, *max_joint_speed)?,
+        )),
     }
-    if let Some(waypoints) = waypoints {
-        prepare_waypoint_crossings(
-            target,
-            sample,
-            control_group,
-            &mut movement,
-            waypoints,
-            opening,
-        )?;
-    }
-    let gripper = opening
-        .map(|opening| prepare_gripper(target, control_group, opening, speed))
-        .transpose()?;
-    Ok(PreparedControlGroupAction::movement(
-        control_group.to_owned(),
-        movement,
-        gripper,
-    ))
 }
 
 #[cfg(test)]
@@ -794,10 +772,11 @@ mod tests {
             ]),
         };
         let continuous = continuous_move();
+        let shared_speed = JointSpeed::new(0.01).unwrap();
         let group_move = CompiledSynchronizedTarget::Move {
             goal: joint_goal(0.3),
-            gripper_opening: None,
-            max_joint_speed: None,
+            gripper_opening: Some(GripperOpening::try_from(0.5).unwrap()),
+            max_joint_speed: Some(shared_speed),
         };
         let grouped = CompiledStep::SynchronizedGroup {
             controller_group: None,
@@ -824,7 +803,10 @@ mod tests {
             for (action, (expected_control_group, start, end, sections)) in
                 actions.into_iter().zip(expected)
             {
-                let (control_group, movement, _) = action.into_parts();
+                let (control_group, movement, gripper) = action.into_parts();
+                if matches!(step, CompiledStep::SynchronizedGroup { .. }) {
+                    assert_eq!(gripper.unwrap().joint_speed, Some(shared_speed));
+                }
                 let Some(PreparedMovement::Trajectory { plan, .. }) = movement else {
                     panic!("expected a planned trajectory");
                 };
@@ -837,6 +819,7 @@ mod tests {
                 );
                 if sections > 1 {
                     assert_eq!(plan.segments[0].minimum_duration_seconds, Some(0.25));
+                    assert_eq!(plan.segments[1].minimum_duration_seconds, Some(0.5));
                     assert_eq!(
                         plan.segments[0]
                             .pass_through
@@ -850,7 +833,6 @@ mod tests {
             }
         }
 
-        let shared_speed = JointSpeed::new(0.01).unwrap();
         let step = single(
             "left",
             CompiledSingleControlGroupOp::DirectMove {

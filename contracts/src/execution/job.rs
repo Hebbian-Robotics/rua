@@ -138,6 +138,32 @@ pub enum ControlGroupCommand {
 }
 
 impl ControlGroupCommand {
+    /// Options unavailable when a step coordinates multiple control groups.
+    pub fn grouped_option_errors(&self) -> impl Iterator<Item = &'static str> {
+        let errors = match self {
+            Self::Rehome => [
+                Some("Returning home requires its own step"),
+                None,
+                None,
+                None,
+            ],
+            Self::Gripper { .. } => [None; 4],
+            Self::Move {
+                waypoints,
+                at_seconds,
+                max_joint_acceleration,
+                max_joint_jerk,
+                ..
+            } => [
+                (!waypoints.is_empty()).then_some("Waypoints require a single-group step"),
+                at_seconds.map(|_| "Timing requires a single-group step"),
+                max_joint_acceleration.map(|_| "Custom acceleration requires a single-group step"),
+                max_joint_jerk.map(|_| "Custom jerk requires a single-group step"),
+            ],
+        };
+        errors.into_iter().flatten()
+    }
+
     #[must_use]
     pub fn goal(&self) -> Option<&MoveGoal> {
         match self {

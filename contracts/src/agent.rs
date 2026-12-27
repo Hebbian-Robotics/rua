@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    CommandSpace, ControlGroupCommand, DEGREES_PER_RADIAN, JobStep, METRES_PER_MILLIMETRE,
-    MILLIMETRES_PER_METRE, MoveGoal, PlantAccess, PreviewPose, RADIANS_PER_DEGREE,
-    RobotControlGroupCapabilities,
+    CommandSpace, ControlGroupCommand, DEGREES_PER_RADIAN, JobStep, MILLIMETRES_PER_METRE,
+    MoveGoal, PlantAccess, PreviewPose, RobotControlGroupCapabilities,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -671,7 +670,7 @@ pub const MODEL_OUTPUT_UNITS: &[(&str, &str, f64)] = &[
 pub struct ModelInputUnit {
     pub model_field: &'static str,
     pub server_field: &'static str,
-    pub scale_to_server: f64,
+    pub model_units_per_server_unit: f64,
 }
 
 /// Unit conversions shared by the model tool schema and all SDK adapters.
@@ -679,47 +678,47 @@ pub const MODEL_INPUT_UNITS: [ModelInputUnit; 9] = [
     ModelInputUnit {
         model_field: "forward_mm",
         server_field: "forward_meters",
-        scale_to_server: METRES_PER_MILLIMETRE,
+        model_units_per_server_unit: MILLIMETRES_PER_METRE,
     },
     ModelInputUnit {
         model_field: "left_mm",
         server_field: "left_meters",
-        scale_to_server: METRES_PER_MILLIMETRE,
+        model_units_per_server_unit: MILLIMETRES_PER_METRE,
     },
     ModelInputUnit {
         model_field: "yaw_degrees",
         server_field: "yaw_radians",
-        scale_to_server: RADIANS_PER_DEGREE,
+        model_units_per_server_unit: DEGREES_PER_RADIAN,
     },
     ModelInputUnit {
         model_field: "position_mm",
         server_field: "position",
-        scale_to_server: METRES_PER_MILLIMETRE,
+        model_units_per_server_unit: MILLIMETRES_PER_METRE,
     },
     ModelInputUnit {
         model_field: "jaw_yaw_degrees",
         server_field: "jaw_yaw_radians",
-        scale_to_server: RADIANS_PER_DEGREE,
+        model_units_per_server_unit: DEGREES_PER_RADIAN,
     },
     ModelInputUnit {
         model_field: "joints_degrees",
         server_field: "joints",
-        scale_to_server: RADIANS_PER_DEGREE,
+        model_units_per_server_unit: DEGREES_PER_RADIAN,
     },
     ModelInputUnit {
         model_field: "max_joint_speed_degrees_per_second",
         server_field: "max_joint_speed",
-        scale_to_server: RADIANS_PER_DEGREE,
+        model_units_per_server_unit: DEGREES_PER_RADIAN,
     },
     ModelInputUnit {
         model_field: "max_joint_acceleration_degrees_per_second_squared",
         server_field: "max_joint_acceleration",
-        scale_to_server: RADIANS_PER_DEGREE,
+        model_units_per_server_unit: DEGREES_PER_RADIAN,
     },
     ModelInputUnit {
         model_field: "max_joint_jerk_degrees_per_second_cubed",
         server_field: "max_joint_jerk",
-        scale_to_server: RADIANS_PER_DEGREE,
+        model_units_per_server_unit: DEGREES_PER_RADIAN,
     },
 ];
 
@@ -1328,6 +1327,18 @@ pub fn parse_job_tool_arguments(
                 })?,
                 None => &default_permissions,
             };
+            if step.control_groups.len() > 1 {
+                if let Some(detail) = action.grouped_option_errors().next() {
+                    return Err(format!("Control group {control_group}: {detail}"));
+                }
+                if permissions.capabilities.is_some_and(|group| {
+                    !group.supports_joint_moves && group.command_space.is_none()
+                }) {
+                    return Err(format!(
+                        "Grouped motion requires planned joint motion for {control_group}"
+                    ));
+                }
+            }
             permissions.validate_action(control_group, action)?;
         }
     }
@@ -1400,6 +1411,7 @@ mod sequence_configuration_tests {
         };
         let configuration = JobToolConfiguration {
             scope: JobScope::NamedTargets(BTreeMap::from([
+                ("other".into(), turntable.clone().into()),
                 ("table".into(), turntable.into()),
                 ("arm".into(), policy.into()),
             ])),
@@ -1432,9 +1444,14 @@ mod sequence_configuration_tests {
         let wrong_length = json!({"kind":"joints","joints":[0.1,0.2]});
         let pose = json!({"kind":"pose","position":[0,0,0],
             "orientation":{"kind":"quaternion","quaternion":[0,0,0,1]}});
-        parse(json!({"table":{"goal":rotation},"arm":{"goal":pose,"gripper_opening":0.5}}))
-            .unwrap();
+        let policy_move = json!({"goal":pose,"gripper_opening":0.5});
+        parse(json!({"arm":policy_move})).unwrap();
+        let timed = json!({"goal":rotation, "at_seconds":1});
+        parse(json!({"table":timed})).unwrap();
+        parse(json!({"table":{"goal":rotation},"other":{"goal":rotation}})).unwrap();
         for groups in [
+            json!({"table":timed, "other":{"goal":rotation}}),
+            json!({"table":{"goal":rotation},"arm":policy_move}),
             json!({"table":{"goal":wrong_length}}),
             json!({"table":{"goal":rotation,"waypoints":[{"at":wrong_length}]}}),
             json!({"table":{"goal":rotation,"waypoints":[{"at":pose}]}}),
@@ -1452,7 +1469,7 @@ mod sequence_configuration_tests {
         let base = RobotControlGroupCapabilities {
             command_space: Some(CommandSpace::Planar {
                 meters_per_radian: 0.1,
-                max_translation_meters: 0.25,
+                max_translation_meters: 0.35,
                 max_yaw_radians: std::f64::consts::FRAC_PI_2,
             }),
             profile: None,
@@ -1472,7 +1489,7 @@ mod sequence_configuration_tests {
         let fields = &schema["properties"]["steps"]["items"]["properties"];
         assert_eq!(fields.as_object().unwrap().len(), 1);
         let goal = &fields["goal"]["properties"];
-        assert_eq!(goal["forward_mm"]["maximum"], 250.0);
+        assert_eq!(goal["forward_mm"]["maximum"], 350.0);
         assert_eq!(goal["yaw_degrees"]["minimum"], -90.0);
         let parse = |action: Value, config| {
             let input = crate::normalize_robot_tool_arguments(
@@ -1481,10 +1498,10 @@ mod sequence_configuration_tests {
             .unwrap();
             parse_job_tool_arguments(input, config, "base")
         };
-        let drive = json!({"forward_mm": 150, "left_mm": -200, "yaw_degrees": 90});
+        let drive = json!({"forward_mm": 350, "left_mm": 0, "yaw_degrees": 90});
         parse(json!({"goal":drive}), &configured).unwrap();
         for invalid in [
-            json!({"goal":{"forward_mm":200,"left_mm":200,"yaw_degrees":0}}),
+            json!({"goal":{"forward_mm":350,"left_mm":1,"yaw_degrees":0}}),
             json!({"goal":{"forward_mm":0,"left_mm":0,"yaw_degrees":91}}),
             json!({"goal":{"joints_degrees":[1,2,3]}}),
             json!({"goal":{"scalar":0.5}}),

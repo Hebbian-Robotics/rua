@@ -16,9 +16,7 @@ use server_access::new_room_name;
 use sha2::{Digest, Sha256};
 
 use super::control_groups::{
-    ControlGroupPlant, ControlGroupProfiles, ControlGroupResolutionInput,
-    RegisteredControlGroupBuilder, SimulatorTimeouts, configured_control_group,
-    validate_controller_members,
+    ControlGroupBuilder, ControlGroupPlant, SimulatorTimeouts, validate_controller_members,
 };
 use crate::controller_setup::{ConfiguredControlGroup, DEFAULT_STAND_IN_LAG_SECONDS};
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
@@ -58,7 +56,7 @@ pub(super) enum ControlGroupDefinitionSource<'a> {
 
 pub(super) struct Template {
     pub(super) deployment: ApiDeployment,
-    pub(super) registered_control_groups: RegisteredControlGroupBuilder,
+    pub(super) group_builder: ControlGroupBuilder,
 }
 
 pub(super) struct Directories {
@@ -111,30 +109,22 @@ impl Provisioner {
         name: &str,
         provisioning: &ControllerProvisioning,
         control_groups: &ControlGroupDefinitionSource<'_>,
-    ) -> anyhow::Result<(Vec<ConfiguredControlGroup>, RegisteredControlGroupBuilder)> {
+    ) -> anyhow::Result<(Vec<ConfiguredControlGroup>, ControlGroupBuilder)> {
         profile::validate_control_group_names([name]).context("Invalid controller name")?;
         let plant = ControlGroupPlant::of(&provisioning.deployment, &self.simulator);
         // CONSTRAINT: Trace directories are keyed by controller name, not storage ID.
         let trace_directory = isolated_directory(&self.trace_root, name)?;
         // INVARIANT: A rejected simulator cannot overwrite another controller's files.
         let directory = isolated_directory(&self.work_directory.join("controllers"), name)?;
-        let registered = RegisteredControlGroupBuilder {
+        let registered = ControlGroupBuilder {
             profile_directory: self.profile_directory.clone(),
-            trace_directory: trace_directory.clone(),
-            registry_directory_override: None,
-            plant: plant.clone(),
+            trace_directory,
+            plant,
         };
         let configured = self
-            .control_groups(
-                provisioning,
-                control_groups,
-                &plant,
-                &registered,
-                &directory,
-                &trace_directory,
-            )
+            .control_groups(provisioning, control_groups, &registered, &directory)
             .with_context(|| format!("Controller {name}"))?;
-        validate_controller_members(name, &plant, &configured)?;
+        validate_controller_members(name, &registered.plant, &configured)?;
         Ok((configured, registered))
     }
 
@@ -187,89 +177,70 @@ impl Provisioner {
         self.hold(name, resources, &mut deployment.group.control_groups)?;
         Ok(Template {
             deployment,
-            registered_control_groups: registered,
+            group_builder: registered,
         })
+    }
+
+    fn load_profile(&self, reference: &str) -> anyhow::Result<RobotProfile> {
+        let reference = Path::new(reference);
+        let profile_name = if reference
+            .extension()
+            .is_some_and(|extension| extension == "toml")
+        {
+            ensure!(
+                reference.is_relative()
+                    && reference
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_))),
+                "A profile file must be inside the server's files directory"
+            );
+            self.files_directory
+                .join(reference)
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            reference.to_string_lossy().into_owned()
+        };
+        profile::load_robot_profile(&self.profile_directory, &profile_name)
     }
 
     fn control_groups(
         &self,
         provisioning: &ControllerProvisioning,
         control_groups: &ControlGroupDefinitionSource<'_>,
-        plant: &ControlGroupPlant,
-        registered: &RegisteredControlGroupBuilder,
+        builder: &ControlGroupBuilder,
         directory: &Path,
-        trace_directory: &Path,
     ) -> anyhow::Result<Vec<ConfiguredControlGroup>> {
-        let configured =
-            |control_group_name: &str, control_group: &ControlGroupResolutionInput, discovered| {
-                configured_control_group(
-                    control_group_name,
-                    control_group,
-                    plant,
-                    &ControlGroupProfiles {
-                        profile_directory: &self.profile_directory,
-                        relative_profile_base_directory: &self.files_directory,
-                        discovered,
-                    },
-                    directory,
-                    trace_directory,
-                )
-                .with_context(|| format!("Control group {control_group_name}"))
-            };
         match control_groups {
             ControlGroupDefinitionSource::Discovered(profile) => profile
                 .control_groups
                 .iter()
-                .map(|control_group_name| {
-                    let control_group = ControlGroupResolutionInput {
-                        profile: "auto".into(),
-                        profile_control_group: control_group_name.clone(),
-                        so101_serial: None,
-                        base_pose: None,
-                        mirror_so101_serial: None,
-                        so101_config_directory: None,
-                    };
-                    configured(control_group_name, &control_group, Some(*profile))
+                .map(|name| {
+                    builder
+                        .build_profile(name, profile, name, None, None, directory)
+                        .with_context(|| format!("Control group {name}"))
                 })
                 .collect(),
             ControlGroupDefinitionSource::Provisioned => {
                 let poses = provisioning
                     .resolved_base_poses(None)
                     .map_err(anyhow::Error::msg)?;
-                provisioning
-                    .control_groups
-                    .iter()
-                    .map(|(name, control_group)| {
-                        let name = name.as_str();
-                        let base_pose = poses.get(name).copied();
-                        let configured = match control_group {
-                            ProvisionedControlGroup::Registered { serial, .. } => {
-                                registered.build(name, serial, base_pose, directory)
-                            }
-                            ProvisionedControlGroup::Profile {
-                                profile,
-                                profile_control_group,
-                                mirror_serial,
-                                ..
-                            } => {
-                                let control_group = ControlGroupResolutionInput {
-                                    profile: profile.clone(),
-                                    profile_control_group: profile_control_group.clone(),
-                                    so101_serial: None,
-                                    base_pose,
-                                    mirror_so101_serial: mirror_serial
-                                        .as_ref()
-                                        .map(ToString::to_string),
-                                    so101_config_directory: None,
-                                };
-                                configured(name, &control_group, None)
-                            }
-                        }?;
-                        ensure!(!configured.config.is_planar_base() || control_group.relative_to().is_none(),
-                            "A planar base defines the chassis frame and cannot be relative_to another group");
-                        Ok(configured)
-                    })
-                    .collect()
+                provisioning.control_groups.iter().map(|(name, control_group)| {
+                    let name = name.as_str();
+                    let base_pose = poses.get(name).copied();
+                    let configured = match control_group {
+                        ProvisionedControlGroup::Registered { serial, .. } => {
+                            builder.build_registered(name, serial, base_pose, directory)
+                        }
+                        ProvisionedControlGroup::Profile { profile, profile_control_group, mirror_serial, .. } => {
+                            self.load_profile(profile).and_then(|robot|
+                                builder.build_profile(name, &robot, profile_control_group, base_pose, mirror_serial.as_ref(), directory))
+                        }
+                    }.with_context(|| format!("Control group {name}"))?;
+                    ensure!(!configured.config.is_planar_base() || control_group.relative_to().is_none(),
+                        "A planar base defines the chassis frame and cannot be relative_to another group");
+                    Ok(configured)
+                }).collect()
             }
         }
     }

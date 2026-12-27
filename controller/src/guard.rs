@@ -598,18 +598,21 @@ impl GuardProcess {
 // on, hears every cycle, and is let go once the motors are off.
 pub struct GuardedPlant<P: Plant> {
     inner: P,
-    config_path: Option<std::path::PathBuf>,
+    config_path: tempfile::TempPath,
     guard: Option<GuardProcess>,
 }
 
 impl<P: Plant> GuardedPlant<P> {
-    #[must_use]
-    pub fn new(inner: P, config_path: Option<&Path>) -> Self {
-        Self {
+    pub fn new(inner: P, config: &ControllerConfig) -> anyhow::Result<Self> {
+        // ROBOT-SAFETY: The guard must inherit the settings used to open this bus, even if
+        // the original config or a deferred device reference changes before enable.
+        let mut snapshot = tempfile::NamedTempFile::new()?;
+        serde_json::to_writer(&mut snapshot, config)?;
+        Ok(Self {
             inner,
-            config_path: config_path.map(Path::to_owned),
+            config_path: snapshot.into_temp_path(),
             guard: None,
-        }
+        })
     }
 
     #[must_use]
@@ -718,10 +721,7 @@ impl<P: Plant> Plant for GuardedPlant<P> {
             );
             self.guard = None;
         }
-        if let Some(config_path) = &self.config_path {
-            self.attach_spawned_guard(GuardProcess::spawn(config_path)?, keepalive)?;
-        }
-        Ok(())
+        self.attach_spawned_guard(GuardProcess::spawn(&self.config_path)?, keepalive)
     }
 
     fn heartbeat(&mut self) -> anyhow::Result<()> {
@@ -954,7 +954,7 @@ mod tests {
         if let Some(pipe) = &heartbeats {
             make_heartbeat_nonblocking(pipe).unwrap();
         }
-        let mut plant = GuardedPlant::new(StuckPlant { release_works }, None);
+        let mut plant = GuardedPlant::new(StuckPlant { release_works }, &config()).unwrap();
         plant.guard = Some(GuardProcess {
             child,
             attachment: GuardAttachment::Attached(heartbeats.unwrap()),
@@ -978,8 +978,9 @@ mod tests {
             StuckPlant {
                 release_works: false,
             },
-            None,
-        );
+            &config(),
+        )
+        .unwrap();
         assert!(plant.attach_spawned_guard(guard, &mut || Ok(())).is_err());
         assert!(
             plant.start_guard().is_err(),

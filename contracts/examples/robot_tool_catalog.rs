@@ -1,6 +1,15 @@
 //! Print model-facing definitions or shared context for SDK generation.
 fn main() -> Result<(), serde_json::Error> {
     let value = match std::env::args().nth(1).as_deref() {
+        Some("--defaults") => {
+            let tools = hebbian_contracts::default_robot_tool_mapping(
+                hebbian_contracts::all_robot_tool_capabilities(),
+            );
+            serde_json::json!({
+                "tools": tools.iter().map(hebbian_contracts::RobotToolCapability::name).collect::<Vec<_>>(),
+                "actions": hebbian_contracts::JobToolConfiguration::default().actions,
+            })
+        }
         Some("--outcomes") => {
             let schema = schemars::schema_for!(hebbian_contracts::CommandOutcome);
             let names: Vec<String> = serde_json::from_value(schema.as_value()["enum"].clone())?;

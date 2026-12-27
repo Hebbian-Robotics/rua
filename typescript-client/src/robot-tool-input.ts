@@ -84,10 +84,15 @@ function convertModelArgumentsToServerUnits(value: unknown): unknown {
     return value.map(convertModelArgumentsToServerUnits);
   if (typeof value !== "object" || value === null) return value;
   const converted: Record<string, unknown> = {};
-  function scaleModelInputNumbers(value: unknown, factor: number): unknown {
+  function scaleModelInputNumbers(
+    value: unknown,
+    modelUnitsPerServerUnit: number,
+  ): unknown {
     if (Array.isArray(value))
-      return value.map((item) => scaleModelInputNumbers(item, factor));
-    return typeof value === "number" ? value * factor : value;
+      return value.map((item) =>
+        scaleModelInputNumbers(item, modelUnitsPerServerUnit),
+      );
+    return typeof value === "number" ? value / modelUnitsPerServerUnit : value;
   }
   for (const [key, item] of Object.entries(value)) {
     if (robotToolInputUnits.some((unit) => unit.server_field === key))
@@ -96,7 +101,7 @@ function convertModelArgumentsToServerUnits(value: unknown): unknown {
     if (unit !== undefined) {
       converted[unit.server_field] = scaleModelInputNumbers(
         item,
-        unit.scale_to_server,
+        unit.model_units_per_server_unit,
       );
     } else if (
       key === "control_groups" &&
@@ -172,6 +177,7 @@ function toolControlGroup(
 
 function parseJobAction(
   rawAction: unknown,
+  grouped: boolean,
   controlGroup: string,
   context: ToolInputContext,
 ): Exclude<z.infer<typeof controlGroupCommandSchema>, { kind: "rehome" }> {
@@ -191,8 +197,13 @@ function parseJobAction(
   });
   if (action.kind === "rehome")
     throw new Error("Use the dedicated rehome tool to restore the saved pose");
-  const { actions, jointNames, commandSpace, supportsPlannedMoves } =
-    jobTargetFor(context.jobScope, context.jobActions, controlGroup);
+  const {
+    actions,
+    jointNames,
+    commandSpace,
+    supportsPlannedMoves,
+    supportsGroupedMoves,
+  } = jobTargetFor(context.jobScope, context.jobActions, controlGroup);
   if (
     !actions.has("gripper") &&
     (action.gripper_opening != null ||
@@ -200,6 +211,10 @@ function parseJobAction(
         action.waypoints.some((point) => point.gripper_opening != null)))
   )
     throw new Error(`Gripper motion is not available for ${controlGroup}`);
+  if (grouped && !supportsGroupedMoves)
+    throw new Error(
+      `Grouped motion requires planned joint motion for ${controlGroup}`,
+    );
   if (action.kind === "gripper") return action;
   const direct = isDirectGoal(action.goal.kind);
   if (
@@ -212,14 +227,14 @@ function parseJobAction(
       `This goal for ${controlGroup} cannot include joint limits or a gripper opening`,
     );
   if (
-    (direct || !supportsPlannedMoves) &&
+    (grouped || direct || !supportsPlannedMoves) &&
     (action.waypoints.length > 0 ||
       action.at_seconds != null ||
       action.max_joint_acceleration != null ||
       action.max_joint_jerk != null)
   )
     throw new Error(
-      `Waypoints, timing, acceleration and jerk require a planned move for ${controlGroup}`,
+      `Waypoints, timing, acceleration and jerk require a single-group planned move for ${controlGroup}`,
     );
   if (action.waypoints.some(({ at }) => isDirectGoal(at.kind)))
     throw new Error(
@@ -279,13 +294,14 @@ export function parseRobotToolCall(
                     .object({ control_groups: argumentsObject })
                     .strict()
                     .parse(step).control_groups;
-            if (Object.keys(controlGroupActions).length === 0)
+            const entries = Object.entries(controlGroupActions);
+            if (entries.length === 0)
               throw new Error("A step needs at least one control group");
             return {
               control_groups: Object.fromEntries(
-                Object.entries(controlGroupActions).map(([name, rawAction]) => [
+                entries.map(([name, rawAction]) => [
                   name,
-                  parseJobAction(rawAction, name, context),
+                  parseJobAction(rawAction, entries.length > 1, name, context),
                 ]),
               ),
             };

@@ -4,21 +4,17 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal, Self, get_args
 
-from pydantic import TypeAdapter
-
 from hebbian_rua.bindings import _native
+from hebbian_rua.client.contract.robot_tools import DEFAULT_TOOL_NAMES
+from hebbian_rua.client.contract.robot_tools import JobAction as JobAction
+from hebbian_rua.client.contract.robot_tools import RobotToolName as RobotToolName
+from hebbian_rua.client.contract.robot_tools import (
+    StandaloneToolName as StandaloneToolName,
+)
 from hebbian_rua.client.contract.server_api import RobotControlGroupCapabilities
 from hebbian_rua.client.llm.types import RobotToolSpec
 
-JobAction = Literal["pose", "joints", "gripper", "planar", "scalar", "binary"]
 _ALL_JOB_ACTIONS: frozenset[JobAction] = frozenset(get_args(JobAction))
-RobotToolName = Literal[
-    "run_job",
-    "preview_pose",
-    "rehome",
-    "stop",
-    "observe_robot",
-]
 
 
 @dataclass(frozen=True)
@@ -61,12 +57,7 @@ class RobotToolConfiguration:
     job_scope: SingleControlGroupJob | NamedControlGroupJob = field(
         default_factory=SingleControlGroupJob
     )
-    tools: tuple[RobotToolName, ...] = (
-        "run_job",
-        "preview_pose",
-        "stop",
-        "observe_robot",
-    )
+    tools: tuple[RobotToolName, ...] = DEFAULT_TOOL_NAMES
 
     def __post_init__(self) -> None:
         if not self.job_actions <= _ALL_JOB_ACTIONS:
@@ -75,14 +66,6 @@ class RobotToolConfiguration:
             raise ValueError("A job needs at least one available action")
         if len(set(self.tools)) != len(self.tools):
             raise ValueError("Tool names must be unique")
-
-
-StandaloneToolName = Literal[
-    "preview_pose",
-    "rehome",
-    "stop",
-    "observe_robot",
-]
 
 
 @dataclass(frozen=True)
@@ -106,20 +89,13 @@ type ToolTransformation = Callable[
 
 
 def all_robot_tool_capabilities() -> tuple[RobotToolCapability, ...]:
-    name_adapter = TypeAdapter(StandaloneToolName)
-    return tuple(
-        JobTool()
-        if name == "run_job"
-        else StandaloneTool(name_adapter.validate_python(name))
-        for name in _native.tool_names()
-    )
+    return (JobTool(), *(StandaloneTool(name) for name in get_args(StandaloneToolName)))
 
 
 def default_robot_tool_mapping(
     capabilities: Sequence[RobotToolCapability],
 ) -> tuple[RobotToolCapability, ...]:
-    names = RobotToolConfiguration().tools
-    return tuple(tool for tool in capabilities if tool.name in names)
+    return tuple(tool for tool in capabilities if tool.name in DEFAULT_TOOL_NAMES)
 
 
 def capabilities_from_configuration(

@@ -7,6 +7,7 @@ use super::{Begun, BusRecovery, Flow, Runner, runner_for};
 use crate::config::{ControllerConfig, EnableChecks};
 use crate::control_group::Now;
 use crate::control_link::Link;
+use crate::control_loop::group::{ActiveGroup, confirm_group_writes, form_groups, step_groups};
 use crate::plant::{Feedback, Pacing, Plant, PlantWritePermit, RecoveryObservation};
 use hebbian_contracts::{Command, ControlGroupMode};
 #[path = "inter_group_tests.rs"]
@@ -1057,16 +1058,25 @@ fn start_short_move(
     runner: &mut Runner<'_, ScriptedPlant>,
     group: Option<crate::control_group::SynchronizedMoveMembership>,
 ) -> hebbian_contracts::CommandId {
+    start_move_to(runner, group, [0.01, 0.0], 0.5)
+}
+
+fn start_move_to(
+    runner: &mut Runner<'_, impl Plant>,
+    group: Option<crate::control_group::SynchronizedMoveMembership>,
+    target: [f64; 2],
+    speed: f64,
+) -> hebbian_contracts::CommandId {
     let now = Now::current();
     let plan = hebbian_contracts::CornerPlan {
-        peak_speed: 0.5,
+        peak_speed: speed,
         trajectory_limits: None,
         segments: vec![hebbian_contracts::Segment {
             initial_gripper_angle: None,
             final_gripper_angle: None,
             pass_through: None,
             label: "target".into(),
-            corners: vec![vec![0.0, 0.0], vec![0.01, 0.0]],
+            corners: vec![vec![0.0, 0.0], target.to_vec()],
             minimum_duration_seconds: None,
             destination_position: None,
             destination_quaternion: None,
@@ -1078,7 +1088,7 @@ fn start_short_move(
         .submit_move(
             "move",
             plan,
-            hebbian_contracts::JointSpeed::new(0.5).unwrap(),
+            hebbian_contracts::JointSpeed::new(speed).unwrap(),
             crate::control_group::ShortOfTarget::default(),
             group,
             now,
@@ -1273,11 +1283,133 @@ fn a_stream_reports_stopped_only_after_its_braking_write_succeeds() {
     );
 }
 
+fn run_group_cycle<P: Plant>(
+    runners: &mut [Runner<'_, P>],
+    groups: &mut Vec<ActiveGroup>,
+    before_write: impl FnOnce(&mut [Runner<'_, P>], &ActiveGroup),
+) {
+    let begun: Vec<_> = runners
+        .iter_mut()
+        .map(|runner| {
+            let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(10), None)
+            else {
+                panic!("expected a powered group cycle");
+            };
+            Some(pending)
+        })
+        .collect();
+    form_groups(runners, groups);
+    let mut steps = Vec::new();
+    step_groups(runners, groups, &begun, &mut steps, &mut Vec::new());
+    before_write(runners, &groups[0]);
+    let mut writes = begun
+        .into_iter()
+        .zip(&mut *runners)
+        .zip(&steps)
+        .map(|((pending, runner), step)| {
+            let share = step.as_ref().map(|step| {
+                step.as_ref()
+                    .map(|index| groups[index.group].member_reference(index.member))
+            });
+            runner.finish_cycle(pending.unwrap(), share).group_write
+        })
+        .collect::<Vec<_>>();
+    confirm_group_writes(runners, groups, &mut writes);
+}
+
+#[test]
+fn a_lagging_member_can_slow_the_entire_group_without_raising_tracking_limits() {
+    use crate::control_group::SynchronizedMoveMembership;
+    use crate::control_loop::TrajectoryTracking;
+    use crate::plant::NoPhysicsStandIn;
+    use hebbian_contracts::CommandOutcome;
+
+    let mut input = config("group-lag").into_input();
+    input.tracking_following_lag_seconds = 0.11;
+    input.tracking_static_margin_radians = 0.1;
+    input.motion.acceleration_limit = 5.0;
+    input.motion.jerk_limit = 20.0;
+    let config = ControllerConfig::try_from(input).unwrap();
+    let run = |tracking, lag| {
+        let mut plants = [
+            NoPhysicsStandIn::at(vec![0.0; 2], 0.02),
+            NoPhysicsStandIn::at(vec![0.0; 2], lag),
+        ];
+        let links = [test_link(&config), test_link(&config)];
+        let membership = SynchronizedMoveMembership {
+            id: "lag".into(),
+            control_groups: vec!["fast".into(), "slow".into()],
+        };
+        let mut runners: Vec<_> = plants
+            .iter_mut()
+            .zip(&links)
+            .zip([("fast", TrajectoryTracking::Unadjusted), ("slow", tracking)])
+            .map(|((plant, link), (name, pacing))| {
+                let Ok(mut runner) = runner_for(
+                    name,
+                    plant,
+                    &mut link.endpoint.borrow_mut(),
+                    &config,
+                    None,
+                    pacing,
+                ) else {
+                    panic!("the runner starts");
+                };
+                runner.state.power_up(&[0.0; 2], None);
+                runner.state.core.enabled(&[0.0; 2], None, Now::current());
+                runner
+            })
+            .collect();
+        let ids: Vec<_> = runners
+            .iter_mut()
+            .map(|runner| start_move_to(runner, Some(membership.clone()), [1.8, 0.5], 2.0))
+            .collect();
+        let mut groups = Vec::new();
+        for cycle in 0..600 {
+            run_group_cycle(&mut runners, &mut groups, |_, group| {
+                assert_eq!(
+                    group.member_reference(0).reference.positions,
+                    group.member_reference(1).reference.positions
+                );
+            });
+            if let Some(trip) = &runners[1].state.tripped {
+                assert!(
+                    matches!(trip, crate::limits::Trip::Tracking { .. }),
+                    "{trip}"
+                );
+                return None;
+            }
+            if runners[1]
+                .state
+                .core
+                .record(&ids[1])
+                .unwrap()
+                .outcome()
+                .is_some()
+            {
+                for (runner, id) in runners.iter().zip(&ids) {
+                    assert_eq!(
+                        runner.state.core.record(id).unwrap().outcome(),
+                        Some(CommandOutcome::Completed)
+                    );
+                }
+                return Some(cycle);
+            }
+        }
+        panic!("the synchronized trajectory did not finish");
+    };
+    assert!(run(TrajectoryTracking::Unadjusted, 0.18).is_none());
+    assert!(run(TrajectoryTracking::SlowOnLag, 0.18).is_some());
+    assert_eq!(
+        run(TrajectoryTracking::SlowOnLag, 0.02),
+        run(TrajectoryTracking::Unadjusted, 0.02)
+    );
+}
+
 #[test]
 fn a_partial_group_write_stops_the_group_without_publishing_completion() {
     use crate::control_group::SynchronizedMoveMembership;
-    use crate::control_loop::activity::MotionStatus;
-    use crate::control_loop::group::{confirm_group_writes, form_groups, step_groups};
+    use crate::corner_path::MotionEnd;
     use hebbian_contracts::CommandOutcome;
 
     let mut left_input = gripper_config("confirm-group-write-left").into_input();
@@ -1315,42 +1447,18 @@ fn a_partial_group_write_stops_the_group_without_publishing_completion() {
         Now::current(),
     );
     let mut groups = Vec::new();
-    let mut steps = Vec::new();
-    let mut measured = Vec::new();
     let mut write_failed = false;
     for _ in 0..100 {
-        let begun: Vec<_> = runners
-            .iter_mut()
-            .map(|runner| {
-                let Begun::Pending(pending) = runner.begin_cycle(Duration::from_millis(10), None)
-                else {
-                    panic!("expected a powered group cycle");
-                };
-                Some(pending)
-            })
-            .collect();
-        form_groups(&mut runners, &mut groups);
-        step_groups(&mut runners, &mut groups, &begun, &mut steps, &mut measured);
-        let fail_write =
-            !write_failed && groups[0].member_reference(0).status == MotionStatus::Reached;
-        if fail_write {
-            let receipt = runners[0].state.core.record(&jaw.command_id).unwrap();
-            assert_eq!(receipt.outcome(), Some(CommandOutcome::Completed));
-        }
-        runners[1].plant.position_write_fails = fail_write;
-        let mut writes = begun
-            .into_iter()
-            .zip(&mut runners)
-            .zip(&steps)
-            .map(|((pending, runner), step)| {
-                let share = step.as_ref().map(|step| {
-                    step.as_ref()
-                        .map(|index| groups[index.group].member_reference(index.member))
-                });
-                runner.finish_cycle(pending.unwrap(), share).group_write
-            })
-            .collect::<Vec<_>>();
-        confirm_group_writes(&mut runners, &mut groups, &mut writes);
+        let mut fail_write = false;
+        run_group_cycle(&mut runners, &mut groups, |runners, group| {
+            fail_write =
+                !write_failed && group.member_reference(0).progress.end == Some(MotionEnd::Reached);
+            if fail_write {
+                let receipt = runners[0].state.core.record(&jaw.command_id).unwrap();
+                assert_eq!(receipt.outcome(), Some(CommandOutcome::Completed));
+            }
+            runners[1].plant.position_write_fails = fail_write;
+        });
         let left = &mut runners[0];
         left.plant
             .last

@@ -1,6 +1,6 @@
 //! Explicit motion units for callers constructing native server values.
 
-use hebbian_contracts::{DEGREES_PER_RADIAN, METRES_PER_MILLIMETRE, RADIANS_PER_DEGREE};
+use hebbian_contracts::{DEGREES_PER_RADIAN, MILLIMETRES_PER_METRE};
 
 /// Units accepted when constructing a Cartesian position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +15,7 @@ impl LengthUnit {
     pub fn position_metres(self, position: [f64; 3]) -> [f64; 3] {
         match self {
             Self::Metres => position,
-            Self::Millimetres => position.map(|coordinate| coordinate * METRES_PER_MILLIMETRE),
+            Self::Millimetres => position.map(|coordinate| coordinate / MILLIMETRES_PER_METRE),
         }
     }
 }
@@ -33,7 +33,7 @@ impl AngleUnit {
     pub fn to_radians(self, value: f64) -> f64 {
         match self {
             Self::Radians => value,
-            Self::Degrees => value * RADIANS_PER_DEGREE,
+            Self::Degrees => value / DEGREES_PER_RADIAN,
         }
     }
 

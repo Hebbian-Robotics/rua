@@ -10,25 +10,32 @@ use super::{
     required_backend,
 };
 
-pub(super) type BindDevice = fn(&mut ControllerConfigInput, DeviceSource<'_>) -> anyhow::Result<()>;
+pub(super) type BindDevice = fn(
+    &mut ControllerConfigInput,
+    DeviceSource<'_>,
+) -> anyhow::Result<Option<hebbian_contracts::AdapterSerial>>;
 
-fn without_hardware(_: &mut ControllerConfigInput, source: DeviceSource<'_>) -> anyhow::Result<()> {
+fn without_hardware(
+    _: &mut ControllerConfigInput,
+    source: DeviceSource<'_>,
+) -> anyhow::Result<Option<hebbian_contracts::AdapterSerial>> {
     if let DeviceSource::Assigned { serial, .. } = source {
         ensure!(
             serial.is_none(),
             "An assigned adapter requires a hardware backend"
         );
     }
-    Ok(())
+    Ok(None)
 }
 
 fn bind_profile<Profile: HardwareProfile>(
     input: &mut ControllerConfigInput,
     source: DeviceSource<'_>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<hebbian_contracts::AdapterSerial>> {
     let bind = Profile::BIND_DEVICE.context("Missing device binder")?;
     let backend = input.backend.as_mut().context("Missing hardware backend")?;
-    let mut settings = Profile::Settings::deserialize(&backend.settings)?;
+    let mut settings = Profile::Settings::deserialize(&backend.settings)
+        .with_context(|| format!("Invalid {} settings", backend.name))?;
     let selected = bind(&mut settings, source)?;
     if let DeviceSource::Assigned {
         serial: Some(expected),
@@ -41,7 +48,10 @@ fn bind_profile<Profile: HardwareProfile>(
         );
     }
     backend.settings = serde_json::to_value(settings)?;
-    Ok(())
+    selected
+        .map(hebbian_contracts::AdapterSerial::try_from)
+        .transpose()
+        .map_err(anyhow::Error::msg)
 }
 
 impl<Driver: HardwareDriver> ControllerPlant for GuardedPlant<Driver> {
@@ -80,13 +90,6 @@ impl Backend {
         )
     }
 
-    pub(super) const fn with_binding(mut self, bind_device: BindDevice) -> Self {
-        if let BackendPlant::Powered(hardware) = &mut self.plant {
-            hardware.bind_device = Some(bind_device);
-        }
-        self
-    }
-
     pub(super) fn device_binder(&self) -> Option<BindDevice> {
         match &self.plant {
             BackendPlant::Powered(hardware) => hardware.bind_device,
@@ -98,7 +101,7 @@ impl Backend {
     pub(crate) fn bind_device(
         input: &mut ControllerConfigInput,
         source: DeviceSource<'_>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<hebbian_contracts::AdapterSerial>> {
         let Some(selection) = &input.backend else {
             return without_hardware(input, source);
         };
@@ -108,7 +111,7 @@ impl Backend {
             DeviceSource::Configured => {
                 let Some(bind) = registered_backend(&selection.name).and_then(Self::device_binder)
                 else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 bind
             }
@@ -144,12 +147,7 @@ impl Backend {
             plant: BackendPlant::Powered(Hardware {
                 profile,
                 bind_device,
-                open: |config, path| {
-                    Ok(Box::new(GuardedPlant::new(
-                        Driver::open(config)?,
-                        Some(path),
-                    )))
-                },
+                open: |config| Ok(Box::new(GuardedPlant::new(Driver::open(config)?, config)?)),
                 guard: |config, pid| {
                     guard::guard(config, pid, std::io::stdin(), || Driver::open(config))
                 },

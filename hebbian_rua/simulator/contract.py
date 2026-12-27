@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat
 
 
 class SimState(BaseModel):
@@ -14,7 +14,7 @@ class SimState(BaseModel):
         frozen=True,
     )
     contacts: Annotated[
-        dict[str, bool] | None,
+        dict[str, StrictBool] | None,
         Field(
             description="Named contact sensors in this measurement. An absent sensor has no reading."
         ),
@@ -49,7 +49,7 @@ class SimStep(BaseModel):
         Field(description="Position targets for the control group's joints."),
     ]
     powered: Annotated[
-        bool,
+        StrictBool,
         Field(
             description="Whether the control group's actuators have torque. When unpowered, the control group moves\nunder gravity, passive forces and contacts without actuator torque."
         ),

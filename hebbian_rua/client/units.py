@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Literal
 
-from hebbian_rua.bindings._native import METRES_PER_MILLIMETRE, RADIANS_PER_DEGREE
+from hebbian_rua.bindings._native import DEGREES_PER_RADIAN, MILLIMETRES_PER_METRE
 
 LengthUnit = Literal["m", "mm"]
 AngleUnit = Literal["rad", "deg"]
@@ -17,7 +17,7 @@ def position_metres(position: Sequence[float], *, unit: LengthUnit) -> list[floa
         case "m":
             return list(position)
         case "mm":
-            return [coordinate * METRES_PER_MILLIMETRE for coordinate in position]
+            return [coordinate / MILLIMETRES_PER_METRE for coordinate in position]
         case _:
             raise ValueError(f"Invalid length unit: {unit!r}")
 
@@ -28,7 +28,7 @@ def angular_radians(value: float, *, unit: AngleUnit) -> float:
         case "rad":
             return value
         case "deg":
-            return value * RADIANS_PER_DEGREE
+            return value / DEGREES_PER_RADIAN
         case _:
             raise ValueError(f"Invalid angle unit: {unit!r}")
 
@@ -37,7 +37,7 @@ def angular_degrees(value: float, *, unit: AngleUnit) -> float:
     """Convert an angle or angular rate to degrees, retaining its time denominator."""
     match unit:
         case "rad":
-            return value * (1 / RADIANS_PER_DEGREE)
+            return value * DEGREES_PER_RADIAN
         case "deg":
             return value
         case _:

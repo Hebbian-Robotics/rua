@@ -45,6 +45,22 @@ pub trait LearnedPolicy: Send {
     ) -> anyhow::Result<Vec<f64>>;
 }
 
+pub(crate) fn configured_runtime(
+    config: &crate::config::ControllerConfig,
+    settings: &PolicyConfig,
+    lead_law: &TargetLeadLaw,
+    robot: Option<&Arc<Robot>>,
+) -> anyhow::Result<PolicyRuntime> {
+    build_runtime(
+        settings,
+        Path::new(&config.urdf),
+        lead_law,
+        &config.lower_limits,
+        &config.upper_limits,
+        robot,
+    )
+}
+
 #[cfg(feature = "host")]
 pub(crate) fn build_runtime(
     settings: &PolicyConfig,

@@ -517,13 +517,12 @@ fn admit_action_step(
     let actions = prepare_action_step(&mut cores, actions, fencing_tokens)?;
     let grouped = actions.len() > 1;
     if grouped {
-        let members =
+        let mut members =
             clearance_members(&actions).map_err(|error| invalid_step(format!("{error:#}")))?;
-        let checked_paths = checked.and_then(|members| members.get(..actions.len()));
-        check_prepared_clearance(&members, checked_paths)?;
-        if let Some(checked_siblings) = checked.and_then(|members| members.get(actions.len()..)) {
-            check_stationary_siblings(checked_siblings, &cores, now)?;
-        }
+        // ROBOT-SAFETY: A sibling can regain feedback or finish moving while the
+        // worker runs. Its pose must also be part of the checked sweep.
+        append_stationary_siblings(&mut members, &cores, now);
+        check_prepared_clearance(&members, checked, actions.len())?;
     }
     let group = grouped.then(|| SynchronizedMoveMembership {
         id: crate::control_group::new_identifier().into(),
@@ -539,78 +538,54 @@ fn admit_action_step(
     Ok(records)
 }
 
-fn check_stationary_siblings(
-    checked: &[ClearanceMember],
-    cores: &BTreeMap<&str, &mut ControlGroupCore>,
-    now: Now,
-) -> Result<(), Rejection> {
-    // WHY: Allow one nominal 12-bit encoder tick without accepting a stale or moving sibling.
-    const MAX_SIBLING_JOINT_DRIFT: f64 = std::f64::consts::TAU / 4096.0;
-    for sibling in checked {
-        let still_matches = cores
-            .get(sibling.control_group.as_str())
-            .is_some_and(|core| {
-                let Some(joints) = core.stationary_clearance_joints(now) else {
-                    return false;
-                };
-                let Some(geometry) = &core.group_collision else {
-                    return false;
-                };
-                if geometry.has_gripper(joints.len())
-                    && !geometry.gripper_angle.is_some_and(f64::is_finite)
-                {
-                    return false;
-                }
-                let measured = geometry.joints_with_gripper(joints, geometry.gripper_angle);
-                geometry.base == sibling.geometry.base
-                    && Arc::ptr_eq(&geometry.guard, &sibling.geometry.guard)
-                    && measured.len() == sibling.start.len()
-                    && measured
-                        .iter()
-                        .zip(&sibling.start)
-                        .all(|(current, checked)| {
-                            (current - checked).abs() <= MAX_SIBLING_JOINT_DRIFT
-                        })
-            });
-        if !still_matches {
-            return Err(invalid_step(format!(
-                "Stationary control group {} moved or lost feedback during clearance preparation",
-                sibling.control_group
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn check_prepared_clearance(
     members: &[ClearanceMember],
     checked: Option<&[ClearanceMember]>,
+    participant_count: usize,
 ) -> Result<(), Rejection> {
-    if checked.is_some_and(|checked| {
-        checked.len() == members.len()
-            && checked.iter().zip(members).all(|(before, current)| {
-                before.control_group == current.control_group
-                    && before.independent_jaw == current.independent_jaw
-                    && before.geometry.base == current.geometry.base
-                    && Arc::ptr_eq(&before.geometry.guard, &current.geometry.guard)
-                    && before
-                        .start
-                        .iter()
-                        .map(|joint| joint.to_bits())
-                        .eq(current.start.iter().map(|joint| joint.to_bits()))
-                    && before
-                        .end
-                        .iter()
-                        .map(|joint| joint.to_bits())
-                        .eq(current.end.iter().map(|joint| joint.to_bits()))
-            })
-    }) {
-        Ok(())
-    } else {
-        Err(invalid_step(
-            "The grouped path changed during clearance preparation".into(),
-        ))
+    // WHY: Allow one nominal 12-bit encoder tick only on stationary siblings.
+    const MAX_SIBLING_JOINT_DRIFT: f64 = std::f64::consts::TAU / 4096.0;
+    let checked = checked
+        .filter(|checked| checked.len() >= participant_count)
+        .ok_or_else(|| invalid_step("Missing grouped clearance result".into()))?;
+    for (index, before) in checked.iter().enumerate() {
+        let same_joints = |previous: &[f64], measured: &[f64]| {
+            previous.len() == measured.len()
+                && previous.iter().zip(measured).all(|(previous, measured)| {
+                    if index < participant_count {
+                        previous.to_bits() == measured.to_bits()
+                    } else {
+                        (previous - measured).abs() <= MAX_SIBLING_JOINT_DRIFT
+                    }
+                })
+        };
+        let matches = members.get(index).is_some_and(|current| {
+            before.control_group == current.control_group
+                && before.independent_jaw == current.independent_jaw
+                && before.geometry.base == current.geometry.base
+                && Arc::ptr_eq(&before.geometry.guard, &current.geometry.guard)
+                && same_joints(&before.start, &current.start)
+                && same_joints(&before.end, &current.end)
+        });
+        if !matches {
+            let detail = if index < participant_count {
+                "The grouped path changed during clearance preparation".into()
+            } else {
+                format!(
+                    "Stationary control group {} moved or lost feedback during clearance preparation",
+                    before.control_group
+                )
+            };
+            return Err(invalid_step(detail));
+        }
     }
+    if let Some(new) = members.get(checked.len()) {
+        return Err(invalid_step(format!(
+            "Stationary control group {} was not checked during clearance preparation",
+            new.control_group
+        )));
+    }
+    Ok(())
 }
 
 impl AdmittedControlGroupAction<'_> {
@@ -1048,7 +1023,12 @@ mod tests {
         use nalgebra::Isometry3;
 
         let guard = synthetic_sibling_guard();
-        for delta in [Some(0.001), Some(0.1), None] {
+        for (observed_at_start, delta) in [
+            (true, Some(0.001)),
+            (true, Some(0.1)),
+            (true, None),
+            (false, Some(0.0)),
+        ] {
             let mut left = holding_core();
             let mut right = holding_core();
             let mut sibling = core();
@@ -1061,7 +1041,9 @@ mod tests {
                 });
             }
             let now = Now::current();
-            sibling.observe(now, &[0.0, 0.0], None, None);
+            if observed_at_start {
+                sibling.observe(now, &[0.0, 0.0], None, None);
+            }
             let mut worker = GroupClearanceWorker::new();
             let (reply, answer) = channel();
             worker.apply(
@@ -1088,11 +1070,7 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap();
             assert!(result.is_ok());
-            assert_eq!(
-                work.members.len(),
-                3,
-                "the initial sibling sample was checked"
-            );
+            assert_eq!(work.members.len(), 2 + usize::from(observed_at_start));
             if let Some(delta) = delta {
                 sibling.observe(Now::current(), &[0.0, delta], None, None);
             } else {

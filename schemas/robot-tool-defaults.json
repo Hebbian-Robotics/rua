@@ -1,0 +1,16 @@
+{
+  "actions": [
+    "pose",
+    "joints",
+    "gripper",
+    "planar",
+    "scalar",
+    "binary"
+  ],
+  "tools": [
+    "run_job",
+    "preview_pose",
+    "stop",
+    "observe_robot"
+  ]
+}

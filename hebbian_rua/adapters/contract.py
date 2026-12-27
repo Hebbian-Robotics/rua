@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat
 
 
 class EffortUnit(StrEnum):
@@ -24,7 +24,7 @@ class ObservationDescription(BaseModel):
     connection_id: UUID
     control_group: str
     effort_unit: EffortUnit
-    has_gripper: bool
+    has_gripper: StrictBool
     joint_names: list[str]
     protocol_version: Annotated[int, Field(ge=0)]
     velocity_unit: Literal["radians_per_second"] = "radians_per_second"
@@ -56,7 +56,7 @@ class ObservationSample(BaseModel):
     captured_monotonic_ns: Annotated[int, Field(ge=0)]
     connection_id: UUID
     contacts: Annotated[
-        dict[str, bool] | None,
+        dict[str, StrictBool] | None,
         Field(
             description="Named contact sensors in this measurement. An absent sensor has no reading."
         ),

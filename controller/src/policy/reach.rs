@@ -17,6 +17,15 @@ pub(crate) enum ReachStatus {
     TimedOut,
 }
 
+impl ReachGoal {
+    pub(crate) fn pose_errors(&self, tool: &Isometry3<f64>) -> (f64, f64) {
+        (
+            (tool.translation.vector - self.target.translation.vector).norm(),
+            tool.rotation.angle_to(&self.target.rotation),
+        )
+    }
+}
+
 impl ActiveReach {
     pub(crate) fn new(goal: ReachGoal, settings: &crate::config::PolicyConfig) -> Self {
         Self {
@@ -40,8 +49,7 @@ impl ActiveReach {
         interval: f64,
     ) -> ReachStatus {
         self.elapsed += interval;
-        let distance = (tool.translation.vector - self.goal.target.translation.vector).norm();
-        let angle = tool.rotation.angle_to(&self.goal.target.rotation);
+        let (distance, angle) = self.goal.pose_errors(tool);
         let reached = distance <= self.goal.position_tolerance_meters
             && angle <= self.goal.orientation_tolerance_radians;
         let at_rest = velocities

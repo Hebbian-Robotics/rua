@@ -41,11 +41,11 @@ fn convert_model_arguments_to_server_units(value: &mut Value) -> Result<(), Stri
             for ModelInputUnit {
                 model_field,
                 server_field,
-                scale_to_server,
+                model_units_per_server_unit,
             } in MODEL_INPUT_UNITS
             {
                 if let Some(mut field) = object.remove(model_field) {
-                    scale_argument(&mut field, scale_to_server)?;
+                    scale_argument(&mut field, model_units_per_server_unit)?;
                     object.insert(server_field.into(), field);
                 }
             }
@@ -60,17 +60,19 @@ fn convert_model_arguments_to_server_units(value: &mut Value) -> Result<(), Stri
     Ok(())
 }
 
-fn scale_argument(value: &mut Value, factor: f64) -> Result<(), String> {
+fn scale_argument(value: &mut Value, model_units_per_server_unit: f64) -> Result<(), String> {
     match value {
         Value::Array(items) => {
             for item in items {
-                scale_argument(item, factor)?;
+                scale_argument(item, model_units_per_server_unit)?;
             }
         }
         Value::Number(number) => {
             let scaled = number
                 .as_f64()
-                .and_then(|number| serde_json::Number::from_f64(number * factor))
+                .and_then(|number| {
+                    serde_json::Number::from_f64(number / model_units_per_server_unit)
+                })
                 .ok_or("model unit conversion requires finite numbers")?;
             *number = scaled;
         }

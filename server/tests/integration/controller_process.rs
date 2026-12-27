@@ -832,7 +832,7 @@ fn hardware_controller_refuses_unknown_backends_and_malformed_settings_before_co
             "unregistered",
             "Unknown controller backend \"unregistered\"",
         ),
-        ("feetech", "Invalid Feetech settings"),
+        ("feetech", "Invalid feetech settings"),
     ] {
         config["backend"] = serde_json::json!({"name": name, "settings": {}});
         std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
