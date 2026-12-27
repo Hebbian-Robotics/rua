@@ -112,7 +112,9 @@ def state_message(
 
 class ScriptedHttpServer:
     def __init__(
-        self, capture_observation: Callable[[], Awaitable[object]] | None = None
+        self,
+        capture_observation: Callable[[], Awaitable[object]] | None = None,
+        job_run: dict[str, Any] | None = None,
     ) -> None:
         self.url = ""
         self.streams: list[asyncio.StreamWriter] = []
@@ -123,6 +125,8 @@ class ScriptedHttpServer:
         self.retained_run_records: list[dict[str, object]] = []
         self.history_events: list[dict[str, Any]] = []
         self.capture_observation = capture_observation
+        self.job_run = job_run
+        self.job_run_id = "scripted-job-run"
 
     async def handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -182,6 +186,14 @@ class ScriptedHttpServer:
                 result = {"id": SERVER_ID}
             elif path == "/state":
                 result = state_message()["state"]
+            elif method == "POST" and path == "/job-runs" and self.job_run is not None:
+                result = self.job_run_id
+            elif (
+                method == "GET"
+                and path == f"/job-runs/{self.job_run_id}/completion"
+                and self.job_run is not None
+            ):
+                result = self.job_run
             elif method == "POST" and path == "/observations":
                 if self.capture_observation is not None:
                     result = await self.capture_observation()
@@ -236,9 +248,11 @@ class ScriptedHttpServer:
 
 @asynccontextmanager
 async def scripted_http_server(
-    *, capture_observation: Callable[[], Awaitable[object]] | None = None
+    *,
+    capture_observation: Callable[[], Awaitable[object]] | None = None,
+    job_run: dict[str, Any] | None = None,
 ) -> AsyncGenerator[ScriptedHttpServer]:
-    server = ScriptedHttpServer(capture_observation)
+    server = ScriptedHttpServer(capture_observation, job_run)
     listener = await asyncio.start_server(server.handle, "127.0.0.1", 0)
     server.url = f"http://127.0.0.1:{listener.sockets[0].getsockname()[1]}"
     try:

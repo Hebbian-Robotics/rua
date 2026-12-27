@@ -171,26 +171,6 @@ impl JobRunHandle {
         }
     }
 
-    /// Wait for a single-group motion and return its command record.
-    ///
-    /// # Errors
-    /// Returns a refusal or an incomplete outcome.
-    async fn wait_for_command(&self) -> Result<CommandRecord> {
-        let records = self.wait_for_motion_records().await?;
-        let [entry]: [ControlGroupRecord; 1] = records
-            .try_into()
-            .map_err(|_| Error::Connection("expected one control group record".into()))?;
-        completed(entry.record)
-    }
-
-    async fn wait_for_motion_records(&self) -> Result<Vec<ControlGroupRecord>> {
-        let run = self.wait().await?;
-        if run.requested_steps.len() != 1 {
-            return Err(Error::Connection("expected a one-step motion job".into()));
-        }
-        self.server.motion_records(run).await
-    }
-
     /// # Errors
     /// The server cannot confirm the cancellation request.
     pub async fn cancel(&self) -> Result<()> {
@@ -887,14 +867,20 @@ impl RuaClient {
         &self,
         control_group: &str,
         options: CommandOptions,
-    ) -> Result<CommandRecord> {
-        self.start_motion_step(
-            JobStep::single(control_group, ControlGroupCommand::Rehome),
-            options,
-        )
-        .await?
-        .wait_for_command()
-        .await
+    ) -> Result<JobRun> {
+        let run = self
+            .start_motion_step(
+                JobStep::single(control_group, ControlGroupCommand::Rehome),
+                options,
+            )
+            .await?
+            .wait()
+            .await?;
+        if run.requested_steps.len() != 1 {
+            return Err(Error::Connection("expected a one-step motion job".into()));
+        }
+        self.wait_for_motion_state(&run).await?;
+        Ok(run)
     }
 
     async fn start_motion_step(
@@ -944,27 +930,8 @@ impl RuaClient {
         })
     }
 
-    async fn motion_records(&self, run: JobRun) -> Result<Vec<ControlGroupRecord>> {
-        let records = run.steps.into_iter().flatten().collect::<Vec<_>>();
-        if records.is_empty()
-            && let hebbian_contracts::JobRunPhase::Stopped { failure } = run.phase
-        {
-            return Err(Error::Refused {
-                reason: match &failure {
-                    hebbian_contracts::ExecutionFailure::Preparation { reason, .. }
-                    | hebbian_contracts::ExecutionFailure::Admission { reason, .. } => *reason,
-                    hebbian_contracts::ExecutionFailure::DispatchNotStarted { .. }
-                    | hebbian_contracts::ExecutionFailure::AdmissionUnknown { .. }
-                    | hebbian_contracts::ExecutionFailure::Execution { .. }
-                    | hebbian_contracts::ExecutionFailure::Cancellation { .. }
-                    | hebbian_contracts::ExecutionFailure::Authority { .. }
-                    | hebbian_contracts::ExecutionFailure::Runtime { .. } => {
-                        RejectionReason::ControlGroupBusy
-                    }
-                },
-                detail: failure.detail().to_owned(),
-            });
-        }
+    async fn wait_for_motion_state(&self, run: &JobRun) -> Result<()> {
+        let records = run.steps.iter().flatten().collect::<Vec<_>>();
         // WHY: The completion reply can reach the client ahead of its control group-state event.
         let _ = tokio::time::timeout(
             REPLY_TIMEOUT,
@@ -994,7 +961,7 @@ impl RuaClient {
             }),
         )
         .await;
-        Ok(records)
+        Ok(())
     }
 
     /// Wait for a command's record to finish, across reconnects.

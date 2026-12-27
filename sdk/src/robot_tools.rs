@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hebbian_contracts::{
-    CommandOutcome, CommandRecord, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
-    ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments, RobotToolDefinition,
-    RobotToolOperation, StopArguments, normalize_robot_tool_arguments, parse_job_tool_arguments,
-    robot_tool_context,
+    CommandOutcome, CommandRecord, ExecutionFailure, Job, JobRun, JobRunPhase,
+    JobToolConfiguration, ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments,
+    RobotToolDefinition, RobotToolOperation, StopArguments, normalize_robot_tool_arguments,
+    parse_job_tool_arguments, robot_tool_context,
 };
 use serde_json::Value;
 
@@ -585,7 +585,14 @@ impl RobotTools {
         control_group: &str,
         options: CommandOptions,
     ) -> crate::Result<RobotToolOutcome> {
-        single_command_outcome(self.server.run_rehome_step(control_group, options).await)
+        let run = match self.server.run_rehome_step(control_group, options).await {
+            Ok(run) => run,
+            Err(Error::Refused { reason, detail }) => {
+                return Ok(RobotToolOutcome::Refused { reason, detail });
+            }
+            Err(error) => return Err(error),
+        };
+        rehome_run_outcome(run)
     }
 
     /// Execute model calls concurrently and return results in input order.
@@ -689,32 +696,54 @@ impl RobotTools {
                 })?
             }
             ToolOperationAnswer::Job { execution } => {
-                let job = execution.wait().await?;
-                let incomplete = !matches!(job.phase, JobRunPhase::Completed);
-                let value = serde_json::to_value(&job).map_err(|error| {
-                    Error::Connection(format!("cannot serialize tool result: {error}"))
-                })?;
-                let uncertain_admission = matches!(
-                    job.phase,
-                    JobRunPhase::Stopped {
-                        failure: ExecutionFailure::AdmissionUnknown { .. }
-                            | ExecutionFailure::Authority { .. }
-                            | ExecutionFailure::Runtime { .. },
-                    }
-                );
-                return Ok(classify_motion_outcome(
-                    job.steps
-                        .iter()
-                        .flatten()
-                        .filter_map(|record| record.record.outcome())
-                        .chain(uncertain_admission.then_some(CommandOutcome::Interrupted)),
-                    incomplete,
-                    value,
-                ));
+                return job_run_outcome(execution.wait().await?);
             }
         };
         Ok(RobotToolOutcome::Returned(value))
     }
+}
+
+fn rehome_run_outcome(job: JobRun) -> crate::Result<RobotToolOutcome> {
+    let records = job.steps.iter().flatten().collect::<Vec<_>>();
+    if let [record] = records.as_slice() {
+        return command_record_outcome(&record.record);
+    }
+    if !records.is_empty() || matches!(job.phase, JobRunPhase::Completed) {
+        return Err(Error::Connection(
+            "expected one control group record for the rehome step".into(),
+        ));
+    }
+    if let JobRunPhase::Stopped { failure } = &job.phase
+        && let ExecutionFailure::Preparation { reason, .. }
+        | ExecutionFailure::Admission { reason, .. } = failure
+    {
+        return Ok(RobotToolOutcome::Refused {
+            reason: *reason,
+            detail: failure.detail().to_owned(),
+        });
+    }
+    job_run_outcome(job)
+}
+
+fn job_run_outcome(job: JobRun) -> crate::Result<RobotToolOutcome> {
+    let incomplete = !matches!(job.phase, JobRunPhase::Completed);
+    let uncertain_admission = matches!(
+        job.phase,
+        JobRunPhase::Stopped {
+            failure: ExecutionFailure::AdmissionUnknown { .. }
+                | ExecutionFailure::Authority { .. }
+                | ExecutionFailure::Runtime { .. },
+        }
+    );
+    let outcomes = job
+        .steps
+        .iter()
+        .flatten()
+        .filter_map(|record| record.record.outcome())
+        .chain(uncertain_admission.then_some(CommandOutcome::Interrupted));
+    let value = serde_json::to_value(&job)
+        .map_err(|error| Error::Connection(format!("cannot serialize tool result: {error}")))?;
+    Ok(classify_motion_outcome(outcomes, incomplete, value))
 }
 
 fn single_command_outcome(result: crate::Result<CommandRecord>) -> crate::Result<RobotToolOutcome> {

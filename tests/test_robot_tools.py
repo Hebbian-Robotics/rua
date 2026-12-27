@@ -184,6 +184,72 @@ def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) 
     }
 
 
+@pytest.mark.parametrize(
+    ("failure", "interrupted"),
+    [
+        (
+            {
+                "stage": "admission_unknown",
+                "step": 0,
+                "detail": "No dispatch receipt",
+            },
+            True,
+        ),
+        (
+            {"stage": "authority", "step": 0, "detail": "Authority was lost"},
+            True,
+        ),
+        ({"stage": "runtime", "step": 0, "detail": "Runtime stopped"}, True),
+        (
+            {
+                "stage": "admission",
+                "step": 0,
+                "reason": "control_group_busy",
+                "detail": "The control group is busy",
+            },
+            False,
+        ),
+    ],
+    ids=("uncertain-admission", "authority-loss", "runtime-failure", "real-refusal"),
+)
+def test_rehome_preserves_terminal_job_failures(
+    failure: dict[str, object], interrupted: bool
+) -> None:
+    run = {
+        "continuation": None,
+        "id": "scripted-job-run",
+        "compilation_id": None,
+        "control_groups": [CONTROL_GROUP],
+        "requested_steps": [{"control_groups": {CONTROL_GROUP: {"kind": "rehome"}}}],
+        "phase": {"state": "stopped", "failure": failure},
+        "steps": [],
+    }
+
+    async def exercise() -> RobotToolResult:
+        async with (
+            scripted_http_server(job_run=run) as server,
+            RuaClient(server.url) as client,
+        ):
+            tools = RobotTools(
+                client,
+                CONTROL_GROUP,
+                configuration=RobotToolConfiguration(tools=("rehome",)),
+            )
+            return await tools.execute_one(RobotToolCall("rehome", "rehome", {}))
+
+    result = asyncio.run(exercise())
+    assert result.interrupted is interrupted
+    if interrupted:
+        assert result.data["id"] == "scripted-job-run"
+        assert result.data["phase"]["failure"] == failure
+    else:
+        assert result.data == {
+            "status": "refused",
+            "reason": "control_group_busy",
+            "detail": "The control group is busy",
+        }
+
+
 def test_sdk_motion_units_produce_the_same_native_target() -> None:
     assert position_metres([200, -100, 50], unit="mm") == [0.2, -0.1, 0.05]
     assert position_metres([0.2, -0.1, 0.05], unit="m") == [0.2, -0.1, 0.05]
