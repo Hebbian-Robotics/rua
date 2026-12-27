@@ -78,7 +78,7 @@ calibration_ids = { left = "left", right = "right" }
     path
 }
 
-fn profiles_with(name: &str, text: &str) -> PathBuf {
+pub(super) fn profiles_with(name: &str, text: &str) -> PathBuf {
     let directory = scratch_directory().join("robots");
     let profiles = directory.join("so101/profiles");
     std::fs::create_dir_all(&profiles).unwrap();

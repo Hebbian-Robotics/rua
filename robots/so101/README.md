@@ -7,7 +7,9 @@ arm can also use a compatible [learned pose policy](../../docs/hardware.md#learn
 The [SO-101 repository](https://github.com/Hebbian-Robotics/so101) contains the
 [driver](https://github.com/Hebbian-Robotics/so101/tree/main/runtime),
 [calibration tool](https://github.com/Hebbian-Robotics/so101/tree/main/setup) and
-[RUA integration](https://github.com/Hebbian-Robotics/so101/tree/main/rua). The
+[RUA integration](https://github.com/Hebbian-Robotics/so101/tree/main/rua) with
+[USB selection](https://github.com/Hebbian-Robotics/so101/blob/main/rua/src/selection.rs) and
+[registered arm settings](https://github.com/Hebbian-Robotics/so101/blob/main/rua/src/registration.rs). The
 [hardware](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101.toml) and
 [simulator](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-sim-only-no-real-arm.toml)
 profiles share [control settings](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-common.toml).

@@ -455,9 +455,9 @@ path geometry and stuck arms.
 
 ## Learned control
 
-The [SO-101 policy adapter](../controller/src/policy/so101.rs) evaluates the policy
-synchronously from pose goals and recent feedback. Its joint targets pass
-through the same [setpoint guards](../controller/src/motion_guards.rs).
+The [SO-101 model](https://github.com/Hebbian-Robotics/so101/tree/main/policy) predicts joint positions from pose goals and recent feedback. The
+[controller](../controller/src/policy/so101.rs) limits how far targets can lead
+measured positions and applies the [setpoint guards](../controller/src/motion_guards.rs).
 See [model requirements](hardware.md#learned-policies) and
 [MuJoCo policy setup](simulation.md#run-an-onnx-policy).
 

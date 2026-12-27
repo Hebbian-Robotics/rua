@@ -1,45 +1,26 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
 use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
     wire::{AssignedControlGroup, ControllerConfiguration, ControllerModel},
 };
-use hebbian_rua_so101::discovery::{ControllerMatch, ControllerSerial, discover};
-use hebbian_rua_so101::setup::default_arm_config_directory;
+use hebbian_rua_so101::selection;
+pub(crate) use hebbian_rua_so101::selection::MissingUsbAdapter;
 use prost::Message;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 
 pub(crate) const DEFAULT_STAND_IN_LAG_SECONDS: f64 = 0.05;
 
-const USB_REFERENCE: &str = "usb-serial:";
-
-pub(crate) fn assigned_usb_reference(serial: &str) -> anyhow::Result<String> {
-    let serial = ControllerSerial::parse(serial)?;
-    Ok(format!("{USB_REFERENCE}{}", serial.as_str()))
-}
-
 pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("Cannot read the config {}", path.display()))?;
     let mut config: ControllerConfigInput = serde_json::from_str(&text)
         .with_context(|| format!("Invalid config {}", path.display()))?;
-    if config
-        .backend
-        .as_ref()
-        .is_some_and(|backend| backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME)
-    {
-        hebbian_rua_so101::config::resolve_port(&mut config, |port| {
-            match port.strip_prefix(USB_REFERENCE) {
-                Some(expected) => assigned_port(Some(expected), None),
-                None => Ok(port.to_owned()),
-            }
-        })?;
-    }
+    selection::resolve_configured_usb(&mut config)?;
     ControllerConfig::try_from(config).with_context(|| format!("Invalid config {}", path.display()))
 }
 
@@ -247,7 +228,7 @@ fn install_control_group(
         &directory,
     )?;
     input.trace_directory = hebbian_rua_controller::config::default_trace_directory();
-    resolve_usb(
+    selection::resolve_assigned_usb(
         &mut input,
         control_group.usb_serial.as_deref(),
         wait_for_usb,
@@ -255,96 +236,6 @@ fn install_control_group(
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;
     Ok(config_path)
-}
-
-fn resolve_usb(
-    input: &mut ControllerConfigInput,
-    expected: Option<&str>,
-    wait_for_usb: Option<&AtomicBool>,
-) -> anyhow::Result<()> {
-    if let Some(backend) = &input.backend {
-        ensure!(
-            backend.name == hebbian_rua_so101::FEETECH_BACKEND_NAME,
-            "Automatic setup supports Feetech hardware; supply --control-group for this backend"
-        );
-        hebbian_rua_so101::config::resolve_port(input, |_| assigned_port(expected, wait_for_usb))?;
-    }
-    Ok(())
-}
-
-fn assigned_port(
-    expected: Option<&str>,
-    wait_for_usb: Option<&AtomicBool>,
-) -> anyhow::Result<String> {
-    let expected = expected.context("The server must assign a USB adapter serial for this arm")?;
-    let expected = ControllerSerial::parse(expected)?;
-    let directory = default_arm_config_directory()?;
-    // WHY: Poll locally before refetching the assignment so missing adapters
-    // don't make idle controllers continually download model and policy files.
-    let deadline = Instant::now() + Duration::from_mins(1);
-    let mut reported_wait = false;
-    loop {
-        let candidates = discover(&directory)?;
-        let selection = select_usb_port(&expected, &candidates).map(str::to_owned);
-        if let Err(error) = &selection
-            && error.is::<MissingUsbAdapter>()
-            && wait_for_usb.is_some_and(|shutdown| !shutdown.load(Ordering::Acquire))
-            && Instant::now() < deadline
-        {
-            if !reported_wait {
-                eprintln!("Waiting for USB adapter {}", expected.as_str());
-                reported_wait = true;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        } else {
-            return selection;
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct MissingUsbAdapter(String);
-
-impl std::fmt::Display for MissingUsbAdapter {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "USB adapter {} is not connected", self.0)
-    }
-}
-
-impl std::error::Error for MissingUsbAdapter {}
-
-fn select_usb_port<'a>(
-    expected: &ControllerSerial,
-    candidates: &'a [ControllerMatch],
-) -> anyhow::Result<&'a str> {
-    if candidates.iter().any(|candidate| {
-        matches!(candidate, ControllerMatch::AmbiguousSerial { serial, .. } if serial == expected)
-    }) {
-        bail!("USB adapter serial {} identifies multiple ports", expected.as_str());
-    }
-    let mut ports = candidates.iter().filter_map(|candidate| match candidate {
-        ControllerMatch::Registered { controller, .. }
-        | ControllerMatch::Unregistered { controller }
-            if &controller.serial == expected =>
-        {
-            Some(controller.port.as_str())
-        }
-        ControllerMatch::Registered { .. }
-        | ControllerMatch::Unregistered { .. }
-        | ControllerMatch::MissingSerial { .. }
-        | ControllerMatch::InvalidSerial { .. }
-        | ControllerMatch::AmbiguousSerial { .. } => None,
-    });
-    let port = ports
-        .next()
-        .ok_or_else(|| MissingUsbAdapter(expected.as_str().to_owned()))?;
-    if ports.next().is_some() {
-        bail!(
-            "USB adapter serial {} identifies multiple ports",
-            expected.as_str()
-        );
-    }
-    Ok(port)
 }
 
 #[cfg(test)]
@@ -355,7 +246,6 @@ mod tests {
     use hebbian_rua_server::profile::{
         JointLimitSource, controller_config_input, load_robot_profile,
     };
-    use hebbian_rua_so101::discovery::UsbController;
 
     fn bundle() -> anyhow::Result<(AssignedControlGroup, ControllerModel)> {
         let profiles = Path::new(env!("CARGO_MANIFEST_DIR")).join("../robots");
@@ -476,29 +366,6 @@ mod tests {
             );
             assert!(!destination.path().join("arm/arm.json").exists());
         }
-        Ok(())
-    }
-
-    #[test]
-    fn selects_only_a_unique_port_for_the_assigned_usb_serial() -> anyhow::Result<()> {
-        let expected = ControllerSerial::parse("ARM_A")?;
-        let candidate = |serial: ControllerSerial, port: &str| ControllerMatch::Unregistered {
-            controller: UsbController {
-                serial,
-                port: port.into(),
-            },
-        };
-        let mut candidates = vec![candidate(ControllerSerial::parse("ARM_B")?, "/dev/other")];
-        assert!(select_usb_port(&expected, &candidates).is_err());
-        candidates.push(candidate(expected.clone(), "/dev/matched"));
-        assert_eq!(select_usb_port(&expected, &candidates)?, "/dev/matched");
-        candidates.push(candidate(expected.clone(), "/dev/duplicate"));
-        assert!(select_usb_port(&expected, &candidates).is_err());
-        let ambiguous = ControllerMatch::AmbiguousSerial {
-            serial: expected.clone(),
-            ports: vec!["/dev/matched".into(), "/dev/duplicate".into()],
-        };
-        assert!(select_usb_port(&expected, &[ambiguous]).is_err());
         Ok(())
     }
 }

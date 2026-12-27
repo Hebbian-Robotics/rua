@@ -17,7 +17,7 @@ undocumented_unsafe_blocks = "deny"
 xiao-esp32s3 = []
 
 [dependencies]
-hebbian-rua-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "798b32f2282193c0eed2320753aa165ddf719cf4", default-features = false }
+hebbian-rua-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "c5a4254a3ccbe48aa20b31e7338fb93f604501c8", default-features = false }
 anyhow = "1"
 esp-idf-hal = "0.48.0"
 esp-idf-svc = "0.54.2"

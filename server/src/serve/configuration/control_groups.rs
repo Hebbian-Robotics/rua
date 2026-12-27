@@ -192,9 +192,7 @@ pub(super) fn configured_control_group(
         && let Some(serial) = &control_group.so101_serial
     {
         // WHY: Resolve only after this control group is selected and its controller process starts.
-        hebbian_rua_so101::config::resolve_port(&mut input, |_| {
-            crate::controller_setup::assigned_usb_reference(serial)
-        })?;
+        hebbian_rua_so101::selection::assign_usb(&mut input, serial)?;
     }
     if let ControlGroupPlant::Simulator(simulator) = plant {
         input.sim_plant = Some(simulator.clone());

@@ -59,7 +59,7 @@ def check_minimal_dependencies(package: str, forbidden: set[str]) -> None:
 
 def check_rust_architecture() -> None:
     hardware = {"hebbian-rua-so101", "hebbian-so101", "rustypot", "serialport"}
-    host = {"ort", "tokio", "serialport"}
+    host = {"hebbian-so101-policy", "ort", "tokio", "serialport"}
     check_minimal_dependencies(
         "hebbian-rua-core",
         hardware

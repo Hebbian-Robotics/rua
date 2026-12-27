@@ -3,12 +3,11 @@ use std::path::Path;
 use anyhow::{Context, ensure};
 
 use super::{Driver, PolicySettings, RobotProfile};
-use hebbian_contracts::{SimulationModelConfig, SurfaceGuardConfig};
+use hebbian_contracts::{BackendConfig, SimulationModelConfig, SurfaceGuardConfig};
 use hebbian_rua_controller::config::{
     ControllerConfig, ControllerConfigInput, GripperLimits, MotionLimits, PolicyConfig,
     SelfCollisionConfig,
 };
-use hebbian_rua_so101::calibration::calibrated_joint_limits;
 
 const STREAM_GOAL_TIMEOUT_SECONDS: f64 = 0.5;
 
@@ -100,55 +99,17 @@ pub fn controller_config(
     })
 }
 
-fn backend_config(
-    profile: &RobotProfile,
-    control_group: &str,
-    calibration_root: &Path,
-) -> anyhow::Result<Option<hebbian_contracts::BackendConfig>> {
-    match &profile.driver {
-        Driver::Simulator => Ok(None),
-        Driver::Backend(backends) => {
-            let backend = backends
-                .get(control_group)
-                .context("Missing control group backend")?;
-            crate::controller_backend::profile_backend(backend, profile.effort.unit).map(Some)
-        }
-        Driver::Feetech(settings) => {
-            let force = profile
-                .gripper
-                .as_ref()
-                .map(|gripper| gripper.force_fraction);
-            hebbian_rua_so101::config::calibrated_backend(
-                force,
-                settings,
-                control_group,
-                calibration_root,
-            )
-            .map(Some)
-        }
-    }
+struct ResolvedDriver {
+    backend: Option<BackendConfig>,
+    limits: Vec<(f64, f64)>,
 }
 
-fn control_group_joint_limits(
+fn resolve_driver(
     profile: &RobotProfile,
     control_group: &str,
     joint_limits: JointLimitSource,
     calibration_root: &Path,
-) -> anyhow::Result<Vec<(f64, f64)>> {
-    match (joint_limits, profile.feetech()) {
-        (JointLimitSource::Calibration, Some(settings)) => {
-            calibrated_joint_limits(settings, control_group, calibration_root)
-        }
-        _ => urdf_joint_limits(&profile.urdf, &profile.motion_joint_names(control_group)),
-    }
-}
-
-pub fn controller_config_input(
-    profile: &RobotProfile,
-    control_group: &str,
-    joint_limits: JointLimitSource,
-    calibration_root: &Path,
-) -> anyhow::Result<ControllerConfigInput> {
+) -> anyhow::Result<ResolvedDriver> {
     ensure!(
         profile
             .control_groups
@@ -157,9 +118,46 @@ pub fn controller_config_input(
         "Profile {} has no control group {control_group}",
         profile.name
     );
-    let limits =
-        control_group_joint_limits(profile, control_group, joint_limits, calibration_root)?;
-    let backend = backend_config(profile, control_group, calibration_root)?;
+    let model_limits =
+        || urdf_joint_limits(&profile.urdf, &profile.motion_joint_names(control_group));
+    let (backend, limits) = match &profile.driver {
+        Driver::Simulator => (None, model_limits()?),
+        Driver::Backend(backends) => {
+            let backend = backends
+                .get(control_group)
+                .context("Missing control group backend")?;
+            let backend = crate::controller_backend::profile_backend(backend, profile.effort.unit)?;
+            (Some(backend), model_limits()?)
+        }
+        Driver::Feetech(settings) => {
+            // INVARIANT: Hardware limits and motor settings come from one calibration read.
+            let calibrated = hebbian_rua_so101::config::calibrated_backend(
+                profile
+                    .gripper
+                    .as_ref()
+                    .map(|gripper| gripper.force_fraction),
+                settings,
+                control_group,
+                calibration_root,
+            )?;
+            let limits = match joint_limits {
+                JointLimitSource::Calibration => calibrated.joint_limits,
+                JointLimitSource::Urdf => model_limits()?,
+            };
+            (Some(calibrated.backend), limits)
+        }
+    };
+    Ok(ResolvedDriver { backend, limits })
+}
+
+pub fn controller_config_input(
+    profile: &RobotProfile,
+    control_group: &str,
+    joint_limits: JointLimitSource,
+    calibration_root: &Path,
+) -> anyhow::Result<ControllerConfigInput> {
+    let ResolvedDriver { backend, limits } =
+        resolve_driver(profile, control_group, joint_limits, calibration_root)?;
     let power_settings = match backend.as_ref() {
         Some(backend) if crate::controller_backend::needs_power_settings(backend) => {
             let settings = profile.power_settings.as_ref();

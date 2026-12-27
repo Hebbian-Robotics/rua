@@ -20,7 +20,7 @@ rmcp = { version = "3.15.0", default-features = false, features = ["server", "tr
 hebbian-rua-controller = { path = "../controller", features = ["host"] }
 hebbian-rua-observation = { path = "../adapters/observation" }
 hebbian-rua-simulator = { path = "../adapters/simulator" }
-hebbian-rua-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "798b32f2282193c0eed2320753aa165ddf719cf4", features = ["host"] }
+hebbian-rua-so101 = { git = "https://github.com/Hebbian-Robotics/so101", rev = "c5a4254a3ccbe48aa20b31e7338fb93f604501c8", features = ["host"] }
 toml = "1.2"
 hebbian-rua-controller-cloud = { path = "../controller-cloud", features = ["server"] }
 base64 = "0.23"

@@ -28,6 +28,18 @@ impl TargetLeadLaw {
             .min(self.load_limited_radians[joint])
     }
 
+    #[cfg(feature = "host")]
+    pub(super) fn limit_target(
+        &self,
+        joint: usize,
+        measured_position: f64,
+        measured_velocity: f64,
+        desired_position: f64,
+    ) -> f64 {
+        let lead = self.lead(joint, measured_velocity);
+        desired_position.clamp(measured_position - lead, measured_position + lead)
+    }
+
     // ROBOT-SAFETY: A model learned to move under its training law; under any other the
     // controller's clip and guard would not be the plant it was trained on.
     #[cfg(feature = "host")]
@@ -57,5 +69,73 @@ impl TargetLeadLaw {
             controller_law.max_joint_speed
         );
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "host"))]
+mod tests {
+    use super::TargetLeadLaw;
+
+    fn configured_controller_law() -> TargetLeadLaw {
+        TargetLeadLaw {
+            static_radians: 0.1,
+            following_seconds: 0.11,
+            max_joint_speed: 2.5,
+            load_limited_radians: vec![0.4, 0.4, 0.25, 0.4, 0.4],
+        }
+    }
+
+    #[test]
+    fn a_target_leads_the_joint_by_the_tracking_allowance_at_its_measured_speed() {
+        let law = configured_controller_law();
+        // WHY: A constant action names one target, so it holds the arm still as it settles.
+        for measured in [0.45, 0.5, 0.55] {
+            assert!((law.limit_target(0, measured, 0.0, 0.5) - 0.5).abs() < 1e-12);
+        }
+        // INVARIANT: At rest or blocked, the static margin; moving, the lag times speed on top
+        // of it, whichever way the joint turns; never more than at top speed.
+        for (velocity, lead) in [(0.0, 0.1), (1.0, 0.21), (-1.0, 0.21), (9.0, 0.375)] {
+            assert!((law.limit_target(1, 0.0, velocity, 5.0) - lead).abs() < 1e-12);
+            assert!((law.limit_target(1, 0.0, velocity, -5.0) + lead).abs() < 1e-12);
+        }
+        // ROBOT-SAFETY: A joint whose servo would report its effort limit at a shorter lead leads no further.
+        for (velocity, lead) in [(1.0, 0.21), (9.0, 0.25)] {
+            assert!((law.limit_target(2, 0.0, velocity, 5.0) - lead).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_model_trained_under_another_lead_law_is_refused() {
+        let trained = configured_controller_law();
+        trained
+            .require_trained_under(&configured_controller_law())
+            .unwrap();
+        for controller_law in [
+            TargetLeadLaw {
+                static_radians: 0.12,
+                ..configured_controller_law()
+            },
+            TargetLeadLaw {
+                following_seconds: 0.05,
+                ..configured_controller_law()
+            },
+            TargetLeadLaw {
+                max_joint_speed: 1.0,
+                ..configured_controller_law()
+            },
+            TargetLeadLaw {
+                load_limited_radians: vec![0.4, 0.4, 0.3, 0.4, 0.4],
+                ..configured_controller_law()
+            },
+            TargetLeadLaw {
+                load_limited_radians: vec![f64::INFINITY; 5],
+                ..configured_controller_law()
+            },
+        ] {
+            assert!(
+                trained.require_trained_under(&controller_law).is_err(),
+                "accepted {controller_law:?}"
+            );
+        }
     }
 }

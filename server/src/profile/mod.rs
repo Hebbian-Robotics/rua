@@ -491,7 +491,24 @@ fn positive_and_finite(values: &[f64]) -> bool {
     values.iter().all(|value| value.is_finite() && *value > 0.0)
 }
 
+fn check_motion_rates(
+    motion: &MotionRequestLimits,
+    trajectory: &TrajectoryLimits,
+) -> anyhow::Result<()> {
+    ensure!(
+        positive_and_finite(&[
+            trajectory.acceleration_limit,
+            trajectory.jerk_limit,
+            motion.default_joint_speed,
+            motion.max_joint_speed,
+        ]),
+        "Motion rates must be positive and finite"
+    );
+    Ok(())
+}
+
 fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
+    check_motion_rates(&tables.motion, &tables.trajectory)?;
     let tracking = &tables.tracking;
     ensure!(
         positive_and_finite(&[
@@ -502,10 +519,6 @@ fn check_limits(tables: &ProfileTables) -> anyhow::Result<()> {
             tracking.settled_error_radians,
             tracking.settle_dwell_seconds,
             tracking.settle_timeout_seconds,
-            tables.trajectory.acceleration_limit,
-            tables.trajectory.jerk_limit,
-            tables.motion.default_joint_speed,
-            tables.motion.max_joint_speed,
         ]) && positive_and_finite(&tables.effort.joint_effort_limits),
         "Rates, limits and timings must be positive and finite"
     );

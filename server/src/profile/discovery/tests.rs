@@ -1,28 +1,27 @@
 use std::path::{Path, PathBuf};
 
 use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
-use uuid::Uuid;
 
 use super::load_registered_profile;
 use crate::profile::{JointLimitSource, controller_config};
 use hebbian_rua_so101::SO101_JOINT_NAMES;
-use hebbian_rua_so101::calibration::so_follower_calibration_path;
 use hebbian_rua_so101::discovery::{match_controllers, select_controller};
-use hebbian_rua_so101::registry::{CalibrationInstallation, install_calibration};
+use hebbian_rua_so101::registry::install_calibration;
+use hebbian_rua_so101::selection::snapshot_calibration;
 
 const ASCENDING_MAPPING: &str = "\n[motor_ids]\nshoulder_pan = 1\nshoulder_lift = 2\nelbow_flex = 3\nwrist_flex = 4\nwrist_roll = 5\ngripper = 6\n";
 
-struct RegistryFixture(PathBuf);
+struct RegistryFixture(tempfile::TempDir);
 
 impl RegistryFixture {
     fn new() -> Self {
-        let directory = std::env::temp_dir().join(format!("so101-registry-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(directory.join("arms")).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(directory.path().join("arms")).unwrap();
         Self(directory)
     }
 
     fn register(&self, serial: &str) -> PathBuf {
-        let directory = self.0.join("arms").join(serial);
+        let directory = self.0.path().join("arms").join(serial);
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(
             directory.join("setup.toml"),
@@ -49,12 +48,6 @@ open_position_radians = 1.1
         )
         .unwrap();
         directory
-    }
-}
-
-impl Drop for RegistryFixture {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -104,7 +97,7 @@ open_position_radians = 1.2
 fn select_control_group_a(
     fixture: &RegistryFixture,
 ) -> hebbian_rua_so101::discovery::RegisteredController {
-    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], &fixture.0).unwrap();
+    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], fixture.0.path()).unwrap();
     select_controller(&matches, None).unwrap()
 }
 
@@ -113,13 +106,13 @@ fn native_setup_selects_model_and_preserves_arm_settings() {
     let fixture = RegistryFixture::new();
     let entry = register_soft_gripper_control_group(&fixture);
     std::fs::write(
-        fixture.0.join("camera-defaults.toml"),
+        fixture.0.path().join("camera-defaults.toml"),
         "[soft-gripper-camera]\nwrist = \"1234:abcd:TEAM_CAMERA\"\n",
     )
     .unwrap();
     fixture.register("ARM_STOCK");
     let stock_matches =
-        match_controllers(&[port("/dev/stock", Some("ARM_STOCK"))], &fixture.0).unwrap();
+        match_controllers(&[port("/dev/stock", Some("ARM_STOCK"))], fixture.0.path()).unwrap();
     let stock_selected = select_controller(&stock_matches, None).unwrap();
     assert!(
         load_registered_profile(&stock_selected, &profiles())
@@ -208,11 +201,32 @@ fn native_setup_selects_model_and_preserves_arm_settings() {
 }
 
 #[test]
+fn registered_speed_limit_applies_after_the_policy_default() -> anyhow::Result<()> {
+    let fixture = RegistryFixture::new();
+    let entry = fixture.register("ARM_A");
+    std::fs::write(
+        entry.join("motion.toml"),
+        "[motion]\nmax_joint_speed = 1.1\n",
+    )?;
+    let source = profiles().join("so101/profiles");
+    let mut hardware: toml::Table = std::fs::read_to_string(source.join("so101.toml"))?.parse()?;
+    let policy: toml::Table =
+        std::fs::read_to_string(source.join("so101-policy-settings.toml"))?.parse()?;
+    hardware.extend(policy);
+    let directory = crate::profile::tests::profiles_with("so101", &toml::to_string(&hardware)?);
+    let profile = load_registered_profile(&select_control_group_a(&fixture), &directory)?;
+    assert!(profile.policy.is_some());
+    assert_eq!(profile.motion.max_joint_speed, 1.1);
+    assert!(profile.motion.default_joint_speed <= profile.motion.max_joint_speed);
+    Ok(())
+}
+
+#[test]
 fn native_setup_inherits_unset_settings_from_the_profile() {
     let fixture = RegistryFixture::new();
     let entry = fixture.register("ARM_A");
     std::fs::write(entry.join("setup.toml"), "serial = \"ARM_A\"\n").unwrap();
-    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], &fixture.0).unwrap();
+    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], fixture.0.path()).unwrap();
     let selected = select_controller(&matches, None).unwrap();
     let profile = load_registered_profile(&selected, &profiles()).unwrap();
     let settings = profile.feetech().unwrap();
@@ -224,35 +238,25 @@ fn native_setup_inherits_unset_settings_from_the_profile() {
 #[test]
 fn registry_selection_produces_the_arm_config_without_manual_port_or_calibration_copying() {
     let fixture = RegistryFixture::new();
-    let entry = fixture.register("ARM_A");
+    fixture.register("ARM_A");
     let matches = match_controllers(
         &[
             port("/dev/ttyUSB7", Some("ARM_A")),
             port("/dev/ttyUSB8", Some("OTHER")),
         ],
-        &fixture.0,
+        fixture.0.path(),
     )
     .unwrap();
     let selected = select_controller(&matches, None).unwrap();
     let profile = load_registered_profile(&selected, &profiles()).unwrap();
     assert_eq!(profile.name, "so101-ARM_A");
     let settings = profile.feetech().unwrap();
-    let calibration_root = fixture.0.join("calibration");
-    assert!(matches!(
-        install_calibration(
-            &entry.join("calibration.json"),
-            settings,
-            "arm",
-            &calibration_root
-        )
-        .unwrap(),
-        CalibrationInstallation::Installed(_)
-    ));
+    let calibration_root = snapshot_calibration(&selected, settings).unwrap();
     let config = controller_config(
         &profile,
         "arm",
         JointLimitSource::Calibration,
-        &calibration_root,
+        calibration_root.path(),
     )
     .unwrap();
     let hardware = hebbian_rua_so101::config::settings(&config).unwrap();
@@ -267,43 +271,14 @@ fn registry_selection_produces_the_arm_config_without_manual_port_or_calibration
 }
 
 #[test]
-fn identical_calibration_is_reused_and_a_local_change_is_preserved() {
-    let fixture = RegistryFixture::new();
-    let entry = fixture.register("ARM_A");
-    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], &fixture.0).unwrap();
-    let selected = select_controller(&matches, None).unwrap();
-    let profile = load_registered_profile(&selected, &profiles()).unwrap();
-    let settings = profile.feetech().unwrap();
-    let calibration_root = fixture.0.join("calibration");
-    let source = entry.join("calibration.json");
-    install_calibration(&source, settings, "arm", &calibration_root).unwrap();
-    assert!(matches!(
-        install_calibration(&source, settings, "arm", &calibration_root).unwrap(),
-        CalibrationInstallation::Unchanged(_)
-    ));
-    let destination =
-        so_follower_calibration_path(&calibration_root, &settings.calibration_ids["arm"]);
-    let mut changed: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&destination).unwrap()).unwrap();
-    changed["shoulder_pan"]["homing_offset"] = serde_json::json!(300);
-    let changed = changed.to_string();
-    std::fs::write(&destination, &changed).unwrap();
-    assert_eq!(
-        install_calibration(&source, settings, "arm", &calibration_root).unwrap(),
-        CalibrationInstallation::Conflict(destination.clone())
-    );
-    assert_eq!(std::fs::read_to_string(&destination).unwrap(), changed);
-}
-
-#[test]
 fn invalid_registry_calibration_never_installs_a_partial_file() {
     let fixture = RegistryFixture::new();
     let entry = fixture.register("ARM_A");
-    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], &fixture.0).unwrap();
+    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], fixture.0.path()).unwrap();
     let selected = select_controller(&matches, None).unwrap();
     let profile = load_registered_profile(&selected, &profiles()).unwrap();
     let source = entry.join("calibration.json");
-    let calibration_root = fixture.0.join("calibration");
+    let calibration_root = fixture.0.path().join("calibration");
     let valid = std::fs::read_to_string(&source).unwrap();
     for invalid in [
         valid.replace("3071", "5000"),
@@ -333,7 +308,7 @@ fn native_setup_routes_scrambled_calibration_to_the_physical_joints() {
         "serial = \"ARM_A\"\n[motor_ids]\nshoulder_pan = 6\nshoulder_lift = 3\nelbow_flex = 1\nwrist_flex = 5\nwrist_roll = 2\ngripper = 4\n",
     )
     .unwrap();
-    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], &fixture.0).unwrap();
+    let matches = match_controllers(&[port("/dev/a", Some("ARM_A"))], fixture.0.path()).unwrap();
     let selected = select_controller(&matches, None).unwrap();
     assert!(
         load_registered_profile(&selected, &profiles())
@@ -354,13 +329,12 @@ fn native_setup_routes_scrambled_calibration_to_the_physical_joints() {
     std::fs::write(&calibration_path, calibration.to_string()).unwrap();
     let profile = load_registered_profile(&selected, &profiles()).unwrap();
     let settings = profile.feetech().unwrap();
-    let calibration_root = fixture.0.join("calibration");
-    install_calibration(&calibration_path, settings, "arm", &calibration_root).unwrap();
+    let calibration_root = snapshot_calibration(&selected, settings).unwrap();
     let config = controller_config(
         &profile,
         "arm",
         JointLimitSource::Calibration,
-        &calibration_root,
+        calibration_root.path(),
     )
     .unwrap();
     let hardware = hebbian_rua_so101::config::settings(&config).unwrap();

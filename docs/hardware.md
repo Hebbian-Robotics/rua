@@ -15,8 +15,7 @@ The `so101_pose_v1` policy requires one SO-101, an untransformed base and
 Under `[policy]`, set `kind = "so101_pose_v1"` and `onnx` as in the
 [policy settings](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-policy-settings.toml).
 
-The [adapter](../controller/src/policy/so101.rs) checks geometry, observation
-and action formats, and target lead limits. Test the policy before powered
+The [SO-101 policy](https://github.com/Hebbian-Robotics/so101/tree/main/policy) checks geometry, observation and action formats. RUA checks the trained target lead limits. Test the policy before powered
 operation. See [policy preview limitations](controller.md#previewing-a-policy-pose).
 
 The ONNX model takes float inputs `goal` (1×21) and `history` (1×150) and

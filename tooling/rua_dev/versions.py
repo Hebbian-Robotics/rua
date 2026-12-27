@@ -81,18 +81,20 @@ def check_release_versions(repository: Path, *, tag: str | None = None) -> None:
             "The Rust SDK dependency must match the contracts crate version"
         )
     assets = RobotAssetSource.load(repository / "robots/so101/assets.toml")
-    for filename in ("server/Cargo.toml", "firmware/esp32/Cargo.toml"):
+    for filename, package in (
+        ("server/Cargo.toml", "hebbian-rua-so101"),
+        ("firmware/esp32/Cargo.toml", "hebbian-rua-so101"),
+        ("controller/Cargo.toml", "hebbian-so101-policy"),
+    ):
         dependencies = tomllib.loads((repository / filename).read_text())[
             "dependencies"
         ]
-        adapter = dependencies["hebbian-rua-so101"]
+        dependency = dependencies[package]
         if (
-            adapter.get("git") != f"https://github.com/{assets.repository}"
-            or adapter.get("rev") != assets.revision
+            dependency.get("git") != f"https://github.com/{assets.repository}"
+            or dependency.get("rev") != assets.revision
         ):
-            raise SystemExit(
-                f"{filename}: pin the SO-101 adapter to the robot asset revision"
-            )
+            raise SystemExit(f"{filename}: pin {package} to the robot asset revision")
     expected_tag = f"v{versions['rua']}"
     if tag is not None and tag != expected_tag:
         raise SystemExit(f"Release tag {tag} must equal {expected_tag}")

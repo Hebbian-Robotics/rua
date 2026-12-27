@@ -2,8 +2,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use hebbian_rua_controller::kinematics::pose_from_xyzw;
-use hebbian_rua_controller::policy::so101::{self as policy, Policy};
 use hebbian_rua_controller::robot::Robot;
 use hebbian_rua_server::profile;
 use serde::Deserialize;
@@ -40,45 +38,9 @@ pub(crate) fn probe_robot(trace_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct PolicyReplayStep {
-    reset: bool,
-    positions: [f64; policy::JOINT_COUNT],
-    velocities: [f64; policy::JOINT_COUNT],
-    target_position: [f64; 3],
-    target_quaternion: [f64; 4],
-}
-
-#[derive(Deserialize)]
-struct PolicyReplay {
-    urdf: PathBuf,
-    motion_joints: Vec<String>,
-    tool_link: String,
-    onnx: PathBuf,
-    steps: Vec<PolicyReplayStep>,
-}
-
 pub(crate) fn replay_policy(trace_path: &Path) -> anyhow::Result<()> {
-    let replay: PolicyReplay = read_json(trace_path)?;
-    let robot = Robot::load(&replay.urdf, &replay.motion_joints)?;
-    let mut network = Policy::load(&replay.onnx, &replay.urdf)?;
-    let results = replay
-        .steps
-        .iter()
-        .map(|step| {
-            if step.reset {
-                network.reset();
-            }
-            let tool = robot.link_pose(&replay.tool_link, &step.positions)?;
-            let target = pose_from_xyzw(step.target_position, step.target_quaternion)?;
-            let output = network.step(&step.positions, &step.velocities, &tool, &target)?;
-            Ok(serde_json::json!({
-                "action": output.action,
-                "joint_target": output.joint_target,
-            }))
-        })
-        .collect::<anyhow::Result<Vec<serde_json::Value>>>()?;
-    println!("{}", serde_json::Value::Array(results));
+    let results = hebbian_rua_so101::replay::replay_policy(&read_json(trace_path)?)?;
+    println!("{}", serde_json::to_string(&results)?);
     Ok(())
 }
 

@@ -232,7 +232,8 @@ Keep private calibration, credentials, configuration, and recordings local.
 
 ### SO-101 dependency
 
-Pin the [server](../server/Cargo.toml), [firmware](../firmware/esp32/Cargo.toml)
+Pin the [controller](../controller/Cargo.toml), [server](../server/Cargo.toml),
+[firmware](../firmware/esp32/Cargo.toml)
 and [asset manifest](../robots/so101/assets.toml) to one SO-101 commit.
 Refresh both Cargo locks and the checksums for changed profiles and models.
 Run `uv run rua-dev setup` before testing the server, simulation and firmware.

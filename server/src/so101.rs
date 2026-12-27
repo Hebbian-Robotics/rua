@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, ensure};
 use hebbian_rua_server::profile::discovery::load_registered_profile;
 use hebbian_rua_server::profile::{RobotProfile, load_robot_profile};
-use hebbian_rua_so101::calibration::{calibrated_joint_limits, lerobot_calibration_root};
-use hebbian_rua_so101::discovery::{self, ControllerSerial};
-use hebbian_rua_so101::registry::{CalibrationInstallation, install_calibration};
+use hebbian_rua_so101::calibration::calibrated_joint_limits;
+use hebbian_rua_so101::registration::CONTROL_GROUP_NAME;
+use hebbian_rua_so101::selection;
 
 #[derive(clap::Args, Default)]
 pub(crate) struct SelectionArguments {
@@ -22,20 +22,6 @@ pub(crate) struct SelectionArguments {
 }
 
 impl SelectionArguments {
-    fn directory(&self) -> anyhow::Result<PathBuf> {
-        self.so101_config_directory
-            .clone()
-            .map_or_else(hebbian_rua_so101::setup::default_arm_config_directory, Ok)
-    }
-
-    fn require_explicit_profile(&self) -> anyhow::Result<()> {
-        ensure!(
-            self.so101_config_directory.is_none() && self.so101_serial.is_none(),
-            "SO-101 selection options require automatic profile selection"
-        );
-        Ok(())
-    }
-
     pub(crate) fn load_profile(
         &self,
         name: &str,
@@ -46,36 +32,23 @@ impl SelectionArguments {
             // WHY: On a stand-in or a simulator, `--so101-serial` names the registered arm to
             // mirror, not a controller to select.
             if profile.feetech().is_some() {
-                self.require_explicit_profile()?;
+                ensure!(
+                    self.so101_config_directory.is_none() && self.so101_serial.is_none(),
+                    "SO-101 selection options require automatic profile selection"
+                );
             }
             return Ok(profile);
         }
-        let matches = discovery::discover(&self.directory()?)?;
-        let requested = self
-            .so101_serial
-            .as_deref()
-            .map(ControllerSerial::parse)
-            .transpose()?;
-        let selected = discovery::select_controller(&matches, requested.as_ref())?;
+        let selected = selection::select_connected(
+            self.so101_config_directory.as_deref(),
+            self.so101_serial.as_deref(),
+        )?;
         let profile = load_registered_profile(&selected, profile_directory)?;
         let settings = profile
             .feetech()
             .context("Selected SO-101 profile has no Feetech settings")?;
-        let installation = install_calibration(
-            &selected.directory.join("calibration.json"),
-            settings,
-            &profile.control_groups[0],
-            &lerobot_calibration_root(),
-        )?;
-        match installation {
-            CalibrationInstallation::Installed(path) => {
-                eprintln!("Installed calibration {}", path.display());
-            }
-            CalibrationInstallation::Unchanged(_) => {}
-            CalibrationInstallation::Conflict(path) => bail!(
-                "Local calibration {} differs from the registry. Reconcile the arm's calibration before using automatic selection; existing data was preserved",
-                path.display()
-            ),
+        if let Some(path) = selection::install_local_calibration(&selected, settings)? {
+            eprintln!("Installed calibration {}", path.display());
         }
         eprintln!(
             "Selected SO-101 {} on {}",
@@ -84,40 +57,22 @@ impl SelectionArguments {
         );
         Ok(profile)
     }
-}
 
-impl SelectionArguments {
-    // WHY: The driver reads LeRobot's directory layout. Give each resolution a private
-    // snapshot so limits and motor settings use the same calibration without caching it.
     pub(crate) fn registered_remote_profile(
         &self,
         profile_directory: &Path,
     ) -> anyhow::Result<(RobotProfile, tempfile::TempDir)> {
-        let serial = ControllerSerial::parse(
+        let registered = selection::select_remote(
+            self.so101_config_directory.as_deref(),
             self.so101_serial
                 .as_deref()
                 .context("Missing SO-101 serial")?,
         )?;
-        let directory = self.directory()?.join("arms").join(serial.as_str());
-        let registered = discovery::RegisteredController {
-            controller: discovery::UsbController {
-                serial,
-                // WHY: The remote controller resolves the assigned serial to its local port.
-                port: "remote".to_owned(),
-            },
-            directory,
-        };
         let profile = load_registered_profile(&registered, profile_directory)?;
-        let calibration_root = tempfile::tempdir()?;
         let settings = profile
             .feetech()
             .context("Registered SO-101 profile has no Feetech settings")?;
-        install_calibration(
-            &registered.directory.join("calibration.json"),
-            settings,
-            &profile.control_groups[0],
-            calibration_root.path(),
-        )?;
+        let calibration_root = selection::snapshot_calibration(&registered, settings)?;
         Ok((profile, calibration_root))
     }
 
@@ -150,20 +105,16 @@ impl SelectionArguments {
         let settings = registered_profile
             .feetech()
             .context("Registered SO-101 profile has no Feetech settings")?;
-        let arm_name = &registered_profile.control_groups[0];
         Ok(Some(calibrated_joint_limits(
             settings,
-            arm_name,
+            CONTROL_GROUP_NAME,
             calibration_root.path(),
         )?))
     }
 }
 
 pub(crate) fn print_discovered(config_directory: Option<&Path>) -> anyhow::Result<()> {
-    let directory = config_directory
-        .map(Path::to_owned)
-        .map_or_else(hebbian_rua_so101::setup::default_arm_config_directory, Ok)?;
-    let matches = discovery::discover(&directory)?;
+    let matches = selection::discover(config_directory)?;
     println!("{}", serde_json::to_string_pretty(&matches)?);
     Ok(())
 }
@@ -172,34 +123,27 @@ pub(crate) fn print_discovered(config_directory: Option<&Path>) -> anyhow::Resul
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use hebbian_rua_server::profile::load_robot_profile_with_fragments;
+    use hebbian_rua_server::profile::{RobotProfile, load_robot_profile_with_fragments};
+    use hebbian_rua_so101::SO101_JOINT_NAMES;
 
     use super::SelectionArguments;
     use hebbian_rua_so101::calibration::load_calibration;
 
-    struct Registry(PathBuf);
+    struct Registry(tempfile::TempDir);
 
     impl Registry {
-        fn with_arm(name: &str, model_variant: &str) -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("server-stand-in-arm-{name}-{}", std::process::id()));
-            let arm = root.join("arms").join("ARM_A");
+        fn with_arm(model_variant: &str) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let arm = root.path().join("arms/ARM_A");
             std::fs::create_dir_all(&arm).unwrap();
             std::fs::write(
                 arm.join("setup.toml"),
                 format!("serial = \"ARM_A\"\nmodel_variant = \"{model_variant}\"\n[motor_ids]\nshoulder_pan = 1\nshoulder_lift = 2\nelbow_flex = 3\nwrist_flex = 4\nwrist_roll = 5\ngripper = 6\n"),
             )
             .unwrap();
-            let joints = [
-                "shoulder_pan",
-                "shoulder_lift",
-                "elbow_flex",
-                "wrist_flex",
-                "wrist_roll",
-                "gripper",
-            ];
-            let calibration: serde_json::Map<String, serde_json::Value> = joints
+            let calibration: serde_json::Map<String, serde_json::Value> = SO101_JOINT_NAMES
                 .into_iter()
+                .chain(["gripper"])
                 .zip(1..=6)
                 .map(|(joint, motor_id)| {
                     (
@@ -218,15 +162,9 @@ mod tests {
 
         fn selection(&self) -> SelectionArguments {
             SelectionArguments {
-                so101_config_directory: Some(self.0.clone()),
+                so101_config_directory: Some(self.0.path().to_owned()),
                 so101_serial: Some("ARM_A".to_owned()),
             }
-        }
-    }
-
-    impl Drop for Registry {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -239,11 +177,11 @@ mod tests {
 
     #[test]
     fn a_remote_arm_uses_the_registered_model_and_staged_calibration() -> anyhow::Result<()> {
-        let registry = Registry::with_arm("remote", "soft-gripper-camera");
+        let registry = Registry::with_arm("soft-gripper-camera");
         let selection = registry.selection();
         let (profile, original) = selection.registered_remote_profile(&profiles())?;
         assert_eq!(profile.feetech().unwrap().ports["arm"], "remote");
-        let source = registry.0.join("arms/ARM_A/calibration.json");
+        let source = registry.0.path().join("arms/ARM_A/calibration.json");
         let mut calibration: serde_json::Value = serde_json::from_slice(&std::fs::read(&source)?)?;
         calibration["shoulder_pan"]["homing_offset"] = 17.into();
         std::fs::write(&source, serde_json::to_vec(&calibration)?)?;
@@ -257,25 +195,24 @@ mod tests {
             load_calibration(profile.feetech().unwrap(), "arm", original.path())?[&1].homing_offset,
             0
         );
-        std::fs::write(registry.0.join("arms/ARM_A/calibration.json"), "{}")?;
-        assert!(
-            registry
-                .selection()
-                .registered_remote_profile(&profiles())
-                .is_err()
-        );
+        std::fs::write(source, "{}")?;
+        assert!(selection.registered_remote_profile(&profiles()).is_err());
         Ok(())
     }
 
-    #[test]
-    fn a_stand_in_arm_stops_where_the_registered_arm_does() {
-        let registry = Registry::with_arm("mirrored", "soft-gripper-camera");
-        let profile = load_robot_profile_with_fragments(
+    fn simulated_camera_arm() -> RobotProfile {
+        load_robot_profile_with_fragments(
             &profiles(),
             "so101-sim-only-no-real-arm",
             &["so101-soft-gripper-camera-assembly"],
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn a_stand_in_arm_stops_where_the_registered_arm_does() {
+        let registry = Registry::with_arm("soft-gripper-camera");
+        let profile = simulated_camera_arm();
         let limits = registry
             .selection()
             .mirrored_arm_joint_limits(&profile, &profiles())
@@ -289,13 +226,8 @@ mod tests {
 
     #[test]
     fn an_arm_set_up_as_another_model_cannot_be_mirrored() {
-        let registry = Registry::with_arm("stock", "stock");
-        let profile = load_robot_profile_with_fragments(
-            &profiles(),
-            "so101-sim-only-no-real-arm",
-            &["so101-soft-gripper-camera-assembly"],
-        )
-        .unwrap();
+        let registry = Registry::with_arm("stock");
+        let profile = simulated_camera_arm();
         let error = registry
             .selection()
             .mirrored_arm_joint_limits(&profile, &profiles())

@@ -67,7 +67,7 @@ fn the_selected_policy_refuses_an_arm_it_was_not_made_for_before_loading_a_netwo
         config.joint_effort_limits = vec![10.0; joint_count];
         config.policy = Some(policy_settings());
         config.frequency_hertz = frequency_hertz;
-        config.driven_joints = crate::policy::so101::JOINT_NAMES
+        config.driven_joints = hebbian_so101_policy::JOINT_NAMES
             .iter()
             .map(ToString::to_string)
             .collect();
