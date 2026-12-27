@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use serde_json::{Value, json};
@@ -306,16 +306,17 @@ fn oversized_replies_are_rejected_even_when_the_sample_is_valid() {
         |listener| {
             let (mut stream, connection) = start_reads(&listener, false);
             let mut padded = sample(&connection, 1).to_string().into_bytes();
-            // WHY: A full buffer leaves no room for the required newline. The reader
-            // closes immediately, so writing the delimiter can race with disconnect.
+            // WHY: A full buffer leaves no room for the required newline. Keep the
+            // peer connected so only the frame limit can terminate the read.
             padded.resize(transport::MAX_FRAME_BYTES, b' ');
             stream.get_mut().write_all(&padded).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
         },
         |source| {
             let error = source
                 .read_feedback_into(&mut Feedback::default())
                 .unwrap_err();
-            assert!(format!("{error:#}").contains("exceeds"));
+            assert!(format!("{error:#}").contains("exceeds"), "{error:#}");
         },
     );
 }
