@@ -47,7 +47,7 @@ off. H.264 is a request, not a guarantee of hardware encoding. Compare the same
 camera setup under similar load and inspect the actual encoder and mean encoding
 time. Submission age measures host receipt to WebRTC submission, not the complete
 camera-to-display delay. A running server must restart to use changed variables;
-follow the [hardware restart precautions](../docs/hardware.md) for a physical arm.
+follow the [hardware restart precautions](../docs/so101-hardware.md) for a physical arm.
 
 When invoking `hebbian-rua-media serve` directly, the equivalent flags are
 `--video-codec h264 --camera-diagnostics`. The implementation and measurement

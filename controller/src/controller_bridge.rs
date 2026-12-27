@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvError, Sender};
 
-use hebbian_contracts::{CommandRecord, ControlGroupRecord, RejectionReason};
+use hebbian_contracts::{CommandRecord, ControlGroupRecord, RecordedCommand, RejectionReason};
 
+use crate::action_step::ExpectedCommand;
 use crate::control_group::Rejection;
 use crate::control_group_requests::{
     ControlGroupHandle, ControlGroupInbox, ControlGroupRequest, GroupRequest,
@@ -104,8 +105,36 @@ struct ActiveServerSession {
 }
 
 struct PendingRequest {
-    control_groups: Vec<String>,
+    control_group: String,
+    step_records: Vec<(String, ExpectedCommand)>,
     answer: PendingServerAnswer,
+}
+
+// INVARIANT: Validate the whole reply before publishing any records. The
+// command ID within a control group identifies one resource's outcome.
+fn step_records_match(
+    expected: &[(String, ExpectedCommand)],
+    records: &[ControlGroupRecord],
+) -> bool {
+    let mut command_ids = HashSet::new();
+    records.len() == expected.len()
+        && records
+            .iter()
+            .zip(expected)
+            .all(|(record, (group, command))| {
+                &record.control_group == group
+                    && (records.len() == 1
+                        || command_ids.insert((group, &record.record.command_id)))
+                    && matches!(
+                        (command, &record.record.command),
+                        (ExpectedCommand::Move, RecordedCommand::Move { .. })
+                            | (
+                                ExpectedCommand::PolicyReach,
+                                RecordedCommand::PolicyReach { .. }
+                            )
+                            | (ExpectedCommand::Gripper, RecordedCommand::Gripper { .. })
+                    )
+            })
 }
 
 impl ServerSession {
@@ -162,21 +191,24 @@ impl ServerSession {
             .next_request
             .checked_add(1)
             .expect("controller request IDs exhausted");
-        let record_control_groups = match &request {
+        let step_records = match &request {
             ControllerRequest::ActionStep { actions, .. } => actions
                 .iter()
                 .flat_map(|action| {
-                    std::iter::repeat_n(action.control_group().to_owned(), action.record_count())
+                    action
+                        .expected_commands()
+                        .map(move |command| (action.control_group().to_owned(), command))
                 })
                 .collect(),
             ControllerRequest::ControlHandoffReadiness
             | ControllerRequest::CancelCommand { .. }
-            | ControllerRequest::Submit { .. } => vec![control_group.clone()],
+            | ControllerRequest::Submit { .. } => Vec::new(),
         };
         active.pending.insert(
             request_id,
             PendingRequest {
-                control_groups: record_control_groups,
+                control_group: control_group.clone(),
+                step_records,
                 answer,
             },
         );
@@ -203,17 +235,11 @@ impl ServerSession {
             return false;
         };
         match (&waiter.answer.0, &answer) {
-            (PendingServerAnswerKind::Submit(_), ControllerAnswer::Submitted(record))
-                if waiter.control_groups.len() == 1 =>
-            {
-                remember_record(&waiter.control_groups[0], record);
+            (PendingServerAnswerKind::Submit(_), ControllerAnswer::Submitted(record)) => {
+                remember_record(&waiter.control_group, record);
             }
             (PendingServerAnswerKind::ActionStep(_), ControllerAnswer::ActionStep(records))
-                if records.len() == waiter.control_groups.len()
-                    && records
-                        .iter()
-                        .zip(&waiter.control_groups)
-                        .all(|(record, control_group)| &record.control_group == control_group) =>
+                if step_records_match(&waiter.step_records, records) =>
             {
                 for record in records {
                     remember_record(&record.control_group, &record.record);
@@ -410,6 +436,43 @@ mod tests {
 
     use super::*;
     use crate::control_group_requests::control_group_channel;
+
+    #[test]
+    fn paired_outcomes_need_ordered_commands_and_distinct_ids() {
+        let expected = [
+            ("arm".into(), ExpectedCommand::PolicyReach),
+            ("arm".into(), ExpectedCommand::Gripper),
+        ];
+        let record = |id: &str, command| ControlGroupRecord {
+            control_group: "arm".into(),
+            record: CommandRecord::new(id.into(), "step", hebbian_contracts::UnixNanos(1), command),
+        };
+        let reach = record(
+            "reach",
+            RecordedCommand::PolicyReach {
+                goal_pose: hebbian_contracts::CommandPose {
+                    position: [0.2, 0.0, 0.2],
+                    quaternion: [0.0, 0.0, 0.0, 1.0],
+                },
+            },
+        );
+        let jaw = |id| {
+            record(
+                id,
+                RecordedCommand::Gripper {
+                    target_angle_radians: 0.5,
+                    joint_speed: 1.0,
+                    stream_command_id: None,
+                },
+            )
+        };
+        assert!(!step_records_match(&expected, &[jaw("jaw"), reach.clone()]));
+        assert!(!step_records_match(
+            &expected,
+            &[reach.clone(), jaw("reach")]
+        ));
+        assert!(step_records_match(&expected, &[reach, jaw("jaw")]));
+    }
 
     #[test]
     fn a_single_arm_step_delivers_the_controller_refusal_to_its_waiter() {

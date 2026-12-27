@@ -15,8 +15,8 @@ Disconnecting a client leaves accepted batch jobs running. Keep the job ID to
 Stopping a participating group also interrupts the job. Pass its revision from your last
 observation to prevent a command based on state from before an interruption.
 
-The server's [joint limits and protective stops](control-invariants.md)
-require [per-arm calibration](so101-calibration.md). Verify physical workspace
+Check the [joint limits and protective stops](control-invariants.md).
+On an SO-101, [calibrate each arm](so101-calibration.md). Verify physical workspace
 clearance separately before motion.
 
 ## Batch and interactive jobs
@@ -118,8 +118,15 @@ The runtime prepares the whole step from current feedback before submitting it
 for coordinated admission. It waits for outcomes before starting the next step.
 A stop, failed or limited action, or interruption can end execution early.
 
-A move has a required `goal` and optional `waypoints`. The arm passes through
-the waypoints, in order, and settles at the goal. A step-level `gripper_opening`
+Choose a joint target for a set of rotary joints or a Cartesian pose for a
+group with a tool frame and pose control. A simple jaw accepts
+`gripper_opening` from 0 (closed) to 1 (open), alone or alongside a move.
+For an articulated hand, expose its independently controlled finger joints
+in the profile's joint order. Describe each finger in the profile so the
+agent can interpret the angles.
+
+A move has a required `goal` and optional `waypoints`. The group passes through
+the waypoints in order and settles at the goal. A step-level `gripper_opening`
 begins with the move. An opening attached to a waypoint begins as the arm passes
 that configuration. The controller checks measured joint error at the crossing
 and records the checkpoint. Physical jaw travel takes time.
@@ -223,23 +230,23 @@ for the supported CLI inputs in degrees or radians. In the viewer, open **Settin
 Advanced motion limits**. The browser saves these caps for planned joint and IK moves
 and the agent runs it starts. Leave a field blank to use the arm profile.
 
-## Coordinated arm clearance
+## Coordinated motion
 
-Before admitting a step with two or more arms, the server checks the
-synchronized joint paths of its participating arms off the motor control
-thread. Admission verifies that the checked paths still match the current hold
-poses and modeled jaw angles. Each arm needs a configured
-base pose, collision geometry and jaw feedback if it has a modeled gripper.
-Use planned trajectories for multi-arm steps and move each jaw in a separate
-step from the arm trajectories and other jaws. The check allows up to 3 mm of
-modeled overlap. Admission also samples each participant's path against
-stationary arms on the same controller with configured geometry and healthy
-joint and modeled jaw feedback. The sibling samples inform the precheck.
-The participating paths must still match at admission. Checked siblings must
-still be stationary and have fresh feedback within one nominal encoder tick. Arms outside the step that are moving, busy, or
-missing recent valid feedback, and other workspace objects are not covered.
-This sampled check does not replace operator clearance checks or the runtime
-guard.
+A multi-group step needs planned trajectories, fixed base poses, collision
+geometry and fresh feedback for each participant, including the jaw angle
+when modeled. Move the jaws in separate steps. Within a single group, an
+arm and its gripper can move together.
+
+The server checks synchronized paths before admission, off the motor
+thread. Admission verifies the paths still match the current hold poses
+and modeled jaw angles. The check allows up to 3 mm of modeled overlap.
+It also samples each path against stationary groups on the same controller
+with geometry and healthy feedback. At admission those groups must still
+be stationary with fresh feedback within one nominal encoder tick.
+
+The sampled check excludes other objects and groups outside the step
+that are moving, busy or missing valid feedback. Verify physical clearance
+separately.
 
 See [geometry guards](control-invariants.md#geometry-guards) for the scope and timing of collision checks.
 

@@ -8,6 +8,7 @@ mod companion;
 mod controller_backend;
 pub use controller_backend::{Backend, discovery::HardwareDiscovery};
 pub use hebbian_rua_controller::hardware::HardwareDriver;
+pub use hebbian_rua_controller::policy;
 pub mod controller_bootstrap;
 mod controller_connection;
 pub mod controller_grpc;

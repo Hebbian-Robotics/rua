@@ -48,6 +48,7 @@ pub struct Feedback {
     pub positions: Vec<f64>,
     pub velocities: Vec<f64>,
     pub efforts: Vec<f64>,
+    pub contacts: hebbian_contracts::ContactStates,
     // CONSTRAINT: Telemetry follows driven-motor order, with the gripper last; plants without thermometers leave it empty.
     pub temperatures_celsius: Vec<f64>,
     pub voltages_volts: Vec<f64>,
@@ -143,6 +144,7 @@ impl Feedback {
         self.positions.clear();
         self.velocities.clear();
         self.efforts.clear();
+        self.contacts.clear();
         self.temperatures_celsius.clear();
         self.voltages_volts.clear();
         self.environment_confirmations.clear();

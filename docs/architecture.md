@@ -10,9 +10,9 @@ to several workspaces. A controller manages one or more control groups. A two-ar
 accepts a coordinated job. Two independent robots accept separate jobs even if
 their controllers run on the same machine.
 
-A robot is one exact setup: the computer its controller runs on, each arm's
-USB controller board, the arm mounts and calibration, and its cameras with their
-placement. The server records that composition when a configuration is applied.
+A robot ID identifies a particular controller host, its devices, mounts,
+calibration and camera placement. For example, an SO-101 setup includes
+each arm's USB controller board. The server records that composition when a configuration is applied.
 The same composition keeps its robot ID. Any change, including undoing an
 earlier one, gives the controller a new robot ID. The previous ID answers
 `410 Gone` with its record, which names the controller but no successor:
@@ -138,7 +138,7 @@ exercise both worker loss and planned replacement.
 ## Server and companion processes
 
 Each controller owns the motor buses and control loop for its assigned
-arms. SO-101 hardware slows trajectories when tracking lags. Simulators and
+control groups. SO-101 hardware slows trajectories when tracking lags. Simulators and
 stand-ins keep the planned pace. All three enforce tracking limits and
 report pacing in fault diagnostics.
 
@@ -192,14 +192,14 @@ connects the same servo driver to embedded UART and to the
 the controller's [hardware interface](../controller/src/hardware.rs).
 The server registers the adapter and the shared guard manages readiness,
 takeover and torque release.
-See [adding an arm backend](controller.md#adding-an-arm-backend) for registration
+See [adding a hardware driver](controller.md#adding-a-hardware-driver) for registration
 and profile configuration. The media companion owns snapshots and live video
 publishing. See the
 [server reference](reference.md) for operation and recovery.
 
 The [reference agent](../examples/typescript/agent/README.md) and the
 [optional viewer](install-from-source.md#optional-viewer) are server clients.
-Several clients can observe and submit jobs. The server reserves arms for each active job.
+Several clients can observe and submit jobs. The server reserves control groups for each active job.
 Use a trusted network because reachable clients can issue a stop. See the
 [control model](control-model.md) for job ownership and interlock behavior.
 

@@ -370,6 +370,76 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
     assert "Control group other is not available" in result.text
 
 
+def test_named_targets_share_permissions_between_catalog_and_execution(
+    robot: RobotTools,
+) -> None:
+    from hebbian_rua import (
+        JobTarget,
+        NamedControlGroupJob,
+        RobotControlGroupCapabilities,
+    )
+
+    group = RobotControlGroupCapabilities(
+        joint_count=1,
+        joint_names=["rotation"],
+        supports_joint_moves=True,
+        supports_pose_moves=True,
+    )
+    scope = NamedControlGroupJob(
+        {
+            "arm": JobTarget(group, frozenset({"pose"})),
+            "table": JobTarget(group.model_copy(update={"supports_pose_moves": False})),
+            "sensor": JobTarget(
+                group.model_copy(
+                    update={"supports_pose_moves": False, "supports_joint_moves": False}
+                )
+            ),
+        }
+    )
+    tools = RobotTools(
+        robot.server,
+        CONTROL_GROUP,
+        configuration=RobotToolConfiguration(job_scope=scope),
+    )
+    catalog = {tool.name: tool.parameters_schema for tool in tools.tools}
+    for name, available in (("preview_pose", ["arm"]), ("stop", ["arm", "table"])):
+        properties = catalog[name]["properties"]
+        assert isinstance(properties, dict)
+        selector = properties["control_group"]
+        assert isinstance(selector, dict)
+        assert selector["enum"] == available
+    stopped = tools.map_tools(
+        lambda items: (item for item in items if item.name == "stop")
+    )
+    assert stopped.tools[0].parameters_schema == catalog["stop"]
+    unavailable = asyncio.run(
+        stopped.execute_one(RobotToolCall("stop", "stop", {"control_group": "sensor"}))
+    )
+    assert unavailable.is_error
+    assert "not available" in unavailable.text
+    schema = json.dumps(catalog["run_job"])
+    assert "sensor" not in schema
+    assert "rotation" in schema
+    assert "gripper_opening" not in schema
+    for name, angles, message in [
+        ("arm", [0], "not available"),
+        ("table", [0, 1], "one angle per joint (rotation)"),
+    ]:
+        call = RobotToolCall(
+            "rotate",
+            "run_job",
+            {
+                "purpose": "rotate",
+                "steps": [
+                    {"control_groups": {name: {"goal": {"joints_degrees": angles}}}}
+                ],
+            },
+        )
+        result = asyncio.run(tools.execute_one(call))
+        assert result.is_error
+        assert message in result.text
+
+
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [

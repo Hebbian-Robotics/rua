@@ -100,14 +100,8 @@ pub struct EnableChecks {
     pub enable_drift_limit_radians: f64,
 }
 
-/// The learned pose policy implementation a profile selects. Each owns its joint
-/// layout, control rate, model format and profile restrictions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum PolicyKind {
-    /// The SO-101 supermimic pose policy, exported as ONNX.
-    So101PoseV1,
-}
+/// The registered pose policy selected by a profile or controller configuration.
+pub type PolicyKind = crate::Identifier;
 
 /// The learned pose policy, loaded from a model.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -158,6 +152,25 @@ pub struct BasePose {
     pub position_meters: [f64; 3],
     #[serde(default)]
     pub yaw_radians: f64,
+}
+
+impl BasePose {
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.position_meters.into_iter().all(f64::is_finite) && self.yaw_radians.is_finite()
+    }
+
+    /// Place a fixed offset expressed in this base frame into the common frame.
+    #[must_use]
+    pub fn compose(self, offset: Self) -> Self {
+        let [x, y, z] = self.position_meters;
+        let [dx, dy, dz] = offset.position_meters;
+        let (sin, cos) = self.yaw_radians.sin_cos();
+        Self {
+            position_meters: [x + cos * dx - sin * dy, y + sin * dx + cos * dy, z + dz],
+            yaw_radians: self.yaw_radians + offset.yaw_radians,
+        }
+    }
 }
 
 /// The units used for the profile's effort feedback and limits.

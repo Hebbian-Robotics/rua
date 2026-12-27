@@ -276,6 +276,7 @@ impl ExternalObservation {
             sample.gripper_radians,
         )?;
         feedback.source_frame_id = sample.source_frame_id;
+        feedback.contacts = sample.contacts;
         feedback.gripper_angle = sample.gripper_radians;
         remaining(deadline)?;
         Ok(sample.captured_monotonic_ns)

@@ -18,20 +18,7 @@ fn feedback(positions: Vec<f64>) -> Feedback {
         ..Feedback::default()
     }
 }
-fn policy_settings() -> crate::config::PolicyConfig {
-    crate::config::PolicyConfig {
-        kind: hebbian_contracts::PolicyKind::So101PoseV1,
-        onnx: "unused.onnx".into(),
-        stall_seconds: 0.25,
-        tool_link: "tool".into(),
-        reach_deadline_seconds: 8.0,
-        settle_dwell_seconds: 0.1,
-        settled_velocity_radians_per_second: 0.15,
-        preview_lag_seconds: 0.05,
-        position_tolerance_meters: 0.02,
-        orientation_tolerance_radians: 0.1,
-    }
-}
+
 #[test]
 fn a_policy_must_remain_still_for_the_whole_settle_dwell() {
     let goal = ReachGoal {
@@ -39,7 +26,7 @@ fn a_policy_must_remain_still_for_the_whole_settle_dwell() {
         position_tolerance_meters: 0.02,
         orientation_tolerance_radians: 0.1,
     };
-    let mut reach = ActiveReach::new(goal, &policy_settings());
+    let mut reach = ActiveReach::new(goal, &crate::policy::test_policy_config("so101_pose_v1"));
     for _ in 0..10 {
         assert_eq!(
             reach.assess(&Isometry3::identity(), &[0.3; 2], 0.02),
@@ -65,7 +52,7 @@ fn the_selected_policy_refuses_an_arm_it_was_not_made_for_before_loading_a_netwo
         config.lower_limits = vec![-2.0; joint_count];
         config.upper_limits = vec![2.0; joint_count];
         config.joint_effort_limits = vec![10.0; joint_count];
-        config.policy = Some(policy_settings());
+        config.policy = Some(crate::policy::test_policy_config("so101_pose_v1"));
         config.frequency_hertz = frequency_hertz;
         config.driven_joints = hebbian_so101_policy::JOINT_NAMES
             .iter()

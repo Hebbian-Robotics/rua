@@ -9,13 +9,13 @@ use anyhow::ensure;
 // at rest or blocked the policy may lead only by the static margin, like a held command.
 // ROBOT-SAFETY: The servo reports load in proportion to the lead ([effort]
 // reported_load_percent_per_radian_of_lead), so no joint leads further than its effort limit
-// allows by that slope; a controller without the slope allows no policy lead law.
+// allows by that slope. Without calibration only the tracking allowance applies.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TargetLeadLaw {
-    pub(crate) static_radians: f64,
-    pub(crate) following_seconds: f64,
-    pub(crate) max_joint_speed: f64,
-    pub(crate) load_limited_radians: Vec<f64>,
+pub struct TargetLeadLaw {
+    pub static_radians: f64,
+    pub following_seconds: f64,
+    pub max_joint_speed: f64,
+    pub load_limited_radians: Vec<f64>,
 }
 
 impl TargetLeadLaw {
@@ -28,7 +28,6 @@ impl TargetLeadLaw {
             .min(self.load_limited_radians[joint])
     }
 
-    #[cfg(feature = "host")]
     pub(super) fn limit_target(
         &self,
         joint: usize,
@@ -43,7 +42,7 @@ impl TargetLeadLaw {
     // ROBOT-SAFETY: A model learned to move under its training law; under any other the
     // controller's clip and guard would not be the plant it was trained on.
     #[cfg(feature = "host")]
-    pub(crate) fn require_trained_under(&self, controller_law: &Self) -> anyhow::Result<()> {
+    pub fn require_trained_under(&self, controller_law: &Self) -> anyhow::Result<()> {
         let matches = |left: f64, right: f64| (left - right).abs() <= 1e-9;
         ensure!(
             self.load_limited_radians.len() == controller_law.load_limited_radians.len()

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
+use crate::{BasePose, EnvironmentName, GroupConfiguration, Identifier, SecretFile};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +51,10 @@ pub enum ProvisionedControlGroup {
     Registered {
         serial: crate::AdapterSerial,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        base_pose: Option<crate::BasePose>,
+        base_pose: Option<BasePose>,
+        /// Interpret `base_pose` in the named group's fixed base frame. Both groups need explicit poses.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_to: Option<Identifier>,
     },
     /// A control group built from a robot profile, such as a simulated control group or one
     /// driven by a custom backend.
@@ -63,7 +67,10 @@ pub enum ProvisionedControlGroup {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mirror_serial: Option<crate::AdapterSerial>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        base_pose: Option<crate::BasePose>,
+        base_pose: Option<BasePose>,
+        /// Interpret `base_pose` in the named group's fixed base frame. Both groups need explicit poses.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_to: Option<Identifier>,
     },
 }
 
@@ -77,9 +84,18 @@ impl ProvisionedControlGroup {
     }
 
     #[must_use]
-    pub fn base_pose(&self) -> Option<crate::BasePose> {
+    pub fn base_pose(&self) -> Option<BasePose> {
         match self {
             Self::Registered { base_pose, .. } | Self::Profile { base_pose, .. } => *base_pose,
+        }
+    }
+
+    #[must_use]
+    pub fn relative_to(&self) -> Option<&Identifier> {
+        match self {
+            Self::Registered { relative_to, .. } | Self::Profile { relative_to, .. } => {
+                relative_to.as_ref()
+            }
         }
     }
 }
@@ -111,8 +127,21 @@ impl ControllerProvisioning {
     ///
     /// # Errors
     ///
-    /// Names the first control group the deployment cannot drive.
+    /// Rejects incompatible hardware or invalid fixed mounts.
     pub fn validate(&self) -> Result<(), String> {
+        self.resolved_base_poses(None).map(drop)
+    }
+
+    /// Validate provisioning and resolve fixed mounts into the controller's common frame.
+    /// A managed configuration may reposition a root and its entire subtree.
+    ///
+    /// # Errors
+    ///
+    /// Rejects incompatible hardware, invalid mount chains and inconsistent child poses.
+    pub fn resolved_base_poses(
+        &self,
+        configuration: Option<&GroupConfiguration>,
+    ) -> Result<BTreeMap<&str, BasePose>, String> {
         if self.control_groups.is_empty() {
             return Err("A controller needs at least one control group".into());
         }
@@ -121,6 +150,10 @@ impl ControllerProvisioning {
             ControllerDeploymentMode::Hardware | ControllerDeploymentMode::Remote { .. }
         );
         let mut adapters = std::collections::BTreeSet::new();
+        let override_for =
+            |name: &Identifier| configuration?.control_groups.get(name.as_str())?.base_pose;
+        let mut pending = Vec::new();
+        let mut children = BTreeMap::<_, Vec<_>>::new();
         for (name, control_group) in &self.control_groups {
             match control_group.serial() {
                 Some(_) if !drives_hardware => {
@@ -135,14 +168,47 @@ impl ControllerProvisioning {
                 }
                 _ => {}
             }
-            if control_group.base_pose().is_some_and(|pose| {
-                !pose.position_meters.into_iter().all(f64::is_finite)
-                    || !pose.yaw_radians.is_finite()
-            }) {
-                return Err(format!("Control group {name} needs a finite base pose"));
+            if let Some(parent) = control_group.relative_to() {
+                let parent_group = self.control_groups.get(parent).ok_or_else(|| {
+                    format!("Control group {name} references unknown base {parent}")
+                })?;
+                let offset = control_group.base_pose().ok_or_else(|| {
+                    format!("Control group {name} needs a base_pose relative to {parent}")
+                })?;
+                if parent_group.base_pose().is_none() {
+                    return Err(format!(
+                        "Control group {parent} needs a base_pose to mount {name}"
+                    ));
+                }
+                children.entry(parent).or_default().push((name, offset));
+            } else if let Some(pose) = override_for(name).or(control_group.base_pose()) {
+                pending.push((name, pose));
             }
         }
-        Ok(())
+
+        // INVARIANT: Only a resolved base can place its children. A cycle never reaches a root.
+        let mut resolved = BTreeMap::new();
+        while let Some((name, pose)) = pending.pop() {
+            if !pose.is_finite() {
+                return Err(format!("Control group {name} needs a finite base pose"));
+            }
+            resolved.insert(name.as_str(), pose);
+            for (child, offset) in children.remove(name).unwrap_or_default() {
+                let mounted = pose.compose(offset);
+                if override_for(child).is_some_and(|requested| requested != mounted) {
+                    return Err(format!(
+                        "Control group {child} is fixed to {name}. Omit its base_pose override"
+                    ));
+                }
+                pending.push((child, mounted));
+            }
+        }
+        if let Some((name, _)) = children.first_key_value() {
+            return Err(format!(
+                "A cycle of fixed mounts prevents placing control group {name}"
+            ));
+        }
+        Ok(resolved)
     }
 }
 
@@ -195,74 +261,62 @@ pub struct ControllerFleetStatus {
     pub controllers: Vec<ProvisionedControllerStatus>,
 }
 
-macro_rules! validated_name {
-    ($name:ident, $what:literal, $valid:expr) => {
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
-        #[serde(transparent)]
-        pub struct $name(String);
-
-        impl $name {
-            #[must_use]
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl TryFrom<String> for $name {
-            type Error = String;
-
-            fn try_from(value: String) -> Result<Self, Self::Error> {
-                let valid: fn(&str) -> bool = $valid;
-                if valid(&value) {
-                    Ok(Self(value))
-                } else {
-                    Err(format!("Invalid {}: {value}", $what))
-                }
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                Self::try_from(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-            }
-        }
-
-        impl std::fmt::Display for $name {
-            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str(&self.0)
-            }
-        }
-    };
-}
-
-validated_name!(Identifier, "name", |value| {
-    (1..=64).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-});
-validated_name!(EnvironmentName, "environment variable name", |value| {
-    value
-        .bytes()
-        .next()
-        .is_some_and(|byte| byte.is_ascii_uppercase() || byte == b'_')
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
-});
-validated_name!(SecretFile, "secrets-directory file", |value| {
-    !value.is_empty()
-        && value.len() <= 255
-        && !value.starts_with('/')
-        && value
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-});
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fixed_mount_follows_its_managed_base_and_rejects_ambiguous_placements() {
+        let record = serde_json::json!({
+            "deployment": {"mode":"hardware"},
+            "control_groups": {
+                "arm": {"source":"registered", "serial":"5B90101575",
+                        "base_pose":{"position_meters":[0.0,0.0,0.0]}},
+                "head": {"source":"profile", "profile":"sensor", "profile_control_group":"head",
+                         "relative_to":"arm", "base_pose":{"position_meters":[0.0,0.0,0.4]}}
+            }
+        });
+        let provisioning: ControllerProvisioning =
+            serde_json::from_value(record.clone()).expect("record");
+        let mut managed: GroupConfiguration = serde_json::from_value(serde_json::json!({
+            "control_groups": {"arm":{"base_pose":{"position_meters":[1.0,2.0,0.0]}}, "head":{}}
+        }))
+        .expect("configuration");
+        let poses = provisioning
+            .resolved_base_poses(Some(&managed))
+            .expect("moved base");
+        assert_eq!(
+            poses["head"],
+            BasePose {
+                position_meters: [1.0, 2.0, 0.4],
+                yaw_radians: 0.0
+            }
+        );
+        managed
+            .control_groups
+            .get_mut("head")
+            .expect("head")
+            .base_pose = Some(poses["arm"]);
+        assert!(provisioning.resolved_base_poses(Some(&managed)).is_err());
+
+        for (name, field, value, reason) in [
+            ("arm", "relative_to", serde_json::json!("head"), "cycle"),
+            (
+                "head",
+                "relative_to",
+                serde_json::json!("missing"),
+                "unknown",
+            ),
+            ("arm", "base_pose", serde_json::Value::Null, "base_pose"),
+            ("head", "base_pose", serde_json::Value::Null, "base_pose"),
+        ] {
+            let mut invalid = record.clone();
+            invalid["control_groups"][name][field] = value;
+            let invalid: ControllerProvisioning = serde_json::from_value(invalid).expect("record");
+            let error = invalid.validate().expect_err("invalid mount");
+            assert!(error.contains(reason), "{error}");
+        }
+    }
 
     #[test]
     fn provisioning_names_secrets_without_holding_them() {

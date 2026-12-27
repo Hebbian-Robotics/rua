@@ -551,14 +551,14 @@ fn prepare_compiled_action(
             opening,
         )?;
     }
-    Ok(match opening {
-        Some(opening) => PreparedControlGroupAction::move_and_gripper(
-            control_group.to_owned(),
-            movement,
-            prepare_gripper(target, control_group, opening, speed)?,
-        ),
-        None => PreparedControlGroupAction::movement(control_group.to_owned(), movement),
-    })
+    let gripper = opening
+        .map(|opening| prepare_gripper(target, control_group, opening, speed))
+        .transpose()?;
+    Ok(PreparedControlGroupAction::movement(
+        control_group.to_owned(),
+        movement,
+        gripper,
+    ))
 }
 
 #[cfg(test)]

@@ -188,7 +188,7 @@ fn the_policy_controller_runs_at_its_own_rate_and_speed() {
                 .as_path()
         )
     );
-    assert_eq!(policy.kind, PolicyKind::So101PoseV1);
+    assert_eq!(policy.kind.as_str(), "so101_pose_v1");
     assert!((profile.control.frequency_hertz - 50.0).abs() < 1e-12);
     assert!((profile.motion.max_joint_speed - policy.max_joint_speed).abs() < 1e-12);
 }
@@ -220,7 +220,7 @@ fn a_learned_profile_selects_its_policy_explicitly() {
         "[policy]\nkind = \"so101_pose_v1\"\n{POLICY_TABLE_WITHOUT_KIND}"
     ))
     .unwrap();
-    assert_eq!(selected.policy.unwrap().kind, PolicyKind::So101PoseV1);
+    assert_eq!(selected.policy.unwrap().kind.as_str(), "so101_pose_v1");
 
     let missing = policy_profile(&format!("[policy]\n{POLICY_TABLE_WITHOUT_KIND}")).unwrap_err();
     assert!(format!("{missing:#}").contains("kind"), "{missing:#}");

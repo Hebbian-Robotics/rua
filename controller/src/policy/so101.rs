@@ -46,7 +46,8 @@ impl Policy {
         target: &Isometry3<f64>,
     ) -> anyhow::Result<PolicyStep> {
         let prediction = self.model.predict(positions, velocities, tool, target)?;
-        // ROBOT-SAFETY: Apply the trained lead in both replay and control before the loop's guards.
+        // ROBOT-SAFETY: Standalone replay applies the trained lead. Live and preview
+        // sessions use the controller's matching law in PolicyRuntime.
         let joint_target = std::array::from_fn(|joint| {
             self.trained_law.limit_target(
                 joint,
@@ -87,14 +88,18 @@ impl LearnedPolicy for Policy {
             .as_slice()
             .try_into()
             .context("The policy needs five measured velocities")?;
-        let step = Policy::step(self, &positions, &velocities, tool, target)?;
-        Ok(step.joint_target.to_vec())
+        let prediction = self.model.predict(&positions, &velocities, tool, target)?;
+        Ok(prediction.desired_position.to_vec())
     }
 }
 
 pub(crate) struct So101PoseV1;
 
 impl PolicyDefinition for So101PoseV1 {
+    fn name(&self) -> &'static str {
+        "so101_pose_v1"
+    }
+
     fn control_frequency_hertz(&self) -> f64 {
         hebbian_so101_policy::CONTROL_FREQUENCY_HERTZ
     }
@@ -115,14 +120,15 @@ impl PolicyDefinition for So101PoseV1 {
             layout.has_base_pose,
         )
     }
-}
 
-pub(crate) fn load(
-    model: &Path,
-    urdf: &Path,
-    lead_law: &TargetLeadLaw,
-) -> anyhow::Result<Box<dyn LearnedPolicy>> {
-    let policy = Policy::load(model, urdf)?;
-    policy.trained_law.require_trained_under(lead_law)?;
-    Ok(Box::new(policy))
+    fn load(
+        &self,
+        model: &Path,
+        urdf: &Path,
+        lead_law: &TargetLeadLaw,
+    ) -> anyhow::Result<Box<dyn LearnedPolicy>> {
+        let policy = Policy::load(model, urdf)?;
+        policy.trained_law.require_trained_under(lead_law)?;
+        Ok(Box::new(policy))
+    }
 }

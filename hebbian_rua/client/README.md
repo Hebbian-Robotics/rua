@@ -32,7 +32,7 @@ To install a model adapter extra, use a command such as
 `uv add 'hebbian-rua[openai]'`. To update the SDK dependency in an existing
 project, run `uv lock --upgrade-package hebbian-rua` and `uv sync`.
 
-If you also host a server, see the [hardware profile guide](../../docs/hardware.md)
+If you also host a server, see the [hardware profile guide](../../docs/so101-hardware.md)
 and run `cargo run --locked -p hebbian-rua-server -- serve --help` for server options.
 
 ## Connect and read state

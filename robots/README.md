@@ -8,7 +8,7 @@
 | [Turntable](../examples/rotary_joint/README.md) | One rotary joint on the stand-in or a software device with a supervised driver | [Minimal profile](../examples/rotary_joint/turntable.toml), [driver profile](../examples/rotary_joint/driver.toml) and [Rust executable](../server/examples/rotary_driver.rs) |
 
 Run `hebbian-rua-server drivers` to see which drivers this build includes.
-Use `discover --driver NAME` to list devices or [run a prebuilt adapter](../docs/controller.md#adding-an-arm-backend).
+Use `discover --driver NAME` to list devices or [run a prebuilt adapter](../docs/controller.md#adding-a-hardware-driver).
 
 ## Adding a model
 
@@ -23,7 +23,7 @@ selects a group inside the profile.
   Use `JointAdapter` to [step a simulator](../docs/simulators.md) or
   [serve observations](../docs/external-observation.md) on Unix.
 - **Powered hardware** — Implement [`HardwareDriver`](../controller/src/hardware.rs)
-  and [link it into your executable](../docs/controller.md#adding-an-arm-backend).
+  and [link it into your executable](../docs/controller.md#adding-a-hardware-driver).
   The turntable shows how to register a typed
   [`HardwareProfile`](../controller/src/hardware/profile.rs) with the driver.
   See SO-101 for device access, startup checks and recovery.
@@ -31,8 +31,9 @@ selects a group inside the profile.
 Check `describe_robot()` for supported goals and verify
 [live measurements](../examples/python/README.md#read-robot-state) against
 the driver's joint order before commanding motion. RUA supports rotary joints
-with an optional tool frame. For two arms on a parked chassis, supply fixed
-base poses and collision models. Driving the chassis requires base commands,
+with an optional tool frame. To combine different groups on a parked
+chassis, [configure fixed mounts](../docs/controller-configuration.md)
+and collision models, then [scope the agent's tools](../docs/write-your-own-loop.md#compose-control-groups-in-one-job). Driving the chassis requires base commands,
 odometry and a stop timeout.
 
 To list an external integration here, link to its repository and setup

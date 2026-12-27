@@ -55,6 +55,12 @@ class ObservationSample(BaseModel):
     )
     captured_monotonic_ns: Annotated[int, Field(ge=0)]
     connection_id: UUID
+    contacts: Annotated[
+        dict[str, bool] | None,
+        Field(
+            description="Named contact sensors in this measurement. An absent sensor has no reading."
+        ),
+    ] = None
     efforts: list[StrictFloat]
     gripper_radians: StrictFloat | None = None
     positions_radians: list[StrictFloat]

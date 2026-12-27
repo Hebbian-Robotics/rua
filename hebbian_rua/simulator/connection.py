@@ -85,7 +85,7 @@ class PlantConnection:
         self._write(state)
 
     def _write(self, message: SimHello | SimState) -> None:
-        self._lines.write(message.model_dump_json().encode() + b"\n")
+        self._lines.write(message.model_dump_json(exclude_none=True).encode() + b"\n")
         self._lines.flush()
 
     def close(self) -> None:

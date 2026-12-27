@@ -42,7 +42,7 @@ The [planner](../controller/src/planning/mod.rs) checks paths against
 configured geometry off the motor control thread. The motor loop applies
 [setpoint guards](../controller/src/motion_guards.rs) before commanding the
 arm. Per-cycle checks must fit within the control loop's timing budget. See
-[coordinated arm clearance](control-model.md#coordinated-arm-clearance).
+[coordinated motion](control-model.md#coordinated-motion).
 
 ### Self-contact
 

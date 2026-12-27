@@ -1,12 +1,13 @@
 """Compose the Rust-owned action schema and constrain its execution interface."""
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import TypeAdapter
 
 from hebbian_rua.bindings import _native
+from hebbian_rua.client.contract.server_api import RobotControlGroupCapabilities
 from hebbian_rua.client.llm.types import RobotToolSpec
 
 JobAction = Literal["pose", "joints", "gripper"]
@@ -20,13 +21,29 @@ RobotToolName = Literal[
 
 
 @dataclass(frozen=True)
+class JobTarget:
+    """Narrow the server's reported capabilities to the actions allowed for a group."""
+
+    capabilities: RobotControlGroupCapabilities
+    actions: frozenset[JobAction] | None = None
+
+
+@dataclass(frozen=True)
 class SingleControlGroupJob:
     """The adapter supplies the configured control group; the model sees no control group selector."""
+
+    target: JobTarget | None = None
 
 
 @dataclass(frozen=True)
 class NamedControlGroupJob:
-    control_groups: tuple[str, ...]
+    control_groups: tuple[str, ...] | Mapping[str, JobTarget]
+
+    @classmethod
+    def from_capabilities(
+        cls, groups: Mapping[str, RobotControlGroupCapabilities]
+    ) -> Self:
+        return cls({name: JobTarget(group) for name, group in groups.items()})
 
     def __post_init__(self) -> None:
         if (
@@ -152,13 +169,27 @@ def filter_job_actions(
 
 def native_configuration(configuration: RobotToolConfiguration) -> dict[str, object]:
     scope = configuration.job_scope
-    return {
+
+    def serialize_target(target: JobTarget) -> dict[str, object]:
+        return {
+            "capabilities": target.capabilities.model_dump(mode="json"),
+            "actions": sorted(target.actions) if target.actions is not None else None,
+        }
+
+    result: dict[str, object] = {
         "tools": configuration.tools,
         "actions": sorted(configuration.job_actions),
-        "control_groups": scope.control_groups
-        if isinstance(scope, NamedControlGroupJob)
-        else None,
     }
+    if isinstance(scope, NamedControlGroupJob):
+        groups = scope.control_groups
+        result["control_groups"] = (
+            {name: serialize_target(target) for name, target in groups.items()}
+            if isinstance(groups, Mapping)
+            else groups
+        )
+    elif scope.target is not None:
+        result["target"] = serialize_target(scope.target)
+    return result
 
 
 def create_robot_tool_catalog(

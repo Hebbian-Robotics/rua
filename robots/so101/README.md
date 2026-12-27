@@ -2,7 +2,7 @@
 
 Start with the [hardware quickstart](../../docs/getting-started.md) or
 [MuJoCo](../../docs/simulation.md). Both support one or two arms. A single
-arm can also use a compatible [learned pose policy](../../docs/hardware.md#learned-policies).
+arm can also use a compatible [learned pose policy](../../docs/so101-hardware.md#learned-policies).
 
 The [SO-101 repository](https://github.com/Hebbian-Robotics/so101) contains the
 [driver](https://github.com/Hebbian-Robotics/so101/tree/main/runtime),

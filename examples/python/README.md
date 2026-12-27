@@ -5,8 +5,7 @@ and use its [terminal agent connection steps](../../docs/cloud-quickstart.md#run
 robot, [start a local server](../../docs/getting-started.md). Use
 [simulation](../../docs/simulation.md) for testing without hardware. The examples connect to the API at `RUA_API_URL`
 or the local default, and to the robot in `RUA_ROBOT` or the only robot available.
-Use matching SDK and server builds. The published 0.3.0 SDK predates
-control groups. To try this checkout before the next release, run commands
+Use matching SDK and server builds. To run examples from this checkout, run commands
 from the repository root with `uv run --locked python` and use paths such as
 `examples/python/agent_quickstart.py`.
 

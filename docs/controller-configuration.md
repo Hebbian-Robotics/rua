@@ -1,10 +1,9 @@
-# Change the installed arms on one controller
+# Configure control groups on one controller
 
-A controller can coordinate several arms. If the arms stay mounted and you
-only want one of them to move, select that arm for your run. Keep every
-installed arm in the configuration so the controller can account for its
-position. Use this procedure when the installed devices or their mounts
-actually change.
+A controller coordinates the control groups on one robot. For example, two
+arms and a turntable can each have their own driver and profile. Keep all
+installed groups in the configuration so the controller can account for
+their positions. To move just one, select it in the job.
 
 ## Inspect a setup without starting the server
 
@@ -37,11 +36,19 @@ and configure the appropriate deployment mode.
       "source": "profile",
       "profile": "so101-sim-only-no-real-arm",
       "profile_control_group": "arm",
-      "base_pose": {"position_meters": [0, -0.2, 0], "yaw_radians": 0}
+      "relative_to": "left",
+      "base_pose": {"position_meters": [0, -0.4, 0], "yaw_radians": 0}
     }
   }
 }
 ```
+
+Here `right` is mounted 0.4 m along the negative Y axis of the **base** of
+`left`. Both profile and registered groups accept `relative_to`. Give each
+group in a chain an explicit `base_pose`. RUA combines the offsets and yaw
+angles before startup. Changing the root placement also moves its fixed
+mounts. Omit separate pose overrides for those mounts. These transforms
+stay fixed during motion and cannot follow a wrist or a moving chassis.
 
 ## Enable local configuration management
 

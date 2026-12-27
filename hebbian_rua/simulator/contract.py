@@ -13,6 +13,12 @@ class SimState(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    contacts: Annotated[
+        dict[str, bool] | None,
+        Field(
+            description="Named contact sensors in this measurement. An absent sensor has no reading."
+        ),
+    ] = None
     efforts: list[StrictFloat]
     gripper_angle: Annotated[
         StrictFloat | None,

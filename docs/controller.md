@@ -7,7 +7,7 @@ Serial I/O, scheduling, torque changes and policy inference can delay a cycle.
 - [Process and module ownership](architecture.md#server-and-companion-processes)
 - [Plan admission and failure responses](control-invariants.md)
 - [Inspect and change an installed controller group](controller-configuration.md)
-- [Hardware operation](hardware.md)
+- [Hardware operation](so101-hardware.md)
 - [Simulator adapter contract](simulators.md)
 
 ## Building an executable for an existing install
@@ -108,7 +108,7 @@ for the [ESP32-S3 controller](../firmware/esp32/README.md) and older controllers
 Each time the server builds a registered arm configuration it reads the current
 `setup.toml` and `calibration.json` from the registry. Existing controllers keep
 their running configuration until it is rebuilt. The server leaves any
-[local LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration) untouched.
+[local LeRobot calibration](so101-hardware.md#use-an-existing-lerobot-calibration) untouched.
 
 Relative paths use the server JSON directory. The server validates calibration
 and sends the resulting limits. Keep meshes under the URDF directory and use
@@ -285,7 +285,7 @@ that process and its guards running throughout a controller update.
    the same ID and revision. Start a fresh run when ready.
 
 If the motor runtime exits, the guard takes over. Follow the
-[hardware recovery guidance](hardware.md) before resuming work. Replacing the
+[hardware recovery guidance](so101-hardware.md) before resuming work. Replacing the
 motor runtime, changing the assignment or rebooting the host requires disabling
 the arms first.
 
@@ -324,7 +324,7 @@ base. The loader validates both sections when supplied and rejects a partial
 pair. Only groups that need power settings receive them in the resolved
 controller configuration.
 
-## Adding an arm backend
+## Adding a hardware driver
 
 For live read-only feedback, use the
 [external observation protocol](external-observation.md). Vendor drivers
@@ -415,6 +415,13 @@ can supply the unit with its feedback. See the
 [profile example](simulators.md#profile-effort-units) for changing effort
 units and supplying compatible limits.
 
+For tactile feedback, set `Feedback.contacts` in Rust or `JointState.contacts`
+in a Python simulator or observation driver. Each entry maps a sensor name
+to a boolean, for example `{"thumb": true, "index": false}`. Use 1–64 ASCII
+letters, digits, underscores or hyphens. Omit sensors without a current
+measurement. Live state and the concise model view keep these readings.
+Only an explicit `false` means the sensor reported no contact.
+
 ## Diagnostic logs
 
 The server, controller and media process write timestamped diagnostics to
@@ -476,10 +483,22 @@ path geometry and stuck arms.
 
 ## Learned control
 
+To supply a pose controller from your own Rust crate, implement
+[`PolicyDefinition`](../controller/src/policy/registry.rs) and
+[`LearnedPolicy`](../controller/src/policy/mod.rs).
+Register the definition in `ServerExtensions.policies` alongside your
+[hardware driver](#adding-a-hardware-driver). Set the profile's `controller`
+to `"policy"`, use the registered name for `[policy].kind` and supply the
+model through `[policy].onnx`. Use the same build for server and controller.
+The definition checks the layout and rate and loads a separate policy for
+each runtime. Each step uses feedback and the current and requested tool
+poses to propose joint targets. RUA checks them against joint and tracking
+limits before writing to the device.
+
 The [SO-101 model](https://github.com/Hebbian-Robotics/so101/tree/main/policy) predicts joint positions from pose goals and recent feedback. The
 [controller](../controller/src/policy/so101.rs) limits how far targets can lead
 measured positions and applies the [setpoint guards](../controller/src/motion_guards.rs).
-See [model requirements](hardware.md#learned-policies) and
+See [model requirements](so101-hardware.md#learned-policies) and
 [MuJoCo policy setup](simulation.md#run-an-onnx-policy).
 
 ### Previewing a policy pose
@@ -489,7 +508,7 @@ for a policy arm. [Preview](../controller/src/preview.rs) uses the shared
 [reach assessment](../controller/src/policy/reach.rs) with its own policy history
 and a stand-in with no physics. It leaves live commands and policy state untouched.
 The stand-in has no load, backlash, table or contact, so the result only estimates
-policy behavior without them. Apply the [physical arm guide](hardware.md) when
+policy behavior without them. Apply the [physical arm guide](so101-hardware.md) when
 operating hardware.
 
 ## The cycle trace

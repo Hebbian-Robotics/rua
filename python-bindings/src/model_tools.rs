@@ -1,9 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{error::server_error, server::NativeRuaClient};
 use hebbian_rua::{
     RobotToolCall, RobotToolOutcome, RobotTools,
-    contracts::{JobAction, JobScope, JobToolConfiguration, RejectionReason, RobotToolCapability},
+    contracts::{
+        JobAction, JobScope, JobTarget, JobToolConfiguration, RejectionReason, RobotToolCapability,
+    },
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -12,28 +14,38 @@ use pyo3::{
 };
 use pyo3_async_runtimes::tokio::future_into_py;
 use pythonize::{depythonize, pythonize};
-use std::collections::BTreeSet;
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum NamedGroups {
+    Names(Vec<String>),
+    Targets(BTreeMap<String, JobTarget>),
+}
 
 #[derive(serde::Deserialize)]
 struct ToolConfiguration {
     tools: Vec<String>,
     actions: BTreeSet<JobAction>,
-    control_groups: Option<Vec<String>>,
+    control_groups: Option<NamedGroups>,
+    target: Option<JobTarget>,
 }
 
 impl ToolConfiguration {
-    fn capabilities(self) -> PyResult<Vec<RobotToolCapability>> {
+    fn capabilities(self) -> PyResult<(JobScope, Vec<RobotToolCapability>)> {
         let sequence = JobToolConfiguration {
-            scope: self
-                .control_groups
-                .map_or(JobScope::SingleControlGroup, JobScope::NamedControlGroups),
+            scope: match self.control_groups {
+                None => JobScope::SingleControlGroup(self.target),
+                Some(NamedGroups::Names(groups)) => JobScope::NamedControlGroups(groups),
+                Some(NamedGroups::Targets(targets)) => JobScope::NamedTargets(targets),
+            },
             actions: self.actions,
         };
         let available: BTreeMap<_, _> = hebbian_rua::contracts::all_robot_tool_capabilities()
             .into_iter()
             .map(|capability| (capability.name(), capability))
             .collect();
-        self.tools
+        let capabilities = self
+            .tools
             .into_iter()
             .map(|name| match available.get(name.as_str()) {
                 Some(RobotToolCapability::Job(_)) => {
@@ -43,7 +55,8 @@ impl ToolConfiguration {
                 Some(capability) => Ok(capability.clone()),
                 None => Err(PyValueError::new_err(format!("Unknown tool {name}"))),
             })
-            .collect()
+            .collect::<PyResult<_>>()?;
+        Ok((sequence.scope, capabilities))
     }
 }
 
@@ -57,10 +70,10 @@ pub fn tool_names() -> Vec<&'static str> {
 
 #[pyfunction]
 pub fn tool_catalog<'py>(configuration: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let capabilities = depythonize::<ToolConfiguration>(configuration)?.capabilities()?;
+    let (scope, capabilities) = depythonize::<ToolConfiguration>(configuration)?.capabilities()?;
     let definitions = capabilities
         .iter()
-        .map(RobotToolCapability::definition)
+        .filter_map(|capability| capability.definition_for(&scope).transpose())
         .collect::<Result<Vec<_>, _>>()
         .map_err(PyValueError::new_err)?;
     Ok(pythonize(configuration.py(), &definitions)?)
@@ -93,12 +106,14 @@ impl NativeTools {
     }
 
     fn configured(&self, configuration: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let capabilities = depythonize::<ToolConfiguration>(configuration)?.capabilities()?;
+        let (scope, capabilities) =
+            depythonize::<ToolConfiguration>(configuration)?.capabilities()?;
         Ok(Self {
             tools: self
                 .tools
                 .clone()
                 .map_tools(|_| capabilities)
+                .and_then(|tools| tools.with_scope(scope))
                 .map_err(PyValueError::new_err)?,
         })
     }

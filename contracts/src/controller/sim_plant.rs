@@ -13,6 +13,9 @@ pub struct SimState {
     pub positions: Vec<f64>,
     pub velocities: Vec<f64>,
     pub efforts: Vec<f64>,
+    /// Named contact sensors in this measurement. An absent sensor has no reading.
+    #[serde(default, skip_serializing_if = "crate::ContactStates::is_empty")]
+    pub contacts: crate::ContactStates,
     /// The jaw's angle in the URDF's gripper joint; present when the arm has one.
     #[serde(default)]
     pub gripper_angle: Option<f64>,

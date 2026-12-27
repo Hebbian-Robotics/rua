@@ -107,6 +107,7 @@ fn configuration_for_control_groups(
 }
 
 struct ProvisionedGroup {
+    provisioning: ControllerProvisioning,
     deployment: ApiDeployment,
     registered_control_groups: super::control_groups::RegisteredControlGroupBuilder,
     initial: ConfigurationRevision,
@@ -339,6 +340,10 @@ impl GroupManager {
         directory: &Path,
     ) -> Result<Vec<ConfiguredControlGroup>> {
         let source = &provisioned.deployment.group;
+        let poses = provisioned
+            .provisioning
+            .resolved_base_poses(Some(configuration))
+            .map_err(anyhow::Error::msg)?;
         let mut control_groups = Vec::new();
         for control_group in &source.control_groups {
             let name = control_group.name.as_str();
@@ -346,7 +351,7 @@ impl GroupManager {
                 continue;
             };
             let mut input = control_group.config.clone().into_input();
-            if let Some(pose) = binding.base_pose {
+            if let Some(&pose) = poses.get(name) {
                 input.base_pose = Some(pose);
             }
             if source.control_groups.len() > 1 && configuration.control_groups.len() == 1 {
@@ -441,17 +446,29 @@ impl ControllerSource for GroupManager {
         let template = self.provisioner.template(
             controller,
             provisioning,
-            &super::ControlGroupDefinitionSource::Provisioned(&provisioning.control_groups),
+            &super::ControlGroupDefinitionSource::Provisioned,
         )?;
         let media = &template.deployment.media;
-        let baseline = defaults(
+        let mut baseline = defaults(
             &template.deployment.group.control_groups,
             media.cameras.keys().chain(media.usb_cameras.keys()),
         )?;
+        // WHY: A saved absolute pose would pin a mount to its original placement
+        // when an operator moves the root or edits the provisioning record.
+        for (child, group) in &provisioning.control_groups {
+            if let Some(parent) = group.relative_to() {
+                for name in [parent, child] {
+                    if let Some(binding) = baseline.control_groups.get_mut(name.as_str()) {
+                        binding.base_pose = None;
+                    }
+                }
+            }
+        }
         let initial = self.store.load_or_initialize(controller, &baseline)?;
         self.groups_mut().insert(
             controller.to_owned(),
             ProvisionedGroup {
+                provisioning: provisioning.clone(),
                 deployment: template.deployment,
                 registered_control_groups: template.registered_control_groups,
                 initial: initial.clone(),

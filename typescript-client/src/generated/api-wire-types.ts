@@ -446,6 +446,12 @@ export type Sample = {
    */
   commanded_positions: number[] | null;
   /**
+   * @description Named contact sensors in this measurement. An absent sensor has no reading.
+   */
+  contacts?: {
+    [key: string]: boolean;
+  };
+  /**
    * Format: `uint64`
    * @minimum 0
    */

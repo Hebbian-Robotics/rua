@@ -220,6 +220,7 @@ impl Plant for SocketPlant {
         feedback.positions.clone_from(&self.state.positions);
         feedback.velocities.clone_from(&self.state.velocities);
         feedback.efforts.clone_from(&self.state.efforts);
+        feedback.contacts.clone_from(&self.state.contacts);
         feedback.gripper_angle = self.state.gripper_angle;
         Ok(())
     }
@@ -280,6 +281,7 @@ mod tests {
             positions: vec![position; 2],
             velocities: vec![0.0; 2],
             efforts: vec![0.0; 2],
+            contacts: hebbian_contracts::ContactStates::new(),
             gripper_angle: None,
         }
     }

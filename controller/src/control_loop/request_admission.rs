@@ -1289,6 +1289,38 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_jaw_target_leaves_its_paired_movement_unstarted() {
+        let mut core = holding_core();
+        let movement = PreparedControlGroupAction::from_group_move("move", part("arm", [0.1, 0.0]));
+        let (_, motion, _) = movement.clone().into_parts();
+        let paired = PreparedControlGroupAction::movement(
+            "arm".into(),
+            motion.unwrap(),
+            Some(crate::action_step::PreparedGripper {
+                angle: hebbian_contracts::JawAngle::try_from(0.2).unwrap(),
+                joint_speed: None,
+            }),
+        );
+        let admit = |core: &mut ControlGroupCore, action| {
+            admit_fenced_test_step(
+                BTreeMap::from([("arm", core)]),
+                vec![action],
+                BTreeMap::from([("arm".into(), 1)]),
+                Now::current(),
+            )
+        };
+        assert!(
+            admit(&mut core, paired)
+                .unwrap_err()
+                .detail
+                .contains("no gripper")
+        );
+        assert!(core.next_job().is_none());
+        assert_eq!(core.highest_fencing_token, 0);
+        assert_eq!(admit(&mut core, movement).unwrap().len(), 1);
+    }
+
+    #[test]
     fn grouped_motion_refuses_independent_jaw_or_policy_motion_before_either_arm_starts() {
         let guard = so101_collision_guard();
         for (right_action, reason) in [
@@ -1302,6 +1334,7 @@ mod tests {
                             quaternion: [0.0, 0.0, 0.0, 1.0],
                         },
                     },
+                    None,
                 ),
                 "cannot check policy motion",
             ),

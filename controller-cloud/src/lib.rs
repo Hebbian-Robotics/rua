@@ -556,8 +556,6 @@ pub async fn attach_controller(
 
 #[cfg(test)]
 mod tests {
-    use hebbian_rua_controller::controller_transport::ControllerRequest;
-
     use super::*;
 
     #[tokio::test]
@@ -632,12 +630,12 @@ mod tests {
         );
     }
 
-    fn action_step_frame(gripper: &serde_json::Value) -> ServerFrame {
+    fn action_step_frame(action: &serde_json::Value) -> ServerFrame {
         let payload = serde_json::to_vec(&serde_json::json!({
             "ActionStep": {
                 "fencing_tokens": {"left": 0},
                 "trace_context": null,
-                "actions": [{"control_group": "left", "kind": "gripper", "gripper": gripper}],
+                "actions": [action],
             }
         }))
         .unwrap();
@@ -651,21 +649,38 @@ mod tests {
     }
 
     #[test]
-    fn an_action_step_rejects_an_arm_without_a_target_at_the_frame_boundary() {
-        let target = serde_json::json!({"angle": 0.2, "joint_speed": null});
-        assert!(matches!(
-            ControllerMessage::try_from(action_step_frame(&target)).unwrap(),
-            ControllerMessage::Request {
-                request_id: ControllerRequestId(3),
-                request: ControllerRequest::ActionStep { ref actions, .. },
-                ..
-            } if actions.len() == 1 && actions[0].control_group() == "left"
-        ));
-        assert_eq!(
-            ControllerMessage::try_from(action_step_frame(&serde_json::Value::Null))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData,
-        );
+    fn an_action_frame_must_declare_exactly_the_resources_it_targets() {
+        let mut gripper = serde_json::json!({
+            "control_group": "left",
+            "kind": "gripper",
+            "gripper": {"angle": 0.2, "joint_speed": null}
+        });
+        let mut paired = gripper.clone();
+        paired["kind"] = "move_and_gripper".into();
+        paired["movement"] = serde_json::json!({"PolicyPose": {
+            "label": "reach",
+            "position": [0.2, 0.0, 0.2],
+            "orientation": {"kind": "quaternion", "quaternion": [0.0, 0.0, 0.0, 1.0]}
+        }});
+        for action in [&gripper, &paired] {
+            let message = ControllerMessage::try_from(action_step_frame(action)).unwrap();
+            let Some(server_frame::Message::Request(request)) =
+                ServerFrame::try_from(&message).unwrap().message
+            else {
+                panic!("expected an action step request");
+            };
+            let payload: serde_json::Value = serde_json::from_slice(&request.payload).unwrap();
+            assert_eq!(&payload["ActionStep"]["actions"][0], action);
+        }
+        paired["kind"] = "gripper".into();
+        gripper["gripper"] = serde_json::Value::Null;
+        for invalid in [paired, gripper] {
+            assert_eq!(
+                ControllerMessage::try_from(action_step_frame(&invalid))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData,
+            );
+        }
     }
 }

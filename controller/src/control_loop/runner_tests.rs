@@ -1539,21 +1539,6 @@ fn a_feedback_trip_blocks_the_pending_jaw_write_in_the_same_cycle() {
     assert!(record.detail().unwrap().contains("Overvoltage"));
 }
 
-fn test_policy_config() -> crate::config::PolicyConfig {
-    crate::config::PolicyConfig {
-        kind: hebbian_contracts::PolicyKind::So101PoseV1,
-        onnx: "unused.onnx".into(),
-        stall_seconds: 0.25,
-        tool_link: "tool".into(),
-        reach_deadline_seconds: 8.0,
-        settle_dwell_seconds: 0.1,
-        settled_velocity_radians_per_second: 0.15,
-        preview_lag_seconds: 0.05,
-        position_tolerance_meters: 0.02,
-        orientation_tolerance_radians: 0.1,
-    }
-}
-
 fn policy_tracking_config(test_name: &str) -> ControllerConfig {
     let mut input = config(test_name).into_input();
     input.tracking_static_margin_radians = 0.1;
@@ -1599,7 +1584,7 @@ fn stopping_a_moving_policy_reach_brakes_smoothly_under_servo_delay() {
     let command_id = start_short_move(&mut runner, None);
     run_motion_cycle(&mut runner);
 
-    let policy_cfg = test_policy_config();
+    let policy_cfg = crate::policy::test_policy_config("so101_pose_v1");
     runner.state.activity = Activity::Reach(Box::new(ActiveReach::new(
         ReachGoal {
             target: Isometry3::identity(),

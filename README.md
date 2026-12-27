@@ -44,29 +44,20 @@ start with the examples for OpenAI, Claude, and Gemini.
 
 ## Get started
 
-From your project directory, install the RUA skills for your coding agent:
-
-```sh
-npx skills add Hebbian-Robotics/rua
-```
-
-Ask your agent to start with [`rua-setup`](.agents/skills/rua-setup/SKILL.md)
-to connect to an assigned arm or set up your own SO-101. Codex already
-discovers the skills when you open this checkout.
-
 | I want to | Start here |
 | --- | --- |
+| Run your first agent without hardware | [Start the simulator](docs/simulation.md) and [run a model loop](docs/simulation.md#run-a-model-loop) |
+| Build an agent for a robot | [Install an SDK](#build-an-agent) or run a [Python](examples/python/README.md) or [TypeScript](examples/typescript/agent/README.md) example |
 | Connect to an arm already assigned to you | [Hebbian RUA Cloud Quickstart](docs/cloud-quickstart.md) for CLI sign-in, live feedback, and the viewer |
-| Set up and control your own SO-101 locally | [SO-101 quickstart](docs/getting-started.md) for calibration, manual control and running your first agent in the browser viewer |
-| Try RUA without a robot | [SO-101 MuJoCo quickstart](docs/simulation.md) for running RUA with one or two simulated arms |
+| Set up and control your own SO-101 locally | [SO-101 quickstart](docs/getting-started.md) for [calibration](docs/so101-calibration.md), manual control and running an agent in the [browser viewer](examples/typescript/viewer/README.md) |
 | Add a robot or simulator | [Choose a working example](robots/README.md) and adapt its profile or driver in your own repository |
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
 | Connect to a robot | [Session guide](docs/sessions.md) for sharing control and a recording |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
 
-Public packages provide the client SDKs and CLI. To host an arm, [build the server, controller and media companion from source](docs/install-from-source.md).
+Public packages provide the client SDKs and CLI. To host a robot, [build the server, controller and media companion from source](docs/install-from-source.md).
 
-## Install the RUA CLI
+### Install the RUA CLI
 
 On Linux (amd64 or ARM64) and Apple Silicon macOS:
 
@@ -77,47 +68,23 @@ curl -fsSL https://raw.githubusercontent.com/Hebbian-Robotics/rua/main/scripts/i
 See the [CLI installation guide](cli/README.md#install-and-run-the-cli) for other installation methods. For an assigned arm, follow the
 [Hebbian RUA Cloud Quickstart](docs/cloud-quickstart.md) to sign in and connect.
 
-## How it works
+### Use a coding agent
 
-### Design direction
+From your project directory, install the RUA skills for your coding agent:
 
-We want better agents to make existing robots more capable, and new robots
-to work with the agents people already use.
+```sh
+npx skills add Hebbian-Robotics/rua
+```
 
-In that future, the **agent** interprets what it sees and chooses the next
-action (System 1). It also plans the task and revises the plan when something
-goes wrong (System 2).
-
-**Robot developers** implement the real-time control that carries out each
-action (System 0). One arm might use inverse kinematics to reach a target.
-Another might use a learned controller.
-
-**RUA** provides the common interface. A developer should be able to expose
-a robot's capabilities once, across agent frameworks. An agent could then
-use the same tools to give either arm a target and check where its gripper
-actually ended up.
-
-### Example: Sorting defective nuts
-
-[![Watch the sorting demo. The agent chooses an action, RUA checks and coordinates the job, and the controller moves the arm. Camera images and job outcomes return to the agent.](docs/images/rua-control.svg)][sorting-demo]
-
-[sorting-demo]: https://hebbianrobotics.com/videos/nut-sorting-16x.mp4
-
-In the demo, the agent spots a defective nut and submits a job to
-reach for it and close the gripper. The compiler checks the job and produces
-an **immutable compiled job**. The runtime checks each step against live
-feedback before the controller moves the arm.
-
-The controller reports how far the gripper closed. The agent can use that
-measurement and a fresh camera image to decide whether to lift or try again.
-The viewer combines the agent's decisions with the **execution trace** to
-replay the task.
+Ask your agent to start with [`rua-setup`](.agents/skills/rua-setup/SKILL.md)
+to connect to an assigned arm or set up your own SO-101. Codex already
+discovers the skills when you open this checkout.
 
 ## Build an agent
 
 | SDK | Install | Guide |
 | --- | --- | --- |
-| Python | `uv add hebbian-rua` | [Python SDK](hebbian_rua/client/README.md) for robot access and model adapters |
+| Python | `uv add hebbian-rua` | [Python SDK](hebbian_rua/client/README.md) for robot access and model adapters · [Installation](hebbian_rua/client/README.md#install) |
 | TypeScript | `pnpm add hebbian-rua` | [TypeScript SDK](typescript-client/README.md) for browsers and Node.js |
 | Rust | `cargo add hebbian-rua` | [Rust SDK](sdk/README.md) for async robot access |
 
@@ -154,24 +121,25 @@ Choose what reaches the model with [output formatters](docs/model-output.md).
 RUA compiles jobs automatically. You can also
 [inspect a compiled job before running it](docs/control-model.md#compile-before-running).
 See [how execution works](docs/architecture.md#job-system-compiler-and-runtime)
-or [write your own loop](docs/write-your-own-loop.md).
+or [write your own loop](docs/write-your-own-loop.md). Browse [all examples](examples/README.md).
 
-## In this checkout
+## How it works
 
-- Rust server and media companion
-- [Reference agents](examples/typescript/agent/README.md) and [examples](examples/README.md)
-- [CLIs](cli/README.md) for coding agents and shell workflows
-- [Browser viewer](examples/typescript/viewer/README.md), manual controls and recording playback
-- [SO-101 manual control](docs/so101-manual-control.md) and [calibration tools](docs/so101-calibration.md)
+[![Watch the sorting demo. The agent chooses an action, RUA checks and coordinates the job, and the controller moves the arm. Camera images and job outcomes return to the agent.](docs/images/rua-control.svg)][sorting-demo]
 
-See [architecture](docs/architecture.md) for component boundaries.
+[sorting-demo]: https://hebbianrobotics.com/videos/nut-sorting-16x.mp4
 
-## Python package
+In the demo, the agent spots a defective nut and submits a job to
+reach for it and close the gripper. The compiler checks the job and produces
+an **immutable compiled job**. The runtime checks each step against live
+feedback before the controller moves the arm.
 
-See the [Python SDK installation guide](hebbian_rua/client/README.md#install)
-for supported platforms, installation and updates.
+The controller reports how far the gripper closed. The agent can use that
+measurement and a fresh camera image to decide whether to lift or try again.
+The viewer combines the agent's decisions with the **execution trace** to
+replay the task.
 
-## Robot support
+## Supported robots
 
 The [robot catalog](robots/README.md) lists supported hardware, simulator integrations and driver examples.
 For a complete integration in its own repository, see the [SO-101 adapter and profiles](https://github.com/Hebbian-Robotics/so101/tree/main/rua).
@@ -179,6 +147,24 @@ For a complete integration in its own repository, see the [SO-101 adapter and pr
 The API can move a real arm. Run it on a trusted network, verify clearance,
 supervise initial motions and keep a physical power cutoff accessible. Support
 the arm before disabling it. Follow the [hardware operating guide](docs/so101-manual-control.md).
+
+## Our vision
+
+We want better agents to make existing robots more capable, and new robots
+to work with the agents people already use.
+
+In that future, the **agent** interprets what it sees and chooses the next
+action (System 1). It also plans the task and revises the plan when something
+goes wrong (System 2).
+
+**Robot developers** implement the real-time control that carries out each
+action (System 0). One arm might use inverse kinematics to reach a target.
+Another might use a learned controller.
+
+**RUA** provides the common interface. A developer should be able to expose
+a robot's capabilities once, across agent frameworks. An agent could then
+use the same tools to give either arm a target and check where its gripper
+actually ended up.
 
 ## Research and related projects
 

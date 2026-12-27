@@ -61,6 +61,7 @@ pub async fn control_group_state(control_group: &str, link: &LinkHandle) -> Cont
         mode,
         sampled_unix_nano: live.map(|(_, received_at)| received_at),
         source_frame_id: live.and_then(|(sample, _)| sample.source_frame_id),
+        contacts: live.map_or_default(|(sample, _)| sample.contacts.clone()),
         measured_joints: sample.map_or_default(|sample| sample.positions.clone()),
         measured_joint_velocities: sample.map_or_default(|sample| sample.velocities.clone()),
         measured_joint_efforts: sample.map_or_default(|sample| sample.efforts.clone()),
@@ -158,12 +159,16 @@ mod tests {
         let frame = uuid::Uuid::new_v4().try_into().unwrap();
         let mut measured = Sample::blank();
         measured.source_frame_id = Some(frame);
+        measured
+            .contacts
+            .insert("thumb".to_owned().try_into().unwrap(), false);
         link.publish_sample(measured.clone());
         let first = server_state(&links).await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         let unchanged = server_state(&links).await.unwrap();
         let sampled_at = first.control_groups[0].sampled_unix_nano.unwrap();
         assert_eq!(first.control_groups[0].source_frame_id, Some(frame));
+        assert_eq!(first.control_groups[0].contacts, measured.contacts);
         assert_eq!(unchanged.control_groups[0].source_frame_id, Some(frame));
         assert_eq!(
             unchanged.control_groups[0].sampled_unix_nano,
@@ -174,6 +179,7 @@ mod tests {
         link.publish_sample(measured);
         let stale = server_state(&links).await.unwrap();
         assert!(stale.control_groups[0].source_frame_id.is_none());
+        assert!(stale.control_groups[0].contacts.is_empty());
         assert!(stale.control_groups[0].sampled_unix_nano.is_none());
 
         link.publish_sample(Sample::blank());

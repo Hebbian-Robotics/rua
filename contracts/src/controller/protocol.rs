@@ -41,6 +41,9 @@ impl TryFrom<uuid::Uuid> for SourceFrameId {
     }
 }
 
+/// Whether each sensor detected contact during this measurement.
+pub type ContactStates = std::collections::BTreeMap<crate::Identifier, bool>;
+
 /// One control cycle's state; a sample, so a slow client may miss some.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Sample {
@@ -67,6 +70,9 @@ pub struct Sample {
     pub velocities: Vec<f64>,
     /// Measured joint efforts in the same order as `positions`.
     pub efforts: Vec<f64>,
+    /// Named contact sensors in this measurement. An absent sensor has no reading.
+    #[serde(default, skip_serializing_if = "crate::ContactStates::is_empty")]
+    pub contacts: crate::ContactStates,
     /// Unit of `efforts`, absent when the source does not declare one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_unit: Option<crate::EffortUnit>,
@@ -125,6 +131,7 @@ impl Sample {
             commanded_positions: None,
             velocities: Vec::new(),
             efforts: Vec::new(),
+            contacts: ContactStates::new(),
             effort_unit: None,
             temperatures_celsius: Vec::new(),
             voltages_volts: Vec::new(),

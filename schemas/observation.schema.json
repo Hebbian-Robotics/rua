@@ -134,6 +134,13 @@
           "type": "string",
           "format": "uuid"
         },
+        "contacts": {
+          "description": "Named contact sensors in this measurement. An absent sensor has no reading.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
         "efforts": {
           "type": "array",
           "items": {

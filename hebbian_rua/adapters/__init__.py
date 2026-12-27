@@ -184,6 +184,7 @@ class JointAdapter(BaseModel):
                     positions_radians=sample.state.positions,
                     velocities_radians_per_second=sample.state.velocities,
                     efforts=sample.state.efforts,
+                    contacts=sample.state.contacts,
                     gripper_radians=sample.state.gripper_angle,
                 ),
             )

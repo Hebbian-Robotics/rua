@@ -1582,6 +1582,12 @@ class ProvisionedControlGroup1(BaseModel):
         frozen=True,
     )
     base_pose: BasePose | None = None
+    relative_to: Annotated[
+        str | None,
+        Field(
+            description="Interpret `base_pose` in the named group's fixed base frame. Both groups need explicit poses."
+        ),
+    ] = None
     serial: Annotated[
         str,
         Field(
@@ -1609,6 +1615,12 @@ class ProvisionedControlGroup2(BaseModel):
     profile_control_group: Annotated[
         str, Field(description="The control group of that profile.")
     ]
+    relative_to: Annotated[
+        str | None,
+        Field(
+            description="Interpret `base_pose` in the named group's fixed base frame. Both groups need explicit poses."
+        ),
+    ] = None
     source: Literal["profile"] = "profile"
 
 
@@ -2077,6 +2089,12 @@ class Sample(BaseModel):
         list[StrictFloat] | None,
         Field(description="Joint setpoint successfully sent this cycle, if any."),
     ]
+    contacts: Annotated[
+        dict[str, bool] | None,
+        Field(
+            description="Named contact sensors in this measurement. An absent sensor has no reading."
+        ),
+    ] = None
     cycle: Annotated[int, Field(ge=0)]
     cycle_seconds: StrictFloat
     disconnected_while_disabled: Annotated[
@@ -3684,6 +3702,12 @@ class ControlGroupState(BaseModel):
             description="Joint setpoint sent in the latest sample, if the control group was commanded."
         ),
     ]
+    contacts: Annotated[
+        dict[str, bool] | None,
+        Field(
+            description="Named contact sensors in this measurement. An absent sensor has no reading."
+        ),
+    ] = None
     control_group: str
     controller: Annotated[
         ControllerKind,

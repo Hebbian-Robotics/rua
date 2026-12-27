@@ -126,6 +126,10 @@ class RobotTools:
             transform(capabilities_from_configuration(self.configuration))
         )
         configuration = configuration_from_capabilities(capabilities)
+        if "run_job" not in configuration.tools:
+            configuration = replace(
+                configuration, job_scope=self.configuration.job_scope
+            )
         catalog = create_robot_tool_catalog(configuration)
         mapped = copy(self)
         mapped.configuration = configuration

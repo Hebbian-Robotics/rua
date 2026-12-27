@@ -736,11 +736,13 @@ fn validated(tables: ProfileTables, driver: Driver) -> anyhow::Result<RobotProfi
         (ControllerKind::Joints | ControllerKind::Ik, _) => None,
         (ControllerKind::Policy, Some(policy)) => {
             // CONSTRAINT: The selected policy runs at its own rate and speed.
-            control.frequency_hertz = hebbian_rua_controller::policy::profile_frequency_hertz(
-                policy.kind,
-                tables.control_groups.len(),
-                &tables.joint_names,
-                !tables.base_poses.is_empty(),
+            control.frequency_hertz = crate::policy::profile_frequency_hertz(
+                &policy.kind,
+                &crate::policy::ProfileLayout {
+                    control_group_count: tables.control_groups.len(),
+                    joint_names: &tables.joint_names,
+                    has_base_poses: !tables.base_poses.is_empty(),
+                },
             )?;
             motion.max_joint_speed = policy.max_joint_speed;
             Some(policy)

@@ -679,6 +679,9 @@ pub struct ControlGroupState {
     pub measured_joint_velocities: Vec<f64>,
     /// Measured joint efforts in `measured_joints` order.
     pub measured_joint_efforts: Vec<f64>,
+    /// Named contact sensors in this measurement. An absent sensor has no reading.
+    #[serde(default, skip_serializing_if = "crate::ContactStates::is_empty")]
+    pub contacts: crate::ContactStates,
     /// Unit of `measured_joint_efforts`, absent when the source does not declare one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_unit: Option<crate::EffortUnit>,

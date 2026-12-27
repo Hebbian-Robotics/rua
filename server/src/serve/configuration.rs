@@ -121,9 +121,7 @@ impl ControllerSource for LocalControllers {
         provisioning: &ControllerProvisioning,
     ) -> anyhow::Result<Admission> {
         let control_groups = match &self.records {
-            LocalRecords::Store(_) => {
-                ControlGroupDefinitionSource::Provisioned(&provisioning.control_groups)
-            }
+            LocalRecords::Store(_) => ControlGroupDefinitionSource::Provisioned,
             LocalRecords::Discovered { profile, .. } => {
                 ControlGroupDefinitionSource::Discovered(profile)
             }

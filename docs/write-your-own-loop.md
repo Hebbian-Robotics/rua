@@ -300,13 +300,34 @@ robot = RobotTools(server, "arm").map_tools(
   order. Each view shares the connection and [output formatter](model-output.md#your-own-formatter)
   and leaves the original unchanged. TypeScript has `mapTools` and
   `filterJobActions`. Rust's `map_tools` takes an owned `FnOnce`.
-- For multiple arms, set the job scope to `NamedControlGroupJob(("left", "right"))`,
-  `{ kind: "named", controlGroups: ["left", "right"] }` in TypeScript or `JobScope` in
-  Rust. Each step's `control_groups` map is [planned together](control-model.md#jobs).
 - To add the standalone rehome tool, select from
   `all_robot_tool_capabilities()` (`allRobotToolCapabilities()` in TypeScript).
   The catalog leaves direct SDK methods available. Model speeds use degrees
   per second and are capped by the profile. SDK calls use SI units.
+
+### Compose control groups in one job
+
+For an arm and a turntable on the same robot, build the `run_job` schema
+from the robot description. The model can give the arm a tool pose and
+the turntable a joint angle in [one step](control-model.md#jobs).
+
+```python
+from hebbian_rua import NamedControlGroupJob, RobotToolConfiguration, RobotTools
+
+groups = (await server.describe_robot()).control_groups
+scope = NamedControlGroupJob.from_capabilities(groups)
+robot = RobotTools(server, "arm", configuration=RobotToolConfiguration(job_scope=scope))
+```
+
+The schema and input checks use each group's supported actions and joint
+order. Read-only groups stay visible in observations. In a named scope,
+`preview_pose`, `stop` and `rehome` require a `control_group` chosen from
+the groups that support that operation. To restrict a
+group further, pass a mapping such as
+`NamedControlGroupJob({"arm": JobTarget(groups["arm"], frozenset({"pose"}))})`.
+For a single group use `SingleControlGroupJob(JobTarget(groups["arm"]))`.
+The equivalents are [TypeScript targets](../typescript-client/README.md#write-a-model-loop)
+and Rust's `JobScope::NamedTargets`.
 
 ## Let a model query saved history
 

@@ -39,4 +39,4 @@ and the server. Keep both files together when backing up or sharing an arm's
 setup with your team.
 
 To reuse a calibration you already created with LeRobot, see
-[Use an existing LeRobot calibration](hardware.md#use-an-existing-lerobot-calibration).
+[Use an existing LeRobot calibration](so101-hardware.md#use-an-existing-lerobot-calibration).

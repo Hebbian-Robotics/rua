@@ -8,6 +8,7 @@ pub(crate) enum ToolOperation {
         purpose: String,
     },
     PosePreviews {
+        control_group: String,
         poses: Vec<PreviewPose>,
     },
     Stop {

@@ -2429,6 +2429,13 @@
               "null"
             ]
           },
+          "contacts": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "description": "Named contact sensors in this measurement. An absent sensor has no reading.",
+            "type": "object"
+          },
           "control_group": {
             "type": "string"
           },
@@ -6243,6 +6250,13 @@
                   }
                 ]
               },
+              "relative_to": {
+                "description": "Interpret `base_pose` in the named group's fixed base frame. Both groups need explicit poses.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "serial": {
                 "description": "The serial of an arm's USB controller board. A replaced board is a new arm.",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
@@ -6288,6 +6302,13 @@
               "profile_control_group": {
                 "description": "The control group of that profile.",
                 "type": "string"
+              },
+              "relative_to": {
+                "description": "Interpret `base_pose` in the named group's fixed base frame. Both groups need explicit poses.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "source": {
                 "const": "profile",
@@ -7811,6 +7832,13 @@
               "array",
               "null"
             ]
+          },
+          "contacts": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "description": "Named contact sensors in this measurement. An absent sensor has no reading.",
+            "type": "object"
           },
           "cycle": {
             "format": "uint64",

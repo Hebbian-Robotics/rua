@@ -1615,6 +1615,12 @@ export const controlGroupStateSchema = z
       .describe(
         "Joint setpoint sent in the latest sample, if the control group was commanded.",
       ),
+    contacts: z
+      .record(z.string(), z.boolean())
+      .optional()
+      .describe(
+        "Named contact sensors in this measurement. An absent sensor has no reading.",
+      ),
     control_group: z.string(),
     controller: controllerKindSchema.describe(
       "Which controller turns commands into motion.",
@@ -1753,6 +1759,12 @@ export const provisionedControlGroupSchema = z
   .discriminatedUnion("source", [
     z.strictObject({
       base_pose: z.union([basePoseSchema, z.null().nullable()]).optional(),
+      relative_to: z
+        .string()
+        .nullish()
+        .describe(
+          "Interpret `base_pose` in the named group's fixed base frame. Both groups need explicit poses.",
+        ),
       serial: z
         .string()
         .regex(/^[A-Za-z0-9_-]{1,64}$/)
@@ -1774,6 +1786,12 @@ export const provisionedControlGroupSchema = z
       profile_control_group: z
         .string()
         .describe("The control group of that profile."),
+      relative_to: z
+        .string()
+        .nullish()
+        .describe(
+          "Interpret `base_pose` in the named group's fixed base frame. Both groups need explicit poses.",
+        ),
       source: z.enum(["profile"]),
     }),
   ])
@@ -2001,6 +2019,12 @@ export const sampleSchema = z
       .array(z.number())
       .nullable()
       .describe("Joint setpoint successfully sent this cycle, if any."),
+    contacts: z
+      .record(z.string(), z.boolean())
+      .optional()
+      .describe(
+        "Named contact sensors in this measurement. An absent sensor has no reading.",
+      ),
     cycle: z.int().min(0),
     cycle_seconds: z.number(),
     disconnected_while_disabled: z

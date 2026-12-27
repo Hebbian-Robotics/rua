@@ -387,14 +387,19 @@ fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<Jo
     );
     #[cfg(feature = "host")]
     if let Some(policy) = &input.policy {
-        crate::policy::definition(policy.kind).validate_control_group(
-            &crate::policy::ControlGroupLayout {
-                joint_count: input.joint_count,
-                frequency_hertz: input.frequency_hertz,
-                driven_joints: &input.driven_joints,
-                has_base_pose: input.base_pose.is_some(),
-            },
-        )?;
+        let definition = crate::policy::definition(&policy.kind)?;
+        definition.validate_control_group(&crate::policy::ControlGroupLayout {
+            joint_count: input.joint_count,
+            frequency_hertz: input.frequency_hertz,
+            driven_joints: &input.driven_joints,
+            has_base_pose: input.base_pose.is_some(),
+        })?;
+        let expected = definition.control_frequency_hertz();
+        anyhow::ensure!(
+            (input.frequency_hertz - expected).abs() <= 1e-9,
+            "Policy {} requires {expected} Hz",
+            policy.kind
+        );
     }
     validate_policy_settings(input)?;
     if input.sim_plant.is_some() && input.backend.is_some() {

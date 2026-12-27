@@ -37,6 +37,40 @@ fn assert_rejected(check: &Output, reason: &str) {
 }
 
 #[test]
+fn setup_resolves_chained_mounts_in_the_controller_frame() -> anyhow::Result<()> {
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    let directory = tempfile::tempdir()?;
+    let mut stand = controller_records::simulated_control_group(None);
+    stand["base_pose"] = json!({"position_meters":[1.0,2.0,3.0], "yaw_radians":FRAC_PI_2});
+    let mut bracket = controller_records::simulated_control_group(None);
+    bracket["relative_to"] = json!("stand");
+    bracket["base_pose"] = json!({"position_meters":[1.0,0.0,0.25], "yaw_radians":FRAC_PI_2});
+    let mut arm = controller_records::simulated_control_group(None);
+    arm["relative_to"] = json!("bracket");
+    arm["base_pose"] = json!({"position_meters":[0.0,1.0,0.5]});
+    let check = check_controller(
+        directory.path(),
+        &json!({"mode":"stand_in"}),
+        &json!({"arm":arm, "bracket":bracket, "stand":stand}),
+    )?;
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let result: Value = serde_json::from_slice(&check.stdout)?;
+    let pose: hebbian_contracts::BasePose = serde_json::from_value(
+        result["groups"]["pair"]["control_groups"]["arm"]["base_pose"].clone(),
+    )?;
+    for (actual, expected) in pose.position_meters.into_iter().zip([1.0, 2.0, 3.75]) {
+        assert!((actual - expected).abs() < 1e-12, "{pose:?}");
+    }
+    assert!((pose.yaw_radians - PI).abs() < 1e-12, "{pose:?}");
+    Ok(())
+}
+
+#[test]
 fn only_local_observers_can_share_a_controller_without_collision_geometry() -> anyhow::Result<()> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../examples/external_observation/src/rua_head_example/files");

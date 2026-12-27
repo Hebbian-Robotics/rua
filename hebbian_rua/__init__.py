@@ -8,6 +8,7 @@ from hebbian_rua.client.contract.server_api import (
     JobStep,
     JobTraceContext,
     LivePose,
+    RobotControlGroupCapabilities,
     RobotState,
     TaskOutcome,
 )
@@ -25,6 +26,7 @@ from hebbian_rua.client.llm.response_format import (
 )
 from hebbian_rua.client.llm.robot_tools import RobotTools
 from hebbian_rua.client.llm.tool_catalog import (
+    JobTarget,
     JobTool,
     NamedControlGroupJob,
     RobotToolConfiguration,
@@ -73,6 +75,7 @@ __all__ = [
     "JobRun",
     "JobRunHandle",
     "JobStep",
+    "JobTarget",
     "JobTool",
     "JobTraceContext",
     "JobUnavailable",
@@ -81,6 +84,7 @@ __all__ = [
     "ModelContent",
     "NamedControlGroupJob",
     "OutputFormatter",
+    "RobotControlGroupCapabilities",
     "RobotObservation",
     "RobotOutput",
     "RobotState",

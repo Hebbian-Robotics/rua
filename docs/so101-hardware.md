@@ -1,4 +1,4 @@
-# Hardware
+# SO-101 hardware
 
 ## Supported hardware
 
@@ -37,7 +37,7 @@ If you already calibrated your SO-101 with LeRobot, point a local RUA profile
 at its calibration ID and serial port. For a new arm, follow the
 [SO-101 calibration guide](so101-calibration.md).
 
-Every physical arm needs its own serial port, LeRobot calibration and verified
+Each physical SO-101 needs its own serial port, LeRobot calibration and verified
 model mapping. The bundled profile provides starting values, not a calibration
 or universal servo tune. Keep the arm supported with torque off during setup,
 and keep a physical power cutoff accessible.

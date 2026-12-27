@@ -190,12 +190,36 @@ impl RobotTools {
         Ok(self)
     }
 
+    /// Choose the groups for standalone controls as well as any enabled job tool.
+    ///
+    /// # Errors
+    /// The selected groups are invalid for an enabled job.
+    pub fn with_scope(
+        mut self,
+        scope: hebbian_contracts::JobScope,
+    ) -> std::result::Result<Self, String> {
+        if self
+            .capabilities
+            .iter()
+            .any(|tool| tool.operation() == RobotToolOperation::StartJob)
+        {
+            let actions = std::mem::take(&mut self.job.actions);
+            return self.with_job(JobToolConfiguration { scope, actions });
+        }
+        self.job.scope = scope;
+        Ok(self)
+    }
+
     /// Select independently available tools, including standalone operations.
     #[must_use]
     pub fn with_operations(mut self, operations: &BTreeSet<RobotToolOperation>) -> Self {
         self.capabilities = hebbian_contracts::all_robot_tool_capabilities()
             .into_iter()
-            .filter(|capability| operations.contains(&capability.operation()))
+            .filter(|capability| {
+                let operation = capability.operation();
+                operations.contains(&operation)
+                    && (operation != RobotToolOperation::StartJob || self.job.validate().is_ok())
+            })
             .map(|capability| match capability {
                 hebbian_contracts::RobotToolCapability::Job(_) => {
                     hebbian_contracts::RobotToolCapability::Job(self.job.clone())
@@ -253,14 +277,14 @@ impl RobotTools {
     pub fn definitions(&self) -> Vec<RobotToolDefinition> {
         self.capabilities
             .iter()
-            .map(|capability| {
+            .filter_map(|capability| {
                 let mut definition = capability
-                    .definition()
-                    .expect("validated job configuration");
+                    .definition_for(&self.job.scope)
+                    .expect("validated job configuration")?;
                 if let Some(description) = self.descriptions.get(definition.name) {
                     definition.description.clone_from(description);
                 }
-                definition
+                Some(definition)
             })
             .collect()
     }
@@ -311,10 +335,13 @@ impl RobotTools {
         };
         let server = &self.server;
         let answer = match operation {
-            ToolOperation::PosePreviews { poses } => ToolOperationAnswer::PosePreviews {
+            ToolOperation::PosePreviews {
+                control_group,
+                poses,
+            } => ToolOperationAnswer::PosePreviews {
                 results: server
                     .preview_pose_candidates(
-                        &self.control_group,
+                        &control_group,
                         poses.into_iter().map(|pose| (None, pose)).collect(),
                     )
                     .await?,
@@ -593,7 +620,7 @@ impl RobotTools {
     fn parse_operation(
         &self,
         name: &str,
-        arguments: Value,
+        mut arguments: Value,
     ) -> std::result::Result<ToolOperation, String> {
         fn parse<T: serde::de::DeserializeOwned>(value: Value) -> std::result::Result<T, String> {
             serde_json::from_value(value).map_err(|error| error.to_string())
@@ -604,8 +631,11 @@ impl RobotTools {
             .iter()
             .find(|capability| capability.name() == name)
             .ok_or_else(|| format!("Tool {name} is not available"))?;
+        let selected = capability.take_control_group(&self.job.scope, &mut arguments)?;
+        let control_group = || selected.unwrap_or_else(|| self.control_group.clone());
         Ok(match capability {
             RobotToolCapability::PreviewPose => ToolOperation::PosePreviews {
+                control_group: control_group(),
                 poses: parse::<PreviewPoseArguments>(arguments)?
                     .poses
                     .into_iter()
@@ -625,13 +655,13 @@ impl RobotTools {
             RobotToolCapability::Stop => {
                 let _: StopArguments = parse(arguments)?;
                 ToolOperation::Stop {
-                    control_group: self.control_group.clone(),
+                    control_group: control_group(),
                 }
             }
             RobotToolCapability::Rehome => {
                 let _: StopArguments = parse(arguments)?;
                 ToolOperation::Rehome {
-                    control_group: self.control_group.clone(),
+                    control_group: control_group(),
                 }
             }
             RobotToolCapability::Observe => {

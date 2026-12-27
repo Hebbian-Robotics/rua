@@ -24,7 +24,7 @@ Choose the startup instructions for your calibration. For a first check
 without LiveKit or FFmpeg, use the [local snapshots option](install-from-source.md#choose-camera-and-recording-options).
 
 - **RUA setup** — [Start the server](install-from-source.md#start-the-server) with automatic arm discovery.
-- **LeRobot** — [Create a profile and start the server with it](hardware.md#use-an-existing-lerobot-calibration).
+- **LeRobot** — [Create a profile and start the server with it](so101-hardware.md#use-an-existing-lerobot-calibration).
 
 1. From the checkout root in a second terminal, run `pnpm start:viewer`.
    Manual control needs no model key.

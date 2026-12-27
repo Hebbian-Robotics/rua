@@ -100,6 +100,7 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
                 "measured_joint_velocities": [0.5],
                 "fixed_joint_origins": [],
                 "measured_joint_efforts": [0.42],
+                "contacts": {"thumb": True, "index": False},
                 "interlocks": [{"kind": "control_group_disconnected"}],
                 "fault": "test fault",
                 "revision": 4,
@@ -132,6 +133,8 @@ def test_observation_summary_preserves_interlocks_cameras_and_recovery_context()
     assert "control_group_disconnected" in summary.text
     assert "measured_joint_velocities" not in summary.text
     assert "measured_joint_efforts" not in summary.text
+    assert '"thumb":true' in summary.text
+    assert '"index":false' in summary.text
     assert "test fault" in summary.text
     assert "Recovered connection" in summary.text
     assert "Optional cameras unavailable: wrist" in summary.text

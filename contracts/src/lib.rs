@@ -3,10 +3,12 @@
 //! The default build re-exports all types at the crate root.
 
 mod controller;
+mod names;
 mod time;
 mod units;
 
 pub use controller::*;
+pub use names::*;
 pub use time::*;
 pub use units::*;
 

@@ -80,7 +80,7 @@ reusing calibration.
 
 For a new arm, keep it supported with torque off and the server stopped.
 [Calibrate the arm](so101-calibration.md) and verify the servo settings.
-To supply your own port and calibration ID, [use a LeRobot profile](hardware.md#use-an-existing-lerobot-calibration).
+To supply your own port and calibration ID, [use a LeRobot profile](so101-hardware.md#use-an-existing-lerobot-calibration).
 
 #### Check the model before enabling
 

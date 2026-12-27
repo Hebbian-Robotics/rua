@@ -198,11 +198,7 @@ pub(super) fn configured_control_group(
     }
     if let Some(base_pose) = control_group.base_pose {
         ensure!(
-            base_pose
-                .position_meters
-                .iter()
-                .all(|coordinate| coordinate.is_finite())
-                && base_pose.yaw_radians.is_finite(),
+            base_pose.is_finite(),
             "Control group {name} needs a finite base pose"
         );
         input.base_pose = Some(base_pose);

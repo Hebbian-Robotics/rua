@@ -59,6 +59,9 @@ pub struct ObservationSample<Vector = Vec<f64>> {
     pub positions_radians: Vector,
     pub velocities_radians_per_second: Vector,
     pub efforts: Vector,
+    /// Named contact sensors in this measurement. An absent sensor has no reading.
+    #[serde(default, skip_serializing_if = "crate::ContactStates::is_empty")]
+    pub contacts: crate::ContactStates,
     pub gripper_radians: Option<f64>,
 }
 

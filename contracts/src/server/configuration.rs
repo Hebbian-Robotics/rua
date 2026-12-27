@@ -270,8 +270,7 @@ impl GroupConfiguration {
                 return Err(format!("More than one control group uses adapter {serial}"));
             }
             if let Some(pose) = binding.base_pose
-                && (!pose.position_meters.into_iter().all(f64::is_finite)
-                    || !pose.yaw_radians.is_finite())
+                && !pose.is_finite()
             {
                 return Err(format!("Control group {name} needs a finite base pose"));
             }

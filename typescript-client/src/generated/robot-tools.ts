@@ -743,6 +743,7 @@ export const modelResponseFields = {
     "revision",
     "sampled_unix_nano",
     "measured_joints",
+    "contacts",
     "tool",
     "gripper_opening",
   ],

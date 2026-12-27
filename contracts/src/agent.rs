@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use crate::{
     ControlGroupCommand, DEGREES_PER_RADIAN, JobStep, METRES_PER_MILLIMETRE, MILLIMETRES_PER_METRE,
-    PreviewPose, RADIANS_PER_DEGREE,
+    MoveGoal, PlantAccess, PreviewPose, RADIANS_PER_DEGREE, RobotControlGroupCapabilities,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,10 +21,28 @@ pub enum JobAction {
     Gripper,
 }
 
+/// Server-reported capabilities, optionally narrowed for this job.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobTarget {
+    pub capabilities: RobotControlGroupCapabilities,
+    pub actions: Option<BTreeSet<JobAction>>,
+}
+
+impl From<RobotControlGroupCapabilities> for JobTarget {
+    fn from(capabilities: RobotControlGroupCapabilities) -> Self {
+        Self {
+            capabilities,
+            actions: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum JobScope {
-    SingleControlGroup,
+    SingleControlGroup(Option<JobTarget>),
     NamedControlGroups(Vec<String>),
+    NamedTargets(BTreeMap<String, JobTarget>),
     /// The server checks the control group names, for a tool that serves several robots.
     AnyControlGroup,
 }
@@ -38,15 +56,139 @@ pub struct JobToolConfiguration {
 impl Default for JobToolConfiguration {
     fn default() -> Self {
         Self {
-            scope: JobScope::SingleControlGroup,
+            scope: JobScope::SingleControlGroup(None),
             actions: BTreeSet::from([JobAction::Pose, JobAction::Joints, JobAction::Gripper]),
         }
     }
 }
 
+struct JobPermissions<'a> {
+    actions: BTreeSet<JobAction>,
+    joint_names: Option<&'a [String]>,
+    supports_joint_moves: bool,
+}
+
+impl JobPermissions<'_> {
+    fn has_motion(&self) -> bool {
+        self.actions.contains(&JobAction::Pose) || self.actions.contains(&JobAction::Joints)
+    }
+
+    fn allows_planned_moves(&self) -> bool {
+        self.supports_joint_moves && self.has_motion()
+    }
+
+    fn validate_action(&self, group: &str, action: &ControlGroupCommand) -> Result<(), String> {
+        if matches!(action, ControlGroupCommand::Rehome) {
+            return Err("Use the dedicated rehome tool to restore the saved pose".into());
+        }
+        if !self.actions.contains(&JobAction::Gripper)
+            && (action.gripper_opening().is_some()
+                || matches!(action, ControlGroupCommand::Move { waypoints, .. }
+                    if waypoints.iter().any(|point| point.gripper_opening.is_some())))
+        {
+            return Err(format!("Gripper motion is not available for {group}"));
+        }
+        let ControlGroupCommand::Move {
+            goal,
+            waypoints,
+            at_seconds,
+            max_joint_acceleration,
+            max_joint_jerk,
+            ..
+        } = action
+        else {
+            return Ok(());
+        };
+        if !self.allows_planned_moves()
+            && (!waypoints.is_empty()
+                || at_seconds.is_some()
+                || max_joint_acceleration.is_some()
+                || max_joint_jerk.is_some())
+        {
+            return Err(format!(
+                "Waypoints, timing, acceleration and jerk require a planned move for {group}"
+            ));
+        }
+        for goal in std::iter::once(goal).chain(waypoints.iter().map(|point| &point.at)) {
+            let required_action = match goal {
+                MoveGoal::Pose { .. } => JobAction::Pose,
+                MoveGoal::Joints { .. } => JobAction::Joints,
+            };
+            if !self.actions.contains(&required_action) {
+                return Err(format!(
+                    "{required_action:?} motion is not available for {group}"
+                ));
+            }
+            if let MoveGoal::Joints { joints } = goal
+                && let Some(names) = self.joint_names
+                && joints.len() != names.len()
+            {
+                return Err(format!(
+                    "Control group {group} expects one angle per joint ({})",
+                    names.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl JobToolConfiguration {
+    fn permissions<'a>(&self, target: Option<&'a JobTarget>) -> JobPermissions<'a> {
+        let capabilities = target.map(|target| &target.capabilities);
+        let mut actions = self.actions.clone();
+        if let Some(target) = target {
+            actions.retain(|action| {
+                target
+                    .actions
+                    .as_ref()
+                    .is_none_or(|enabled| enabled.contains(action))
+                    && match action {
+                        JobAction::Pose => target.capabilities.supports_pose_moves,
+                        JobAction::Joints => target.capabilities.supports_joint_moves,
+                        JobAction::Gripper => {
+                            target.capabilities.gripper_access == Some(PlantAccess::Commandable)
+                        }
+                    }
+            });
+        }
+        JobPermissions {
+            actions,
+            joint_names: capabilities.map(|group| group.joint_names.as_slice()),
+            supports_joint_moves: capabilities.is_none_or(|group| group.supports_joint_moves),
+        }
+    }
+
+    fn default_permissions(&self) -> JobPermissions<'_> {
+        self.permissions(match &self.scope {
+            JobScope::SingleControlGroup(target) => target.as_ref(),
+            JobScope::NamedControlGroups(_)
+            | JobScope::NamedTargets(_)
+            | JobScope::AnyControlGroup => None,
+        })
+    }
+
+    fn named_permissions(&self) -> Option<BTreeMap<&str, JobPermissions<'_>>> {
+        match &self.scope {
+            JobScope::NamedControlGroups(groups) => Some(
+                groups
+                    .iter()
+                    .map(|group| (group.as_str(), self.permissions(None)))
+                    .collect(),
+            ),
+            JobScope::NamedTargets(targets) => Some(
+                targets
+                    .iter()
+                    .filter(|(_, target)| target.capabilities.supports_motion())
+                    .map(|(group, target)| (group.as_str(), self.permissions(Some(target))))
+                    .collect(),
+            ),
+            JobScope::SingleControlGroup(_) | JobScope::AnyControlGroup => None,
+        }
+    }
+
     /// # Errors
-    /// No action is enabled, or named control groups are empty, blank, or repeated.
+    /// Group names or joint counts are invalid, or a group has no enabled action.
     pub fn validate(&self) -> Result<(), String> {
         if self.actions.is_empty() {
             return Err("A job needs at least one available action".into());
@@ -57,6 +199,44 @@ impl JobToolConfiguration {
                 || control_groups.iter().collect::<BTreeSet<_>>().len() != control_groups.len())
         {
             return Err("Control group names must be nonempty and unique".into());
+        }
+        let validate_target = |group: &str, target: &JobTarget| {
+            let permissions = self.permissions(Some(target));
+            if permissions.actions.is_empty() {
+                return Err(format!(
+                    "Control group {group} has no available job actions"
+                ));
+            }
+            if permissions.actions.contains(&JobAction::Joints)
+                && (target.capabilities.joint_count == 0
+                    || target.capabilities.joint_count != target.capabilities.joint_names.len())
+            {
+                return Err(format!(
+                    "Control group {group} reported an inconsistent joint count"
+                ));
+            }
+            Ok(())
+        };
+        match &self.scope {
+            JobScope::SingleControlGroup(Some(target)) => validate_target("selected", target)?,
+            JobScope::NamedTargets(targets) => {
+                if targets.keys().any(String::is_empty) {
+                    return Err("Control group names must be nonempty".into());
+                }
+                let mut available = targets
+                    .iter()
+                    .filter(|(_, target)| target.capabilities.supports_motion())
+                    .peekable();
+                if available.peek().is_none() {
+                    return Err("A job needs at least one commandable control group".into());
+                }
+                for (group, target) in available {
+                    validate_target(group, target)?;
+                }
+            }
+            JobScope::SingleControlGroup(None)
+            | JobScope::NamedControlGroups(_)
+            | JobScope::AnyControlGroup => {}
         }
         Ok(())
     }
@@ -277,6 +457,7 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
         "revision",
         "sampled_unix_nano",
         "measured_joints",
+        "contacts",
         "tool",
         "gripper_opening",
     ],
@@ -585,23 +766,30 @@ pub fn robot_tool_catalog() -> Vec<RobotToolDefinition> {
 }
 
 fn job_description(configuration: &JobToolConfiguration) -> String {
-    let has_motion = configuration.actions.contains(&JobAction::Pose)
-        || configuration.actions.contains(&JobAction::Joints);
-    let has_gripper = configuration.actions.contains(&JobAction::Gripper);
+    let permissions = match &configuration.scope {
+        JobScope::NamedTargets(targets) => targets
+            .values()
+            .map(|target| configuration.permissions(Some(target)))
+            .collect(),
+        JobScope::NamedControlGroups(_)
+        | JobScope::SingleControlGroup(_)
+        | JobScope::AnyControlGroup => vec![configuration.default_permissions()],
+    };
     let mut description = String::from("Run steps in order, waiting for each to finish. ");
-    if has_motion {
+    if permissions.iter().any(JobPermissions::allows_planned_moves) {
         description.push_str("A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. ");
-        if matches!(
-            configuration.scope,
-            JobScope::NamedControlGroups(_) | JobScope::AnyControlGroup
-        ) {
+        if !matches!(configuration.scope, JobScope::SingleControlGroup(_)) {
             description.push_str(
                 "Waypoints, timing, and per-move acceleration or jerk require a single-group step. ",
             );
         }
-        if has_gripper {
+        if permissions.iter().any(|group| {
+            group.allows_planned_moves() && group.actions.contains(&JobAction::Gripper)
+        }) {
             description.push_str("A waypoint gripper_opening starts at that crossing. ");
         }
+    }
+    if permissions.iter().any(JobPermissions::has_motion) {
         description.push_str("A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.");
     } else {
         description.push_str("A refusal or incomplete action ends the job; earlier steps may already have run. Contact does not confirm a grasp.");
@@ -620,6 +808,85 @@ impl RobotToolCapability {
             Self::Stop => "stop",
             Self::Observe => "observe_robot",
         }
+    }
+
+    fn standalone_groups<'a>(&self, scope: &'a JobScope) -> Option<Vec<&'a str>> {
+        if matches!(self, Self::Job(_) | Self::Observe) {
+            return None;
+        }
+        let available = |group: &RobotControlGroupCapabilities| match self {
+            Self::PreviewPose => group.supports_pose_moves,
+            Self::Rehome => group.supports_joint_moves,
+            Self::Stop => group.supports_motion(),
+            Self::Job(_) | Self::Observe => true,
+        };
+        match scope {
+            JobScope::SingleControlGroup(Some(target)) if !available(&target.capabilities) => {
+                Some(Vec::new())
+            }
+            JobScope::NamedTargets(targets) => Some(
+                targets
+                    .iter()
+                    .filter(|(_, target)| available(&target.capabilities))
+                    .map(|(name, _)| name.as_str())
+                    .collect(),
+            ),
+            JobScope::NamedControlGroups(names) => Some(names.iter().map(String::as_str).collect()),
+            JobScope::SingleControlGroup(_) | JobScope::AnyControlGroup => None,
+        }
+    }
+
+    /// Include only groups that can execute this operation.
+    ///
+    /// # Errors
+    /// The job configuration or generated arguments are invalid.
+    pub fn definition_for(&self, scope: &JobScope) -> Result<Option<RobotToolDefinition>, String> {
+        let mut definition = self.definition()?;
+        if let Some(names) = self.standalone_groups(scope) {
+            if names.is_empty() {
+                return Ok(None);
+            }
+            definition.parameters["properties"]["control_group"] =
+                json!({"type":"string","enum": names});
+            let required = definition
+                .parameters
+                .as_object_mut()
+                .ok_or("Expected tool parameters")?
+                .entry("required")
+                .or_insert_with(|| json!([]));
+            required
+                .as_array_mut()
+                .ok_or("Expected required fields")?
+                .push(json!("control_group"));
+        }
+        Ok(Some(definition))
+    }
+
+    /// Extract the selected group before decoding the operation's remaining arguments.
+    ///
+    /// # Errors
+    /// The caller omitted a required group or selected an unavailable group.
+    pub fn take_control_group(
+        &self,
+        scope: &JobScope,
+        arguments: &mut Value,
+    ) -> Result<Option<String>, String> {
+        let Some(groups) = self.standalone_groups(scope) else {
+            return Ok(None);
+        };
+        let Some(Value::String(name)) = arguments
+            .as_object_mut()
+            .and_then(|fields| fields.remove("control_group"))
+        else {
+            return Err(format!("{} requires a control_group", self.name()));
+        };
+        if !groups.contains(&name.as_str()) {
+            return Err(format!(
+                "Control group {name} is not available for {}",
+                self.name()
+            ));
+        }
+        Ok(Some(name))
     }
 
     /// Build the model-facing definition with the selected job configuration.
@@ -702,15 +969,21 @@ fn inline_schema(value: &Value, definitions: &Value) -> Value {
     clippy::expect_used,
     reason = "Pose and joint schemas define the two goal variants."
 )]
-fn select_goal_variants(goal: &mut Value, configuration: &JobToolConfiguration) {
+fn select_goal_variants(goal: &mut Value, permissions: &JobPermissions<'_>) {
     let mut variants = goal["oneOf"].as_array().expect("goal variants").clone();
-    variants.retain(|variant| {
-        let capability = if variant["properties"].get("joints_degrees").is_some() {
-            JobAction::Joints
-        } else {
-            JobAction::Pose
+    variants.retain_mut(|variant| {
+        let Some(angles) = variant["properties"].get_mut("joints_degrees") else {
+            return permissions.actions.contains(&JobAction::Pose);
         };
-        configuration.actions.contains(&capability)
+        if let Some(names) = permissions.joint_names {
+            angles["minItems"] = json!(names.len());
+            angles["maxItems"] = json!(names.len());
+            angles["description"] = json!(format!(
+                "Use absolute angles in degrees in the listed joint order ({}).",
+                names.join(", ")
+            ));
+        }
+        permissions.actions.contains(&JobAction::Joints)
     });
     *goal = if variants.len() == 1 {
         variants.remove(0)
@@ -719,21 +992,7 @@ fn select_goal_variants(goal: &mut Value, configuration: &JobToolConfiguration) 
     };
 }
 
-/// Compose the model's job schema without exposing unused actions or control group selectors.
-///
-/// # Errors
-/// The configuration is invalid or the generated server schema lacks a selected action.
-pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, String> {
-    configuration.validate()?;
-    let source = model_arguments::<ControlGroupCommand>();
-    let variants = inline_schema(&source, &source["$defs"]);
-    let mut action = variants["oneOf"]
-        .as_array()
-        .ok_or("control group action variants")?
-        .iter()
-        .find(|variant| variant["properties"].get("goal").is_some())
-        .ok_or("move action")?
-        .clone();
+fn job_action_schema(mut action: Value, permissions: &JobPermissions<'_>) -> Result<Value, String> {
     // WHY: The command enum describes every action, including rehome.
     // The tool description already covers the actions selected for this job.
     let action_fields = action.as_object_mut().ok_or("move action schema")?;
@@ -742,15 +1001,17 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
     let properties = action["properties"]
         .as_object_mut()
         .ok_or("action properties")?;
-    if configuration.actions.contains(&JobAction::Pose)
-        || configuration.actions.contains(&JobAction::Joints)
-    {
+    if permissions.has_motion() {
         let goal = properties.get_mut("goal").ok_or("goal schema")?;
-        select_goal_variants(goal, configuration);
+        select_goal_variants(goal, permissions);
     } else {
         properties.remove("goal");
+    }
+    if !permissions.allows_planned_moves() {
         properties.remove("waypoints");
         properties.remove("at_seconds");
+        properties.remove("max_joint_acceleration_degrees_per_second_squared");
+        properties.remove("max_joint_jerk_degrees_per_second_cubed");
     }
     if let Some(points) = properties.get_mut("waypoints") {
         let fields = points["items"]["properties"]
@@ -758,13 +1019,13 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
             .ok_or("waypoint fields")?;
         select_goal_variants(
             fields.get_mut("at").ok_or("waypoint configuration")?,
-            configuration,
+            permissions,
         );
-        if !configuration.actions.contains(&JobAction::Gripper) {
+        if !permissions.actions.contains(&JobAction::Gripper) {
             fields.remove("gripper_opening");
         }
     }
-    if configuration.actions.contains(&JobAction::Gripper) {
+    if permissions.actions.contains(&JobAction::Gripper) {
         let opening = properties
             .get_mut("gripper_opening")
             .ok_or("opening schema")?;
@@ -787,18 +1048,48 @@ pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, St
         })
         .collect();
     action["anyOf"] = json!(required_actions);
-    let step = match &configuration.scope {
-        JobScope::SingleControlGroup => action,
-        JobScope::NamedControlGroups(control_groups) => json!({
+    Ok(action)
+}
+
+/// Compose the model's job schema without exposing unused actions or control group selectors.
+///
+/// # Errors
+/// The configuration is invalid or the generated server schema lacks a selected action.
+pub fn job_tool_schema(configuration: &JobToolConfiguration) -> Result<Value, String> {
+    configuration.validate()?;
+    let source = model_arguments::<ControlGroupCommand>();
+    let variants = inline_schema(&source, &source["$defs"]);
+    let template = variants["oneOf"]
+        .as_array()
+        .ok_or("control group action variants")?
+        .iter()
+        .find(|variant| variant["properties"].get("goal").is_some())
+        .ok_or("move action")?
+        .clone();
+    let step = if let Some(groups) = configuration.named_permissions() {
+        let mut properties = serde_json::Map::new();
+        for (name, permissions) in groups {
+            properties.insert(
+                name.to_owned(),
+                job_action_schema(template.clone(), &permissions)?,
+            );
+        }
+        json!({
             "type": "object", "additionalProperties": false, "required": ["control_groups"],
             "properties": {"control_groups": {"type": "object", "minProperties": 1, "additionalProperties": false,
-                "properties": control_groups.iter().map(|control_group| (control_group.clone(), action.clone())).collect::<serde_json::Map<_,_>>()}}
-        }),
-        JobScope::AnyControlGroup => json!({
-            "type": "object", "additionalProperties": false, "required": ["control_groups"],
-            "properties": {"control_groups": {"type": "object", "minProperties": 1, "additionalProperties": action,
-                "description": "The action for each control group, keyed by control group name."}}
-        }),
+                "properties": properties}}
+        })
+    } else {
+        let action = job_action_schema(template, &configuration.default_permissions())?;
+        if matches!(configuration.scope, JobScope::SingleControlGroup(_)) {
+            action
+        } else {
+            json!({
+                "type": "object", "additionalProperties": false, "required": ["control_groups"],
+                "properties": {"control_groups": {"type": "object", "minProperties": 1, "additionalProperties": action,
+                    "description": "The action for each control group, keyed by control group name."}}
+            })
+        }
     };
     Ok(
         json!({"type": "object", "additionalProperties": false, "required": ["steps", "purpose"],
@@ -854,7 +1145,7 @@ pub fn parse_job_tool_arguments(
         tag_job_actions(steps);
     }
     let job = match &configuration.scope {
-        JobScope::SingleControlGroup => {
+        JobScope::SingleControlGroup(_) => {
             let arguments = serde_json::from_value::<SingleControlGroupJobArguments>(arguments)
                 .map_err(|error| error.to_string())?;
             JobArguments {
@@ -866,7 +1157,7 @@ pub fn parse_job_tool_arguments(
                     .collect(),
             }
         }
-        JobScope::NamedControlGroups(_) | JobScope::AnyControlGroup => {
+        JobScope::NamedControlGroups(_) | JobScope::NamedTargets(_) | JobScope::AnyControlGroup => {
             serde_json::from_value::<JobArguments>(arguments).map_err(|error| error.to_string())?
         }
     };
@@ -877,48 +1168,20 @@ pub fn parse_job_tool_arguments(
     if steps.is_empty() {
         return Err("A job needs at least one step".into());
     }
+    let named = configuration.named_permissions();
+    let default_permissions = configuration.default_permissions();
     for step in steps {
         if step.control_groups.is_empty() {
             return Err("A step needs at least one control group".into());
         }
         for (control_group, action) in &step.control_groups {
-            if let JobScope::NamedControlGroups(control_groups) = &configuration.scope
-                && !control_groups.contains(control_group)
-            {
-                return Err(format!(
-                    "Control group {control_group} is not available in this job"
-                ));
-            }
-            if matches!(action, crate::ControlGroupCommand::Rehome) {
-                return Err("Use the dedicated rehome tool to restore the saved pose".into());
-            }
-            if let crate::ControlGroupCommand::Move { waypoints, .. } = action {
-                for point in waypoints {
-                    let capability = match point.at {
-                        crate::MoveGoal::Joints { .. } => JobAction::Joints,
-                        crate::MoveGoal::Pose { .. } => JobAction::Pose,
-                    };
-                    if !configuration.actions.contains(&capability)
-                        || (point.gripper_opening.is_some()
-                            && !configuration.actions.contains(&JobAction::Gripper))
-                    {
-                        return Err(
-                            "This waypoint action is not available in the configured job".into(),
-                        );
-                    }
-                }
-            }
-            let movement_capability = action.goal().map(|goal| match goal {
-                crate::MoveGoal::Pose { .. } => JobAction::Pose,
-                crate::MoveGoal::Joints { .. } => JobAction::Joints,
-            });
-            if movement_capability
-                .is_some_and(|capability| !configuration.actions.contains(&capability))
-                || (action.gripper_opening().is_some()
-                    && !configuration.actions.contains(&JobAction::Gripper))
-            {
-                return Err("This action is not available in the configured job".into());
-            }
+            let permissions = match &named {
+                Some(groups) => groups.get(control_group.as_str()).ok_or_else(|| {
+                    format!("Control group {control_group} is not available in this job")
+                })?,
+                None => &default_permissions,
+            };
+            permissions.validate_action(control_group, action)?;
         }
     }
     Ok(job)
@@ -931,7 +1194,7 @@ mod sequence_configuration_tests {
     #[test]
     fn sequence_description_matches_available_actions_and_scope() {
         let single = RobotToolCapability::Job(JobToolConfiguration {
-            scope: JobScope::SingleControlGroup,
+            scope: JobScope::SingleControlGroup(None),
             actions: BTreeSet::from([JobAction::Pose]),
         })
         .definition()
@@ -956,7 +1219,7 @@ mod sequence_configuration_tests {
         assert!(named.description.contains("gripper_opening"));
 
         let gripper_only = RobotToolCapability::Job(JobToolConfiguration {
-            scope: JobScope::SingleControlGroup,
+            scope: JobScope::SingleControlGroup(None),
             actions: BTreeSet::from([JobAction::Gripper]),
         })
         .definition()
@@ -967,6 +1230,73 @@ mod sequence_configuration_tests {
                 .description
                 .contains("does not confirm a grasp")
         );
+    }
+
+    #[test]
+    fn heterogeneous_groups_limit_goals_and_waypoints_to_their_own_capabilities() {
+        let turntable = RobotControlGroupCapabilities {
+            profile: None,
+            description: None,
+            effort_unit: None,
+            joint_names: vec!["rotation".into()],
+            joint_count: 1,
+            supports_joint_moves: true,
+            supports_pose_moves: false,
+            gripper_access: Some(PlantAccess::ObservationOnly),
+        };
+        let policy = RobotControlGroupCapabilities {
+            supports_joint_moves: false,
+            supports_pose_moves: true,
+            gripper_access: Some(PlantAccess::Commandable),
+            ..turntable.clone()
+        };
+        let configuration = JobToolConfiguration {
+            scope: JobScope::NamedTargets(BTreeMap::from([
+                ("table".into(), turntable.into()),
+                ("arm".into(), policy.into()),
+            ])),
+            ..JobToolConfiguration::default()
+        };
+        let schema = job_tool_schema(&configuration).unwrap();
+        let groups =
+            &schema["properties"]["steps"]["items"]["properties"]["control_groups"]["properties"];
+        let table = &groups["table"]["properties"];
+        let waypoint = &table["waypoints"]["items"]["properties"];
+        for goal in [&table["goal"], &waypoint["at"]] {
+            let angles = &goal["properties"]["joints_degrees"];
+            assert_eq!(angles["minItems"], 1);
+            assert_eq!(angles["maxItems"], 1);
+            assert!(angles["description"].as_str().unwrap().contains("rotation"));
+        }
+        assert!(waypoint.get("gripper_opening").is_none());
+        let arm = &groups["arm"]["properties"];
+        assert!(arm.get("waypoints").is_none());
+        assert!(arm.get("at_seconds").is_none());
+        assert!(arm["goal"]["properties"].get("position_mm").is_some());
+        let parse = |groups| {
+            parse_job_tool_arguments(
+                json!({"purpose":"rotate", "steps":[{"control_groups":groups}]}),
+                &configuration,
+                "arm",
+            )
+        };
+        let rotation = json!({"kind":"joints","joints":[0.1]});
+        let wrong_length = json!({"kind":"joints","joints":[0.1,0.2]});
+        let pose = json!({"kind":"pose","position":[0,0,0],
+            "orientation":{"kind":"quaternion","quaternion":[0,0,0,1]}});
+        parse(json!({"table":{"goal":rotation},"arm":{"goal":pose,"gripper_opening":0.5}}))
+            .unwrap();
+        for groups in [
+            json!({"table":{"goal":wrong_length}}),
+            json!({"table":{"goal":rotation,"waypoints":[{"at":wrong_length}]}}),
+            json!({"table":{"goal":rotation,"waypoints":[{"at":pose}]}}),
+            json!({"table":{"goal":rotation,"waypoints":[{"at":rotation,"gripper_opening":0.2}]}}),
+            json!({"table":{"gripper_opening":0.2}}),
+            json!({"arm":{"goal":pose,"at_seconds":1}}),
+            json!({"arm":{"goal":rotation}}),
+        ] {
+            assert!(parse(groups).is_err());
+        }
     }
 
     #[test]
@@ -990,7 +1320,7 @@ mod sequence_configuration_tests {
     #[test]
     fn a_single_arm_pose_gripper_interface_has_no_joint_or_arm_choices_and_rejects_them() {
         let configuration = JobToolConfiguration {
-            scope: JobScope::SingleControlGroup,
+            scope: JobScope::SingleControlGroup(None),
             actions: BTreeSet::from([JobAction::Pose, JobAction::Gripper]),
         };
         let schema = job_tool_schema(&configuration).unwrap();

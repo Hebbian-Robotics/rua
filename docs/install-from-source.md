@@ -89,7 +89,7 @@ examples or `record=False` in Python.
 ### Start with a registered arm
 
 The following command builds the server and discovers a registered SO-101.
-For a [LeRobot profile](hardware.md#use-an-existing-lerobot-calibration), use
+For a [LeRobot profile](so101-hardware.md#use-an-existing-lerobot-calibration), use
 the command with `--config` in that guide instead.
 
 ```sh

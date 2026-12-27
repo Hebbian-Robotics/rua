@@ -59,7 +59,7 @@ and restart the server and MuJoCo. Pass `--control-group left` or
 ## Run an ONNX policy
 
 The [policy profile](../examples/mujoco_sim/profiles/policy.toml) selects the
-single-arm fixture and the [SO-101 policy adapter](hardware.md#learned-policies).
+single-arm fixture and the [SO-101 policy adapter](so101-hardware.md#learned-policies).
 Place a compatible model at `.cache/so101-policy-assets/policy.onnx` in the
 checkout, as configured in [the policy settings](https://github.com/Hebbian-Robotics/so101/blob/main/rua/profiles/so101-policy-settings.toml).
 Supply the path to your ONNX Runtime shared library.

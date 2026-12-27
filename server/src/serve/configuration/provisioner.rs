@@ -52,7 +52,7 @@ struct ExclusiveControllerResources {
 }
 
 pub(super) enum ControlGroupDefinitionSource<'a> {
-    Provisioned(&'a BTreeMap<hebbian_contracts::Identifier, ProvisionedControlGroup>),
+    Provisioned,
     Discovered(&'a RobotProfile),
 }
 
@@ -98,14 +98,10 @@ impl Provisioner {
         name: &str,
         provisioning: &ControllerProvisioning,
     ) -> anyhow::Result<Vec<ConfiguredControlGroup>> {
-        provisioning
-            .validate()
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("Controller {name}"))?;
         let (control_groups, _) = self.prepare_control_groups(
             name,
             provisioning,
-            &ControlGroupDefinitionSource::Provisioned(&provisioning.control_groups),
+            &ControlGroupDefinitionSource::Provisioned,
         )?;
         Ok(control_groups)
     }
@@ -130,7 +126,7 @@ impl Provisioner {
         };
         let configured = self
             .control_groups(
-                name,
+                provisioning,
                 control_groups,
                 &plant,
                 &registered,
@@ -156,12 +152,6 @@ impl Provisioner {
         provisioning: &ControllerProvisioning,
         control_groups: &ControlGroupDefinitionSource<'_>,
     ) -> anyhow::Result<Template> {
-        if let ControlGroupDefinitionSource::Provisioned(_) = control_groups {
-            provisioning
-                .validate()
-                .map_err(anyhow::Error::msg)
-                .with_context(|| format!("Controller {name}"))?;
-        }
         let (configured, registered) =
             self.prepare_control_groups(name, provisioning, control_groups)?;
         let storage_id = provisioning
@@ -203,7 +193,7 @@ impl Provisioner {
 
     fn control_groups(
         &self,
-        name: &str,
+        provisioning: &ControllerProvisioning,
         control_groups: &ControlGroupDefinitionSource<'_>,
         plant: &ControlGroupPlant,
         registered: &RegisteredControlGroupBuilder,
@@ -224,7 +214,7 @@ impl Provisioner {
                     directory,
                     trace_directory,
                 )
-                .with_context(|| format!("Controller {name}, control group {control_group_name}"))
+                .with_context(|| format!("Control group {control_group_name}"))
             };
         match control_groups {
             ControlGroupDefinitionSource::Discovered(profile) => profile
@@ -242,30 +232,42 @@ impl Provisioner {
                     configured(control_group_name, &control_group, Some(*profile))
                 })
                 .collect(),
-            ControlGroupDefinitionSource::Provisioned(control_groups) => control_groups
-                .iter()
-                .map(|(control_group_name, control_group)| match control_group {
-                    ProvisionedControlGroup::Registered { serial, base_pose } => {
-                        registered.build(control_group_name.as_str(), serial, *base_pose, directory)
-                    }
-                    ProvisionedControlGroup::Profile {
-                        profile,
-                        profile_control_group,
-                        mirror_serial,
-                        base_pose,
-                    } => {
-                        let control_group = ControlGroupResolutionInput {
-                            profile: profile.clone(),
-                            profile_control_group: profile_control_group.clone(),
-                            so101_serial: None,
-                            base_pose: *base_pose,
-                            mirror_so101_serial: mirror_serial.as_ref().map(ToString::to_string),
-                            so101_config_directory: None,
-                        };
-                        configured(control_group_name.as_str(), &control_group, None)
-                    }
-                })
-                .collect(),
+            ControlGroupDefinitionSource::Provisioned => {
+                let poses = provisioning
+                    .resolved_base_poses(None)
+                    .map_err(anyhow::Error::msg)?;
+                provisioning
+                    .control_groups
+                    .iter()
+                    .map(|(name, control_group)| {
+                        let name = name.as_str();
+                        let base_pose = poses.get(name).copied();
+                        match control_group {
+                            ProvisionedControlGroup::Registered { serial, .. } => {
+                                registered.build(name, serial, base_pose, directory)
+                            }
+                            ProvisionedControlGroup::Profile {
+                                profile,
+                                profile_control_group,
+                                mirror_serial,
+                                ..
+                            } => {
+                                let control_group = ControlGroupResolutionInput {
+                                    profile: profile.clone(),
+                                    profile_control_group: profile_control_group.clone(),
+                                    so101_serial: None,
+                                    base_pose,
+                                    mirror_so101_serial: mirror_serial
+                                        .as_ref()
+                                        .map(ToString::to_string),
+                                    so101_config_directory: None,
+                                };
+                                configured(name, &control_group, None)
+                            }
+                        }
+                    })
+                    .collect()
+            }
         }
     }
 
