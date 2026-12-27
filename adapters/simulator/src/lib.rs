@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
 use hebbian_contracts::{SimHello, SimState, SimStep};
-use serde::Deserialize;
 
 pub use hebbian_rua_controller::config::SimTimeouts;
 use hebbian_rua_controller::plant::{Feedback, FeedbackLayout, Pacing, Plant, PlantWritePermit};
@@ -82,6 +81,31 @@ impl SocketPlant {
             awaiting_reply: false,
             real_time: timeouts.real_time,
         })
+    }
+
+    fn receive_pending_reply(&mut self) -> anyhow::Result<()> {
+        if !self.awaiting_reply {
+            return Ok(());
+        }
+        let line = read_line(&mut self.reader)?;
+        // INVARIANT: Consuming a complete line frees the next step even if its measurements fail.
+        self.awaiting_reply = false;
+        let reply =
+            serde_json::from_slice(&line).context("The simulator sent an invalid message")?;
+        check_state(&reply, self.layout)?;
+        self.state = reply;
+        Ok(())
+    }
+
+    fn advance_at_rest(&mut self, seconds: f64) -> anyhow::Result<()> {
+        // WHY: A finished, unpowered group must keep stepping with its siblings.
+        // A rejected measurement leaves its last accepted position intact.
+        let measurement = self.receive_pending_reply();
+        if self.powered || self.awaiting_reply {
+            measurement?;
+        }
+        let rest = self.state.positions.clone();
+        self.send_step(&rest, seconds)
     }
 
     fn send_step(&mut self, positions: &[f64], seconds: f64) -> anyhow::Result<()> {
@@ -163,13 +187,12 @@ fn check_state(state: &SimState, layout: FeedbackLayout) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_line<T: for<'de> Deserialize<'de>>(
-    reader: &mut BufReader<UnixStream>,
-) -> anyhow::Result<T> {
-    let mut line = String::new();
-    match reader.read_line(&mut line) {
+fn read_line(reader: &mut BufReader<UnixStream>) -> anyhow::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    match reader.read_until(b'\n', &mut line) {
         Ok(0) => bail!("The simulator disconnected"),
-        Ok(_) => serde_json::from_str(&line).context("The simulator sent an invalid message"),
+        Ok(_) if line.ends_with(b"\n") => Ok(line),
+        Ok(_) => bail!("The simulator disconnected during a reply"),
         Err(error)
             if matches!(
                 error.kind(),
@@ -194,12 +217,7 @@ fn read_line<T: for<'de> Deserialize<'de>>(
 
 impl Plant for SocketPlant {
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
-        if self.awaiting_reply {
-            let reply = read_line(&mut self.reader)?;
-            check_state(&reply, self.layout)?;
-            self.state = reply;
-            self.awaiting_reply = false;
-        }
+        self.receive_pending_reply()?;
         feedback.clear();
         feedback.positions.clone_from(&self.state.positions);
         feedback.velocities.clone_from(&self.state.velocities);
@@ -245,13 +263,7 @@ impl Plant for SocketPlant {
     }
 
     fn advance(&mut self, _permit: &PlantWritePermit, seconds: f64) -> anyhow::Result<()> {
-        // WHY: A control group whose loop has ended is not read any more; take its last reply
-        // before the next step so the simulator is not left waiting.
-        if self.awaiting_reply {
-            self.read_feedback()?;
-        }
-        let rest = self.state.positions.clone();
-        self.send_step(&rest, seconds)
+        self.advance_at_rest(seconds)
     }
 }
 
@@ -309,13 +321,17 @@ mod tests {
         (plant, sim, reader)
     }
 
+    fn read_step(reader: &mut BufReader<UnixStream>) -> SimStep {
+        serde_json::from_slice(&read_line(reader).unwrap()).unwrap()
+    }
+
     #[test]
     fn the_simulator_drives_each_step_and_the_reply_is_read_next_cycle() {
         let (mut plant, mut sim, mut sim_reader) = connected("steps");
         assert_eq!(plant.read_feedback().unwrap().positions, vec![0.25; 2]);
         plant.powered = true;
         plant.send_step(&[0.5, -0.5], 0.01).unwrap();
-        let step: SimStep = read_line(&mut sim_reader).unwrap();
+        let step = read_step(&mut sim_reader);
         assert_eq!(step.positions, vec![0.5, -0.5]);
         assert!(step.powered);
         assert!((step.seconds - 0.01).abs() < f64::EPSILON);
@@ -330,11 +346,20 @@ mod tests {
         assert_eq!(feedback.positions, vec![0.3; 2]);
         assert!(feedback.source_frame_id.is_none());
 
+        plant.powered = false;
         plant.send_step(&[0.0, 0.0], 0.01).unwrap();
+        read_step(&mut sim_reader);
         let mut unexpected_jaw = state(0.4);
         unexpected_jaw.gripper_angle = Some(0.0);
         writeln!(sim, "{}", serde_json::to_string(&unexpected_jaw).unwrap()).unwrap();
         assert!(plant.read_feedback().is_err());
+        plant.advance_at_rest(0.01).unwrap();
+        let rest = read_step(&mut sim_reader);
+        assert!(!rest.powered);
+        assert_eq!(rest.positions, [0.3; 2]);
+        writeln!(sim, "{{}}").unwrap();
+        plant.advance_at_rest(0.01).unwrap();
+        assert_eq!(read_step(&mut sim_reader).positions, [0.3; 2]);
     }
 
     #[test]
