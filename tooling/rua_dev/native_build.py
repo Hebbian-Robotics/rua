@@ -9,7 +9,11 @@ class CargoBuildDirectories(BaseModel):
 
 
 def build_native_binary(
-    package: str, binary: str, *, working_directory: Path | None = None
+    package: str,
+    binary: str,
+    *,
+    working_directory: Path | None = None,
+    example: bool = False,
 ) -> Path:
     subprocess.run(
         [
@@ -19,13 +23,14 @@ def build_native_binary(
             "--quiet",
             "--package",
             package,
-            "--bin",
+            "--example" if example else "--bin",
             binary,
         ],
         cwd=working_directory,
         check=True,
     )
-    return debug_binary_path(binary, working_directory=working_directory)
+    output = f"examples/{binary}" if example else binary
+    return debug_binary_path(output, working_directory=working_directory)
 
 
 def debug_binary_path(binary: str, *, working_directory: Path | None = None) -> Path:

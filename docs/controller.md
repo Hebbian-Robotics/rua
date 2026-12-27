@@ -335,20 +335,9 @@ For powered rotary joints, build your own executable. Depend on
 same source revision. In your crate, implement [`Plant`](../controller/src/plant.rs),
 [`GuardedControlGroup`](../controller/src/guard.rs) and
 [`HardwareDriver`](../server/src/controller_backend/driver.rs) for your device.
+The [software turntable](../server/examples/rotary_driver.rs) registers a
+driver through `ServerExtensions` with its own [profile](../examples/rotary_joint/driver.toml).
 The [SO-101 implementation](../server/src/so101.rs) uses the same registration path.
-
-```rust
-use hebbian_rua_server::{Backend, ServerExtensions, run_server_cli};
-
-static DRIVERS: &[Backend] = &[Backend::powered::<MyDevice>()];
-
-fn main() -> anyhow::Result<()> {
-    run_server_cli(ServerExtensions {
-        backends: DRIVERS,
-        ..Default::default()
-    })
-}
-```
 
 Use that executable for the local server, controller and guard. A profile
 selects a linked driver by name. It cannot load code or override a built-in

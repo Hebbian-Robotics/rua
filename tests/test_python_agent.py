@@ -3,6 +3,7 @@ import json
 import math
 import multiprocessing
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from opentelemetry import trace
+from rua_dev.native_build import build_native_binary
 
 from examples.python.agent_quickstart import (
     AgentRobotTools,
@@ -477,7 +479,7 @@ frequency_hertz = 10
 
 @pytest.mark.server
 def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
-    server_binary: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests: list[str] = []
     reply = partial(
@@ -515,12 +517,28 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
                 [],
                 tracer_provider=trace.NoOpTracerProvider(),
             )
-            state = await client.control_group("turntable").state()
+            turntable = client.control_group("turntable")
+            state = await turntable.state()
             assert state.measured_joints == pytest.approx([math.pi / 6], abs=0.01)
+            assert (await turntable.disable()).completed
 
+    # WHY: Enabling requires the external registration to survive both the
+    # controller and guard launches. The stock server has no turntable driver.
+    if shutil.which("cargo") is None:
+        pytest.skip("The external driver example requires cargo")
+    executable = build_native_binary(
+        "hebbian-rua-server",
+        "rotary_driver",
+        working_directory=REPOSITORY_ROOT,
+        example=True,
+    )
+    profiles = REPOSITORY_ROOT / "examples/rotary_joint"
     with server_process(
-        server_binary,
-        profile=REPOSITORY_ROOT / "examples/rotary_joint/turntable.toml",
+        executable,
+        "--profile-directory",
+        str(profiles),
+        profile=profiles / "driver.toml",
+        mode="hardware",
         control_groups=("turntable",),
     ) as server:
         address = server.http_server()

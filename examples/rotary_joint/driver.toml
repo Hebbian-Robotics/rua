@@ -1,0 +1,16 @@
+extends = "turntable"
+driver = "backend"
+urdf = "turntable.urdf"
+
+[backends.turntable]
+name = "software_turntable"
+settings = {}
+
+[enable]
+preflight_drift_limit_radians = 0.02
+enable_drift_limit_radians = 0.05
+
+[guard]
+heartbeat_timeout_seconds = 0.5
+poll_seconds = 0.05
+hold_limit_seconds = 3
