@@ -2,6 +2,7 @@ extends = "turntable"
 driver = "software_turntable"
 
 [software_turntable]
+device = "turntable"
 initial_degrees = 10.0
 travel_degrees = [-75.0, 75.0]
 

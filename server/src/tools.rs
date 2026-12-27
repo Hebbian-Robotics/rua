@@ -57,7 +57,7 @@ pub(crate) fn check_config(config_path: &Path) -> anyhow::Result<()> {
 
 pub(crate) fn print_profile_config(
     profile_name: &str,
-    selection: &crate::so101::SelectionArguments,
+    selection: &crate::controller_backend::discovery::SelectionArguments,
     control_group: &str,
     profile_directory: Option<&Path>,
     urdf_limits: bool,
@@ -66,7 +66,15 @@ pub(crate) fn print_profile_config(
         Some(directory) => directory.to_owned(),
         None => profile::default_profile_directory()?,
     };
-    let robot_profile = selection.load_profile(profile_name, &directory)?;
+    let robot_profile = if profile_name == "auto" {
+        selection.select(&directory)?
+    } else {
+        anyhow::ensure!(
+            !selection.is_explicit(),
+            "Device selection requires --profile auto"
+        );
+        profile::load_robot_profile(&directory, profile_name)?
+    };
     let joint_limits = if urdf_limits {
         profile::JointLimitSource::Urdf
     } else {

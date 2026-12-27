@@ -5,6 +5,33 @@ use std::process::Command;
 
 use anyhow::Context;
 
+pub(crate) fn run_adapter(package: &Path, arguments: &[OsString]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        package.is_absolute(),
+        "Pass the absolute path to a trusted adapter package"
+    );
+    let executable = package.join("bin/rua-adapter");
+    let profiles = package.join("robots");
+    anyhow::ensure!(
+        executable.is_file() && profiles.is_dir(),
+        "Adapter package {} requires bin/rua-adapter and robots/",
+        package.display()
+    );
+
+    // INVARIANT: The adapter must remain the executable re-launched for controllers and guards.
+    let mut command = Command::new(&executable);
+    command
+        .args(arguments)
+        .env(crate::profile::PROFILE_DIRECTORY_VARIABLE, profiles);
+    let media = std::env::current_exe()?
+        .canonicalize()?
+        .with_file_name(crate::media::PROGRAM);
+    if media.is_file() && std::env::var_os("HEBBIAN_MEDIA").is_none() {
+        command.env("HEBBIAN_MEDIA", media);
+    }
+    Err(command.exec()).with_context(|| format!("Cannot start {}", executable.display()))
+}
+
 pub(crate) fn run_client(name: &str, arguments: &[OsString]) -> anyhow::Result<()> {
     exec(&client_executable()?, name, arguments)
 }

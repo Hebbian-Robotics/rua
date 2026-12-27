@@ -1,63 +1,18 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
+use hebbian_rua_server::profile::RobotProfile;
 use hebbian_rua_server::profile::discovery::load_registered_profile;
-use hebbian_rua_server::profile::{RobotProfile, load_robot_profile};
 use hebbian_rua_so101::calibration::calibrated_joint_limits;
 use hebbian_rua_so101::registration::CONTROL_GROUP_NAME;
 use hebbian_rua_so101::selection;
 
-#[derive(clap::Args, Default)]
-pub(crate) struct SelectionArguments {
-    #[arg(
-        long,
-        help = "Local SO-101 config checkout containing arms/<USB-serial>/{setup.toml,calibration.json}. Default: `$SO101_SETUP_DIRECTORY`, else `$XDG_CONFIG_HOME/so101-setup`"
-    )]
+pub(crate) struct RegisteredArmSelection {
     pub(crate) so101_config_directory: Option<PathBuf>,
-    #[arg(
-        long,
-        help = "Select one connected USB adapter when several arms are registered"
-    )]
     pub(crate) so101_serial: Option<String>,
 }
 
-impl SelectionArguments {
-    pub(crate) fn load_profile(
-        &self,
-        name: &str,
-        profile_directory: &Path,
-    ) -> anyhow::Result<RobotProfile> {
-        if name != "auto" {
-            let profile = load_robot_profile(profile_directory, name)?;
-            // WHY: On a stand-in or a simulator, `--so101-serial` names the registered arm to
-            // mirror, not a controller to select.
-            if profile.feetech().is_some() {
-                ensure!(
-                    self.so101_config_directory.is_none() && self.so101_serial.is_none(),
-                    "SO-101 selection options require automatic profile selection"
-                );
-            }
-            return Ok(profile);
-        }
-        let selected = selection::select_connected(
-            self.so101_config_directory.as_deref(),
-            self.so101_serial.as_deref(),
-        )?;
-        let profile = load_registered_profile(&selected, profile_directory)?;
-        let settings = profile
-            .feetech()
-            .context("Selected SO-101 profile has no Feetech settings")?;
-        if let Some(path) = selection::install_local_calibration(&selected, settings)? {
-            eprintln!("Installed calibration {}", path.display());
-        }
-        eprintln!(
-            "Selected SO-101 {} on {}",
-            selected.controller.serial.as_str(),
-            selected.controller.port
-        );
-        Ok(profile)
-    }
-
+impl RegisteredArmSelection {
     pub(crate) fn registered_remote_profile(
         &self,
         profile_directory: &Path,
@@ -113,12 +68,6 @@ impl SelectionArguments {
     }
 }
 
-pub(crate) fn print_discovered(config_directory: Option<&Path>) -> anyhow::Result<()> {
-    let matches = selection::discover(config_directory)?;
-    println!("{}", serde_json::to_string_pretty(&matches)?);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -126,7 +75,7 @@ mod tests {
     use hebbian_rua_server::profile::{RobotProfile, load_robot_profile_with_fragments};
     use hebbian_rua_so101::SO101_JOINT_NAMES;
 
-    use super::SelectionArguments;
+    use super::RegisteredArmSelection;
     use hebbian_rua_so101::calibration::load_calibration;
 
     struct Registry(tempfile::TempDir);
@@ -160,8 +109,8 @@ mod tests {
             Self(root)
         }
 
-        fn selection(&self) -> SelectionArguments {
-            SelectionArguments {
+        fn selection(&self) -> RegisteredArmSelection {
+            RegisteredArmSelection {
                 so101_config_directory: Some(self.0.path().to_owned()),
                 so101_serial: Some("ARM_A".to_owned()),
             }

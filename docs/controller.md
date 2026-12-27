@@ -337,14 +337,19 @@ For powered rotary joints, implement [`Plant`](../controller/src/plant.rs),
 Register the driver through `ServerExtensions` in your own executable.
 
 The [software turntable](../server/examples/rotary_driver.rs) registers
-`Backend::profiled::<TurntableProfile>()`. Its [profile](../examples/rotary_joint/driver.toml)
-sets `driver = "software_turntable"` and puts travel and startup angles in
-`[software_turntable]`. Implement [`HardwareProfile`](../controller/src/hardware/profile.rs)
-to decode that section, check the layout and resolve each group's settings
-and optional calibrated limits without opening the device. RUA uses
-`HardwareDriver::NAME` for both the section and the controller backend.
-Choose a name distinct from shared profile fields. Relative URDF, assembly
-manifest and policy paths resolve beside the TOML file that declares them.
+`Backend::discoverable::<TurntableProfile>()`. Its [profile](../examples/rotary_joint/driver.toml)
+uses `HardwareDriver::NAME` for both `driver` and the settings section.
+Choose a name distinct from shared fields. Assets resolve beside their TOML file.
+
+- [`HardwareProfile`](../controller/src/hardware/profile.rs) decodes settings,
+  checks the layout and resolves calibrated limits per group. With no discovery
+  provider, register it with `Backend::profiled`.
+- [`HardwareDiscovery`](../server/src/controller_backend/discovery.rs) lists
+  devices without opening them. Select a unique match and use
+  `load_hardware_profile` to fill in its address before validation.
+- For automatic controller downloads, opt in with `HardwareProfile::BIND_DEVICE`.
+  Verify the device identity from the profile settings and any assigned serial.
+  Leave resolved settings unchanged when the guard reloads them.
 
 For a standalone executable next to a RUA checkout, use the following Cargo
 manifest entries. Put the patch at the workspace root so every linked driver
@@ -361,9 +366,16 @@ hebbian-rua-controller = { path = "../rua/controller", features = ["host"] }
 hebbian-rua-controller = { path = "../rua/controller" }
 ```
 
-Use that executable for the local server, controller and guard. A profile
-selects a linked driver by name. It cannot load code or override a built-in
-backend. Automatic USB assignment remains specific to Feetech.
+To distribute a prebuilt adapter, ship that executable as `bin/rua-adapter`
+with a sibling `robots/` directory at the package root. The server, controller
+and guard all run the package executable. Use only trusted packages.
+
+```sh
+package=/absolute/path/to/turntable
+hebbian-rua-server adapter "$package" drivers
+hebbian-rua-server adapter "$package" discover --driver software_turntable
+hebbian-rua-server adapter "$package" serve --driver software_turntable --device turntable
+```
 
 Validate settings before opening the device. Opening must preserve torque
 and targets. Report torque for every joint and optional jaw at startup.

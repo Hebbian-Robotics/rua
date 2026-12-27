@@ -22,7 +22,7 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 
 pub(crate) const SIMULATOR_CAMERA_SOCKET: &str = "scene.camera.sock";
 
-const PROGRAM: &str = "hebbian-rua-media";
+pub(crate) const PROGRAM: &str = "hebbian-rua-media";
 
 pub(crate) fn find_media(explicit: Option<PathBuf>) -> PathBuf {
     if let Some(path) = explicit.or_else(|| std::env::var_os("HEBBIAN_MEDIA").map(PathBuf::from)) {

@@ -20,7 +20,7 @@ List connected USB adapters and their registry matches without opening any
 serial device:
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- so101-discover
+cargo run --locked -p hebbian-rua-server -- discover --driver feetech
 ```
 
 At [startup](install-from-source.md#start-the-server), the server selects
@@ -32,8 +32,8 @@ existing motor-register checks still apply before torque can be enabled; config
 discovery itself never changes motor registers or applies PID gains.
 
 If several registered arms are connected, select one with
-`--so101-serial <USB-serial>`. Duplicate USB serials are refused. To use a
-checkout for just one command, pass `--so101-config-directory /absolute/checkout`.
+`--device <USB-serial>`. Duplicate USB serials are refused. To use a
+checkout for just one command, pass `--registry-directory /absolute/checkout`.
 The same options work with `config --profile auto --control-group arm` to inspect the
 resolved controller config. Automatic selection currently handles one SO-101
 arm. Native setup names it `arm`. Existing registered TOML profiles retain

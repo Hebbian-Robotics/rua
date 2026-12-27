@@ -13,7 +13,7 @@ use serde::Deserialize;
 pub use controller_config::{
     JointLimitSource, controller_config, controller_config_input, urdf_joint_limits,
 };
-pub use hardware::HardwareSettings;
+pub use hardware::{HardwareSettings, load_hardware_profile};
 pub use hebbian_contracts::{EnableChecks, GuardConfig as GuardTiming};
 
 // CONSTRAINT: A descriptive per-joint reference; it never commands motion or proves support.
@@ -447,6 +447,15 @@ pub fn load_robot_profile_with_fragments(
     name: &str,
     fragments: &[&str],
 ) -> anyhow::Result<RobotProfile> {
+    load_profile(directory, name, fragments, |_| Ok(()))
+}
+
+fn load_profile(
+    directory: &Path,
+    name: &str,
+    fragments: &[&str],
+    configure: impl FnOnce(&mut Driver) -> anyhow::Result<()>,
+) -> anyhow::Result<RobotProfile> {
     let absolute_directory;
     let directory = if directory.is_absolute() {
         directory
@@ -459,11 +468,16 @@ pub fn load_robot_profile_with_fragments(
         merge_tables(&mut tables, profile_tables(directory, fragment, 0)?)?;
     }
     robot_assembly::apply_robot_assembly(&mut tables).with_context(|| format!("Profile {name}"))?;
-    let parsed: ProfileTables = toml::Value::Table(tables)
+    let mut tables: ProfileTables = toml::Value::Table(tables)
         .try_into()
         .with_context(|| format!("Profile {name} does not match the profile schema"))?;
-    let profile = validated(parsed).with_context(|| format!("Profile {name}"))?;
-    Ok(profile)
+    let mut driver = Driver::parse(&tables.driver, &mut tables.driver_sections)
+        .with_context(|| format!("Profile {name}"))?;
+    if let Some(key) = tables.driver_sections.keys().next() {
+        bail!("Profile {name}: unknown field `{key}`");
+    }
+    configure(&mut driver)?;
+    validated(tables, driver).with_context(|| format!("Profile {name}"))
 }
 
 fn positive_and_finite(values: &[f64]) -> bool {
@@ -679,11 +693,7 @@ fn validated_tool_frame(
     }))
 }
 
-fn validated(mut tables: ProfileTables) -> anyhow::Result<RobotProfile> {
-    let driver = Driver::parse(&tables.driver, &mut tables.driver_sections)?;
-    if let Some(key) = tables.driver_sections.keys().next() {
-        anyhow::bail!("unknown field `{key}`");
-    }
+fn validated(tables: ProfileTables, driver: Driver) -> anyhow::Result<RobotProfile> {
     let joint_count = tables.joint_names.len();
     ensure!(
         !tables.control_groups.is_empty() && joint_count > 0,

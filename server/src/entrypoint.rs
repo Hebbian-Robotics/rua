@@ -5,7 +5,7 @@ use clap::Parser;
 
 use crate::commands::{Arguments, Command};
 use crate::workspace_catalog::{WorkspaceCatalogFactory, WorkspaceIdentityFactory};
-use crate::{commands, companion, media, run, serve, so101, status, telemetry, tools};
+use crate::{commands, companion, media, run, serve, status, telemetry, tools};
 
 pub type RecordingArchiveFactory =
     Arc<dyn Fn(&str) -> anyhow::Result<recordings::RecordingArchive> + Send + Sync>;
@@ -32,6 +32,7 @@ pub fn run_server_cli(extensions: ServerExtensions) -> anyhow::Result<()> {
 
 fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result<()> {
     match command {
+        Command::Adapter { package, arguments } => companion::run_adapter(&package, &arguments),
         Command::Client { arguments } => companion::run_client("rua client", &arguments),
         Command::Configuration { arguments } => {
             companion::run_client("rua configuration", &arguments)
@@ -71,9 +72,8 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
         }
         Command::ControllerCredential { controller } => write_controller_credential(&controller),
         Command::PairingCode { file } => write_pairing_code(&file),
-        Command::So101Discover {
-            so101_config_directory,
-        } => so101::print_discovered(so101_config_directory.as_deref()),
+        Command::Drivers => crate::controller_backend::discovery::print_drivers(),
+        Command::Discover(source) => source.print_inventory(),
         Command::Status {
             api_url,
             robot,

@@ -45,6 +45,8 @@ directories = [
     "controller/src/hardware.rs",
     "controller/src/hardware/profile.rs",
     "server/src/controller_backend/driver.rs",
+    "server/src/controller_backend/discovery.rs",
+    "server/src/profile/hardware.rs",
     "contracts",
     "cli/src/commands",
     "server/src/commands",

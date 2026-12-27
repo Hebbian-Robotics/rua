@@ -1,18 +1,36 @@
-use crate::profile::{RobotProfile, check_motion_rates, load_robot_profile_with_fragments};
+use crate::profile::{RobotProfile, check_motion_rates, load_hardware_profile};
 use anyhow::{Context, ensure};
+use hebbian_rua_controller::config::ControllerConfigInput;
 use hebbian_rua_controller::hardware::profile::{
-    EffortUnit, HardwareProfile, ProfileGroup, ProfileLayout, ResolvedHardware,
+    DeviceSource, EffortUnit, HardwareProfile, ProfileGroup, ProfileLayout, ResolvedHardware,
 };
-use hebbian_rua_so101::discovery::RegisteredController;
+use hebbian_rua_so101::discovery::{
+    ControllerMatch, ControllerSerial, RegisteredController, select_controller,
+};
 use hebbian_rua_so101::registration::{
     BASE_PROFILE, CONTROL_GROUP_NAME, GUARD_HEARTBEAT_TIMEOUT_SECONDS, RegisteredArm,
 };
+use hebbian_rua_so101::selection;
 use hebbian_rua_so101::{driver::HardwarePlant, settings::FeetechSettings};
 use std::path::Path;
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(transparent)]
 pub(crate) struct So101Profile(FeetechSettings);
+
+impl So101Profile {
+    pub(crate) fn bind_device(
+        input: &mut ControllerConfigInput,
+        source: DeviceSource<'_>,
+    ) -> anyhow::Result<()> {
+        match source {
+            DeviceSource::Configured => selection::resolve_configured_usb(input),
+            DeviceSource::Assigned { serial, shutdown } => {
+                selection::resolve_assigned_usb(input, serial, shutdown)
+            }
+        }
+    }
+}
 
 impl HardwareProfile for So101Profile {
     type Driver = HardwarePlant;
@@ -59,6 +77,37 @@ impl HardwareProfile for So101Profile {
     }
 }
 
+impl crate::HardwareDiscovery for So101Profile {
+    type Profile = Self;
+    type Inventory = Vec<ControllerMatch>;
+
+    fn discover(registry: Option<&Path>) -> anyhow::Result<Self::Inventory> {
+        selection::discover(registry)
+    }
+
+    fn select(
+        inventory: Self::Inventory,
+        device: Option<&str>,
+        profile_directory: &Path,
+    ) -> anyhow::Result<RobotProfile> {
+        let requested = device.map(ControllerSerial::parse).transpose()?;
+        let selected = select_controller(&inventory, requested.as_ref())?;
+        let profile = load_registered_profile(&selected, profile_directory)?;
+        let settings = profile
+            .feetech()
+            .context("Selected SO-101 profile has no Feetech settings")?;
+        if let Some(path) = selection::install_local_calibration(&selected, settings)? {
+            eprintln!("Installed calibration {}", path.display());
+        }
+        eprintln!(
+            "Selected SO-101 {} on {}",
+            selected.controller.serial.as_str(),
+            selected.controller.port
+        );
+        Ok(profile)
+    }
+}
+
 impl RobotProfile {
     #[must_use]
     pub fn feetech(&self) -> Option<&FeetechSettings> {
@@ -72,23 +121,20 @@ pub fn load_registered_profile(
     profile_directory: &Path,
 ) -> anyhow::Result<RobotProfile> {
     let arm = RegisteredArm::load(registered)?;
-    let mut profile = load_robot_profile_with_fragments(
+    let mut profile = load_hardware_profile::<So101Profile>(
         profile_directory,
         BASE_PROFILE,
         arm.profile_fragments(),
+        |settings| {
+            arm.configure_bus(&mut settings.0);
+            Ok(())
+        },
     )?;
     profile.name = arm.profile_name();
-    profile.control_groups = vec![CONTROL_GROUP_NAME.to_owned()];
-    let So101Profile(settings) = profile
-        .driver
-        .hardware_profile_mut::<So101Profile>()
-        .context("SO-101 base profile must use the Feetech driver")?;
-    arm.configure_bus(settings);
-    settings.validate_profile_mapping(
-        &profile.control_groups,
-        profile.joint_names.len(),
-        profile.gripper.is_some(),
-    )?;
+    ensure!(
+        profile.control_groups == [CONTROL_GROUP_NAME],
+        "A registered SO-101 must use the arm control group"
+    );
     profile
         .power_settings
         .as_mut()

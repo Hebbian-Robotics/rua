@@ -8,7 +8,7 @@ use hebbian_rua_server::profile::{self, JointLimitSource, RobotProfile};
 
 use crate::controller_setup::ConfiguredControlGroup;
 use crate::serve::write_control_group_config;
-use crate::so101::SelectionArguments;
+use crate::so101::RegisteredArmSelection;
 
 pub(super) struct ControlGroupResolutionInput {
     pub(super) profile: String,
@@ -54,8 +54,7 @@ impl ControlGroupProfiles<'_> {
         } else {
             control_group.profile.clone()
         };
-        SelectionArguments::default()
-            .load_profile(&profile_name, self.profile_directory)
+        profile::load_robot_profile(self.profile_directory, &profile_name)
             .map(std::borrow::Cow::Owned)
     }
 }
@@ -151,7 +150,7 @@ pub(super) fn configured_control_group(
         ControlGroupPlant::Simulator(_) | ControlGroupPlant::StandIn => JointLimitSource::Urdf,
     };
     let mut input = if let Some(serial) = &control_group.so101_serial {
-        let selection = SelectionArguments {
+        let selection = RegisteredArmSelection {
             so101_serial: Some(serial.clone()),
             so101_config_directory: control_group.so101_config_directory.clone(),
         };
@@ -175,7 +174,7 @@ pub(super) fn configured_control_group(
                 ),
                 "Only simulator and stand-in arms can mirror SO-101 calibration"
             );
-            let selection = SelectionArguments {
+            let selection = RegisteredArmSelection {
                 so101_config_directory: control_group.so101_config_directory.clone(),
                 so101_serial: control_group.mirror_so101_serial.clone(),
             };

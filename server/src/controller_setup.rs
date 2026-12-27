@@ -3,11 +3,11 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, ensure};
 use hebbian_rua_controller::config::{ControllerConfig, ControllerConfigInput};
+use hebbian_rua_controller::hardware::profile::DeviceSource;
 use hebbian_rua_controller_cloud::{
     CONFIGURATION_LIMIT, fetch_controller_manifest, fetch_controller_model,
     wire::{AssignedControlGroup, ControllerConfiguration, ControllerModel},
 };
-use hebbian_rua_so101::selection;
 pub(crate) use hebbian_rua_so101::selection::MissingUsbAdapter;
 use prost::Message;
 use std::fmt::Write as _;
@@ -20,7 +20,7 @@ pub(crate) fn load_config(path: &Path) -> anyhow::Result<ControllerConfig> {
         .with_context(|| format!("Cannot read the config {}", path.display()))?;
     let mut config: ControllerConfigInput = serde_json::from_str(&text)
         .with_context(|| format!("Invalid config {}", path.display()))?;
-    selection::resolve_configured_usb(&mut config)?;
+    crate::Backend::bind_device(&mut config, DeviceSource::Configured)?;
     ControllerConfig::try_from(config).with_context(|| format!("Invalid config {}", path.display()))
 }
 
@@ -228,10 +228,20 @@ fn install_control_group(
         &directory,
     )?;
     input.trace_directory = hebbian_rua_controller::config::default_trace_directory();
-    selection::resolve_assigned_usb(
+    let serial = control_group
+        .usb_serial
+        .clone()
+        .map(hebbian_contracts::AdapterSerial::try_from)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
+    crate::Backend::bind_device(
         &mut input,
-        control_group.usb_serial.as_deref(),
-        wait_for_usb,
+        DeviceSource::Assigned {
+            serial: serial
+                .as_ref()
+                .map(hebbian_contracts::AdapterSerial::as_str),
+            shutdown: wait_for_usb,
+        },
     )?;
     let config_path = directory.join("arm.json");
     std::fs::write(&config_path, serde_json::to_vec(&input)?)?;

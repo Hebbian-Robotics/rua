@@ -484,6 +484,8 @@ frequency_hertz = 10
 
 @pytest.mark.server
 def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
+    server_binary: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requests: list[str] = []
@@ -538,20 +540,32 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
         example=True,
     )
     profiles = REPOSITORY_ROOT / "examples/rotary_joint"
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/rua-adapter").symlink_to(executable)
+    package_profiles = shutil.copytree(profiles, tmp_path / "robots")
+    driver_profile = package_profiles / "driver.toml"
+    driver_profile.write_text(
+        driver_profile.read_text().replace('device = "turntable"', "")
+    )
+    adapter = [server_binary, "adapter", tmp_path]
+    driver = ["--driver", "software_turntable"]
+    [device] = json.loads(subprocess.check_output([*adapter, "discover", *driver]))
     resolved = json.loads(
         subprocess.check_output(
             [
-                executable,
+                *adapter,
                 "config",
-                "--profile-directory",
-                profiles,
                 "--profile",
-                "driver",
+                "auto",
+                *driver,
+                "--device",
+                device,
                 "--control-group",
                 "turntable",
             ]
         )
     )
+    assert resolved["backend"]["settings"]["device"] == "turntable"
     assert resolved["lower_limits"] == pytest.approx([math.radians(-75)])
     assert resolved["upper_limits"] == pytest.approx([math.radians(75)])
     assert resolved["backend"]["settings"]["initial_radians"] == pytest.approx(

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use crate::so101::SelectionArguments;
+use crate::controller_backend::discovery::{DiscoverySource, SelectionArguments};
 
 #[derive(Parser)]
 #[command(
@@ -22,6 +22,14 @@ pub(crate) struct Arguments {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    /// Run a trusted native adapter package with its own robot profiles.
+    Adapter {
+        /// Absolute directory containing bin/rua-adapter and robots/.
+        package: PathBuf,
+        /// Command and arguments to pass to the package executable.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<OsString>,
+    },
     /// Send commands to a running RUA server.
     #[command(disable_help_flag = true)]
     Client {
@@ -89,13 +97,11 @@ pub(crate) enum Command {
         #[arg(long)]
         file: PathBuf,
     },
-    /// List USB adapter serials and their SO-101 config registry matches.
-    /// Reads USB metadata only; never opens serial devices or changes torque.
-    So101Discover {
-        /// Local SO-101 config checkout; defaults to the configured registry.
-        #[arg(long)]
-        so101_config_directory: Option<PathBuf>,
-    },
+    /// List drivers and their support for profiles and device discovery.
+    Drivers,
+    /// List a driver's devices without opening them or installing calibration.
+    #[command(alias = "so101-discover")]
+    Discover(DiscoverySource),
     /// Check server connectivity, control group feedback, `LiveKit` and an optional camera snapshot.
     Status {
         /// RUA API URL.
@@ -160,11 +166,9 @@ pub(crate) enum Command {
         #[arg(long)]
         openapi: bool,
     },
-    /// Build one control group's config from a robot profile and print it as JSON. Joint
-    /// limits come from the arm's `LeRobot` calibration on a Feetech profile,
-    /// unless `--urdf-limits`.
+    /// Print controller JSON with calibrated joint limits when the driver provides them.
     Config {
-        /// Bundled profile name, absolute local profile path, or auto for a registered SO-101.
+        /// Bundled profile name, absolute local profile path, or auto for device discovery.
         #[arg(long)]
         profile: String,
         #[command(flatten)]

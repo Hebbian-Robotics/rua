@@ -209,6 +209,10 @@ pub(crate) fn check_setup(
     mut web: WebSettings,
 ) -> anyhow::Result<()> {
     let (settings, files_directory) = read_settings(&arguments)?;
+    ensure!(
+        !arguments.selection.is_explicit(),
+        "A setup check uses controller records and cannot select a device"
+    );
     let directory = arguments
         .configuration_directory
         .as_deref()
@@ -260,13 +264,17 @@ pub(super) fn serve(
         "Set RUA_MANAGEMENT_TOKEN to serve controllers from a configuration database"
     );
     let store = if token.is_some() || arguments.configuration_directory.is_some() {
+        ensure!(
+            !arguments.selection.is_explicit(),
+            "Device selection cannot be combined with controller records"
+        );
         Some(Store::open(arguments.configuration_directory.as_deref())?)
     } else {
         None
     };
     ensure!(
         store.is_none() || arguments.cameras.is_empty(),
-        "--camera applies only to a discovered arm. Add cameras to the controller's record"
+        "--camera applies only to a discovered robot. Add cameras to the controller's record"
     );
     let capabilities = MediaCapabilities::resolve(web)?;
     let work_directory = WorkDirectory::open(arguments.work_directory.take())?;
@@ -292,7 +300,7 @@ pub(super) fn serve(
                 // runs only once the media prerequisites are known good.
                 let profile = arguments
                     .selection
-                    .load_profile("auto", provisioner.profile_directory())?;
+                    .select(provisioner.profile_directory())?;
                 let provisioning = discovered_provisioning(&profile, &mut arguments);
                 LocalRecords::Discovered {
                     profile: Box::new(profile),

@@ -1,13 +1,21 @@
+use std::path::Path;
+
 use anyhow::{Context, Result, bail, ensure};
 use hebbian_rua_controller::config::ControllerConfig;
 use hebbian_rua_controller::control_loop::TrajectoryTracking;
 use hebbian_rua_controller::guard::GuardedControlGroup;
-use hebbian_rua_controller::hardware::profile::{HardwareProfile, ProfileGroup, ResolvedHardware};
+use hebbian_rua_controller::hardware::profile::{
+    DeviceBinder, HardwareProfile, ProfileGroup, ResolvedHardware,
+};
 use hebbian_rua_controller::plant::{Feedback, Plant, PlantWritePermit, RecoveryObservation};
-use hebbian_rua_server::{Backend, HardwareDriver, ServerExtensions, run_server_cli};
+use hebbian_rua_server::profile::{RobotProfile, load_hardware_profile};
+use hebbian_rua_server::{
+    Backend, HardwareDiscovery, HardwareDriver, ServerExtensions, run_server_cli,
+};
 use serde::{Deserialize, Serialize};
 
-static DRIVERS: &[Backend] = &[Backend::profiled::<TurntableProfile>()];
+const DEVICE: &str = "turntable";
+static DRIVERS: &[Backend] = &[Backend::discoverable::<TurntableProfile>()];
 
 fn main() -> Result<()> {
     run_server_cli(ServerExtensions {
@@ -19,6 +27,7 @@ fn main() -> Result<()> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TurntableProfile {
+    device: Option<String>,
     initial_degrees: f64,
     travel_degrees: [f64; 2],
 }
@@ -26,6 +35,7 @@ struct TurntableProfile {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TurntableSettings {
+    device: String,
     initial_radians: f64,
 }
 
@@ -33,13 +43,47 @@ impl HardwareProfile for TurntableProfile {
     type Driver = SoftwareTurntable;
     type Settings = TurntableSettings;
 
+    const BIND_DEVICE: Option<DeviceBinder<Self::Settings>> = Some(|settings, _| {
+        settings.check_device()?;
+        Ok(Some(DEVICE.to_owned()))
+    });
+
     fn resolve(&self, _: &ProfileGroup<'_>) -> Result<ResolvedHardware<Self::Settings>> {
         let [lower, upper] = self.travel_degrees.map(f64::to_radians);
         Ok(ResolvedHardware {
             settings: TurntableSettings {
+                device: self.device.clone().context("Select a turntable")?,
                 initial_radians: self.initial_degrees.to_radians(),
             },
             calibrated_limits: Some(vec![(lower, upper)]),
+        })
+    }
+}
+
+impl HardwareDiscovery for TurntableProfile {
+    type Profile = Self;
+    type Inventory = [&'static str; 1];
+
+    fn discover(registry: Option<&Path>) -> Result<Self::Inventory> {
+        ensure!(
+            registry.is_none(),
+            "The software turntable has no device registry"
+        );
+        Ok([DEVICE])
+    }
+
+    fn select(
+        [id]: Self::Inventory,
+        device: Option<&str>,
+        profile_directory: &Path,
+    ) -> Result<RobotProfile> {
+        ensure!(
+            device.is_none_or(|requested| requested == id),
+            "Unknown turntable"
+        );
+        load_hardware_profile::<Self>(profile_directory, "driver", &[], |settings| {
+            settings.device = Some(id.to_owned());
+            Ok(())
         })
     }
 }
@@ -52,12 +96,18 @@ struct SoftwareTurntable {
 }
 
 impl TurntableSettings {
+    fn check_device(&self) -> Result<()> {
+        ensure!(self.device == DEVICE, "Unknown software device");
+        Ok(())
+    }
+
     fn from_config(config: &ControllerConfig) -> Result<Self> {
         let backend = config
             .backend
             .as_ref()
             .context("Missing turntable settings")?;
         let settings = Self::deserialize(&backend.settings)?;
+        settings.check_device()?;
         ensure!(
             config.joint_count == 1
                 && config.driven_joints == ["rotation"]

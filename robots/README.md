@@ -7,6 +7,9 @@
 | [Pan and tilt head](../docs/external-observation.md) | Read-only feedback from a virtual sensor | [Standalone Python package](../examples/external_observation) |
 | [Turntable](../examples/rotary_joint/README.md) | One rotary joint on the stand-in or a software device with a supervised driver | [Minimal profile](../examples/rotary_joint/turntable.toml), [driver profile](../examples/rotary_joint/driver.toml) and [Rust executable](../server/examples/rotary_driver.rs) |
 
+Run `hebbian-rua-server drivers` to see which drivers this build includes.
+Use `discover --driver NAME` to list devices or [run a prebuilt adapter](../docs/controller.md#adding-an-arm-backend).
+
 ## Adding a model
 
 Keep the integration in your own repository. Start with the turntable profile,

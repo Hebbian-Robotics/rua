@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, ensure};
@@ -62,17 +63,29 @@ impl super::RobotProfile {
     }
 }
 
-impl Driver {
-    pub(super) fn hardware_profile_mut<Profile: HardwareProfile>(
-        &mut self,
-    ) -> Option<&mut Profile> {
-        let Self::Hardware(profile) = self else {
-            return None;
+/// Apply discovered device settings to a fresh profile before validating its layout and mappings.
+pub fn load_hardware_profile<Profile: HardwareProfile>(
+    directory: &Path,
+    name: &str,
+    fragments: &[&str],
+    configure: impl FnOnce(&mut Profile) -> anyhow::Result<()>,
+) -> anyhow::Result<super::RobotProfile> {
+    super::load_profile(directory, name, fragments, |driver| {
+        let Driver::Hardware(profile) = driver else {
+            anyhow::bail!("Profile {name} requires a hardware driver");
         };
-        let settings: &mut dyn Any = Arc::get_mut(&mut profile.0)?;
-        settings.downcast_mut()
-    }
+        let settings: &mut dyn Any =
+            Arc::get_mut(&mut profile.0).context("Shared hardware profile")?;
+        configure(settings.downcast_mut().with_context(|| {
+            format!(
+                "Profile {name} does not use driver {}",
+                Profile::Driver::NAME
+            )
+        })?)
+    })
+}
 
+impl Driver {
     pub(super) fn parse(name: &str, tables: &mut toml::Table) -> anyhow::Result<Self> {
         match name {
             "simulator" => Ok(Self::Simulator),
