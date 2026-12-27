@@ -24,17 +24,18 @@ target/release/hebbian-rua-server controller --help
 
 Use [automatic discovery](install-from-source.md#start-with-a-registered-arm)
 for one registered SO-101. For explicit assignments, follow the
-[controller provisioning guide](controller-configuration.md). Each arm key
-is an API name. A registered arm uses its adapter serial. A profile arm
-selects a bundled profile or a TOML path relative to `files_directory`.
+[controller provisioning guide](controller-configuration.md). Each key in
+`control_groups` is an API name. A registered arm uses its adapter serial.
+A profile binding selects a bundled profile or a TOML path relative to
+`files_directory`.
 
-Group arms that coordinate or could collide. A synchronized step must fit in
-one group, whose arms need collision models and base poses in the same frame.
-Arms in different groups can run at different rates.
+Assign groups that coordinate or could collide to the same controller.
+For coordinated motion, provide collision models and base poses in a common
+frame. Separate controllers can run at different rates.
 
 Start with an empty configuration directory to serve an empty fleet.
 Use `rua operator controllers apply` to add the first controller while the
-server runs. Each controller must own at least one arm.
+server runs. Each controller must own at least one control group.
 
 The local deployment modes are `hardware`, `simulator`, and `stand_in`.
 For a separately launched controller, use `remote` with `address`,
@@ -42,19 +43,6 @@ For a separately launched controller, use `remote` with `address`,
 origin to 32 random bytes encoded as 64 hexadecimal digits. Use a separate
 root per environment. Only the origin and trusted provisioning runner should
 have access. Adding a controller requires no server restart.
-
-**Upgrade before starting the new server.** Stop remote controllers, remove
-`credential_env` from every remote deployment and replace saved credentials
-on the controller hosts. Old records are rejected. On a trusted machine,
-pipe the output of `hebbian-rua-server controller-credential main` directly
-into your secret manager for controller `main`. Give each host only its own
-credential. Alternatively use the pairing flow below. Verify each connection
-before resuming operation. Rotating the root requires repeating this process
-for all remote controllers. Retire the controller ID to revoke its binding.
-
-The server and Unix controller prefer hybrid `X25519MLKEM768` key exchange
-over TLS 1.3. The [ESP32-S3 controller](../firmware/esp32/README.md) uses
-classical key exchange with the same listener.
 
 ### Serving independent controllers from one process
 
@@ -100,13 +88,17 @@ Give each `remote` group its own TLS listen address. The
 controller needs outbound TCP access and must trust the server certificate.
 See the [deployment JSON](#launch-a-unix-controller-with-a-provisioned-credential)
 for the listener fields. Use [pairing](#enrolling-a-remote-so-101) or provision
-the credential directly.
+the credential directly. On a trusted machine, pipe the output of
+`hebbian-rua-server controller-credential main` into your secret manager
+for controller `main`. Give each host only its own credential. After rotating
+the root, provision all remote controllers again and verify each connection.
+Retire the controller ID to revoke its binding.
 
 The peers prefer hybrid `X25519MLKEM768` over TLS 1.3 and support classical
 fallback with existing certificates. For new certificates, P-384 and RSA-3072
 are classical options. Before using ML-DSA in private PKI, verify the chain and
 leaf key with every peer and terminating proxy. Keep a classical certificate
-for older controllers.
+for the [ESP32-S3 controller](../firmware/esp32/README.md) and older controllers.
 
 | Arm assignment | Configuration |
 | --- | --- |
@@ -355,6 +347,9 @@ The registry calls the adapter's validation for each arm before opening a device
   the [runner](../controller/src/control_loop/runner.rs) starts supervision
   and verifies the existing hold before accepting motion. A backend that
   cannot support this recovery must refuse powered startup.
+  Check timing under load and exercise controller, driver and link loss
+  separately. Verify guard takeover and release. Reconnection must never
+  replay a command or enable torque.
 
 The [fixed feedback adapter](../adapters/simulator/src/fixed_feedback.rs)
 is a runnable example that uses no hardware. Its deployment mode is

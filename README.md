@@ -65,7 +65,6 @@ discovers the skills when you open this checkout.
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
 | Connect to a robot | [Session guide](docs/sessions.md) for sharing control and a recording |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
-| Upgrade an existing installation | [Control group migration](docs/control-group-migration.md) for client changes and offline conversion of profiles, configuration and saved jobs |
 
 Public packages provide the client SDKs and CLI. To host an arm, [build the server, controller and media companion from source](docs/install-from-source.md).
 

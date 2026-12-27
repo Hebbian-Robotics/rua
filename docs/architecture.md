@@ -224,10 +224,8 @@ Use a trusted network because reachable clients can issue a stop. See the
 The controller commands hardware and simulators through the same
 [plant interface](../controller/src/plant.rs). Adapters depend on the
 controller. Only the control loop can issue the permit for a plant write.
-The host selects an adapter when it sets up each control group. The
-[adapter audit](adapter-contract-audit.md) compares the public protocols
-and the native driver at this boundary. The
-[controller guide](controller.md) explains which component owns each motion
+The host selects an adapter when it sets up each control group.
+The [controller guide](controller.md) explains which component owns each motion
 path. The [simulator contract](simulators.md) describes how to attach an engine.
 
 ## Client SDKs
