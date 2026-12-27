@@ -1,6 +1,6 @@
-use anyhow::{Context, ensure};
+use anyhow::Context;
 use hebbian_rua_controller::config::ControllerConfig;
-use hebbian_rua_controller::plant::{Feedback, ObservationSource};
+use hebbian_rua_controller::plant::{Feedback, FeedbackLayout, ObservationSource};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -17,19 +17,8 @@ impl Settings {
             .as_ref()
             .context("Missing fixed feedback settings")?;
         let settings = Self::deserialize(&backend.settings)?;
-        ensure!(
-            settings.positions_radians.len() == config.joint_count
-                && settings
-                    .positions_radians
-                    .iter()
-                    .all(|position| position.is_finite()),
-            "positions_radians must contain one finite value per joint"
-        );
-        ensure!(
-            settings.gripper_radians.is_some() == config.gripper.is_some()
-                && settings.gripper_radians.is_none_or(f64::is_finite),
-            "gripper_radians must contain a finite value when a gripper is configured"
-        );
+        FeedbackLayout::exact(config.joint_count, config.gripper.is_some())
+            .validate_positions(&settings.positions_radians, settings.gripper_radians)?;
         Ok(settings)
     }
 }
@@ -38,16 +27,11 @@ struct FixedFeedback(Settings);
 
 impl ObservationSource for FixedFeedback {
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
+        feedback.clear();
         feedback.positions.clone_from(&self.0.positions_radians);
         feedback.velocities.resize(feedback.positions.len(), 0.0);
-        feedback.velocities.fill(0.0);
         feedback.efforts.resize(feedback.positions.len(), 0.0);
-        feedback.efforts.fill(0.0);
-        feedback.temperatures_celsius.clear();
-        feedback.voltages_volts.clear();
-        feedback.environment_confirmations.clear();
         feedback.gripper_angle = self.0.gripper_radians;
-        feedback.fault = None;
         Ok(())
     }
 }

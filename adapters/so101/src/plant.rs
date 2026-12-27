@@ -52,6 +52,7 @@ fn swap_measurements(controller: &mut Feedback, bus: &mut hardware::Feedback) {
 
 fn transfer_feedback(controller: &mut Feedback, bus: &mut hardware::Feedback) {
     swap_measurements(controller, bus);
+    controller.source_frame_id = None;
     controller.environment_confirmations.clear();
     controller
         .environment_confirmations

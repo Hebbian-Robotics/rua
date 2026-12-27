@@ -1,18 +1,19 @@
 pub(crate) use hebbian_contracts::JointSpeed;
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct MeasuredPositions<'a>(&'a [f64]);
+pub struct MeasuredPositions<'a>(&'a [f64]);
 
 impl<'a> MeasuredPositions<'a> {
     pub(crate) fn new(positions: &'a [f64], expected: usize) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            positions.len() == expected && positions.iter().all(|value| value.is_finite()),
+            crate::numeric::is_finite_joint_vector(positions, expected),
             "Invalid feedback joints: expected {expected} finite positions"
         );
         Ok(Self(positions))
     }
 
-    pub(crate) fn as_slice(self) -> &'a [f64] {
+    #[must_use]
+    pub fn as_slice(self) -> &'a [f64] {
         self.0
     }
 }

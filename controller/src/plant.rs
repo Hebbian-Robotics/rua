@@ -1,3 +1,5 @@
+use crate::motion_values::MeasuredPositions;
+
 /// Authority borrowed by an adapter while the controller applies a plant write.
 ///
 /// Callers outside the controller runner cannot construct the authority.
@@ -55,25 +57,110 @@ pub struct Feedback {
     pub fault: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+enum GripperFeedback {
+    Required,
+    Absent,
+    Optional,
+}
+
+#[derive(Clone, Copy)]
+pub struct FeedbackLayout {
+    joint_count: usize,
+    gripper: GripperFeedback,
+}
+
+impl FeedbackLayout {
+    /// A driver must supply exactly the measurements it declared.
+    #[must_use]
+    pub fn exact(joint_count: usize, has_gripper: bool) -> Self {
+        Self {
+            joint_count,
+            gripper: if has_gripper {
+                GripperFeedback::Required
+            } else {
+                GripperFeedback::Absent
+            },
+        }
+    }
+
+    fn for_controller(config: &crate::config::ControllerConfig) -> Self {
+        // CONSTRAINT: Native plants may report a jaw that the controller does not drive.
+        Self {
+            joint_count: config.joint_count,
+            gripper: if config.gripper.is_some() {
+                GripperFeedback::Required
+            } else {
+                GripperFeedback::Optional
+            },
+        }
+    }
+
+    pub fn validate_positions(
+        self,
+        positions: &[f64],
+        gripper_angle: Option<f64>,
+    ) -> anyhow::Result<MeasuredPositions<'_>> {
+        match (self.gripper, gripper_angle) {
+            (GripperFeedback::Required, None) => {
+                anyhow::bail!("Missing feedback for the configured gripper")
+            }
+            (GripperFeedback::Absent, Some(_)) => anyhow::bail!("Unexpected gripper feedback"),
+            (_, Some(angle)) => anyhow::ensure!(angle.is_finite(), "Invalid gripper feedback"),
+            (_, None) => {}
+        }
+        MeasuredPositions::new(positions, self.joint_count)
+    }
+
+    pub fn validate<'a>(
+        self,
+        positions: &'a [f64],
+        velocities: &[f64],
+        efforts: &[f64],
+        gripper_angle: Option<f64>,
+    ) -> anyhow::Result<MeasuredPositions<'a>> {
+        let positions = self.validate_positions(positions, gripper_angle)?;
+        for (name, values) in [("velocity", velocities), ("effort", efforts)] {
+            anyhow::ensure!(
+                crate::numeric::is_finite_joint_vector(values, self.joint_count),
+                "Invalid joint {name} feedback: expected {} finite values, got {} values",
+                self.joint_count,
+                values.len()
+            );
+        }
+        Ok(positions)
+    }
+}
+
 pub(crate) struct TrustedFeedback<'a> {
     pub(crate) feedback: &'a Feedback,
-    pub(crate) positions: crate::motion_values::MeasuredPositions<'a>,
+    pub(crate) positions: MeasuredPositions<'a>,
 }
 
 impl Feedback {
+    /// Start a new measurement while retaining the allocated buffers.
+    pub fn clear(&mut self) {
+        self.positions.clear();
+        self.velocities.clear();
+        self.efforts.clear();
+        self.temperatures_celsius.clear();
+        self.voltages_volts.clear();
+        self.environment_confirmations.clear();
+        self.source_frame_id = None;
+        self.gripper_angle = None;
+        self.fault = None;
+    }
+
     pub(crate) fn validate_for_cycle(
         &self,
         config: &crate::config::ControllerConfig,
     ) -> anyhow::Result<TrustedFeedback<'_>> {
-        let positions = self.measured_positions(config)?;
-        anyhow::ensure!(
-            crate::numeric::is_finite_joint_vector(&self.velocities, config.joint_count),
-            "Invalid joint velocity feedback"
-        );
-        anyhow::ensure!(
-            crate::numeric::is_finite_joint_vector(&self.efforts, config.joint_count),
-            "Invalid joint effort feedback"
-        );
+        let positions = FeedbackLayout::for_controller(config).validate(
+            &self.positions,
+            &self.velocities,
+            &self.efforts,
+            self.gripper_angle,
+        )?;
         Ok(TrustedFeedback {
             feedback: self,
             positions,
@@ -83,16 +170,9 @@ impl Feedback {
     pub(crate) fn measured_positions(
         &self,
         config: &crate::config::ControllerConfig,
-    ) -> anyhow::Result<crate::motion_values::MeasuredPositions<'_>> {
-        anyhow::ensure!(
-            self.gripper_angle.is_none_or(f64::is_finite),
-            "Invalid gripper feedback"
-        );
-        anyhow::ensure!(
-            config.gripper.is_none() || self.gripper_angle.is_some(),
-            "Missing feedback for the configured gripper"
-        );
-        crate::motion_values::MeasuredPositions::new(&self.positions, config.joint_count)
+    ) -> anyhow::Result<MeasuredPositions<'_>> {
+        FeedbackLayout::for_controller(config)
+            .validate_positions(&self.positions, self.gripper_angle)
     }
 }
 
@@ -412,15 +492,11 @@ impl Plant for NoPhysicsStandIn {
     }
 
     fn read_feedback_into(&mut self, feedback: &mut Feedback) -> anyhow::Result<()> {
+        feedback.clear();
         feedback.positions.clone_from(&self.positions);
         feedback.velocities.clone_from(&self.velocities);
-        feedback.efforts.clear();
         feedback.efforts.resize(self.positions.len(), 0.0);
-        feedback.temperatures_celsius.clear();
-        feedback.voltages_volts.clear();
-        feedback.environment_confirmations.clear();
         feedback.gripper_angle = self.gripper_angle;
-        feedback.fault = None;
         Ok(())
     }
 

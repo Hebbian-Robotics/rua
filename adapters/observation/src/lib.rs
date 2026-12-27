@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use hebbian_contracts::{BackendConfig, EffortUnit};
 use hebbian_rua_controller::config::ControllerConfig;
-use hebbian_rua_controller::plant::{Feedback, ObservationSource};
+use hebbian_rua_controller::plant::{Feedback, FeedbackLayout, ObservationSource};
 use nix::sys::time::TimeValLike;
 use nix::time::{ClockId, clock_gettime};
 use serde::{Deserialize, Serialize};
@@ -295,11 +295,7 @@ impl ExternalObservation {
                     .contains(&sample.captured_monotonic_ns),
             "Stale or future observation"
         );
-        ensure!(
-            sample.gripper_radians.is_some() == self.has_gripper
-                && sample.gripper_radians.is_none_or(f64::is_finite),
-            "Invalid observation gripper measurement"
-        );
+        feedback.clear();
         // CONSTRAINT: Decode the borrowed arrays into the controller's reusable
         // buffers instead of allocating three new vectors every cycle.
         for (encoded, values) in [
@@ -312,18 +308,15 @@ impl ExternalObservation {
         ] {
             let mut decoder = serde_json::Deserializer::from_str(encoded.get());
             Vec::deserialize_in_place(&mut decoder, values)?;
-            ensure!(
-                values.len() == self.joint_names.len()
-                    && values.iter().all(|value| value.is_finite()),
-                "Observation needs one finite position, velocity and effort per joint"
-            );
         }
-        feedback.temperatures_celsius.clear();
-        feedback.voltages_volts.clear();
-        feedback.environment_confirmations.clear();
+        FeedbackLayout::exact(self.joint_names.len(), self.has_gripper).validate(
+            &feedback.positions,
+            &feedback.velocities,
+            &feedback.efforts,
+            sample.gripper_radians,
+        )?;
         feedback.source_frame_id = sample.source_frame_id;
         feedback.gripper_angle = sample.gripper_radians;
-        feedback.fault = None;
         remaining(deadline)?;
         Ok(sample.captured_monotonic_ns)
     }
