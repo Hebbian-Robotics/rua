@@ -83,11 +83,10 @@ fn limit_joint_targets(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "host"))]
 mod tests {
     use super::*;
 
-    #[cfg(feature = "host")]
     #[test]
     fn joint_goal_uses_the_bounds_the_runtime_was_built_with() {
         struct FixedTargets(Vec<f64>);

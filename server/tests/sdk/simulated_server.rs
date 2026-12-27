@@ -12,11 +12,9 @@ use hebbian_rua_controller::plant::Plant;
 use hebbian_rua_core::runtime::JobRuntime;
 use hebbian_rua_core::server_api::{HttpListener, HttpScope};
 use hebbian_rua_server::media_status::MediaStatus;
-use hebbian_rua_server::profile::{JointLimitSource, controller_config, load_robot_profile};
+use hebbian_rua_server::profile::{JointLimitSource, controller_config_input, load_robot_profile};
 use hebbian_rua_server::run_telemetry::LiveRunStore;
 use hebbian_rua_server::web::{self, WebSettings};
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 pub const CONTROL_GROUP: &str = "arm";
 pub const REST: [f64; 5] = [0.0, -0.5, 0.5, 0.0, 0.0];
@@ -45,25 +43,6 @@ fn robot_api(robot_routes: axum::Router) -> axum::Router {
             axum::routing::get(move || async move { axum::Json(robot) }),
         )
         .nest(&format!("/v1/robots/{SIMULATED_ROBOT_ID}"), robot_routes)
-}
-
-// CONSTRAINT: The profile loader requires a LeRobot calibration for every configured motor.
-fn write_calibration(root: &Path) -> TestResult {
-    let directory = root.join("robots").join("so_follower");
-    std::fs::create_dir_all(&directory)?;
-    let entries: serde_json::Map<String, serde_json::Value> = (1..=6)
-        .map(|id| {
-            (
-                format!("motor_{id}"),
-                serde_json::json!({"id": id, "drive_mode": 0, "homing_offset": 0, "range_min": 100, "range_max": 4000}),
-            )
-        })
-        .collect();
-    std::fs::write(
-        directory.join("arm.json"),
-        serde_json::Value::Object(entries).to_string(),
-    )?;
-    Ok(())
 }
 
 fn simulated_web_settings(media_address: Option<std::net::SocketAddr>) -> WebSettings {
@@ -107,18 +86,10 @@ impl SimulatedServer {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&directory);
-        write_calibration(&directory)?;
-        let profile = load_robot_profile(profiles, "so101")?;
-        let mut config = controller_config(
-            &profile,
-            CONTROL_GROUP,
-            JointLimitSource::Urdf,
-            Some(&directory),
-        )?
-        .into_input();
-        config.backend = None;
-        config.guard = None;
-        config.enable_checks = None;
+        std::fs::create_dir_all(&directory)?;
+        let profile = load_robot_profile(profiles, "so101-sim-only-no-real-arm")?;
+        let mut config =
+            controller_config_input(&profile, CONTROL_GROUP, JointLimitSource::Urdf, None)?;
         let trace_directory = directory.join("traces");
         config.trace_directory = trace_directory.to_string_lossy().into_owned();
         let shared_motion_authority = Arc::new(MotionAuthority::new());
