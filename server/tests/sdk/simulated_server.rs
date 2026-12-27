@@ -109,8 +109,13 @@ impl SimulatedServer {
         let _ = std::fs::remove_dir_all(&directory);
         write_calibration(&directory)?;
         let profile = load_robot_profile(profiles, "so101")?;
-        let mut config =
-            controller_config(&profile, CONTROL_GROUP, JointLimitSource::Urdf, None)?.into_input();
+        let mut config = controller_config(
+            &profile,
+            CONTROL_GROUP,
+            JointLimitSource::Urdf,
+            Some(&directory),
+        )?
+        .into_input();
         config.backend = None;
         config.guard = None;
         config.enable_checks = None;
