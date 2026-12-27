@@ -429,7 +429,12 @@ def test_agent_rejects_read_only_feedback_before_enable_or_model_call(
                     tracer_provider=trace.NoOpTracerProvider(),
                 )
             group = client.control_group("arm")
-            state = await group.state()
+            robot = await client.wait_for_state(
+                lambda snapshot: (
+                    snapshot.control_groups[0].sampled_unix_nano is not None
+                )
+            )
+            [state] = robot.control_groups
             assert state.mode == ControlGroupMode.disabled, state.fault
             assert state.last_command is None
             assert requests == []

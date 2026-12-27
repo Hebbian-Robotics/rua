@@ -34,7 +34,8 @@ use crate::cycle::CycleTimer;
 use crate::plant::{Pacing, Plant};
 use crate::trace::TraceSummary;
 use hebbian_contracts::Command;
-#[cfg(all(test, feature = "host"))]
+#[cfg(test)]
+#[cfg(feature = "host")]
 pub(crate) use request_admission::apply_single_request;
 use request_admission::{GroupClearanceWorker, apply_control_group_request};
 

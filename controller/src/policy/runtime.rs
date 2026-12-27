@@ -83,7 +83,8 @@ fn limit_joint_targets(
     Ok(())
 }
 
-#[cfg(all(test, feature = "host"))]
+#[cfg(test)]
+#[cfg(feature = "host")]
 mod tests {
     use super::*;
 
