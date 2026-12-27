@@ -198,7 +198,14 @@ pub fn concise_output(value: Value, options: ConciseOptions) -> Value {
                 fields
                     .into_iter()
                     .filter(|(key, _)| !MODEL_RESPONSE_FIELDS.diagnostic.contains(&key.as_str()))
-                    .map(|(key, value)| (key, concise_output(value, options)))
+                    .map(|(key, value)| {
+                        // INVARIANT: Contact keys name sensors, even when they match diagnostic fields.
+                        if key == "contacts" {
+                            (key, value)
+                        } else {
+                            (key, concise_output(value, options))
+                        }
+                    })
                     .collect(),
             )
         }
@@ -235,7 +242,7 @@ fn model_unit_field(field: &str) -> Option<(&'static str, f64)> {
 }
 
 fn format_model_field(value: Value, field: &str) -> Value {
-    if field == "approach" {
+    if matches!(field, "approach" | "contacts") {
         return value;
     }
     match value {

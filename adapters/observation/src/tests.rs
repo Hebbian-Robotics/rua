@@ -295,12 +295,14 @@ fn a_gripper_description_requires_a_gripper_measurement() {
         |listener| {
             let (mut stream, connection) = start_reads(&listener, true);
             writeln!(stream.get_mut(), "{}", sample(&connection, 1)).unwrap();
+            // WHY: Keep the peer connected until the controller rejects the incomplete sample.
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
         },
         |source| {
             let error = source
                 .read_feedback_into(&mut Feedback::default())
                 .unwrap_err();
-            assert!(error.to_string().contains("gripper"));
+            assert!(error.to_string().contains("gripper"), "{error:#}");
         },
     );
 }

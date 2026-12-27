@@ -86,7 +86,7 @@ export function modelResponse(value: unknown): unknown {
 }
 
 function formatModelField(value: unknown, fieldName: string): unknown {
-  if (fieldName === "approach") return value;
+  if (fieldName === "approach" || fieldName === "contacts") return value;
   if (Array.isArray(value))
     return value.map((item) => formatModelField(item, fieldName));
   if (isRecord(value)) {
@@ -199,7 +199,10 @@ export function conciseOutput(
   return Object.fromEntries(
     Object.entries(record)
       .filter(([key]) => !diagnosticFields.has(key))
-      .map(([key, item]) => [key, conciseOutput(item, options)]),
+      .map(([key, item]) => [
+        key,
+        key === "contacts" ? item : conciseOutput(item, options),
+      ]),
   );
 }
 

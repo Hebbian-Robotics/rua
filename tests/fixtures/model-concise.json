@@ -170,6 +170,7 @@
           "fault": null,
           "active_trip": "Joint tracking error",
           "recovery_issue": null,
+          "contacts": {"id": true, "position": false, "command_id": false, "checkpoints": true},
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
@@ -226,6 +227,7 @@
           "fault": null,
           "active_trip": "Joint tracking error",
           "recovery_issue": null,
+          "contacts": {"id": true, "position": false, "command_id": false, "checkpoints": true},
           "gripper_opening": 0.0027485587,
           "interlocks": [
             {
@@ -280,6 +282,7 @@
             }
           },
           "active_trip": "Joint tracking error",
+          "contacts": {"id": true, "position": false, "command_id": false, "checkpoints": true},
           "gripper_opening": 0.0027,
           "interlocks": [
             {

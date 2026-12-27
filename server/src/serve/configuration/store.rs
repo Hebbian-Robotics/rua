@@ -109,6 +109,16 @@ impl Store {
             configuration.control_groups.retain(|name, binding| {
                 match initial.control_groups.get(name) {
                     Some(control_group) => {
+                        // WHY: Fixed mounts omit absolute poses. Drop a copied default
+                        // so the mount can move, but keep a distinct operator override.
+                        if control_group.base_pose.is_none()
+                            && previous
+                                .control_groups
+                                .get(name)
+                                .is_some_and(|old| old.base_pose == binding.base_pose)
+                        {
+                            binding.base_pose = None;
+                        }
                         binding.serial.is_none() || binding.serial == control_group.serial
                     }
                     None => {
@@ -785,6 +795,68 @@ mod tests {
             }))?
         );
         assert_eq!(store.load_or_initialize("pair", &expanded)?, next);
+        Ok(())
+    }
+
+    #[test]
+    fn adopting_fixed_mounts_releases_inherited_poses_but_preserves_operator_edits() -> Result<()> {
+        use hebbian_contracts::{BasePose, ControllerProvisioning};
+        use serde_json::json;
+
+        let directory = tempfile::tempdir()?;
+        let store = Store::Local(directory.path().to_owned());
+        let pose = |x| BasePose {
+            position_meters: [x, 0.0, 0.0],
+            yaw_radians: 0.0,
+        };
+        let original: GroupConfiguration = serde_json::from_value(json!({"control_groups":{
+            "root":{"base_pose":pose(1.0)},
+            "arm":{"base_pose":pose(2.0)}
+        }}))?;
+        let mounted: GroupConfiguration =
+            serde_json::from_value(json!({"control_groups":{"root":{}, "arm":{}}}))?;
+        let record: ControllerProvisioning = serde_json::from_value(json!({
+            "deployment":{"mode":"stand_in"},
+            "control_groups":{
+                "root":{"source":"profile", "profile":"robot", "profile_control_group":"root",
+                        "base_pose":pose(1.0)},
+                "arm":{"source":"profile", "profile":"robot", "profile_control_group":"arm",
+                       "relative_to":"root", "base_pose":pose(1.0)}
+            }
+        }))?;
+
+        let first = store.load_or_initialize("pair", &original)?;
+        store.verify("pair", first.revision, None)?;
+        let adopted = store.load_or_initialize("pair", &mounted)?;
+        assert_eq!(adopted.configuration, mounted);
+        assert_eq!(adopted.revision, first.revision + 1);
+        assert_eq!(adopted.verified_configuration.as_ref(), Some(&original));
+
+        let mut moved = adopted.configuration;
+        moved
+            .control_groups
+            .get_mut("root")
+            .context("root")?
+            .base_pose = Some(pose(3.0));
+        store.commit("pair", adopted.revision, &moved, None)?;
+        let restarted = store.load_or_initialize("pair", &mounted)?;
+        let poses = record
+            .resolved_base_poses(Some(&restarted.configuration))
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(poses["arm"], pose(4.0));
+
+        let first = store.load_or_initialize("custom", &original)?;
+        let edited = serde_json::from_value(json!({"control_groups":{
+            "root":{}, "arm":{"base_pose":pose(4.0)}
+        }}))?;
+        store.commit("custom", first.revision, &edited, None)?;
+        let saved = store.load_or_initialize("custom", &mounted)?;
+        assert_eq!(saved.configuration, edited);
+        assert!(
+            record
+                .resolved_base_poses(Some(&saved.configuration))
+                .is_err()
+        );
         Ok(())
     }
 
