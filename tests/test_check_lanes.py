@@ -106,6 +106,32 @@ def test_sdk_source_changes_use_the_narrow_rust_check(checkout: Path) -> None:
     assert checks["windows_client"] == "true"
 
 
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("examples/external_observation/pyproject.toml", {"python"}),
+        ("examples/external_observation/uv.lock", {"python"}),
+        ("examples/mujoco_sim/pyproject.toml", {"python"}),
+        ("examples/mujoco_sim/uv.lock", {"python"}),
+        ("examples/rotary_joint/driver.toml", {"rust", "server", "python"}),
+        (
+            "examples/external_observation/src/rua_head_example/files/head.toml",
+            {"rust", "server", "python"},
+        ),
+        ("examples/libero/rua_libero/client.py", {"python", "server"}),
+        ("robots/so101/assets.toml", {"rust", "python", "server", "wheel"}),
+        ("firmware/esp32/Cargo.toml", {"rust", "wheel"}),
+        ("tooling/rua_dev/validation.py", {"rust", "python", "server"}),
+        ("tooling/rua_dev/generators/routes.py", {"python", "contracts"}),
+    ],
+)
+def test_changes_cover_consumers_without_unrelated_builds(
+    filename: str, expected: set[str]
+) -> None:
+    file_lanes = runpy.run_path(str(CLASSIFIER))["file_lanes"]
+    assert file_lanes(filename) == expected | {"comments"}
+
+
 def test_release_workflow_changes_keep_wheel_checks_without_unrelated_suites(
     checkout: Path,
 ) -> None:

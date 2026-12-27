@@ -63,9 +63,14 @@ set `SCCACHE_BASEDIRS` to the same absolute path.
 
 The [Check workflow](../.github/workflows/check.yml) and
 [lane classifier](../.github/scripts/check_lanes.py) define CI coverage.
-The required integration check includes the Windows client whenever selected.
+Rust dependency and architecture checks run in parallel with the Rust test
+matrix. The required integration check enforces their result and the Windows
+client result whenever selected.
 Changes limited to the source-doc-lint installer, checksums or policy run the
 comment check without building SDKs.
+Python example dependency pins and lockfiles run through the Python lane.
+Changes to the rotary joint and external observation profiles also run Rust
+and server integration tests because those tests read the profiles directly.
 Changes limited to the Rust SDK or Python bindings run focused Rust checks on
 both CI platforms. For other Rust pull requests limited to `src/**/*.rs` files
 inside workspace packages, the [package selector](../.github/scripts/rust_packages.py)
@@ -81,6 +86,11 @@ with each cached target directory. Pushes and pull requests reuse timestamps
 for unchanged crates so Cargo can reuse their builds. To investigate a suspected
 stale build, run Check manually on the same ref. Manual and scheduled runs
 keep fresh checkout timestamps while retaining the dependency cache.
+Job summaries show how many input groups matched the previous snapshot.
+On `main`, the Rust matrix reports usage across the whole cache volume.
+Above 90 GiB, it clears workspace build products after testing and reports
+the remaining usage. This leaves room for growth before the 100 GiB snapshot
+limit while preserving compiled dependencies.
 
 The server and full lanes build the server once and run Python server tests
 with four workers. The full lane includes TypeScript integration tests and

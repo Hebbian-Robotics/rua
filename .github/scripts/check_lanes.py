@@ -52,6 +52,7 @@ TYPESCRIPT_LANES = {"comments", "typescript"}
 TYPESCRIPT_SDK_LANES = TYPESCRIPT_LANES | {"server"}
 VIEWER_LANES = TYPESCRIPT_LANES | {"viewer"}
 PYTHON_LANES = {"comments", "python"}
+ROBOT_EXAMPLE_LANES = RUST_TEST_LANES | {"python", "server"}
 
 FILE_LANES = {
     "source-doc-lint.toml": {"comments"},
@@ -67,6 +68,18 @@ FILE_LANES = {
     "licenses/media-notices.md": {"documentation", "wheel"},
     "server/Cargo.toml": SERVER_LANES | {"contracts"},
     "server/tests/sdk.rs": SDK_TEST_LANES,
+    # WHY: Wheel assembly checks the firmware's SO-101 revision against the asset pin.
+    "firmware/esp32/Cargo.toml": RUST_TEST_LANES | {"wheel"},
+    "examples/external_observation/pyproject.toml": PYTHON_LANES,
+    "examples/external_observation/uv.lock": PYTHON_LANES,
+    "examples/mujoco_sim/pyproject.toml": PYTHON_LANES,
+    "examples/mujoco_sim/uv.lock": PYTHON_LANES,
+    "tooling/rua_dev/validation.py": PYTHON_LANES | {"rust", "server"},
+    "tooling/rua_dev/versions.py": PYTHON_LANES | {"wheel"},
+    "tooling/rua_dev/native_build.py": PYTHON_LANES | {"rust", "server"},
+    "tooling/rua_dev/robot_assets.py": SERVER_LANES | {"python"},
+    "tooling/rua_dev/contracts.py": PYTHON_LANES | {"contracts"},
+    "tooling/rua_dev/generated.py": PYTHON_LANES | {"contracts"},
     "examples/typescript/viewer/shared/media-status-schema.ts": VIEWER_LANES
     | {"contracts"},
     "examples/typescript/viewer/shared/recording-status-schema.ts": VIEWER_LANES
@@ -110,6 +123,11 @@ DIRECTORY_LANES = (
     ("server-access", SERVER_LANES),
     ("robot-geometry", SERVER_LANES),
     ("recordings", SERVER_LANES),
+    ("firmware/esp32", RUST_TEST_LANES),
+    ("robots", SERVER_LANES | {"python"}),
+    ("tooling/architecture", RUST_TEST_LANES),
+    ("tooling/rua_dev/generators", PYTHON_LANES | {"contracts"}),
+    ("tooling/rua_dev/licenses", PYTHON_LANES | {"wheel"}),
     ("examples/typescript/viewer", VIEWER_LANES),
     ("examples/typescript/agent", VIEWER_LANES),
     ("examples/typescript", TYPESCRIPT_LANES),
@@ -120,6 +138,11 @@ DIRECTORY_LANES = (
     ("tests/fixtures", ALL_LANES),
     ("tests", PYTHON_LANES | {"server"}),
     ("typings", PYTHON_LANES | {"server"}),
+    # WHY: Rust server tests load these profiles directly from the checkout.
+    ("examples/external_observation/src/rua_head_example/files", ROBOT_EXAMPLE_LANES),
+    ("examples/external_observation", PYTHON_LANES | {"server"}),
+    ("examples/rotary_joint", ROBOT_EXAMPLE_LANES),
+    ("examples/libero", PYTHON_LANES | {"server"}),
     ("examples/mujoco_sim", PYTHON_LANES | {"server"}),
     ("examples/python", PYTHON_LANES),
     ("examples/applications", PYTHON_LANES),

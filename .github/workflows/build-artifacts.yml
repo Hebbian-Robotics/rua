@@ -7,13 +7,18 @@ on:
       - '**'
       - '!**/*.md'
       - '!docs/**'
+      - '!examples/**'
+      - '!hebbian_rua/**'
+      - '!tests/**'
+      - '!typings/**'
+      - '!typescript-client/src/**'
+      - '!typescript-client/tests/**'
       - '!.github/ISSUE_TEMPLATE/**'
       - '!.markdownlint-cli2.jsonc'
       - '!.github/workflows/check.yml'
       - '!.github/scripts/check_lanes.py'
       - '!.github/scripts/rust_packages.py'
       - '!.github/actionlint.yaml'
-      - '!tests/test_check_lanes.py'
       - '!source-doc-lint.toml'
       - '!tooling/source-doc-lint/**'
       # Runtime bundles include these notices.
@@ -24,13 +29,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: rua-artifacts-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  RUA_REUSE_CHECK_INPUTS: 'true'
 
 jobs:
   runtime:
     if: github.repository == 'Hebbian-Robotics/rua' && github.ref == 'refs/heads/main'
+    # WHY: Finish the active build and keep only the newest pending push per
+    # platform. Manual rebuilds and commit-specific CLI artifacts run independently.
+    concurrency:
+      group: rua-runtime-${{ matrix.platform }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +63,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-check-server
         with:
+          install-python-dev-dependencies: 'false'
           install-python-sdk: 'false'
       - name: Build and package the Linux runtime components
         run: |
@@ -89,21 +99,20 @@ jobs:
     runs-on:
       - ${{ matrix.runner }}
       - nscloud-cache-tag-rua-artifacts-cli-${{ matrix.platform }}
-      - nscloud-cache-size-50gb
       - nscloud-cache-allow-commit-from-main
     timeout-minutes: 45
     env:
       PLATFORM: ${{ matrix.platform }}
       RUA_BUILD_COMMIT: ${{ github.sha }}
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-check-server
+      - uses: ./.github/actions/setup-check-rust-python
         with:
+          install-python-dev-dependencies: 'false'
           install-python-sdk: 'false'
-          install-media-tools: 'false'
-          install-ffmpeg: ${{ runner.os == 'macOS' }}
       - name: Build and smoke-test the standalone CLI
         run: bash scripts/build-standalone-cli.sh "$RUNNER_TEMP/standalone" "$RUNNER_TEMP/cli-wheel"
       - name: Upload the standalone CLI

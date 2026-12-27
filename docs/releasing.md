@@ -64,11 +64,17 @@ of the deployment revision.
 ## Build artifacts from main
 
 The [artifact workflow](../.github/workflows/build-artifacts.yml) runs
-on pushes to `main` unless all changed paths are excluded. Documentation,
-the Check workflow, its check selectors, workflow lint configuration and
-source-doc-lint tooling are
-excluded. Bundled notices still trigger builds. The workflow builds Linux x86-64 and ARM64 server and media bundles
-and builds the CLI independently for both Linux architectures and Apple Silicon.
+on pushes to `main` unless all changed paths are excluded. Exclusions include
+documentation, examples, Python client sources and tests, type stubs,
+TypeScript client sources and tests, and selected CI tooling. Bundled notices
+still trigger builds.
+
+CLI builds start independently for Linux x86-64, Linux ARM64 and Apple Silicon.
+Each Linux platform finishes its active server and media build and keeps only
+the newest pending push. Intermediate commits can therefore have CLI archives
+without both runtime bundles. Manual builds bypass this queue. Pushes reuse
+unchanged Cargo inputs, and the CLI smoke test checks the embedded commit.
+
 Publish reuses the standalone archive and its CLI-only wheel from the tagged
 commit. The CLI-only wheel supplies the binary bundled into the Python release
 wheel. If the artifacts are unavailable, Publish builds them from the tagged

@@ -48,6 +48,7 @@ def main() -> None:
         groups[path.parts[0]].append(path)
 
     previous = previous_timestamps()
+    restored_groups = 0
     current: dict[str, list[int]] = {}
     for group, files in groups.items():
         if any(path.is_symlink() for path in files):
@@ -66,6 +67,7 @@ def main() -> None:
             for path, timestamp in zip(files, cached, strict=True):
                 os.utime(path, ns=(path.stat().st_atime_ns, timestamp))
             print(f"Restored Cargo input timestamps for {group}")
+            restored_groups += 1
             timestamps = cached
         current[key] = timestamps
 
@@ -75,6 +77,13 @@ def main() -> None:
     temporary = SNAPSHOT.with_suffix(".tmp")
     temporary.write_text(json.dumps(current))
     temporary.replace(SNAPSHOT)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(summary).open("a") as output:
+            print(
+                f"Cargo inputs reused for {restored_groups}/{len(groups)} groups "
+                f"({len(previous)} groups in the previous snapshot).",
+                file=output,
+            )
 
 
 if __name__ == "__main__":
