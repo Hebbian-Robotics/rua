@@ -320,9 +320,11 @@ When upgrading, move any camera that must stop motion on disconnect from
 are sampled when available, even during motion.
 
 The server waits for arm recovery and fresh required camera frames in
-`observeWhenReady()`. Tool results include `jobOutcome` for returned jobs. For direct jobs,
-`jobOutcome(run)` distinguishes refusals, confirmed stops and uncertain
-outcomes and preserves the arm records.
+`observeWhenReady()`. Tool results include `jobOutcome` for returned jobs.
+If the live state read times out after `run_job` receives a terminal run,
+the result keeps both `data` and `jobOutcome` and sets `interrupted` to true.
+For direct jobs, `jobOutcome(run)` distinguishes refusals, confirmed stops
+and uncertain outcomes and preserves the arm records.
 
 Helpers for a loop: `observeWhenReady({ note, extraLines })` puts lines above the state text and
 throws `ControlGroupRecoveryEndedError` when the arm is disabled or faulted;

@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { setImmediate } from "node:timers/promises";
 import { expect, test, vi } from "vitest";
 import {
+  createRobotTools,
   createRuaClient,
   type JobRun,
   type RobotSessionSchemaType,
@@ -560,6 +561,107 @@ test.each(["still running", "retained", "close during wait"] as const)(
       }
     } finally {
       connection.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  },
+);
+
+test.each(["completed", "uncertain", "stopped"] as const)(
+  "run_job keeps the %s outcome when the live state times out",
+  async (kind) => {
+    const instance = "11111111-1111-4111-8111-111111111111";
+    const faulted = kind === "stopped";
+    const failure = {
+      stage: faulted ? "execution" : "admission_unknown",
+      step: 0,
+      detail: faulted ? "Control group faulted" : "No dispatch receipt",
+    } as const;
+    const run: JobRun = {
+      id: "sequence",
+      control_groups: ["follower"],
+      compilation_id: "compilation",
+      continuation: null,
+      requested_steps: [
+        {
+          control_groups: {
+            follower: {
+              kind: "move",
+              goal: { kind: "joints", joints: [0] },
+              waypoints: [],
+            },
+          },
+        },
+      ],
+      phase:
+        kind === "completed"
+          ? { state: "completed" }
+          : { state: "stopped", failure },
+      steps: faulted
+        ? [
+            [
+              {
+                control_group: "follower",
+                record: commandRecord("command", 2, "faulted"),
+              },
+            ],
+          ]
+        : [],
+    };
+    let submissions = 0;
+    let streaming = false;
+    const server = createServer((request, response) => {
+      request.resume();
+      const json = (body: unknown) =>
+        response
+          .writeHead(200, { "Content-Type": "application/json" })
+          .end(JSON.stringify(body));
+      if (request.url === "/instance") json({ id: instance });
+      else if (request.method === "POST" && request.url === "/job-runs") {
+        submissions++;
+        json("sequence");
+      } else if (request.url === "/job-runs/sequence/completion") json(run);
+      else if (request.url === "/events") {
+        response.writeHead(200, eventStreamHeaders(instance));
+        response.write(": connected\n\n");
+        streaming = true;
+      } else response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address() as AddressInfo;
+    const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
+    const robot = createRobotTools({ connection, controlGroup: "follower" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = robot.execute([
+        {
+          id: "move",
+          name: "run_job",
+          arguments: {
+            purpose: "Test job completion",
+            steps: [{ goal: { joints_degrees: [0] } }],
+          },
+        },
+      ]);
+      await vi.waitFor(() => expect(streaming).toBe(true));
+      await vi.advanceTimersByTimeAsync(10_000);
+      const [result] = await pending;
+      expect(submissions).toBe(1);
+      expect(result).toMatchObject({
+        data: run,
+        jobOutcome: kind === "completed" ? { kind } : { kind, failure },
+        interrupted: true,
+        isError: kind !== "completed",
+        halt: faulted,
+      });
+    } finally {
+      robot.close();
+      connection.close();
+      vi.useRealTimers();
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),

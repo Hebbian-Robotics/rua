@@ -678,7 +678,14 @@ function createRobotToolsCore(
           const outcomes = sequence.steps
             .flat()
             .map(({ record }) => modelRecordRule(record).class);
-          const modes = (yield* serverState()).control_groups
+          const state = yield* serverState().pipe(
+            Effect.catch((error) =>
+              error instanceof RuaTimeoutError
+                ? Effect.succeed(null)
+                : Effect.fail(error),
+            ),
+          );
+          const modes = (state?.control_groups ?? [])
             .filter((candidate) =>
               sequence.control_groups.includes(candidate.control_group),
             )
@@ -691,7 +698,8 @@ function createRobotToolsCore(
               jobOutcome: outcome,
               interruption: toolInterruption(
                 outcomes.includes("faulted") || modes.includes("faulted"),
-                outcome.kind === "uncertain" ||
+                state === null ||
+                  outcome.kind === "uncertain" ||
                   outcomes.includes("interrupted") ||
                   modes.includes("disconnected") ||
                   modes.includes("reconnected"),
