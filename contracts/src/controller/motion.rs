@@ -239,7 +239,7 @@ pub enum Command {
     /// Acknowledge a fault once feedback shows every motor healthy and disabled.
     #[schemars(title = "ClearFaultCommand")]
     ClearFault,
-    /// Return to the rest pose and disable, as the server does when it shuts down.
+    /// Disable on shutdown. Planar, scalar and binary groups skip the return home.
     #[schemars(title = "ShutdownCommand")]
     Shutdown,
     /// Follow a planned path of straight joint-space segments between corners,

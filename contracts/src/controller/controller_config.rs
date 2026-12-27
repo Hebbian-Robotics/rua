@@ -155,6 +155,11 @@ pub struct BasePose {
 }
 
 impl BasePose {
+    pub const IDENTITY: Self = Self {
+        position_meters: [0.0; 3],
+        yaw_radians: 0.0,
+    };
+
     #[must_use]
     pub fn is_finite(self) -> bool {
         self.position_meters.into_iter().all(f64::is_finite) && self.yaw_radians.is_finite()
@@ -233,9 +238,11 @@ pub struct ControllerConfigInput {
     /// preserving the tool approach. Absent when the robot has no such model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jaw_yaw_roll_joint: Option<String>,
-    /// Where the control group's URDF root sits in the server's world frame; inverse
-    /// kinematics takes and gives tool poses in that frame. `None` when the two
-    /// frames are the same.
+    /// Optional mapping between a joint-only group's coordinates and its commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_space: Option<crate::CommandSpace>,
+    /// URDF root in the shared planning frame, fixed to the chassis on mobile robots.
+    /// Inverse kinematics uses that frame. Omit at the origin of a standalone group.
     #[serde(default)]
     pub base_pose: Option<BasePose>,
     /// `None` when no policy is loaded; pose goals are then refused.
@@ -274,6 +281,29 @@ pub struct ControllerConfigInput {
     /// The robot as clients are told about it; none in a bare config.
     #[serde(default)]
     pub server: Option<RobotSetupDescription>,
+}
+
+impl ControllerConfigInput {
+    /// Position limits in command and feedback order, in radians.
+    #[must_use]
+    pub fn joint_limits(&self) -> Vec<[f64; 2]> {
+        self.lower_limits
+            .iter()
+            .zip(&self.upper_limits)
+            .map(|(&lower, &upper)| [lower, upper])
+            .collect()
+    }
+
+    #[must_use]
+    pub fn has_group_clearance(&self) -> bool {
+        self.base_pose.is_some() && self.self_collision.is_some()
+    }
+
+    #[must_use]
+    pub fn is_planar_base(&self) -> bool {
+        self.command_space
+            .is_some_and(crate::CommandSpace::is_planar)
+    }
 }
 
 /// Profile and joint layout for one control group.

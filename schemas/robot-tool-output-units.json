@@ -10,6 +10,26 @@
     1000.0
   ],
   [
+    "position_meters",
+    "position_mm",
+    1000.0
+  ],
+  [
+    "forward_meters",
+    "forward_mm",
+    1000.0
+  ],
+  [
+    "left_meters",
+    "left_mm",
+    1000.0
+  ],
+  [
+    "yaw_radians",
+    "yaw_degrees",
+    57.29577951308232
+  ],
+  [
     "goal_position",
     "goal_position_mm",
     1000.0

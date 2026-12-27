@@ -86,6 +86,8 @@ the same choices.
   `goal: { joints_degrees: [30] }` to turn to 30°. Its tool list omits
   pose preview. Joint goals and waypoints need one absolute angle per
   joint in the order listed in the tool schema.
+- A [mobile base](../../../docs/controller-configuration.md#drive-a-base-with-two-arms)
+  uses `forward_mm`, `left_mm` and `yaw_degrees` in the same step as the arms.
 - Only groups whose `gripper_access` is `commandable` accept
   `gripper_opening`. Selecting a read-only group stops the run before
   the first model turn, even if that group reports gripper feedback.

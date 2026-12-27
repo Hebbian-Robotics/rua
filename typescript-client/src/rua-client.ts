@@ -80,7 +80,7 @@ function jobTraceContext(
 const TELEMETRY_FLUSH_TIMEOUT_MILLISECONDS = 5_000;
 /** How long a request, or an awaited state, waits before it is given up on. */
 const REPLY_TIMEOUT_MILLISECONDS = 30_000;
-/** Disabling a control group answers only after the control group returns home. */
+/** Allow time for groups that return home before disabling. */
 const RETURN_HOME_TIMEOUT_MILLISECONDS = 5 * 60_000;
 
 interface JobRequests {

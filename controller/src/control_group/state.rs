@@ -190,13 +190,14 @@ impl ControlGroupCore {
         self.gripper_command.is_some()
     }
 
-    pub(crate) fn serverary_joints(&self) -> Option<&[f64]> {
-        if self.mode() != ControlGroupMode::Holding || self.command_state != CommandState::Idle {
-            return None;
-        }
-        self.observation
-            .as_ref()
-            .map(|observed| observed.positions.as_slice())
+    pub(crate) fn grouped_move_pending(&self) -> bool {
+        matches!(
+            &self.command_state,
+            CommandState::Queued(ControlGroupTask::Move { group: Some(_), .. })
+        ) || self
+            .active_command_id()
+            .and_then(|id| self.record(id))
+            .is_some_and(|record| record.synchronized_move_id().is_some())
     }
 
     pub(crate) fn stationary_clearance_joints(&self, now: Now) -> Option<&[f64]> {

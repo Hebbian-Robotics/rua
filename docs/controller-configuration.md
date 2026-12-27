@@ -46,9 +46,38 @@ and configure the appropriate deployment mode.
 Here `right` is mounted 0.4 m along the negative Y axis of the **base** of
 `left`. Both profile and registered groups accept `relative_to`. Give each
 group in a chain an explicit `base_pose`. RUA combines the offsets and yaw
-angles before startup. Changing the root placement also moves its fixed
-mounts. Omit separate pose overrides for those mounts. These transforms
-stay fixed during motion and cannot follow a wrist or a moving chassis.
+angles before startup. Mounts are rigid and cannot follow a wrist.
+
+## Drive a base with two arms
+
+The [stand-in configuration](../examples/mobile_manipulator/configuration/controllers/main.json)
+mounts two SO-101 arms on one [planar base](../examples/mobile_manipulator/base.toml).
+Run it from the checkout after building the binaries above.
+
+```sh
+target/debug/hebbian-rua-server serve \
+  --config examples/mobile_manipulator/server.json \
+  --configuration-directory examples/mobile_manipulator/configuration \
+  --http-address 127.0.0.1:18792 --local-only-no-remote-cameras
+```
+
+In another terminal, run the [two-step job](../examples/mobile_manipulator/move.json).
+
+```sh
+export RUA_API_URL=http://127.0.0.1:18792
+target/debug/rua connect --no-record
+for group in base left right; do target/debug/rua enable "$group"; done
+target/debug/rua job run examples/mobile_manipulator/move.json --purpose "Turn and drive"
+target/debug/rua state
+for group in base left right; do target/debug/rua disable "$group"; done
+target/debug/rua disconnect
+```
+
+The base travels 100 mm while turning left 90° and both grippers open.
+The next 100 mm follows the new heading. Expect `measured_planar_pose`
+near (100, 100) mm in the CLI. Each arm's `base_pose` stays fixed on the chassis.
+Its `odometry_base_pose` follows the chassis while both groups report live
+feedback. Arm poses use the shared chassis frame.
 
 ## Enable local configuration management
 

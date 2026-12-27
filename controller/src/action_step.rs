@@ -104,7 +104,9 @@ impl PreparedControlGroupAction {
 
     pub(crate) fn expected_commands(&self) -> impl Iterator<Item = ExpectedCommand> {
         let motion = self.movement.as_ref().map(|movement| match movement {
-            PreparedMovement::Trajectory { .. } => ExpectedCommand::Move,
+            PreparedMovement::Trajectory { .. } | PreparedMovement::Hold { .. } => {
+                ExpectedCommand::Move
+            }
             PreparedMovement::PolicyPose { .. } => ExpectedCommand::PolicyReach,
         });
         motion
@@ -135,6 +137,9 @@ impl PreparedControlGroupAction {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PreparedMovement {
+    Hold {
+        joint_speed: JointSpeed,
+    },
     Trajectory {
         label: String,
         plan: CornerPlan,

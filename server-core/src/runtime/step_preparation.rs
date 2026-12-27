@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use hebbian_contracts::{
-    CompiledSingleControlGroupOp, CompiledWaypoint, ControlGroupMode, GripperOpening, JointSpeed,
-    MoveGoal, PlannedMotion, PoseOrientation, RejectionReason, Sample, Waypoint,
+    BasePose, CommandSpace, CompiledSingleControlGroupOp, CompiledWaypoint, ControlGroupMode,
+    GripperOpening, JointSpeed, MoveGoal, PlannedMotion, RejectionReason, Sample, Waypoint,
 };
 use hebbian_rua_controller::action_step::{
     PreparedControlGroupAction, PreparedGripper, PreparedMovement,
@@ -99,50 +99,69 @@ pub(super) fn lower_compiled_step(
     snapshot: &StepSnapshot,
     targets: &StepLoweringContext<'_>,
 ) -> Result<Vec<PreparedControlGroupAction>, StepLoweringError> {
-    let run = |control_group: &String, op: &CompiledSingleControlGroupOp| {
-        let lower_control_group = || {
-            let target = targets
-                .control_groups
-                .get(control_group.as_str())
-                .ok_or_else(|| {
-                    rejection(
-                        RejectionReason::InvalidTarget,
-                        format!("No lowering target for {control_group}"),
-                    )
-                })?;
-            let sample = snapshot.control_groups.get(control_group).ok_or_else(|| {
-                rejection(
-                    RejectionReason::ControlGroupBusy,
-                    format!("Missing step feedback for {control_group}"),
-                )
-            })?;
-            prepare_compiled_action(*target, sample, control_group, op)
-        };
-        lower_control_group().map_err(|cause| StepLoweringError {
-            control_group: control_group.clone(),
-            cause,
-        })
-    };
-    match step {
-        hebbian_contracts::CompiledStep::SingleControlGroup {
-            control_group, op, ..
-        } => Ok(vec![run(control_group, op)?]),
-        hebbian_contracts::CompiledStep::SynchronizedGroup { moves, .. } => moves
-            .iter()
-            .map(|(control_group, motion)| {
-                run(
+    use hebbian_contracts::{CompiledStep, CompiledSynchronizedTarget};
+    let lower = |control_group: &str| {
+        let target = *targets.control_groups.get(control_group).ok_or_else(|| {
+            rejection(
+                RejectionReason::InvalidTarget,
+                format!("No lowering target for {control_group}"),
+            )
+        })?;
+        let sample = snapshot.control_groups.get(control_group).ok_or_else(|| {
+            rejection(
+                RejectionReason::ControlGroupBusy,
+                format!("Missing step feedback for {control_group}"),
+            )
+        })?;
+        match step {
+            CompiledStep::SingleControlGroup { op, .. } => {
+                prepare_compiled_action(target, sample, control_group, op)
+            }
+            CompiledStep::SynchronizedGroup { moves, .. } => match &moves[control_group] {
+                CompiledSynchronizedTarget::Move {
+                    goal,
+                    gripper_opening,
+                    max_joint_speed,
+                } => prepare_compiled_action(
+                    target,
+                    sample,
                     control_group,
                     &CompiledSingleControlGroupOp::DirectMove {
-                        goal: motion.goal.clone(),
+                        goal: goal.clone(),
+                        gripper_opening: *gripper_opening,
+                        max_joint_speed: *max_joint_speed,
                         minimum_duration_seconds: None,
-                        gripper_opening: None,
-                        max_joint_speed: motion.max_joint_speed,
                         trajectory_limits: None,
                     },
-                )
+                ),
+                CompiledSynchronizedTarget::Gripper {
+                    opening,
+                    max_joint_speed,
+                } => {
+                    HoldingFeedback::try_from(sample)?;
+                    let joint_speed =
+                        JointSpeed::new(target.config.default_joint_speed).map_err(|error| {
+                            rejection(RejectionReason::InvalidTarget, error.to_string())
+                        })?;
+                    let gripper =
+                        prepare_gripper(target, control_group, *opening, *max_joint_speed)?;
+                    Ok(PreparedControlGroupAction::movement(
+                        control_group.to_owned(),
+                        PreparedMovement::Hold { joint_speed },
+                        Some(gripper),
+                    ))
+                }
+            },
+        }
+    };
+    step.control_groups()
+        .map(|control_group| {
+            lower(control_group).map_err(|cause| StepLoweringError {
+                control_group: control_group.clone(),
+                cause,
             })
-            .collect(),
-    }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -236,33 +255,95 @@ enum ServerMovement {
         waypoints: Vec<Waypoint>,
         max_joint_speed: Option<JointSpeed>,
     },
-    Pose {
-        position: [f64; 3],
-        orientation: PoseOrientation,
-        max_joint_speed: Option<JointSpeed>,
-    },
 }
 
-impl ServerMovement {
-    fn direct(goal: &MoveGoal, max_joint_speed: Option<JointSpeed>) -> Self {
-        match goal {
-            MoveGoal::Joints { joints } => Self::Trajectory {
-                label: "move_to_joints",
-                waypoints: vec![Waypoint::Joints {
-                    joints: joints.clone(),
-                }],
-                max_joint_speed,
+fn direct_movement(
+    goal: &MoveGoal,
+    max_joint_speed: Option<JointSpeed>,
+    config: &ControllerConfig,
+    sample: &Sample,
+) -> Result<ServerMovement, Rejection> {
+    let invalid = |detail| rejection(RejectionReason::InvalidTarget, detail);
+    let (label, target) = match (goal, config.command_space) {
+        (MoveGoal::Joints { .. }, None) => ("move_to_joints", waypoint(goal)?),
+        (MoveGoal::Pose { .. }, None) => ("move_to_pose", waypoint(goal)?),
+        (
+            MoveGoal::Planar {
+                forward_meters,
+                left_meters,
+                yaw_radians,
             },
-            MoveGoal::Pose {
-                position,
-                orientation,
-            } => Self::Pose {
-                position: *position,
-                orientation: *orientation,
-                max_joint_speed,
+            Some(
+                space @ CommandSpace::Planar {
+                    meters_per_radian, ..
+                },
+            ),
+        ) => {
+            // INVARIANT: Resolve relative travel once from fresh odometry. The chassis can turn during this step.
+            let start = space
+                .planar_pose(&sample.positions)
+                .ok_or_else(|| invalid("Invalid base odometry"))?;
+            let end = start.compose(BasePose {
+                position_meters: [*forward_meters, *left_meters, 0.0],
+                yaw_radians: *yaw_radians,
+            });
+            let [x, y, _] = end.position_meters;
+            (
+                "move_planar",
+                Waypoint::Joints {
+                    joints: vec![
+                        x / meters_per_radian,
+                        y / meters_per_radian,
+                        end.yaw_radians,
+                    ],
+                },
+            )
+        }
+        (
+            MoveGoal::Scalar { scalar },
+            Some(CommandSpace::Scalar {
+                zero_radians,
+                one_radians,
+            }),
+        ) => {
+            let position = (1.0 - scalar) * zero_radians + scalar * one_radians;
+            (
+                "set_scalar",
+                Waypoint::Joints {
+                    joints: vec![position],
+                },
+            )
+        }
+        (
+            MoveGoal::Binary { binary },
+            Some(CommandSpace::Binary {
+                off_radians,
+                on_radians,
+            }),
+        ) => (
+            "set_binary",
+            Waypoint::Joints {
+                joints: vec![if *binary { on_radians } else { off_radians }],
             },
+        ),
+        _ => return Err(invalid("Goal does not match the configured command space")),
+    };
+    if let Some(space) = config.command_space {
+        goal.validate_for_space(Some(space)).map_err(invalid)?;
+        if let Waypoint::Joints { joints } = &target
+            && joints
+                .iter()
+                .zip(config.joint_limits())
+                .any(|(coordinate, [lower, upper])| !(lower..=upper).contains(coordinate))
+        {
+            return Err(invalid("Command exceeds configured travel"));
         }
     }
+    Ok(ServerMovement::Trajectory {
+        label,
+        waypoints: vec![target],
+        max_joint_speed,
+    })
 }
 
 #[deny(clippy::disallowed_methods)]
@@ -284,19 +365,6 @@ fn plan_server_movement(
         None
     };
     let (label, waypoints, max_joint_speed, final_gripper_angle) = match movement {
-        ServerMovement::Pose {
-            position,
-            orientation,
-            max_joint_speed,
-        } => (
-            "move_to_pose",
-            vec![Waypoint::Pose {
-                position,
-                orientation,
-            }],
-            max_joint_speed,
-            None,
-        ),
         ServerMovement::Trajectory {
             label,
             waypoints,
@@ -338,6 +406,14 @@ fn plan_server_movement(
         holding.gripper_angle = Some(angle.radians());
     }
     let mut motion = plan_trajectory(planner, holding, &waypoints, max_joint_speed)?;
+    if config.command_space.is_some()
+        && let Some(limited) = &motion.path_limited
+    {
+        return Err(rejection(
+            RejectionReason::InvalidTarget,
+            format!("Cannot reach commanded endpoint: {}", limited.reason),
+        ));
+    }
     if is_rehome {
         if let Some(limited) = &motion.path_limited {
             return Err(rejection(
@@ -438,8 +514,8 @@ fn prepare_waypoint_crossings(
         })
 }
 
-fn waypoint(goal: &MoveGoal) -> Waypoint {
-    match goal {
+fn waypoint(goal: &MoveGoal) -> Result<Waypoint, Rejection> {
+    Ok(match goal {
         MoveGoal::Pose {
             position,
             orientation,
@@ -450,7 +526,31 @@ fn waypoint(goal: &MoveGoal) -> Waypoint {
         MoveGoal::Joints { joints } => Waypoint::Joints {
             joints: joints.clone(),
         },
-    }
+        MoveGoal::Planar { .. } | MoveGoal::Scalar { .. } | MoveGoal::Binary { .. } => {
+            return Err(rejection(
+                RejectionReason::InvalidTarget,
+                "Waypoints require joint or pose goals",
+            ));
+        }
+    })
+}
+
+fn continuous_movement(
+    waypoints: &[CompiledWaypoint],
+    goal: &MoveGoal,
+    max_joint_speed: Option<JointSpeed>,
+) -> Result<ServerMovement, Rejection> {
+    let waypoints = waypoints
+        .iter()
+        .map(|point| &point.at)
+        .chain(std::iter::once(goal))
+        .map(waypoint)
+        .collect::<Result<_, _>>()?;
+    Ok(ServerMovement::Trajectory {
+        label: "continuous_move",
+        waypoints,
+        max_joint_speed,
+    })
 }
 
 fn prepare_compiled_action(
@@ -460,6 +560,7 @@ fn prepare_compiled_action(
     action: &CompiledSingleControlGroupOp,
 ) -> Result<PreparedControlGroupAction, ActionPreparationError> {
     let plan = |movement| plan_server_movement(movement, target.config, target.planner, sample);
+    let direct = |goal, speed| plan(direct_movement(goal, speed, target.config, sample)?);
     let (mut movement, opening, speed, limits, duration, waypoints) = match action {
         CompiledSingleControlGroupOp::Rehome => {
             (plan(ServerMovement::Rehome)?, None, None, None, None, None)
@@ -471,7 +572,7 @@ fn prepare_compiled_action(
             max_joint_speed,
             trajectory_limits,
         } => (
-            plan(ServerMovement::direct(goal, *max_joint_speed))?,
+            direct(goal, *max_joint_speed)?,
             *gripper_opening,
             *max_joint_speed,
             *trajectory_limits,
@@ -486,17 +587,9 @@ fn prepare_compiled_action(
             max_joint_speed,
             trajectory_limits,
         } => {
-            let movement = plan(ServerMovement::Trajectory {
-                label: "continuous_move",
-                waypoints: waypoints
-                    .iter()
-                    .map(|point| waypoint(&point.at))
-                    .chain(std::iter::once(waypoint(goal)))
-                    .collect(),
-                max_joint_speed: *max_joint_speed,
-            })?;
+            let movement = continuous_movement(waypoints.as_slice(), goal, *max_joint_speed)?;
             (
-                movement,
+                plan(movement)?,
                 *gripper_opening,
                 *max_joint_speed,
                 *trajectory_limits,
@@ -564,7 +657,9 @@ fn prepare_compiled_action(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hebbian_contracts::{CompiledStep, CompiledSynchronizedTarget, MinimumSectionDuration};
+    use hebbian_contracts::{
+        CompiledStep, CompiledSynchronizedTarget, MinimumSectionDuration, PoseOrientation,
+    };
 
     fn test_config() -> ControllerConfig {
         let mut input: hebbian_rua_controller::config::ControllerConfigInput =
@@ -699,8 +794,9 @@ mod tests {
             ]),
         };
         let continuous = continuous_move();
-        let group_move = CompiledSynchronizedTarget {
+        let group_move = CompiledSynchronizedTarget::Move {
             goal: joint_goal(0.3),
+            gripper_opening: None,
             max_joint_speed: None,
         };
         let grouped = CompiledStep::SynchronizedGroup {

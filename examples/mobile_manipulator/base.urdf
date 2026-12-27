@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<robot name="mobile_base">
+  <link name="chassis">
+    <collision>
+      <origin xyz="0 0 0.05"/>
+      <geometry><box size="0.5 1.2 0.10"/></geometry>
+    </collision>
+  </link>
+  <link name="odom_x"/>
+  <link name="odom_y"/>
+  <link name="odom_yaw"/>
+  <joint name="x" type="revolute">
+    <parent link="chassis"/>
+    <child link="odom_x"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="-8" upper="8" effort="2" velocity="1"/>
+  </joint>
+  <joint name="y" type="revolute">
+    <parent link="odom_x"/>
+    <child link="odom_y"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-8" upper="8" effort="2" velocity="1"/>
+  </joint>
+  <joint name="yaw" type="revolute">
+    <parent link="odom_y"/>
+    <child link="odom_yaw"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-12.57" upper="12.57" effort="2" velocity="1"/>
+  </joint>
+</robot>

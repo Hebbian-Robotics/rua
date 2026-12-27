@@ -62,11 +62,13 @@ impl Loop<'_> {
         feedback: &Feedback,
         interval: f64,
         feedback_failure: Option<Trip>,
+        group_advancing: bool,
     ) -> GripperPlan {
         let mut trip = feedback_failure
             .filter(|_| self.tripped.is_none())
             .map(|trip| self.prepare_trip(trip, feedback));
-        let gripper = match self.plan_gripper_write(feedback, interval) {
+        let allow_advance = group_advancing || !self.core.grouped_move_pending();
+        let gripper = match self.plan_gripper_write(feedback, interval, allow_advance) {
             Ok(gripper) => gripper,
             Err(failure) => {
                 let detail = format!("Gripper control failed: {failure:#}");
@@ -130,6 +132,7 @@ impl Loop<'_> {
         &mut self,
         feedback: &Feedback,
         interval: f64,
+        allow_advance: bool,
     ) -> anyhow::Result<GripperEffect> {
         let (Some(measured), Some(_)) = (feedback.gripper_angle, self.gripper.as_ref()) else {
             if self.powered() && self.config.gripper.is_some() {
@@ -145,9 +148,14 @@ impl Loop<'_> {
             if let Some(jaw) = &mut self.gripper {
                 jaw.hold(measured);
             }
+        } else if !allow_advance {
+            // ROBOT-SAFETY: Group formation and missed peer reads pause both
+            // the initial jaw target and any trajectory already in progress.
+            return Ok(GripperEffect::Idle);
         }
-        let new_target = self.control_group().take_gripper_target();
-        if let Some((command_id, gripper_target)) = new_target {
+        if allow_advance
+            && let Some((command_id, gripper_target)) = self.control_group().take_gripper_target()
+        {
             if let Some(jaw) = &mut self.gripper {
                 jaw.set_target(
                     gripper_target.angle.radians(),

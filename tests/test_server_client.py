@@ -1,4 +1,6 @@
 import asyncio
+import json
+import math
 from collections.abc import Generator
 from pathlib import Path
 
@@ -20,13 +22,18 @@ from hebbian_rua.client.contract.server_api import (
     RecordedMove,
 )
 from hebbian_rua.client.llm.robot_tools import RobotTools
-from hebbian_rua.client.llm.tool_catalog import RobotToolConfiguration
+from hebbian_rua.client.llm.tool_catalog import (
+    NamedControlGroupJob,
+    RobotToolConfiguration,
+)
 from hebbian_rua.client.llm.types import RobotToolCall
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import (
     CONTROL_GROUP,
     RunningServer,
     running_server,
+    server_process,
+    wait_until_server_live,
 )
 
 
@@ -209,3 +216,56 @@ def test_preview_preserves_the_python_candidates_id(server: RunningServer) -> No
             assert previews.results[0].id == candidate_id
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=30))
+
+
+@pytest.mark.server
+def test_mobile_step_turns_then_drives_with_mounted_arms(server_binary: Path) -> None:
+    example = Path(__file__).resolve().parents[1] / "examples/mobile_manipulator"
+
+    async def exercise(url: str) -> None:
+        async with RuaClient(url) as client, client.session(record=False):
+            groups = (await client.describe_robot()).control_groups
+            for name in groups:
+                assert (await client.control_group(name).enable()).completed
+            tools = RobotTools(
+                client,
+                "base",
+                configuration=RobotToolConfiguration(
+                    job_scope=NamedControlGroupJob.from_capabilities(groups)
+                ),
+            )
+            job = json.loads((example / "move.json").read_text())
+            result = await tools.execute_one(
+                RobotToolCall(
+                    "drive",
+                    "run_job",
+                    {"purpose": "Turn and drive with the grippers open", **job},
+                )
+            )
+            assert not result.is_error, result.text
+            left = await client.control_group("left").state()
+            right = await client.control_group("right").state()
+            assert left.measured_joints[0] == pytest.approx(math.radians(5), abs=0.01)
+            assert left.gripper_opening == pytest.approx(0.5, abs=0.03)
+            assert right.gripper_opening == pytest.approx(0.7, abs=0.03)
+            assert left.odometry_base_pose is not None
+            assert left.odometry_base_pose.position_meters == pytest.approx(
+                [-0.4, 0.1, 0.14], abs=0.01
+            )
+            base = client.control_group("base")
+            assert (await base.disable()).completed
+            pose = (await base.state()).measured_planar_pose
+            assert pose is not None
+            assert pose.position_meters == pytest.approx([0.1, 0.1, 0], abs=0.01)
+
+    with server_process(
+        server_binary,
+        "--config",
+        str(example / "server.json"),
+        "--configuration-directory",
+        str(example / "configuration"),
+        profile=None,
+    ) as server:
+        url = server.http_server()
+        wait_until_server_live(url)
+        asyncio.run(asyncio.wait_for(exercise(url), timeout=30))

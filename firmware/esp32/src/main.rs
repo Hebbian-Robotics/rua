@@ -105,6 +105,12 @@ fn run_controller() -> Result<()> {
         model,
         &Path::new(ASSET_DIRECTORY).join("assignment"),
     )?;
+    // ROBOT-SAFETY: This UART path opens the SO-101 directly without the Unix
+    // driver registry's check for a supported coordinate mapping.
+    ensure!(
+        input.command_space.is_none(),
+        "This firmware only supports the SO-101 joint layout"
+    );
     if input.guard.take().is_some() {
         println!(
             "The firmware uses in-loop safety checks without the independent Unix guard process"

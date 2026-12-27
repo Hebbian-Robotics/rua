@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "control_groups": {
+        "base": { "goal": { "forward_mm": 100, "left_mm": 0, "yaw_degrees": 90 } },
+        "left": { "goal": { "joints_degrees": [5, 0, 0, 0, 0] }, "gripper_opening": 0.5 },
+        "right": { "gripper_opening": 0.7 }
+      }
+    },
+    {
+      "control_groups": {
+        "base": { "goal": { "forward_mm": 100, "left_mm": 0, "yaw_degrees": 0 } }
+      }
+    }
+  ]
+}

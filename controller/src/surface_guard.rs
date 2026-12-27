@@ -6,7 +6,7 @@ use hebbian_contracts::SurfaceGuardConfig;
 // WHY: Ignore numerical noise when deciding whether the control group is descending.
 const DESCENT_NOISE_METERS: f64 = 1e-6;
 pub(crate) struct SurfaceGuard {
-    floor: f64,
+    pub(crate) floor: f64,
     robot: Arc<Robot>,
 }
 
@@ -185,21 +185,30 @@ mod tests {
     }
     #[test]
     fn jaw_motion_cannot_descend_through_the_table_but_can_recover() {
-        let path = std::env::temp_dir().join(format!("jaw-surface-{}.urdf", std::process::id()));
-        std::fs::write(&path, BAR_URDF).unwrap();
-        // CONSTRAINT: The only driven slot is the gripper; there are no arm joints.
-        let robot = Arc::new(Robot::load(&path, &["lift".to_owned()]).unwrap());
-        std::fs::remove_file(path).unwrap();
-        let guard = SurfaceGuard::new(
-            &SurfaceGuardConfig {
-                surface_height_meters: -0.05,
-                leeway_meters: 0.01,
-            },
-            robot,
-        );
+        use hebbian_robot_geometry::self_collision::{
+            CollisionBody, SelfCollisionModel, SweptBody, grouped_clearance,
+        };
+        let guard = guard("jaw-surface");
         assert!(guard.jaw_descent_reason(&[], 0.0, 0.01).unwrap().is_none());
         assert!(guard.jaw_descent_reason(&[], 0.0, 0.5).unwrap().is_some());
         assert!(guard.jaw_descent_reason(&[], 0.5, 0.2).unwrap().is_none());
         assert!(guard.jaw_descent_reason(&[], 0.5, 0.6).unwrap().is_some());
+        // WHY: Both ends clear this lower surface. The swinging jaw dips through it.
+        let model = SelfCollisionModel::new(guard.robot.geometry(), 0.0).unwrap();
+        let sweep = |angle| {
+            let jaw = SweptBody {
+                start: CollisionBody {
+                    model: &model,
+                    joints: &[0.0],
+                    base: nalgebra::Isometry3::identity(),
+                },
+                end: &[angle],
+                independent_jaw: true,
+                surface_floor: Some(-0.12),
+            };
+            grouped_clearance(&[jaw], 1, 0.0).map(|hit| hit.is_none())
+        };
+        assert!(sweep(0.01).unwrap());
+        assert!(sweep(3.0).is_err_and(|error| error.to_string().contains("table clearance")));
     }
 }

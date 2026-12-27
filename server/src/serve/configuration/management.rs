@@ -348,6 +348,12 @@ impl GroupManager {
         for control_group in &source.control_groups {
             let name = control_group.name.as_str();
             let Some(binding) = configuration.control_groups.get(name) else {
+                // ROBOT-SAFETY: Omitting the carrier would silently turn chassis targets
+                // into world targets for the remaining groups.
+                ensure!(
+                    !control_group.config.is_planar_base(),
+                    "The mobile base {name} must remain on this controller"
+                );
                 continue;
             };
             let mut input = control_group.config.clone().into_input();

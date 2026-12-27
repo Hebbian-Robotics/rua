@@ -75,22 +75,16 @@ pub(crate) fn server_targets(
             Ok((
                 control_group.clone(),
                 CompilationTarget {
+                    command_space: link.config().command_space,
                     controller_group: link.controller_group().map(str::to_owned),
                     configuration_identity: hex::encode(Sha256::digest(configuration)),
                     joint_count: link.config().joint_count,
                     jaw_closing_axis: link.config().jaw_closing_axis,
                     control_mode: motion_strategy(link),
-                    joint_limits: link
-                        .config()
-                        .lower_limits
-                        .iter()
-                        .zip(&link.config().upper_limits)
-                        .map(|(&lower, &upper)| [lower, upper])
-                        .collect(),
+                    joint_limits: link.config().joint_limits(),
                     max_joint_speed: link.config().max_joint_speed,
                     trajectory_limits: link.config().motion.trajectory_limits(),
-                    supports_grouped_clearance: link.config().base_pose.is_some()
-                        && link.config().self_collision.is_some(),
+                    supports_grouped_clearance: link.config().has_group_clearance(),
                     has_gripper: link.gripper().is_some(),
                 },
             ))
@@ -446,6 +440,7 @@ mod tests {
             BTreeMap::from([(
                 "left".into(),
                 CompilationTarget {
+                    command_space: None,
                     controller_group: None,
                     configuration_identity: "configuration-a".into(),
                     joint_count: 1,

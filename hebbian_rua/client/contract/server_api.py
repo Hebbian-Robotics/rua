@@ -435,6 +435,37 @@ class CommandPose(BaseModel):
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
 
 
+class PlanarCommandSpace(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["planar"] = "planar"
+    max_translation_meters: StrictFloat
+    max_yaw_radians: StrictFloat
+    meters_per_radian: StrictFloat
+
+
+class ScalarCommandSpace(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["scalar"] = "scalar"
+    one_radians: StrictFloat
+    zero_radians: StrictFloat
+
+
+class BinaryCommandSpace(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["binary"] = "binary"
+    off_radians: StrictFloat
+    on_radians: StrictFloat
+
+
 class CompilationDiagnostic(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -462,7 +493,7 @@ class JointLimit(RootModel[list[StrictFloat]]):
 
 
 class CompilationSchemaVersion(IntEnum):
-    integer_8 = 8
+    integer_9 = 9
 
 
 class CompiledSingleControlGroupOp4(BaseModel):
@@ -483,6 +514,18 @@ class CompiledSingleControlGroupOp5(BaseModel):
         frozen=True,
     )
     kind: Literal["rehome"] = "rehome"
+
+
+class SynchronizedGripper(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["gripper"] = "gripper"
+    max_joint_speed: Annotated[
+        StrictFloat | None, Field(gt=0.0, title="JointSpeed")
+    ] = None
+    opening: Annotated[StrictFloat, Field(ge=0.0, le=1.0, title="GripperOpening")]
 
 
 type FeedbackAgeMsAdditionalProperty = Annotated[int, Field(ge=0)]
@@ -988,7 +1031,7 @@ class FixedJointOrigin(BaseModel):
     origin_meters: Annotated[
         list[StrictFloat],
         Field(
-            description="Origin in the server world frame, in metres.",
+            description="Origin in the shared planning frame, in metres.",
             max_length=3,
             min_length=3,
         ),
@@ -1346,6 +1389,35 @@ class JobJointsGoal(BaseModel):
     )
     joints: list[StrictFloat]
     kind: Literal["joints"] = "joints"
+
+
+class JobPlanarGoal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    forward_meters: StrictFloat
+    kind: Literal["planar"] = "planar"
+    left_meters: StrictFloat
+    yaw_radians: StrictFloat
+
+
+class JobScalarGoal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Literal["scalar"] = "scalar"
+    scalar: Annotated[StrictFloat, Field(ge=0.0, le=1.0)]
+
+
+class JobBinaryGoal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+    binary: bool
+    kind: Literal["binary"] = "binary"
 
 
 class NamedApproach(StrEnum):
@@ -1958,6 +2030,9 @@ class RobotControlGroupCapabilities(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    command_space: (
+        PlanarCommandSpace | ScalarCommandSpace | BinaryCommandSpace | None
+    ) = None
     description: str | None = None
     effort_unit: Annotated[
         EffortUnit | None,
@@ -2130,7 +2205,7 @@ class Sample(BaseModel):
     rest_pose: Annotated[
         list[StrictFloat] | None,
         Field(
-            description="Where the control group rested unpowered when it was enabled; shutdown returns there."
+            description="The measured position at enable. Only joint and pose groups return there on shutdown."
         ),
     ]
     segment: Annotated[
@@ -2679,6 +2754,9 @@ class CompilationTarget(BaseModel):
         extra="forbid",
         frozen=True,
     )
+    command_space: (
+        PlanarCommandSpace | ScalarCommandSpace | BinaryCommandSpace | None
+    ) = None
     configuration_identity: str
     control_mode: MotionStrategy
     controller_group: str | None = None
@@ -3693,7 +3771,7 @@ class ControlGroupState(BaseModel):
     base_pose: Annotated[
         BasePose | None,
         Field(
-            description="The control group's URDF root in the server world frame. None means the world origin."
+            description="URDF root in the shared planning frame, fixed to the chassis on mobile robots."
         ),
     ]
     commanded_joints: Annotated[
@@ -3763,6 +3841,12 @@ class ControlGroupState(BaseModel):
         StrictFloat,
         Field(description="Maximum joint speed for this group, in radians per second."),
     ]
+    measured_binary: Annotated[
+        bool | None,
+        Field(
+            description="Live binary position. Absent between endpoints or without live feedback."
+        ),
+    ] = None
     measured_joint_efforts: Annotated[
         list[StrictFloat],
         Field(description="Measured joint efforts in `measured_joints` order."),
@@ -3774,7 +3858,31 @@ class ControlGroupState(BaseModel):
         ),
     ]
     measured_joints: list[StrictFloat]
+    measured_planar_pose: Annotated[
+        BasePose | None,
+        Field(
+            description="Live chassis pose in odometry coordinates, reported by the planar group."
+        ),
+    ] = None
+    measured_scalar: Annotated[
+        StrictFloat | None,
+        Field(
+            description="Live scalar position relative to the configured zero and one endpoints."
+        ),
+    ] = None
+    mobile_base: Annotated[
+        str | None,
+        Field(
+            description="Planar control group defining the chassis frame on this controller."
+        ),
+    ] = None
     mode: ControlGroupMode
+    odometry_base_pose: Annotated[
+        BasePose | None,
+        Field(
+            description="URDF root in odometry coordinates, available while this group and its mobile base are live."
+        ),
+    ] = None
     profile: Annotated[
         str | None,
         Field(
@@ -3785,7 +3893,7 @@ class ControlGroupState(BaseModel):
     rest_pose: Annotated[
         list[StrictFloat] | None,
         Field(
-            description="The pose the control group was enabled at; shutdown returns there first."
+            description="The pose the control group was enabled at. Command-space groups release in place."
         ),
     ]
     revision: Annotated[
@@ -4360,10 +4468,8 @@ class CompiledSingleControlGroupOp1(BaseModel):
         frozen=True,
     )
     goal: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
+        JobJointsGoal | JobPoseGoal | JobPlanarGoal | JobScalarGoal | JobBinaryGoal,
+        Field(description="A goal in the configured command space."),
     ]
     gripper_opening: Annotated[
         StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
@@ -4376,17 +4482,19 @@ class CompiledSingleControlGroupOp1(BaseModel):
     trajectory_limits: TrajectoryLimits | None = None
 
 
-class CompiledSynchronizedTarget(BaseModel):
+class SynchronizedMove(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
     )
     goal: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
+        JobJointsGoal | JobPoseGoal | JobPlanarGoal | JobScalarGoal | JobBinaryGoal,
+        Field(description="A goal in the configured command space."),
     ]
+    gripper_opening: Annotated[
+        StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
+    ] = None
+    kind: Literal["move"] = "move"
     max_joint_speed: Annotated[
         StrictFloat | None, Field(gt=0.0, title="JointSpeed")
     ] = None
@@ -4398,10 +4506,8 @@ class CompiledWaypoint(BaseModel):
         frozen=True,
     )
     at: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
+        JobJointsGoal | JobPoseGoal | JobPlanarGoal | JobScalarGoal | JobBinaryGoal,
+        Field(description="A goal in the configured command space."),
     ]
     gripper_opening: Annotated[
         StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
@@ -4437,10 +4543,8 @@ class JobWaypoint(BaseModel):
         frozen=True,
     )
     at: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
+        JobJointsGoal | JobPoseGoal | JobPlanarGoal | JobScalarGoal | JobBinaryGoal,
+        Field(description="A goal in the configured command space."),
     ]
     at_seconds: Annotated[
         StrictFloat | None,
@@ -4525,10 +4629,8 @@ class CompiledSingleControlGroupOp2(BaseModel):
         frozen=True,
     )
     goal: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
+        JobJointsGoal | JobPoseGoal | JobPlanarGoal | JobScalarGoal | JobBinaryGoal,
+        Field(description="A goal in the configured command space."),
     ]
     gripper_opening: Annotated[
         StrictFloat | None, Field(ge=0.0, le=1.0, title="GripperOpening")
@@ -4566,7 +4668,9 @@ class CompiledStep2(BaseModel):
     )
     controller_group: str | None = None
     kind: Literal["synchronized_group"] = "synchronized_group"
-    moves: Annotated[dict[str, CompiledSynchronizedTarget], Field(min_length=2)]
+    moves: Annotated[
+        dict[str, SynchronizedMove | SynchronizedGripper], Field(min_length=2)
+    ]
 
 
 class JobMove(BaseModel):
@@ -4582,10 +4686,8 @@ class JobMove(BaseModel):
         ),
     ] = None
     goal: Annotated[
-        JobJointsGoal | JobPoseGoal,
-        Field(
-            description="The final pose or joint configuration where this move settles."
-        ),
+        JobJointsGoal | JobPoseGoal | JobPlanarGoal | JobScalarGoal | JobBinaryGoal,
+        Field(description="A goal in the configured command space."),
     ]
     gripper_opening: Annotated[StrictFloat | None, Field(ge=0.0, le=1.0)] = None
     kind: Literal["move"] = "move"

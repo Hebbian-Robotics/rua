@@ -378,6 +378,34 @@ def test_agent_prefers_pose_goals_and_scopes_gripper_access_by_group() -> None:
         assert ("gripper_opening" in schema) == (group_name == "left")
 
 
+def test_agent_uses_the_reported_command_space_for_a_non_arm_group() -> None:
+    capabilities = RobotControlGroupCapabilities.model_validate(
+        {
+            "joint_count": 1,
+            "joint_names": ["level"],
+            "supports_pose_moves": False,
+            "supports_joint_moves": False,
+            "command_space": {
+                "kind": "scalar",
+                "zero_radians": -1.0,
+                "one_radians": 1.0,
+            },
+        }
+    )
+    policy = agent_policy(
+        RobotDescription(control_groups={"lift": capabilities}), "lift"
+    )
+    tools = {
+        tool.name: tool for tool in create_robot_tool_catalog(policy.configuration)
+    }
+    assert set(tools) == {"run_job", "stop", "observe_robot"}
+    schema = json.dumps(tools["run_job"].parameters_schema)
+    assert '"scalar"' in schema
+    assert "joints_degrees" not in schema
+    assert "waypoints" not in schema
+    assert "max_joint_speed" not in schema
+
+
 def serve_observed_arm(socket_path: Path) -> None:
     JointAdapter(
         control_group="arm",

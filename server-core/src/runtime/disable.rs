@@ -22,8 +22,8 @@ fn is_powered(link: &LinkHandle) -> bool {
 }
 
 impl JobRuntime {
-    // ROBOT-SAFETY: A control group that could not reach home stays powered. Only an
-    // explicit immediate disable cuts torque away from the rest pose.
+    // ROBOT-SAFETY: Confirm the stop before a normal disable. A conventional
+    // group that cannot return home stays powered until an explicit immediate disable.
     pub(super) async fn return_home_before_disable(
         self: &Arc<Self>,
         request: &CommandSubmissionRequest,
@@ -38,11 +38,15 @@ impl JobRuntime {
         if !is_powered(link) {
             return Ok(ticket);
         }
-        match self.stop_and_rehome(link, request, &ticket).await {
-            // WHY: The return home superseded the earlier ticket. The control group now rests at
-            // home, or an immediate disable overtook it, so cutting torque is safe.
-            Ok(()) => Ok(link.submission_generation()),
+        match self.stop_for_disable(link, request, &ticket).await {
+            Ok(stopped) => Ok(stopped),
             Err(_) if !is_powered(link) => Ok(link.submission_generation()),
+            Err(detail) if link.config().command_space.is_some() => Err(Rejection {
+                reason: RejectionReason::ControlGroupBusy,
+                detail: format!(
+                    "Could not confirm a stop before disabling the control group: {detail}"
+                ),
+            }),
             Err(detail) => Err(Rejection {
                 reason: RejectionReason::ControlGroupBusy,
                 detail: format!(
@@ -53,12 +57,12 @@ impl JobRuntime {
         }
     }
 
-    async fn stop_and_rehome(
+    async fn stop_for_disable(
         self: &Arc<Self>,
         link: &LinkHandle,
         request: &CommandSubmissionRequest,
         ticket: &GenerationTicket,
-    ) -> Result<(), String> {
+    ) -> Result<GenerationTicket, String> {
         let (ticket, stopping) = link
             .stop_and_continue(ticket, request.trace_context.clone())
             .map_err(|refusal| refusal.detail)?;
@@ -68,6 +72,10 @@ impl JobRuntime {
             .map_err(|refusal| refusal.detail)?;
         if !link.wait_for_execution_stop().await {
             return Err("the control group did not stop in time".into());
+        }
+        // ROBOT-SAFETY: Replaying the enable position can drive the base or change an actuator.
+        if link.config().command_space.is_some() {
+            return Ok(ticket);
         }
         let run_id = self
             .submit_authorized_job_with_context(
@@ -113,7 +121,7 @@ impl JobRuntime {
                 continue;
             };
             return match run.phase {
-                JobRunPhase::Completed => Ok(()),
+                JobRunPhase::Completed => Ok(link.submission_generation()),
                 JobRunPhase::Stopped { failure } => Err(failure.detail().to_owned()),
                 JobRunPhase::Canceled { .. } => Err("the return home was canceled".into()),
                 // INVARIANT: A completion reports only a terminal phase.

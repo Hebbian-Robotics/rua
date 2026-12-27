@@ -1,5 +1,24 @@
 [
   {
+    "name": "planar odometry and actuator state remain available after summarizing",
+    "keep_server_context": false,
+    "input": [
+      {"control_group": "base", "joint_names": [], "measured_joints": [], "measured_planar_pose": {"position_meters": [0.25, -0.125, 0], "yaw_radians": 1.5707963267948966}},
+      {"control_group": "lift", "joint_names": [], "measured_joints": [], "mobile_base": "base", "odometry_base_pose": {"position_meters": [0, 0, 0.2], "yaw_radians": 0}, "measured_scalar": 0.25},
+      {"control_group": "light", "joint_names": [], "measured_joints": [], "measured_binary": false}
+    ],
+    "concise": [
+      {"control_group": "base", "joint_names": [], "measured_joints": [], "measured_planar_pose": {"position_meters": [0.25, -0.125, 0], "yaw_radians": 1.5707963267948966}},
+      {"control_group": "lift", "joint_names": [], "measured_joints": [], "mobile_base": "base", "odometry_base_pose": {"position_meters": [0, 0, 0.2], "yaw_radians": 0}, "measured_scalar": 0.25},
+      {"control_group": "light", "joint_names": [], "measured_joints": [], "measured_binary": false}
+    ],
+    "expected": [
+      {"control_group": "base", "joint_names": [], "measured_joints_degrees": [], "measured_planar_pose": {"position_mm": [250.0, -125.0, 0.0], "yaw_degrees": 90.0}},
+      {"control_group": "lift", "joint_names": [], "measured_joints_degrees": [], "mobile_base": "base", "odometry_base_pose": {"position_mm": [0.0, 0.0, 200.0], "yaw_degrees": 0.0}, "measured_scalar": 0.25},
+      {"control_group": "light", "joint_names": [], "measured_joints_degrees": [], "measured_binary": false}
+    ]
+  },
+  {
     "name": "server state without server context",
     "keep_server_context": false,
     "input": {

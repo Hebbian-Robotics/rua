@@ -171,7 +171,7 @@ impl ActiveGroup {
     }
 
     pub(super) fn confirm_step(&mut self) {
-        self.checkpoints_sent += self.supervisor.new_checkpoints(self.checkpoints_sent).len();
+        self.checkpoints_sent += self.shares[0].checkpoints.len();
     }
 
     pub(super) fn member_reference(&self, index: usize) -> &GroupReference {
@@ -234,7 +234,28 @@ impl ActiveGroup {
         );
         match self.step(measured, interval) {
             Ok(_) => {
+                // ROBOT-SAFETY: Keep every member reserved, including a holding
+                // arm, until the last jaw has a confirmed terminal receipt.
+                let pending_jaw = self
+                    .members
+                    .iter()
+                    .any(|&index| runners[index].state.core.gripper_command_pending());
                 for (member, index) in self.members.iter().enumerate() {
+                    if pending_jaw {
+                        match self.shares[member].status {
+                            MotionStatus::Reached => {
+                                self.shares[member].checkpoints.clear();
+                                self.shares[member].status = MotionStatus::Running;
+                            }
+                            MotionStatus::StoppedShort | MotionStatus::TrajectoryTimedOut => {
+                                runners[*index].state.core.stop_pending_gripper(
+                                    "The synchronized move stopped short",
+                                    Now::current(),
+                                );
+                            }
+                            MotionStatus::Running => {}
+                        }
+                    }
                     steps[*index] = Some(Ok(GroupMemberReferenceIndex {
                         group: group_index,
                         member,

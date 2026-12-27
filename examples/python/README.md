@@ -64,11 +64,9 @@ OpenAI in background mode and includes the hosted clock on each turn. The
 deadline is 24 hours and includes time spent waiting on robot tools.
 
 The example checks the selected group's capabilities with `describe_robot()`.
-It offers Cartesian goals and pose previews when available. For a
-[joint-only group](../rotary_joint/README.md), it asks the model for
-`joints_degrees` in the group's reported joint order. It offers gripper
-actions only when `gripper_access` is `commandable`. The same tool configuration
-limits both the model's choices and the calls the agent accepts.
+It prefers Cartesian goals when available and uses the group's
+[supported actions](../../docs/control-model.md#jobs) to build the tool
+schema and validate calls.
 
 Run `uv run agent_quickstart.py --help` for control group, camera, server, and model
 options. See [Write your own loop](../../docs/write-your-own-loop.md) and

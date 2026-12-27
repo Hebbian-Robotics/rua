@@ -20,7 +20,10 @@
       },
       {
         "control_groups": {
-          "left": {"gripper_opening": 0.5}
+          "left": {"gripper_opening": 0.5},
+          "base": {"goal": {"forward_mm": 250, "left_mm": -125, "yaw_degrees": 90}},
+          "lift": {"goal": {"scalar": 0.25}},
+          "light": {"goal": {"binary": false}}
         }
       }
     ]
@@ -49,7 +52,10 @@
       },
       {
         "control_groups": {
-          "left": {"kind": "gripper", "gripper_opening": 0.5}
+          "left": {"kind": "gripper", "gripper_opening": 0.5},
+          "base": {"kind": "move", "goal": {"kind": "planar", "forward_meters": 0.25, "left_meters": -0.125, "yaw_radians": 1.5707963267948966}},
+          "lift": {"kind": "move", "goal": {"kind": "scalar", "scalar": 0.25}},
+          "light": {"kind": "move", "goal": {"kind": "binary", "binary": false}}
         }
       }
     ]

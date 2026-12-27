@@ -1,5 +1,20 @@
 [
   {
+    "model_field": "forward_mm",
+    "scale_to_server": 0.001,
+    "server_field": "forward_meters"
+  },
+  {
+    "model_field": "left_mm",
+    "scale_to_server": 0.001,
+    "server_field": "left_meters"
+  },
+  {
+    "model_field": "yaw_degrees",
+    "scale_to_server": 0.017453292519943295,
+    "server_field": "yaw_radians"
+  },
+  {
     "model_field": "position_mm",
     "scale_to_server": 0.001,
     "server_field": "position"

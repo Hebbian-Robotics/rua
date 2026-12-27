@@ -2,7 +2,7 @@
 export const robotToolSpecifications = [
   {
     description:
-      "Run steps in order, waiting for each to finish. A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. A waypoint gripper_opening starts at that crossing. A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.",
+      "Run steps in order, waiting for each to finish. A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. A waypoint gripper_opening starts at that crossing. Planar, scalar and binary goals take no waypoints, timing, joint limits or gripper opening. A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.",
     name: "run_job",
     operation: "start_job",
     parameters: {
@@ -144,6 +144,53 @@ export const robotToolSpecifications = [
                     },
                     required: ["position_mm", "orientation"],
                     title: "JobPoseGoal",
+                    type: "object",
+                  },
+                  {
+                    additionalProperties: false,
+                    properties: {
+                      forward_mm: {
+                        description:
+                          "Forward displacement in mm in the starting chassis frame.",
+                        type: "number",
+                      },
+                      left_mm: {
+                        description:
+                          "Left displacement in mm in the starting chassis frame.",
+                        type: "number",
+                      },
+                      yaw_degrees: {
+                        description:
+                          "Turn in degrees during this move. Positive turns left.",
+                        type: "number",
+                      },
+                    },
+                    required: ["forward_mm", "left_mm", "yaw_degrees"],
+                    title: "JobPlanarGoal",
+                    type: "object",
+                  },
+                  {
+                    additionalProperties: false,
+                    properties: {
+                      scalar: {
+                        maximum: 1.0,
+                        minimum: 0.0,
+                        type: "number",
+                      },
+                    },
+                    required: ["scalar"],
+                    title: "JobScalarGoal",
+                    type: "object",
+                  },
+                  {
+                    additionalProperties: false,
+                    properties: {
+                      binary: {
+                        type: "boolean",
+                      },
+                    },
+                    required: ["binary"],
+                    title: "JobBinaryGoal",
                     type: "object",
                   },
                 ],
@@ -576,9 +623,9 @@ export const robotToolSpecifications = [
 ];
 export const robotToolContext = {
   frames:
-    "Positions are in the server world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
+    "Use the shared robot frame for tool poses. On a mobile robot this frame moves with the chassis. Odometry poses use the odometry frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
   gripper:
-    "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the control group and gripper and overrides the speed in the goal.",
+    "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. A move also limits gripper speed when given a speed cap.",
   limitations:
     "Model guards can check self-collision and a horizontal surface. Grouped moves also check modeled clearance among participating control groups. These checks do not detect workspace objects or establish physical clearance. The solver's projected pose is not necessarily the globally closest pose. Camera frames are not hardware-synchronized; retrieval timestamps are not exposure timestamps. Camera extrinsics, table plane and tool-to-fingertip offsets may be unverified.",
   motion:
@@ -591,6 +638,21 @@ export const robotToolContext = {
     "The configured surface height is a nominal or measured table plane. Leeway permits modeled geometry below that plane; it does not lower the table. The guard checks the lowest moving geometry, not just the tool frame, and permits recovery upward from below its limit.",
 };
 export const robotToolInputUnits = [
+  {
+    model_field: "forward_mm",
+    scale_to_server: 0.001,
+    server_field: "forward_meters",
+  },
+  {
+    model_field: "left_mm",
+    scale_to_server: 0.001,
+    server_field: "left_meters",
+  },
+  {
+    model_field: "yaw_degrees",
+    scale_to_server: 0.017453292519943295,
+    server_field: "yaw_radians",
+  },
   {
     model_field: "position_mm",
     scale_to_server: 0.001,
@@ -625,6 +687,10 @@ export const robotToolInputUnits = [
 export const modelOutputUnits = [
   ["origin_meters", "origin_mm", 1000.0],
   ["position", "position_mm", 1000.0],
+  ["position_meters", "position_mm", 1000.0],
+  ["forward_meters", "forward_mm", 1000.0],
+  ["left_meters", "left_mm", 1000.0],
+  ["yaw_radians", "yaw_degrees", 57.29577951308232],
   ["goal_position", "goal_position_mm", 1000.0],
   ["destination_position", "destination_position_mm", 1000.0],
   ["tool_position", "tool_position_mm", 1000.0],
@@ -743,6 +809,11 @@ export const modelResponseFields = {
     "revision",
     "sampled_unix_nano",
     "measured_joints",
+    "mobile_base",
+    "odometry_base_pose",
+    "measured_planar_pose",
+    "measured_scalar",
+    "measured_binary",
     "contacts",
     "tool",
     "gripper_opening",

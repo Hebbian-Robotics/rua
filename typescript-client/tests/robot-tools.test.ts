@@ -59,6 +59,33 @@ test("the named scope also applies to a tool whose control group is implicit", (
   });
 });
 
+function jobContext(
+  catalog: ReturnType<typeof createRobotToolCatalog>,
+  controlGroup: string,
+) {
+  return {
+    controlGroup,
+    jobScope: catalog.jobScope,
+    jobActions: catalog.jobActions,
+    availableToolNames: new Map(catalog.tools.map(({ name }) => [name, name])),
+  };
+}
+
+function namedJobParser(context: ReturnType<typeof jobContext>) {
+  return (controlGroups: Record<string, unknown>, hasJointLimits = false) =>
+    parseRobotToolCall(
+      {
+        id: "move",
+        name: "run_job",
+        arguments: {
+          purpose: "Check available actions",
+          steps: [{ control_groups: controlGroups }],
+        },
+      },
+      { ...context, hasJointLimits },
+    );
+}
+
 test("named jobs reserve rehome and planned move options for groups with joint control", () => {
   const turntable = {
     joint_count: 1,
@@ -91,12 +118,7 @@ test("named jobs reserve rehome and planned move options for groups with joint c
       },
     },
   });
-  const context = {
-    controlGroup: "policy",
-    jobScope: catalog.jobScope,
-    jobActions: catalog.jobActions,
-    availableToolNames: new Map(catalog.tools.map(({ name }) => [name, name])),
-  };
+  const context = jobContext(catalog, "policy");
   const rehome = (controlGroup?: string) =>
     parseRobotToolCall(
       {
@@ -124,18 +146,7 @@ test("named jobs reserve rehome and planned move options for groups with joint c
     position_mm: [120, 0, 100],
     orientation: { quaternion: [0, 0, 0, 1] },
   };
-  const runJob = (controlGroups: Record<string, unknown>) =>
-    parseRobotToolCall(
-      {
-        id: "move",
-        name: "run_job",
-        arguments: {
-          purpose: "Check available actions",
-          steps: [{ control_groups: controlGroups }],
-        },
-      },
-      context,
-    );
+  const runJob = namedJobParser(context);
   expect(runJob({ jaw: { gripper_opening: 0.5 } }).kind).toBe("run_job");
   expect(runJob({ jaw: { goal: pose } }).kind).toBe("invalid");
   expect(runJob({ policy: { goal: pose } }).kind).toBe("run_job");
@@ -147,6 +158,98 @@ test("named jobs reserve rehome and planned move options for groups with joint c
     expect(runJob({ policy: { goal: pose, ...unsupported } }).kind).toBe(
       "invalid",
     );
+});
+
+test("standard command spaces select their own goals and reject incompatible options", () => {
+  const axis = {
+    joint_count: 1,
+    joint_names: ["position"],
+    supports_joint_moves: false,
+    supports_pose_moves: false,
+    gripper_access: null,
+  };
+  const catalog = createRobotToolCatalog({
+    tools: ["run_job", "rehome", "stop", "preview_pose"],
+    jobScope: {
+      kind: "named",
+      controlGroups: ["base", "lift", "light"],
+      targets: {
+        base: {
+          capabilities: {
+            ...axis,
+            joint_count: 3,
+            joint_names: ["x", "y", "yaw"],
+            command_space: {
+              kind: "planar",
+              meters_per_radian: 0.1,
+              max_translation_meters: 0.25,
+              max_yaw_radians: Math.PI / 2,
+            },
+          },
+        },
+        lift: {
+          capabilities: {
+            ...axis,
+            command_space: { kind: "scalar", zero_radians: 0, one_radians: 1 },
+          },
+        },
+        light: {
+          capabilities: {
+            ...axis,
+            command_space: { kind: "binary", off_radians: 0, on_radians: 1 },
+          },
+        },
+      },
+    },
+  });
+  expect(catalog.tools.map(({ name }) => name)).toEqual(["run_job", "stop"]);
+  const schema = catalog.tools[0]?.parameters;
+  expect(JSON.stringify(schema)).not.toMatch(
+    /waypoints|joints_degrees|max_joint_speed|gripper_opening/,
+  );
+  expect(schema).toHaveProperty(
+    "properties.steps.items.properties.control_groups.properties.base.properties.goal.properties.forward_mm.maximum",
+    250,
+  );
+  const run = namedJobParser(jobContext(catalog, "base"));
+  const drive = { forward_mm: 150, left_mm: -200, yaw_degrees: 90 };
+  const valid = {
+    base: { goal: drive },
+    lift: { goal: { scalar: 0.5 } },
+    light: { goal: { binary: false } },
+  };
+  expect(run(valid)).toMatchObject({
+    kind: "run_job",
+    job: {
+      steps: [
+        {
+          control_groups: {
+            base: {
+              goal: {
+                kind: "planar",
+                forward_meters: 0.15,
+                left_meters: -0.2,
+                yaw_radians: Math.PI / 2,
+              },
+            },
+            lift: { goal: { kind: "scalar", scalar: 0.5 } },
+            light: { goal: { kind: "binary", binary: false } },
+          },
+        },
+      ],
+    },
+  });
+  expect(run(valid, true).kind).toBe("invalid");
+  for (const invalid of [
+    { base: { goal: { ...drive, forward_mm: 200 } } },
+    { base: { goal: { ...drive, yaw_degrees: 91 } } },
+    { base: { goal: drive, max_joint_speed_degrees_per_second: 5 } },
+    { lift: { goal: { scalar: -0.1 } } },
+    { light: { goal: { scalar: 0.5 } } },
+    { light: { goal: { binary: 1 } } },
+    { light: { goal: { binary: false }, at_seconds: 2 } },
+  ])
+    expect(run(invalid).kind).toBe("invalid");
 });
 
 test("timed sequences convert angles and retain waypoint and goal seconds", () => {

@@ -49,6 +49,8 @@ pub struct RobotControlGroupCapabilities {
     /// Unit configured for this group's joint efforts, when known before feedback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_unit: Option<crate::EffortUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_space: Option<crate::CommandSpace>,
     pub supports_joint_moves: bool,
     pub supports_pose_moves: bool,
     /// None when the group has no gripper. Only a commandable gripper accepts job targets.
@@ -58,7 +60,8 @@ pub struct RobotControlGroupCapabilities {
 impl RobotControlGroupCapabilities {
     #[must_use]
     pub fn supports_motion(&self) -> bool {
-        self.supports_joint_moves
+        self.command_space.is_some()
+            || self.supports_joint_moves
             || self.supports_pose_moves
             || self.gripper_access == Some(crate::PlantAccess::Commandable)
     }

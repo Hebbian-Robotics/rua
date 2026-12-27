@@ -493,7 +493,7 @@ export type Sample = {
   positions: number[];
   recovery_issue: ControlGroupRecoveryIssue | null;
   /**
-   * @description Where the control group rested unpowered when it was enabled; shutdown returns there.
+   * @description The measured position at enable. Only joint and pose groups return there on shutdown.
    */
   rest_pose: number[] | null;
   /**

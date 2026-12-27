@@ -130,6 +130,12 @@ fn normalize_movement(value: &mut Value) {
             Some("joints")
         } else if goal.contains_key("position") {
             Some("pose")
+        } else if goal.contains_key("forward_meters") {
+            Some("planar")
+        } else if goal.contains_key("scalar") {
+            Some("scalar")
+        } else if goal.contains_key("binary") {
+            Some("binary")
         } else {
             None
         };

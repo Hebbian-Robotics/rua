@@ -9,6 +9,7 @@ pub(crate) const INTER_GROUP_PENETRATION_METERS: f64 = 0.003;
 pub struct SelfCollisionGuard {
     robot: Arc<Robot>,
     model: SelfCollisionModel,
+    pub(crate) surface_floor: Option<f64>,
 }
 
 impl SelfCollisionGuard {
@@ -19,7 +20,11 @@ impl SelfCollisionGuard {
     ) -> anyhow::Result<Self> {
         let model = SelfCollisionModel::new(robot.geometry(), penetration_tolerance_meters)?
             .with_allowed_collisions(allowed_collision_pairs)?;
-        Ok(Self { robot, model })
+        Ok(Self {
+            robot,
+            model,
+            surface_floor: None,
+        })
     }
 
     pub fn collision(

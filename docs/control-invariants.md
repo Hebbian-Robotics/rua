@@ -56,7 +56,13 @@ link pairs.
 
 ### Same-controller arm clearance
 
-For arms with collision geometry and configured base poses, the
+Before admitting a synchronized step, the [clearance check](../robot-geometry/src/self_collision/grouped.rs)
+bounds link travel over the shared path and each jaw's independent range.
+It includes stationary siblings with usable feedback and refuses the step
+if it cannot establish clearance within the check budget. Mounts share one
+chassis frame, so its rigid motion leaves relative clearances unchanged.
+
+For groups with collision geometry and configured base poses, the
 [control loop](../controller/src/control_loop/inter_group.rs) checks the next
 joint target against sibling arms' poses measured in the same cycle. It ends
 the affected move and writes a hold at the measured joint position when

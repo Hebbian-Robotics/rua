@@ -29,12 +29,14 @@ from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from hebbian_rua import (
     AgentTask,
+    JobTarget,
     RobotToolCall,
     RobotToolConfiguration,
     RobotToolResult,
     RobotTools,
     RobotToolSpec,
     RuaClient,
+    SingleControlGroupJob,
     TaskOutcome,
     agent_task,
 )
@@ -169,11 +171,13 @@ def agent_policy(description: RobotDescription, control_group: str) -> AgentPoli
     actions: set[JobAction] = set()
     tools: list[RobotToolName] = ["run_job"]
     instructions = [f"Operate only control group {json.dumps(control_group)}."]
-    if capabilities.supports_pose_moves:
+    if capabilities.command_space is not None:
+        actions.add(capabilities.command_space.kind)
+    elif capabilities.supports_pose_moves:
         actions.add("pose")
         tools.append("preview_pose")
         instructions.append(
-            "Use Cartesian targets in the server world frame. Preview answers a "
+            "Use the shared robot frame for Cartesian targets. It moves with the chassis. Preview answers a "
             "specific feasibility question without moving. For a limited move, "
             "pose_limited.advice, when present, describes the shortfall, where "
             "the tool went, and a reachable alternative."
@@ -195,7 +199,9 @@ def agent_policy(description: RobotDescription, control_group: str) -> AgentPoli
         )
     return AgentPolicy(
         configuration=RobotToolConfiguration(
-            job_actions=frozenset(actions), tools=(*tools, "stop", "observe_robot")
+            job_scope=SingleControlGroupJob(JobTarget(capabilities)),
+            job_actions=frozenset(actions),
+            tools=(*tools, "stop", "observe_robot"),
         ),
         instructions=" ".join(instructions),
     )

@@ -72,6 +72,7 @@ pub(super) struct PreparedCycle {
 
 pub(super) struct GroupWrite {
     effects: MotionEffects,
+    gripper: GripperEffect,
     now: Now,
     interval: f64,
 }
@@ -856,7 +857,9 @@ impl<P: Plant> Runner<'_, P> {
             restart_timer,
         } = pending;
         let gripper_began = Instant::now();
-        let gripper = self.state.plan_gripper(feedback, interval, failure);
+        let gripper =
+            self.state
+                .plan_gripper(feedback, interval, failure, matches!(group, Some(Ok(_))));
         self.timings.gripper_seconds = gripper_began.elapsed().as_secs_f64();
         let computation_began = Instant::now();
         let motion = self.state.plan_motion(interval, feedback, group, now);
@@ -923,11 +926,16 @@ impl<P: Plant> Runner<'_, P> {
         let command_start_time = self.started.elapsed().as_secs_f64();
         let written = self.write_setpoints(&gripper, interval);
         self.publish_trip(trip, &feedback, now);
-        self.commit_gripper(
-            gripper,
-            !matches!(written, Err(SetpointFailure::Gripper(_))),
-            now,
-        );
+        let gripper = if matches!(motion, MotionOutput::Synchronized(_)) {
+            gripper
+        } else {
+            self.commit_gripper(
+                gripper,
+                !matches!(written, Err(SetpointFailure::Gripper(_))),
+                now,
+            );
+            GripperEffect::Idle
+        };
         if let Err(SetpointFailure::Joints(failure) | SetpointFailure::Gripper(failure)) = written {
             self.bus_failed(&failure, now);
             self.feedback = feedback;
@@ -946,6 +954,7 @@ impl<P: Plant> Runner<'_, P> {
             }
             MotionOutput::Synchronized(effects) => Some(GroupWrite {
                 effects,
+                gripper,
                 now,
                 interval,
             }),
@@ -1057,6 +1066,7 @@ impl<P: Plant> Runner<'_, P> {
 
     pub(super) fn finish_group_write(&mut self, write: GroupWrite, confirmed: bool) {
         if confirmed {
+            self.commit_gripper(write.gripper, true, write.now);
             self.state.commit_motion_effects(write.effects, write.now);
         }
         let feedback = std::mem::take(&mut self.feedback);

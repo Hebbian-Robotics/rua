@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
-use hebbian_contracts::{BasePose, ControllerKind, EffortUnit, JawClosingAxis, PolicyKind};
+use hebbian_contracts::{
+    BasePose, CommandSpace, ControllerKind, EffortUnit, JawClosingAxis, PolicyKind,
+};
 use serde::Deserialize;
 
 pub use controller_config::{
@@ -182,6 +184,7 @@ struct ProfileTables {
     #[serde(default)]
     allowed_collision_pairs: Vec<[String; 2]>,
     controller: Option<ControllerKind>,
+    command_space: Option<CommandSpace>,
     #[serde(default)]
     policy: Option<PolicySettings>,
     control_groups: Vec<String>,
@@ -227,6 +230,7 @@ pub struct RobotProfile {
     pub self_collision_penetration_tolerance_meters: Option<f64>,
     pub allowed_collision_pairs: Vec<[String; 2]>,
     pub policy: Option<PolicySettings>,
+    pub command_space: Option<CommandSpace>,
     pub driver: Driver,
     pub control_groups: Vec<String>,
     pub urdf: PathBuf,
@@ -706,6 +710,13 @@ fn validated(tables: ProfileTables, driver: Driver) -> anyhow::Result<RobotProfi
     } else {
         ControllerKind::Joints
     });
+    if let Some(space) = tables.command_space {
+        ensure!(
+            controller == ControllerKind::Joints,
+            "A command_space requires joint-only control"
+        );
+        hebbian_rua_controller::config::validate_command_space_axes(space, &tables.joint_names)?;
+    }
     let tool_frame = validated_tool_frame(&tables, controller)?;
     let mut unique_joints = tables.joint_names.clone();
     unique_joints.sort();
@@ -720,10 +731,7 @@ fn validated(tables: ProfileTables, driver: Driver) -> anyhow::Result<RobotProfi
             "Base pose for unknown control group {control_group}"
         );
         ensure!(
-            base.position_meters
-                .iter()
-                .all(|coordinate| coordinate.is_finite())
-                && base.yaw_radians.is_finite(),
+            base.is_finite(),
             "Base pose for {control_group} must contain finite coordinates and yaw"
         );
     }
@@ -758,6 +766,7 @@ fn validated(tables: ProfileTables, driver: Driver) -> anyhow::Result<RobotProfi
             .then_some(tables.self_collision_penetration_tolerance_meters),
         allowed_collision_pairs: tables.allowed_collision_pairs,
         policy,
+        command_space: tables.command_space,
         driver,
         control_groups: tables.control_groups,
         urdf: tables.urdf,

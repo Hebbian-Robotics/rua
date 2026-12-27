@@ -1,0 +1,37 @@
+name = "mobile-base"
+description = "Holonomic base. Move relative to the current heading. Positive yaw turns left."
+driver = "simulator"
+control_groups = ["base"]
+urdf = "base.urdf"
+urdf_naming = "plain"
+joint_names = ["x", "y", "yaw"]
+self_collision_check = true
+
+[command_space]
+kind = "planar"
+meters_per_radian = 0.25
+max_translation_meters = 0.3
+max_yaw_radians = 1.5707963267948966
+
+[control]
+frequency_hertz = 50
+loop_deadline_seconds = 0.2
+
+[tracking]
+following_lag_seconds = 0.1
+static_margin_radians = 0.05
+settled_error_radians = 0.01
+settle_dwell_seconds = 0.1
+settle_timeout_seconds = 2
+
+[trajectory]
+acceleration_limit = 4
+jerk_limit = 25
+
+[motion]
+default_joint_speed = 1
+max_joint_speed = 1
+
+[effort]
+unit = "newton_metres"
+joint_effort_limits = [2, 2, 2]

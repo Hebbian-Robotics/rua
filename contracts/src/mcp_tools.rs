@@ -236,7 +236,7 @@ impl McpTool {
             Self::ConnectRobot => "Connect to a robot before powering on or moving its control groups. Returns a connection_id for the other tools. Everyone connected shares one session, which ends after 30 minutes without use. Call this once, then reuse the connection_id.".into(),
             Self::DisconnectRobot => "Disconnect when the work is done. Power off the control groups first: disconnecting leaves a powered control group holding its position. The session continues while anyone else is connected.".into(),
             Self::PowerOnControlGroup => "Power on a control group's motors. The control group holds its present position. Needs a clear workspace around the control group.".into(),
-            Self::PowerOffControlGroup => "Stop the control group, return it to its rest pose, then power off its motors. The control group moves. If it cannot reach its rest pose it stays powered and this is refused. Works without a connection.".into(),
+            Self::PowerOffControlGroup => "Stop and power off. Joint and pose groups first move home and stay powered if that fails. Planar, scalar and binary groups release in place. Works without a connection.".into(),
             Self::PreviewPose => format!("{} Requires permission to control the robot.", RobotToolCapability::PreviewPose.description()),
             Self::RunJob => format!("{} Returns the result, or a job_run_id to pass to get_job if the job is still running after about 20 seconds. Never submit a job again to check on it.", RobotToolCapability::Job(mcp_job_configuration()).description()),
             Self::GetJob => "Get a job's progress or result. Waits up to about 20 seconds for a running job to finish.".into(),

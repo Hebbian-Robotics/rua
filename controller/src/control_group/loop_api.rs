@@ -78,6 +78,9 @@ impl ControlGroupCore {
     // ROBOT-SAFETY: A failed gripper calculation ends its command without inventing a target.
     pub(crate) fn fail_gripper(&mut self, detail: &str, now: Now) {
         if let Some(command) = self.gripper_command.take() {
+            if self.grouped_move_pending() {
+                self.request_stop();
+            }
             self.finish(
                 &command.command_id,
                 CommandOutcome::Failed,
@@ -289,6 +292,9 @@ impl ControlGroupCore {
     }
 
     pub(super) fn end_active(&mut self, outcome: CommandOutcome, detail: Option<String>, now: Now) {
+        if self.grouped_move_pending() {
+            self.stop_pending_gripper("The synchronized motion ended", now);
+        }
         if let Some(id) = self.active_command_id().map(str::to_owned) {
             self.finish(&id, outcome, detail, now);
         }

@@ -14,6 +14,11 @@
     "revision",
     "sampled_unix_nano",
     "measured_joints",
+    "mobile_base",
+    "odometry_base_pose",
+    "measured_planar_pose",
+    "measured_scalar",
+    "measured_binary",
     "contacts",
     "tool",
     "gripper_opening"

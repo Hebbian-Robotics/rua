@@ -59,7 +59,7 @@ pub struct Sample {
     /// Where the control group holds between commands, which a plan must start from; only
     /// while the motors are enabled.
     pub hold_pose: Option<Vec<f64>>,
-    /// Where the control group rested unpowered when it was enabled; shutdown returns there.
+    /// The measured position at enable. Only joint and pose groups return there on shutdown.
     pub rest_pose: Option<Vec<f64>>,
     /// Measured jaw angle saved for rehome planning inside the server.
     #[serde(skip)]

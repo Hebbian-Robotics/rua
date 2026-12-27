@@ -1327,6 +1327,89 @@
         ],
         "type": "object"
       },
+      "CommandSpace": {
+        "description": "A profile can replace raw joint goals with one calibrated command space.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Odometry coordinates are x and y divided by the scale, followed by unwrapped yaw.",
+            "properties": {
+              "kind": {
+                "const": "planar",
+                "type": "string"
+              },
+              "max_translation_meters": {
+                "format": "double",
+                "type": "number"
+              },
+              "max_yaw_radians": {
+                "format": "double",
+                "type": "number"
+              },
+              "meters_per_radian": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "meters_per_radian",
+              "max_translation_meters",
+              "max_yaw_radians"
+            ],
+            "title": "PlanarCommandSpace",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "scalar",
+                "type": "string"
+              },
+              "one_radians": {
+                "format": "double",
+                "type": "number"
+              },
+              "zero_radians": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "zero_radians",
+              "one_radians"
+            ],
+            "title": "ScalarCommandSpace",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "binary",
+                "type": "string"
+              },
+              "off_radians": {
+                "format": "double",
+                "type": "number"
+              },
+              "on_radians": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "off_radians",
+              "on_radians"
+            ],
+            "title": "BinaryCommandSpace",
+            "type": "object"
+          }
+        ]
+      },
       "CommandSubmissionRequest": {
         "additionalProperties": false,
         "description": "Submit one control group command with a client-generated operation identifier.\nThe server uses the identifier to recognize retries of the same submission.",
@@ -1444,6 +1527,16 @@
       },
       "CompilationTarget": {
         "properties": {
+          "command_space": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommandSpace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "configuration_identity": {
             "type": "string"
           },
@@ -1529,7 +1622,7 @@
           },
           "schema_version": {
             "enum": [
-              8
+              9
             ],
             "title": "CompilationSchemaVersion",
             "type": "integer"
@@ -1844,24 +1937,72 @@
         ]
       },
       "CompiledSynchronizedTarget": {
-        "additionalProperties": false,
-        "properties": {
-          "goal": {
-            "$ref": "#/components/schemas/MoveGoal"
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "goal": {
+                "$ref": "#/components/schemas/MoveGoal"
+              },
+              "gripper_opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "move",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "goal"
+            ],
+            "title": "SynchronizedMove",
+            "type": "object"
           },
-          "max_joint_speed": {
-            "exclusiveMinimum": 0.0,
-            "title": "JointSpeed",
-            "type": [
-              "number",
-              "null"
-            ]
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "gripper",
+                "type": "string"
+              },
+              "max_joint_speed": {
+                "exclusiveMinimum": 0.0,
+                "title": "JointSpeed",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "opening": {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "title": "GripperOpening",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "opening"
+            ],
+            "title": "SynchronizedGripper",
+            "type": "object"
           }
-        },
-        "required": [
-          "goal"
-        ],
-        "type": "object"
+        ]
       },
       "CompiledWaypoint": {
         "additionalProperties": false,
@@ -2113,7 +2254,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Stop, return to the rest pose, then turn torque off. If the control group cannot\nreach its rest pose, it stays powered and the command is refused.",
+            "description": "Stop and release power. Joint and pose groups first return home and stay\npowered if that fails. Planar, scalar and binary groups release in place.",
             "properties": {
               "immediately": {
                 "default": false,
@@ -2416,7 +2557,7 @@
               }
             ],
             "default": null,
-            "description": "The control group's URDF root in the server world frame. None means the world origin."
+            "description": "URDF root in the shared planning frame, fixed to the chassis on mobile robots."
           },
           "commanded_joints": {
             "description": "Joint setpoint sent in the latest sample, if the control group was commanded.",
@@ -2526,6 +2667,13 @@
             "format": "double",
             "type": "number"
           },
+          "measured_binary": {
+            "description": "Live binary position. Absent between endpoints or without live feedback.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "measured_joint_efforts": {
             "description": "Measured joint efforts in `measured_joints` order.",
             "items": {
@@ -2549,8 +2697,45 @@
             },
             "type": "array"
           },
+          "measured_planar_pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BasePose"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live chassis pose in odometry coordinates, reported by the planar group."
+          },
+          "measured_scalar": {
+            "description": "Live scalar position relative to the configured zero and one endpoints.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mobile_base": {
+            "description": "Planar control group defining the chassis frame on this controller.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "mode": {
             "$ref": "#/components/schemas/ControlGroupMode"
+          },
+          "odometry_base_pose": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BasePose"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "URDF root in odometry coordinates, available while this group and its mobile base are live."
           },
           "profile": {
             "description": "The profile name, absent for a bare controller configuration.",
@@ -2570,7 +2755,7 @@
             ]
           },
           "rest_pose": {
-            "description": "The pose the control group was enabled at; shutdown returns there first.",
+            "description": "The pose the control group was enabled at. Command-space groups release in place.",
             "items": {
               "format": "double",
               "type": "number"
@@ -3743,7 +3928,7 @@
             "type": "string"
           },
           "origin_meters": {
-            "description": "Origin in the server world frame, in metres.",
+            "description": "Origin in the shared planning frame, in metres.",
             "items": {
               "format": "double",
               "type": "number"
@@ -5238,7 +5423,7 @@
         "type": "object"
       },
       "MoveGoal": {
-        "description": "The final pose or joint configuration where this move settles.",
+        "description": "A goal in the configured command space.",
         "oneOf": [
           {
             "additionalProperties": false,
@@ -5288,6 +5473,74 @@
               "orientation"
             ],
             "title": "JobPoseGoal",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "forward_meters": {
+                "format": "double",
+                "type": "number"
+              },
+              "kind": {
+                "const": "planar",
+                "type": "string"
+              },
+              "left_meters": {
+                "format": "double",
+                "type": "number"
+              },
+              "yaw_radians": {
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "forward_meters",
+              "left_meters",
+              "yaw_radians"
+            ],
+            "title": "JobPlanarGoal",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "scalar",
+                "type": "string"
+              },
+              "scalar": {
+                "format": "double",
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "scalar"
+            ],
+            "title": "JobScalarGoal",
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "binary": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "binary",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "binary"
+            ],
+            "title": "JobBinaryGoal",
             "type": "object"
           }
         ]
@@ -7115,7 +7368,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Stop, return to the rest pose, then turn torque off. If the control group cannot\nreach its rest pose, it stays powered and the command is refused.",
+            "description": "Stop and release power. Joint and pose groups first return home and stay\npowered if that fails. Planar, scalar and binary groups release in place.",
             "properties": {
               "immediately": {
                 "default": false,
@@ -7378,6 +7631,16 @@
       },
       "RobotControlGroupCapabilities": {
         "properties": {
+          "command_space": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommandSpace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "description": {
             "type": [
               "string",
@@ -7918,7 +8181,7 @@
             ]
           },
           "rest_pose": {
-            "description": "Where the control group rested unpowered when it was enabled; shutdown returns there.",
+            "description": "The measured position at enable. Only joint and pose groups return there on shutdown.",
             "items": {
               "format": "double",
               "type": "number"

@@ -141,6 +141,7 @@ DIRECTORY_LANES = (
     # WHY: Rust server tests load these profiles directly from the checkout.
     ("examples/external_observation/src/rua_head_example/files", ROBOT_EXAMPLE_LANES),
     ("examples/external_observation", PYTHON_LANES | {"server"}),
+    ("examples/mobile_manipulator", ROBOT_EXAMPLE_LANES),
     ("examples/rotary_joint", ROBOT_EXAMPLE_LANES),
     ("examples/libero", PYTHON_LANES | {"server"}),
     ("examples/mujoco_sim", PYTHON_LANES | {"server"}),

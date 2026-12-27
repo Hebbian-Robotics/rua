@@ -9,11 +9,18 @@ use crate::control_loop::TrajectoryTracking;
 use crate::guard::GuardedControlGroup;
 use crate::plant::Plant;
 
-/// One powered rotary group. The controller and the independent guard open
+/// One powered control group. The controller and the independent guard open
 /// the same device in separate processes using the same validated settings.
 pub trait HardwareDriver: Plant + GuardedControlGroup + Sized + 'static {
     const NAME: &'static str;
     const TRACKING: TrajectoryTracking;
+
+    /// Opt into a coordinate mapping implemented by the driver, including its feedback.
+    /// Ordinary joint and tool control need no mapping.
+    #[must_use]
+    fn supports_command_space(_space: &hebbian_contracts::CommandSpace) -> bool {
+        false
+    }
 
     /// Reject unsupported configurations without opening a device.
     fn validate(config: &ControllerConfig) -> anyhow::Result<()>;

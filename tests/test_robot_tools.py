@@ -305,7 +305,7 @@ def test_specialized_catalog_limits_both_schema_and_parsed_actions(
     specialized = (
         robot.map_tools(default_robot_tool_mapping)
         .map_tools(reversed)
-        .map_tools(filter_job_actions(lambda action: action != "joints"))
+        .map_tools(filter_job_actions(lambda action: action in {"pose", "gripper"}))
     )
     assert [tool.name for tool in specialized.tools] == [
         "observe_robot",

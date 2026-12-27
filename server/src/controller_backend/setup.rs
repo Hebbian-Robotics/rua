@@ -7,7 +7,7 @@ use anyhow::{Context, ensure};
 use hebbian_contracts::PlantAccess;
 use hebbian_rua_controller::control_link::Link;
 use hebbian_rua_controller::control_loop::{
-    ControlGroupSetup, TrajectoryTracking, validate_group_frequency, validate_group_pacing,
+    ControlGroupSetup, TrajectoryTracking, validate_control_group_configs, validate_group_pacing,
 };
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_controller::plant::{NoPhysicsStandIn, Pacing};
@@ -46,7 +46,7 @@ impl PlantOptions {
                 .iter()
                 .map(|control_group| control_group.name.as_str()),
         )?;
-        validate_group_frequency(
+        validate_control_group_configs(
             control_groups
                 .iter()
                 .map(|control_group| (control_group.name.as_str(), &control_group.config)),

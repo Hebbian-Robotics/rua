@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    ControlGroupCommand, DEGREES_PER_RADIAN, JobStep, METRES_PER_MILLIMETRE, MILLIMETRES_PER_METRE,
-    MoveGoal, PlantAccess, PreviewPose, RADIANS_PER_DEGREE, RobotControlGroupCapabilities,
+    CommandSpace, ControlGroupCommand, DEGREES_PER_RADIAN, JobStep, METRES_PER_MILLIMETRE,
+    MILLIMETRES_PER_METRE, MoveGoal, PlantAccess, PreviewPose, RADIANS_PER_DEGREE,
+    RobotControlGroupCapabilities,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,6 +20,25 @@ pub enum JobAction {
     Pose,
     Joints,
     Gripper,
+    Planar,
+    Scalar,
+    Binary,
+}
+
+impl JobAction {
+    fn from_goal(goal: &MoveGoal) -> Self {
+        match goal {
+            MoveGoal::Pose { .. } => Self::Pose,
+            MoveGoal::Joints { .. } => Self::Joints,
+            MoveGoal::Planar { .. } => Self::Planar,
+            MoveGoal::Scalar { .. } => Self::Scalar,
+            MoveGoal::Binary { .. } => Self::Binary,
+        }
+    }
+
+    fn is_direct(self) -> bool {
+        matches!(self, Self::Planar | Self::Scalar | Self::Binary)
+    }
 }
 
 /// Server-reported capabilities, optionally narrowed for this job.
@@ -57,24 +77,35 @@ impl Default for JobToolConfiguration {
     fn default() -> Self {
         Self {
             scope: JobScope::SingleControlGroup(None),
-            actions: BTreeSet::from([JobAction::Pose, JobAction::Joints, JobAction::Gripper]),
+            actions: BTreeSet::from([
+                JobAction::Pose,
+                JobAction::Joints,
+                JobAction::Gripper,
+                JobAction::Planar,
+                JobAction::Scalar,
+                JobAction::Binary,
+            ]),
         }
     }
 }
 
 struct JobPermissions<'a> {
     actions: BTreeSet<JobAction>,
-    joint_names: Option<&'a [String]>,
-    supports_joint_moves: bool,
+    capabilities: Option<&'a RobotControlGroupCapabilities>,
 }
 
 impl JobPermissions<'_> {
     fn has_motion(&self) -> bool {
-        self.actions.contains(&JobAction::Pose) || self.actions.contains(&JobAction::Joints)
+        self.actions
+            .iter()
+            .any(|action| *action != JobAction::Gripper)
     }
 
     fn allows_planned_moves(&self) -> bool {
-        self.supports_joint_moves && self.has_motion()
+        self.capabilities
+            .is_none_or(|group| group.supports_joint_moves)
+            && (self.actions.contains(&JobAction::Pose)
+                || self.actions.contains(&JobAction::Joints))
     }
 
     fn validate_action(&self, group: &str, action: &ControlGroupCommand) -> Result<(), String> {
@@ -92,6 +123,7 @@ impl JobPermissions<'_> {
             goal,
             waypoints,
             at_seconds,
+            max_joint_speed,
             max_joint_acceleration,
             max_joint_jerk,
             ..
@@ -99,7 +131,13 @@ impl JobPermissions<'_> {
         else {
             return Ok(());
         };
-        if !self.allows_planned_moves()
+        let direct = JobAction::from_goal(goal).is_direct();
+        if direct && (max_joint_speed.is_some() || action.gripper_opening().is_some()) {
+            return Err(format!(
+                "This goal for {group} cannot include a joint speed or gripper opening"
+            ));
+        }
+        if (direct || !self.allows_planned_moves())
             && (!waypoints.is_empty()
                 || at_seconds.is_some()
                 || max_joint_acceleration.is_some()
@@ -109,23 +147,36 @@ impl JobPermissions<'_> {
                 "Waypoints, timing, acceleration and jerk require a planned move for {group}"
             ));
         }
-        for goal in std::iter::once(goal).chain(waypoints.iter().map(|point| &point.at)) {
-            let required_action = match goal {
-                MoveGoal::Pose { .. } => JobAction::Pose,
-                MoveGoal::Joints { .. } => JobAction::Joints,
-            };
+        for (index, goal) in std::iter::once(goal)
+            .chain(waypoints.iter().map(|point| &point.at))
+            .enumerate()
+        {
+            let required_action = JobAction::from_goal(goal);
+            if index != 0 && required_action.is_direct() {
+                return Err(format!(
+                    "A waypoint for {group} requires a joint or pose goal"
+                ));
+            }
             if !self.actions.contains(&required_action) {
                 return Err(format!(
                     "{required_action:?} motion is not available for {group}"
                 ));
             }
+            if let Some(capabilities) = self.capabilities {
+                goal.validate_for_space(capabilities.command_space)
+                    .map_err(|reason| format!("Control group {group}: {reason}"))?;
+            } else if let MoveGoal::Scalar { scalar } = goal
+                && !(0.0..=1.0).contains(scalar)
+            {
+                return Err(format!("Scalar goal for {group} must be between 0 and 1"));
+            }
             if let MoveGoal::Joints { joints } = goal
-                && let Some(names) = self.joint_names
-                && joints.len() != names.len()
+                && let Some(capabilities) = self.capabilities
+                && joints.len() != capabilities.joint_names.len()
             {
                 return Err(format!(
                     "Control group {group} expects one angle per joint ({})",
-                    names.join(", ")
+                    capabilities.joint_names.join(", ")
                 ));
             }
         }
@@ -146,6 +197,18 @@ impl JobToolConfiguration {
                     && match action {
                         JobAction::Pose => target.capabilities.supports_pose_moves,
                         JobAction::Joints => target.capabilities.supports_joint_moves,
+                        JobAction::Planar => matches!(
+                            target.capabilities.command_space,
+                            Some(CommandSpace::Planar { .. })
+                        ),
+                        JobAction::Scalar => matches!(
+                            target.capabilities.command_space,
+                            Some(CommandSpace::Scalar { .. })
+                        ),
+                        JobAction::Binary => matches!(
+                            target.capabilities.command_space,
+                            Some(CommandSpace::Binary { .. })
+                        ),
                         JobAction::Gripper => {
                             target.capabilities.gripper_access == Some(PlantAccess::Commandable)
                         }
@@ -154,8 +217,7 @@ impl JobToolConfiguration {
         }
         JobPermissions {
             actions,
-            joint_names: capabilities.map(|group| group.joint_names.as_slice()),
-            supports_joint_moves: capabilities.is_none_or(|group| group.supports_joint_moves),
+            capabilities,
         }
     }
 
@@ -457,6 +519,11 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
         "revision",
         "sampled_unix_nano",
         "measured_joints",
+        "mobile_base",
+        "odometry_base_pose",
+        "measured_planar_pose",
+        "measured_scalar",
+        "measured_binary",
         "contacts",
         "tool",
         "gripper_opening",
@@ -487,6 +554,10 @@ pub const MODEL_RESPONSE_FIELDS: ModelResponseFields = ModelResponseFields {
 pub const MODEL_OUTPUT_UNITS: &[(&str, &str, f64)] = &[
     ("origin_meters", "origin_mm", MILLIMETRES_PER_METRE),
     ("position", "position_mm", MILLIMETRES_PER_METRE),
+    ("position_meters", "position_mm", MILLIMETRES_PER_METRE),
+    ("forward_meters", "forward_mm", MILLIMETRES_PER_METRE),
+    ("left_meters", "left_mm", MILLIMETRES_PER_METRE),
+    ("yaw_radians", "yaw_degrees", DEGREES_PER_RADIAN),
     ("goal_position", "goal_position_mm", MILLIMETRES_PER_METRE),
     (
         "destination_position",
@@ -604,7 +675,22 @@ pub struct ModelInputUnit {
 }
 
 /// Unit conversions shared by the model tool schema and all SDK adapters.
-pub const MODEL_INPUT_UNITS: [ModelInputUnit; 6] = [
+pub const MODEL_INPUT_UNITS: [ModelInputUnit; 9] = [
+    ModelInputUnit {
+        model_field: "forward_mm",
+        server_field: "forward_meters",
+        scale_to_server: METRES_PER_MILLIMETRE,
+    },
+    ModelInputUnit {
+        model_field: "left_mm",
+        server_field: "left_meters",
+        scale_to_server: METRES_PER_MILLIMETRE,
+    },
+    ModelInputUnit {
+        model_field: "yaw_degrees",
+        server_field: "yaw_radians",
+        scale_to_server: RADIANS_PER_DEGREE,
+    },
     ModelInputUnit {
         model_field: "position_mm",
         server_field: "position",
@@ -691,7 +777,15 @@ fn adapt(value: &mut Value) {
                 && let Some(tag) = kind.get("const").and_then(Value::as_str)
                 && matches!(
                     tag,
-                    "grasp" | "quaternion" | "joints" | "pose" | "move" | "gripper"
+                    "grasp"
+                        | "quaternion"
+                        | "joints"
+                        | "pose"
+                        | "planar"
+                        | "scalar"
+                        | "binary"
+                        | "move"
+                        | "gripper"
                 )
             {
                 properties.remove("kind");
@@ -710,6 +804,15 @@ fn adapt(value: &mut Value) {
                 {
                     let description = match server_field {
                         "jaw_yaw_radians" => Some("Jaw yaw in degrees."),
+                        "forward_meters" => {
+                            Some("Forward displacement in mm in the starting chassis frame.")
+                        }
+                        "left_meters" => {
+                            Some("Left displacement in mm in the starting chassis frame.")
+                        }
+                        "yaw_radians" => {
+                            Some("Turn in degrees during this move. Positive turns left.")
+                        }
                         "max_joint_speed" => Some(
                             "Peak speed in degrees per second; clamped to the profile maximum.",
                         ),
@@ -788,6 +891,12 @@ fn job_description(configuration: &JobToolConfiguration) -> String {
         }) {
             description.push_str("A waypoint gripper_opening starts at that crossing. ");
         }
+    }
+    if permissions
+        .iter()
+        .any(|group| group.actions.iter().any(|action| action.is_direct()))
+    {
+        description.push_str("Planar, scalar and binary goals take no waypoints, timing, joint limits or gripper opening. ");
     }
     if permissions.iter().any(JobPermissions::has_motion) {
         description.push_str("A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.");
@@ -925,11 +1034,11 @@ impl RobotToolCapability {
 #[must_use]
 pub fn robot_tool_context() -> Value {
     json!({
-        "frames": "Positions are in the server world frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
+        "frames": "Use the shared robot frame for tool poses. On a mobile robot this frame moves with the chassis. Odometry poses use the odometry frame. Tool inputs and outputs use millimeters, degrees, and degrees per second.",
         "orientation": format!("Approach points from palm toward fingertips: down (world -Z), forward (world +X), or a world vector. Jaw yaw describes the closing axis about minus approach; for down, 0 degrees closes along world X and 90 along world Y. Zero uses projected world +X, switching to +Y when the absolute normalized approach X exceeds {}. Quaternions are [x, y, z, w]. Pose moves require orientation; preview can choose it.", crate::JAW_REFERENCE_SWITCH_APPROACH_X),
         "motion": "A move passes through optional waypoints in order and settles at its goal. A waypoint gripper_opening starts at that waypoint. For one planned control group per step, optional at_seconds sets an earliest reference arrival from the start of that step. Time every waypoint and the goal in strictly increasing order. Motion limits can make each section take longer, and the next step starts after settling. A pose goal is solved to joints; the control group follows a joint-space path, not necessarily a straight Cartesian line. Use separate approach, descend and lift steps when clearance requires them. Tool position is the configured tool-frame origin, not the lowest point of the fingers or camera.",
         "surface_guard": "The configured surface height is a nominal or measured table plane. Leeway permits modeled geometry below that plane; it does not lower the table. The guard checks the lowest moving geometry, not just the tool frame, and permits recovery upward from below its limit.",
-        "gripper": "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. The step speed applies to the control group and gripper and overrides the speed in the goal.",
+        "gripper": "Gripper opening is continuous from 0 (closed) to 1 (fully open); 0.5 is half open. Contact is estimated from a stopped-short gripper and does not prove a secure grasp. A move also limits gripper speed when given a speed cap.",
         "outcomes": "A completed move with goal_status limited finished at an adjusted target; jobs stop on pose or path limits. A stopped_short outcome means the control group settled outside tolerance and stopped closing on its target; achieved joint errors describe the remaining error. A refusal means the command was not accepted. Joint targets beyond limits are refused.",
         "limitations": "Model guards can check self-collision and a horizontal surface. Grouped moves also check modeled clearance among participating control groups. These checks do not detect workspace objects or establish physical clearance. The solver's projected pose is not necessarily the globally closest pose. Camera frames are not hardware-synchronized; retrieval timestamps are not exposure timestamps. Camera extrinsics, table plane and tool-to-fingertip offsets may be unverified."
     })
@@ -967,23 +1076,57 @@ fn inline_schema(value: &Value, definitions: &Value) -> Value {
 }
 #[expect(
     clippy::expect_used,
-    reason = "Pose and joint schemas define the two goal variants."
+    reason = "MoveGoal generates one schema variant for each goal type."
 )]
-fn select_goal_variants(goal: &mut Value, permissions: &JobPermissions<'_>) {
+fn select_goal_variants(goal: &mut Value, permissions: &JobPermissions<'_>, waypoint: bool) {
     let mut variants = goal["oneOf"].as_array().expect("goal variants").clone();
     variants.retain_mut(|variant| {
-        let Some(angles) = variant["properties"].get_mut("joints_degrees") else {
-            return permissions.actions.contains(&JobAction::Pose);
+        let fields = &mut variant["properties"];
+        let action = if let Some(angles) = fields.get_mut("joints_degrees") {
+            if let Some(group) = permissions.capabilities {
+                let names = &group.joint_names;
+                angles["minItems"] = json!(names.len());
+                angles["maxItems"] = json!(names.len());
+                angles["description"] = json!(format!(
+                    "Use absolute angles in degrees in the listed joint order ({}).",
+                    names.join(", ")
+                ));
+            }
+            JobAction::Joints
+        } else if fields.get("position_mm").is_some() {
+            JobAction::Pose
+        } else if fields.get("forward_mm").is_some() {
+            if let Some(CommandSpace::Planar {
+                max_translation_meters,
+                max_yaw_radians,
+                ..
+            }) = permissions
+                .capabilities
+                .and_then(|group| group.command_space)
+            {
+                let distance = max_translation_meters * MILLIMETRES_PER_METRE;
+                let yaw = max_yaw_radians * DEGREES_PER_RADIAN;
+                for (field, limit) in [
+                    ("forward_mm", distance),
+                    ("left_mm", distance),
+                    ("yaw_degrees", yaw),
+                ] {
+                    fields[field]["minimum"] = json!(-limit);
+                    fields[field]["maximum"] = json!(limit);
+                }
+                variant["description"] = json!(format!(
+                    "Translate at most {distance} mm in total in the starting chassis frame."
+                ));
+            }
+            JobAction::Planar
+        } else if fields.get("scalar").is_some() {
+            JobAction::Scalar
+        } else if fields.get("binary").is_some() {
+            JobAction::Binary
+        } else {
+            return false;
         };
-        if let Some(names) = permissions.joint_names {
-            angles["minItems"] = json!(names.len());
-            angles["maxItems"] = json!(names.len());
-            angles["description"] = json!(format!(
-                "Use absolute angles in degrees in the listed joint order ({}).",
-                names.join(", ")
-            ));
-        }
-        permissions.actions.contains(&JobAction::Joints)
+        (!waypoint || !action.is_direct()) && permissions.actions.contains(&action)
     });
     *goal = if variants.len() == 1 {
         variants.remove(0)
@@ -1003,9 +1146,12 @@ fn job_action_schema(mut action: Value, permissions: &JobPermissions<'_>) -> Res
         .ok_or("action properties")?;
     if permissions.has_motion() {
         let goal = properties.get_mut("goal").ok_or("goal schema")?;
-        select_goal_variants(goal, permissions);
+        select_goal_variants(goal, permissions, false);
     } else {
         properties.remove("goal");
+    }
+    if permissions.actions.iter().all(|action| action.is_direct()) {
+        properties.remove("max_joint_speed_degrees_per_second");
     }
     if !permissions.allows_planned_moves() {
         properties.remove("waypoints");
@@ -1020,6 +1166,7 @@ fn job_action_schema(mut action: Value, permissions: &JobPermissions<'_>) -> Res
         select_goal_variants(
             fields.get_mut("at").ok_or("waypoint configuration")?,
             permissions,
+            true,
         );
         if !permissions.actions.contains(&JobAction::Gripper) {
             fields.remove("gripper_opening");
@@ -1236,6 +1383,7 @@ mod sequence_configuration_tests {
     fn heterogeneous_groups_limit_goals_and_waypoints_to_their_own_capabilities() {
         let turntable = RobotControlGroupCapabilities {
             profile: None,
+            command_space: None,
             description: None,
             effort_unit: None,
             joint_names: vec!["rotation".into()],
@@ -1296,6 +1444,63 @@ mod sequence_configuration_tests {
             json!({"arm":{"goal":rotation}}),
         ] {
             assert!(parse(groups).is_err());
+        }
+    }
+
+    #[test]
+    fn planar_goals_respect_the_group_range_and_never_become_waypoints() {
+        let base = RobotControlGroupCapabilities {
+            command_space: Some(CommandSpace::Planar {
+                meters_per_radian: 0.1,
+                max_translation_meters: 0.25,
+                max_yaw_radians: std::f64::consts::FRAC_PI_2,
+            }),
+            profile: None,
+            description: None,
+            effort_unit: None,
+            joint_names: vec!["x".into(), "y".into(), "yaw".into()],
+            joint_count: 3,
+            supports_joint_moves: false,
+            supports_pose_moves: false,
+            gripper_access: None,
+        };
+        let configured = JobToolConfiguration {
+            scope: JobScope::SingleControlGroup(Some(base.into())),
+            ..JobToolConfiguration::default()
+        };
+        let schema = job_tool_schema(&configured).unwrap();
+        let fields = &schema["properties"]["steps"]["items"]["properties"];
+        assert_eq!(fields.as_object().unwrap().len(), 1);
+        let goal = &fields["goal"]["properties"];
+        assert_eq!(goal["forward_mm"]["maximum"], 250.0);
+        assert_eq!(goal["yaw_degrees"]["minimum"], -90.0);
+        let parse = |action: Value, config| {
+            let input = crate::normalize_robot_tool_arguments(
+                json!({"purpose":"reposition", "steps":[action]}),
+            )
+            .unwrap();
+            parse_job_tool_arguments(input, config, "base")
+        };
+        let drive = json!({"forward_mm": 150, "left_mm": -200, "yaw_degrees": 90});
+        parse(json!({"goal":drive}), &configured).unwrap();
+        for invalid in [
+            json!({"goal":{"forward_mm":200,"left_mm":200,"yaw_degrees":0}}),
+            json!({"goal":{"forward_mm":0,"left_mm":0,"yaw_degrees":91}}),
+            json!({"goal":{"joints_degrees":[1,2,3]}}),
+            json!({"goal":{"scalar":0.5}}),
+            json!({"goal":drive,"max_joint_speed_degrees_per_second":1}),
+            json!({"goal":drive,"at_seconds":1}),
+        ] {
+            assert!(parse(invalid, &configured).is_err());
+        }
+        let unscoped = JobToolConfiguration::default();
+        for invalid in [
+            json!({"goal":{"joints_degrees":[1]},"waypoints":[{"at":drive}]}),
+            json!({"goal":{"scalar":1.1}}),
+            json!({"goal":{"binary":1}}),
+            json!({"goal":drive,"gripper_opening":0.5}),
+        ] {
+            assert!(parse(invalid, &unscoped).is_err());
         }
     }
 

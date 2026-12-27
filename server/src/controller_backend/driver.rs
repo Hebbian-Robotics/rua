@@ -130,7 +130,16 @@ impl Backend {
     ) -> Self {
         Self {
             name: Driver::NAME,
-            validate: Driver::validate,
+            validate: |config| {
+                if let Some(space) = &config.command_space {
+                    ensure!(
+                        Driver::supports_command_space(space),
+                        "Hardware driver {} does not support the requested command_space",
+                        Driver::NAME
+                    );
+                }
+                Driver::validate(config)
+            },
             trajectory_tracking: Driver::TRACKING,
             plant: BackendPlant::Powered(Hardware {
                 profile,

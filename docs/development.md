@@ -69,7 +69,7 @@ client result whenever selected.
 Changes limited to the source-doc-lint installer, checksums or policy run the
 comment check without building SDKs.
 Python example dependency pins and lockfiles run through the Python lane.
-Changes to the rotary joint and external observation profiles also run Rust
+Changes to robot example profiles also run Rust
 and server integration tests because those tests read the profiles directly.
 Changes limited to the Rust SDK or Python bindings run focused Rust checks on
 both CI platforms. For other Rust pull requests limited to `src/**/*.rs` files

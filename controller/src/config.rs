@@ -8,8 +8,9 @@ use crate::numeric::positive_clock_duration;
 
 pub use hebbian_contracts::default_trace_directory;
 pub use hebbian_contracts::{
-    BackendConfig, BasePose, ControllerConfigInput, EnableChecks, GripperLimits, GuardConfig,
-    MotionLimits, PolicyConfig, RobotSetupDescription, SelfCollisionConfig, SimPlantConfig,
+    BackendConfig, BasePose, CommandSpace, ControllerConfigInput, EnableChecks, GripperLimits,
+    GuardConfig, MotionLimits, PolicyConfig, RobotSetupDescription, SelfCollisionConfig,
+    SimPlantConfig,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -346,8 +347,102 @@ pub fn validate_load_calibration(
     Ok(())
 }
 
+pub fn validate_command_space_axes(space: CommandSpace, joints: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        joints.len() == space.coordinate_count(),
+        "The command_space requires {} driven joints",
+        space.coordinate_count()
+    );
+    if space.is_planar() {
+        // WHY: Profile URDFs may prefix each axis with the same control group name.
+        let prefix = joints[0]
+            .strip_suffix('x')
+            .filter(|prefix| prefix.is_empty() || prefix.ends_with('_'));
+        anyhow::ensure!(
+            prefix.is_some_and(|prefix| joints
+                .iter()
+                .zip(["x", "y", "yaw"])
+                .all(|(name, axis)| name.strip_prefix(prefix) == Some(axis))),
+            "A planar command_space requires the axes x, y, yaw in that order"
+        );
+    }
+    Ok(())
+}
+
+fn validate_command_space(
+    input: &ControllerConfigInput,
+    space: CommandSpace,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        input.tool_link.is_none()
+            && input.policy.is_none()
+            && input.gripper.is_none()
+            && input.jaw_closing_axis.is_none()
+            && input.jaw_yaw_roll_joint.is_none(),
+        "A command_space requires joint-only control without a tool, jaw, gripper or policy"
+    );
+    validate_command_space_axes(space, &input.driven_joints)?;
+    if let Some(server) = &input.server {
+        validate_command_space_axes(space, &server.joint_names)?;
+    }
+    match space {
+        CommandSpace::Planar {
+            meters_per_radian,
+            max_translation_meters,
+            max_yaw_radians,
+        } => {
+            anyhow::ensure!(
+                input
+                    .base_pose
+                    .is_none_or(|pose| pose == BasePose::IDENTITY),
+                "A planar base must be at the chassis origin with zero yaw"
+            );
+            anyhow::ensure!(
+                [meters_per_radian, max_translation_meters, max_yaw_radians]
+                    .into_iter()
+                    .all(|value| value.is_finite() && value > 0.0)
+                    && input
+                        .joint_limits()
+                        .iter()
+                        .take(2)
+                        .flatten()
+                        .all(|limit| (limit * meters_per_radian).is_finite()),
+                "Planar scale and displacement limits must be positive with finite travel"
+            );
+        }
+        CommandSpace::Scalar {
+            zero_radians: start,
+            one_radians: end,
+        }
+        | CommandSpace::Binary {
+            off_radians: start,
+            on_radians: end,
+        } => {
+            let travel = input.lower_limits[0]..=input.upper_limits[0];
+            let separation = (end - start).abs();
+            anyhow::ensure!(
+                separation.is_finite()
+                    && separation > f64::EPSILON
+                    && travel.contains(&start)
+                    && travel.contains(&end),
+                "Actuator endpoints must be distinct and within joint limits"
+            );
+            if matches!(space, CommandSpace::Binary { .. }) {
+                anyhow::ensure!(
+                    separation > 2.0 * input.motion.settled_error_radians,
+                    "Binary positions must have non-overlapping settling tolerances"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validated_recovery_limits(input: &ControllerConfigInput) -> anyhow::Result<JointRecoveryLimits> {
     let recovery_limits = validate_joint_limits(input)?;
+    if let Some(space) = input.command_space {
+        validate_command_space(input, space)?;
+    }
     let n = input.joint_count;
     let positive = [
         input.tracking_following_lag_seconds,
@@ -551,6 +646,46 @@ mod tests {
                 .to_string()
                 .contains("The independent safety guard is unavailable in this build")
         );
+    }
+
+    #[test]
+    fn a_mobile_controller_requires_one_planar_origin_and_explicit_mounts() -> anyhow::Result<()> {
+        use crate::control_loop::validate_control_group_configs;
+
+        let mut input: ControllerConfigInput = serde_json::from_str(TEST_CONFIG)?;
+        input.self_collision = Some(SelfCollisionConfig {
+            penetration_tolerance_meters: 0.0,
+            allowed_collision_pairs: Vec::new(),
+        });
+        let missing_pose = ControllerConfig::try_from(input.clone())?;
+        input.base_pose = Some(BasePose::IDENTITY);
+        let arm = ControllerConfig::try_from(input.clone())?;
+        input.jaw_closing_axis = None;
+        input.joint_count = 3;
+        input.driven_joints = vec!["base_x".into(), "base_y".into(), "base_yaw".into()];
+        input.lower_limits = vec![-2.0; 3];
+        input.upper_limits = vec![2.0; 3];
+        input.joint_effort_limits = vec![1.0; 3];
+        input.command_space = Some(CommandSpace::Planar {
+            meters_per_radian: 0.5,
+            max_translation_meters: 1.0,
+            max_yaw_radians: 1.0,
+        });
+
+        let base = ControllerConfig::try_from(input.clone())?;
+        validate_control_group_configs([("arm", &arm), ("base", &base)])?;
+        for other in [&base, &missing_pose] {
+            assert!(validate_control_group_configs([("other", other), ("base", &base)]).is_err());
+        }
+        input.driven_joints.swap(0, 1);
+        assert!(ControllerConfig::try_from(input.clone()).is_err());
+        input.driven_joints.swap(0, 1);
+        input.base_pose = Some(BasePose {
+            yaw_radians: 0.5,
+            ..BasePose::IDENTITY
+        });
+        assert!(ControllerConfig::try_from(input).is_err());
+        Ok(())
     }
 
     #[test]

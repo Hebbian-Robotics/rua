@@ -421,12 +421,13 @@ fn powered_runner<'a>(
     config: &'a ControllerConfig,
     link: &'a TestLink,
 ) -> Runner<'a, ScriptedPlant> {
+    let angle = plant.last.gripper_angle;
     let mut runner = runner(plant, config, link);
-    runner.state.power_up(&[0.0, 0.0], None);
+    runner.state.power_up(&[0.0, 0.0], angle);
     runner
         .state
         .control_group()
-        .enabled(&[0.0, 0.0], None, Now::current());
+        .enabled(&[0.0, 0.0], angle, Now::current());
     runner
 }
 
@@ -808,6 +809,44 @@ fn a_shutdown_away_from_rest_returns_once_and_then_releases() {
     assert!(runner.state.powered());
     assert!(runner.shutdown_step(now), "a second attempt releases");
     assert_eq!(count(&calls.release), 1);
+}
+
+#[test]
+fn shutdown_does_not_replay_a_switch_position() {
+    let calls = Calls::default();
+    let mut input = config("shutdown-switch").into_input();
+    input.jaw_closing_axis = None;
+    input.joint_count = 1;
+    input.driven_joints.truncate(1);
+    input.lower_limits.truncate(1);
+    input.upper_limits.truncate(1);
+    input.joint_effort_limits.truncate(1);
+    input.command_space = Some(hebbian_contracts::CommandSpace::Binary {
+        off_radians: 0.0,
+        on_radians: 1.0,
+    });
+    let config = ControllerConfig::try_from(input).unwrap();
+    let feedback = Feedback {
+        positions: vec![1.0],
+        velocities: vec![0.0],
+        efforts: vec![0.0],
+        ..Feedback::default()
+    };
+    let mut plant = ScriptedPlant::new(vec![feedback], &calls);
+    let link = test_link(&config);
+    let mut runner = runner(&mut plant, &config, &link);
+    let now = Now::current();
+    runner.state.power_up(&[1.0], None);
+    runner.state.control_group().enabled(&[0.0], None, now);
+    runner.state.control_group().set_hold(&[1.0]);
+    runner
+        .state
+        .control_group()
+        .submit(Command::Shutdown, now)
+        .unwrap();
+    assert!(runner.shutdown_step(now));
+    assert_eq!(count(&calls.release), 1);
+    assert_eq!(count(&calls.position_writes), 0);
 }
 
 #[test]
@@ -1241,13 +1280,15 @@ fn a_partial_group_write_stops_the_group_without_publishing_completion() {
     use crate::control_loop::group::{confirm_group_writes, form_groups, step_groups};
     use hebbian_contracts::CommandOutcome;
 
-    let mut left_input = config("confirm-group-write-left").into_input();
+    let mut left_input = gripper_config("confirm-group-write-left").into_input();
     left_input.tracking_static_margin_radians = 0.000_01;
     let left_config = ControllerConfig::try_from(left_input).unwrap();
     let right_config = config("confirm-group-write-right");
     let left_link = test_link(&left_config);
     let right_link = test_link(&right_config);
-    let mut left_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &Calls::default());
+    let mut initial = at([0.0, 0.0]);
+    initial.gripper_angle = Some(0.0);
+    let mut left_plant = ScriptedPlant::new(vec![initial], &Calls::default());
     let mut right_plant = ScriptedPlant::new(vec![at([0.0, 0.0])], &Calls::default());
     let mut runners = vec![
         powered_runner(&mut left_plant, &left_config, &left_link),
@@ -1263,6 +1304,16 @@ fn a_partial_group_write_stops_the_group_without_publishing_completion() {
         .iter_mut()
         .map(|runner| start_short_move(runner, Some(membership.clone())))
         .collect();
+    // WHY: The jaw settles after the short trajectory. Neither arm may announce
+    // its final checkpoint before this receipt and the last group write.
+    let jaw = runners[0].state.core.apply_gripper(
+        crate::control_group::GripperTarget {
+            angle: hebbian_contracts::JawAngle::try_from(0.5).unwrap(),
+            speed: hebbian_contracts::JointSpeed::new(0.1).unwrap(),
+        },
+        Some(command_ids[0].clone()),
+        Now::current(),
+    );
     let mut groups = Vec::new();
     let mut steps = Vec::new();
     let mut measured = Vec::new();
@@ -1282,6 +1333,10 @@ fn a_partial_group_write_stops_the_group_without_publishing_completion() {
         step_groups(&mut runners, &mut groups, &begun, &mut steps, &mut measured);
         let fail_write =
             !write_failed && groups[0].member_reference(0).status == MotionStatus::Reached;
+        if fail_write {
+            let receipt = runners[0].state.core.record(&jaw.command_id).unwrap();
+            assert_eq!(receipt.outcome(), Some(CommandOutcome::Completed));
+        }
         runners[1].plant.position_write_fails = fail_write;
         let mut writes = begun
             .into_iter()

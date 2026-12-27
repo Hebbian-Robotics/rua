@@ -641,7 +641,7 @@ pub struct ControlGroupRecoveryIssue {
 pub struct FixedJointOrigin {
     /// Joint name as listed in server state.
     pub joint: String,
-    /// Origin in the server world frame, in metres.
+    /// Origin in the shared planning frame, in metres.
     pub origin_meters: [f64; 3],
 }
 
@@ -661,9 +661,24 @@ pub struct ControlGroupState {
     pub jaw_closing_axis: Option<JawClosingAxis>,
     /// Maximum joint speed for this group, in radians per second.
     pub max_joint_speed: f64,
-    /// The control group's URDF root in the server world frame. None means the world origin.
+    /// URDF root in the shared planning frame, fixed to the chassis on mobile robots.
     #[serde(default)]
     pub base_pose: Option<BasePose>,
+    /// Planar control group defining the chassis frame on this controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobile_base: Option<String>,
+    /// URDF root in odometry coordinates, available while this group and its mobile base are live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub odometry_base_pose: Option<BasePose>,
+    /// Live chassis pose in odometry coordinates, reported by the planar group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_planar_pose: Option<BasePose>,
+    /// Live scalar position relative to the configured zero and one endpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_scalar: Option<f64>,
+    /// Live binary position. Absent between endpoints or without live feedback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_binary: Option<bool>,
     /// Origins of arm joints whose upstream links are rigidly attached to the base.
     pub fixed_joint_origins: Vec<FixedJointOrigin>,
     pub mode: ControlGroupMode,
@@ -692,7 +707,7 @@ pub struct ControlGroupState {
     pub tool: Option<PoseDescription>,
     /// Which controller turns commands into motion.
     pub controller: ControllerKind,
-    /// The pose the control group was enabled at; shutdown returns there first.
+    /// The pose the control group was enabled at. Command-space groups release in place.
     pub rest_pose: Option<Vec<f64>>,
     pub segment: Option<String>,
     pub active_command: Option<CommandRecord>,

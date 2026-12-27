@@ -116,25 +116,47 @@ fn step_records_match(
     expected: &[(String, ExpectedCommand)],
     records: &[ControlGroupRecord],
 ) -> bool {
+    if records.len() != expected.len() || records.is_empty() {
+        return false;
+    }
+    let grouped = expected.windows(2).any(|pair| pair[0].0 != pair[1].0);
+    let synchronized_id = records[0].record.synchronized_move_id();
     let mut command_ids = HashSet::new();
-    records.len() == expected.len()
-        && records
-            .iter()
-            .zip(expected)
-            .all(|(record, (group, command))| {
-                &record.control_group == group
-                    && (records.len() == 1
-                        || command_ids.insert((group, &record.record.command_id)))
-                    && matches!(
-                        (command, &record.record.command),
-                        (ExpectedCommand::Move, RecordedCommand::Move { .. })
-                            | (
-                                ExpectedCommand::PolicyReach,
-                                RecordedCommand::PolicyReach { .. }
-                            )
-                            | (ExpectedCommand::Gripper, RecordedCommand::Gripper { .. })
-                    )
-            })
+    let mut owner = None;
+    for (record, (group, command)) in records.iter().zip(expected) {
+        let id = &record.record.command_id;
+        if &record.control_group != group || (records.len() > 1 && !command_ids.insert((group, id)))
+        {
+            return false;
+        }
+        match (command, &record.record.command) {
+            (ExpectedCommand::Move, RecordedCommand::Move { .. }) => {
+                if grouped
+                    && (synchronized_id.is_none()
+                        || record.record.synchronized_move_id() != synchronized_id)
+                {
+                    return false;
+                }
+                owner = Some((group, id));
+            }
+            (ExpectedCommand::PolicyReach, RecordedCommand::PolicyReach { .. }) if !grouped => {}
+            (
+                ExpectedCommand::Gripper,
+                RecordedCommand::Gripper {
+                    stream_command_id, ..
+                },
+            ) => {
+                if grouped
+                    && (owner.is_none()
+                        || stream_command_id.as_ref().map(|id| (group, id)) != owner.take())
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 impl ServerSession {

@@ -184,6 +184,13 @@ impl ControlGroupCore {
         }
     }
 
+    pub(crate) fn stop_pending_gripper(&mut self, detail: &str, now: Now) {
+        if let Some(command) = self.gripper_command.take() {
+            self.gripper_stop_requested = true;
+            self.stop_gripper_command(&command, detail, now);
+        }
+    }
+
     pub(super) fn stop_gripper_command(
         &mut self,
         command: &GripperCommand,
@@ -424,9 +431,7 @@ impl ControlGroupCore {
         }
         // INVARIANT: Stop includes the jaw: it must not keep moving toward its old target.
         self.gripper_stop_requested = true;
-        if let Some(command) = self.gripper_command.take() {
-            self.stop_gripper_command(&command, "Stopped and holding", now);
-        }
+        self.stop_pending_gripper("Stopped and holding", now);
         let record = self.new_record(
             "stop",
             RecordedCommand::Control {
@@ -441,23 +446,28 @@ impl ControlGroupCore {
     }
 
     pub(crate) fn cancel_command(&mut self, command_id: &str, now: Now) {
-        if self.active_command_id() == Some(command_id) {
+        let cancels_group_jaw = self.grouped_move_pending()
+            && self
+                .gripper_command
+                .as_ref()
+                .is_some_and(|command| command.command_id.as_str() == command_id);
+        if cancels_group_jaw || self.active_command_id() == Some(command_id) {
             self.request_stop();
         }
-        if matches!(
-            &self.command_state,
-            CommandState::Queued(job) | CommandState::Superseding(Some(job))
-                if job.command_id().as_str() == command_id
-        ) {
+        if cancels_group_jaw
+            || matches!(
+                &self.command_state,
+                CommandState::Queued(job) | CommandState::Superseding(Some(job))
+                    if job.command_id().as_str() == command_id
+            )
+        {
             self.cancel_queued(now, "Cancelled before start");
         }
         if self.gripper_command.as_ref().is_some_and(|command| {
             command.command_id.as_str() == command_id
                 || command.stream_id.as_deref() == Some(command_id)
-        }) && let Some(command) = self.gripper_command.take()
-        {
-            self.gripper_stop_requested = true;
-            self.stop_gripper_command(&command, "Cancelled and holding", now);
+        }) {
+            self.stop_pending_gripper("Cancelled and holding", now);
         }
     }
 
@@ -493,6 +503,9 @@ impl ControlGroupCore {
             }
         };
         if let Some(job) = queued {
+            if matches!(&job, ControlGroupTask::Move { group: Some(_), .. }) {
+                self.stop_pending_gripper(detail, now);
+            }
             let id = job.command_id().to_owned();
             self.stop_before_start(&id, detail, now);
             if self
@@ -593,6 +606,35 @@ impl ControlGroupCore {
         AdmittedPlan::new(plan, &self.limits, poses.hold.clone())
     }
 
+    // ROBOT-SAFETY: Build both corners from this admission's hold. Rebasing a
+    // stale server snapshot could turn a gripper request into unintended travel.
+    pub(crate) fn prepare_group_hold(&self, speed: JointSpeed) -> Result<MoveDecision, Rejection> {
+        let poses = self
+            .poses()
+            .filter(|_| self.stationary_clearance_joints(Now::current()).is_some())
+            .ok_or_else(|| {
+                rejection(
+                    RejectionReason::ControlGroupBusy,
+                    "A synchronized hold needs a holding control group with joint feedback",
+                )
+            })?;
+        let plan = CornerPlan {
+            segments: vec![Segment {
+                label: "hold".into(),
+                corners: vec![poses.hold.clone(), poses.hold.clone()],
+                initial_gripper_angle: None,
+                final_gripper_angle: None,
+                pass_through: None,
+                minimum_duration_seconds: None,
+                destination_position: None,
+                destination_quaternion: None,
+            }],
+            peak_speed: speed.radians_per_second(),
+            trajectory_limits: None,
+        };
+        self.prepare_move(plan, speed, MotionScope::Grouped)
+    }
+
     pub(crate) fn prepare_move(
         &self,
         plan: CornerPlan,
@@ -604,6 +646,7 @@ impl ControlGroupCore {
             settling: true,
         } = &self.command_state
             && matches!(scope, MotionScope::Individual)
+            && !self.grouped_move_pending()
             && !self.shutdown_requested()
             && !self.mode().refuses_everything()
         {
@@ -895,6 +938,14 @@ impl ControlGroupCore {
         }
         if self.mode().refuses_everything() {
             return Err(self.faulted_rejection());
+        }
+        // ROBOT-SAFETY: Replacing even a completed jaw target while the
+        // synchronized arm is moving would escape its checked sweep.
+        if self.grouped_move_pending() {
+            return Err(rejection(
+                RejectionReason::ControlGroupBusy,
+                "Wait for synchronized motion to finish before changing the gripper",
+            ));
         }
         gripper_target(&self.limits, angle, requested_speed, self.poses().is_some())
     }

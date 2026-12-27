@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, ensure};
 use hebbian_contracts::{ControllerDeploymentMode, PlantAccess};
 use hebbian_rua_controller::config::{BasePose, SimPlantConfig};
-use hebbian_rua_controller::control_loop::validate_group_frequency;
+use hebbian_rua_controller::control_loop::validate_control_group_configs;
 use hebbian_rua_server::profile::{self, JointLimitSource, RobotProfile};
 
 use crate::controller_setup::ConfiguredControlGroup;
@@ -246,18 +246,26 @@ pub(super) fn validate_controller_members(
     if control_groups.len() > 1 && !observers_only {
         for control_group in control_groups {
             ensure!(
-                control_group.config.base_pose.is_some()
-                    && control_group.config.self_collision.is_some(),
+                control_group.config.has_group_clearance(),
                 "Controller {name}, control group {}: a multi-group controller needs a base pose and collision model for each control group unless all are local read-only devices",
                 control_group.name.as_str()
             );
         }
     }
-    validate_group_frequency(
+    validate_control_group_configs(
         control_groups
             .iter()
             .map(|control_group| (control_group.name.as_str(), &control_group.config)),
     )
     .with_context(|| format!("Controller {name}"))?;
+    // WHY: Verify the virtual odometry axes cannot move the chassis collision
+    // geometry before a managed change replaces a working controller.
+    if let Some(base) = control_groups
+        .iter()
+        .find(|group| group.config.is_planar_base())
+    {
+        hebbian_rua_controller::planning::Planner::for_control_group(&base.config)
+            .with_context(|| format!("Controller {name}, planar base {}", base.name.as_str()))?;
+    }
     Ok(())
 }

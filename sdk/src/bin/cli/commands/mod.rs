@@ -135,8 +135,8 @@ pub enum Command {
     ///
     /// Example: rua approve-recovery arm
     ApproveRecovery { control_group: String },
-    /// Stop, return to the rest pose, then turn torque off. If the control group cannot get
-    /// there, it stays powered and the command fails.
+    /// Stop and release power. Joint and pose groups first return home and stay
+    /// powered if that fails. Planar, scalar and binary groups release in place.
     ///
     /// Example: rua disable arm
     Disable {

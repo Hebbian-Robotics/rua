@@ -68,6 +68,12 @@ pub(crate) fn load_shared_robot(config: &ControllerConfig) -> anyhow::Result<Opt
         return Ok(None);
     }
     let mut robot = Robot::load(Path::new(&config.urdf), &config.driven_joints)?;
+    // ROBOT-SAFETY: Planar coordinates represent odometry. Rotating collision
+    // shapes with those virtual joints would move the chassis relative to its own arms.
+    anyhow::ensure!(
+        !config.is_planar_base() || !robot.has_moving_collision_geometry(),
+        "A planar base needs collision geometry rigidly attached to the chassis"
+    );
     if let Some(gripper) = &config.gripper {
         robot = robot.with_closed_gripper_angle(gripper.closed_radians);
     }

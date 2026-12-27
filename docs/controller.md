@@ -306,11 +306,30 @@ defaults to `controller = "joints"`. Omit the jaw settings and gripper.
 Pose controllers and Feetech profiles require both `tool_frame` and
 `jaw_closing_axis`.
 
-A writable joint-only group uses `planned_joints` for compilation. It accepts
-joint goals, joint waypoints and rehoming. It rejects pose goals, pose
-previews, interactive pose jobs and gripper commands. State reports
-`controller: "joints"`, with no tool pose, jaw axis or gripper opening.
-Read-only groups still reject motion regardless of their model.
+A writable joint-only group accepts joint goals, waypoints and rehoming
+by default. Read-only groups reject motion regardless of their model.
+
+### Calibrated commands
+
+Set `[command_space]` on a joint-only profile to replace joint goals with
+one [calibrated goal](control-model.md#jobs). A single rotary actuator can
+use `kind = "scalar"` with `zero_radians` and `one_radians`, or
+`kind = "binary"` with `off_radians` and `on_radians`. Both follow the
+profile trajectory through intermediate positions. Feedback reports
+`measured_scalar` or, when exactly one endpoint matches, `measured_binary`.
+
+For `kind = "planar"`, use the [base profile](../examples/mobile_manipulator/base.toml)
+and [URDF](../examples/mobile_manipulator/base.urdf) as a template. One chassis
+carries all groups on that controller. Keep collision shapes on the rigid
+chassis. The three virtual revolute joints encode odometry in order as
+`x / meters_per_radian`, `y / meters_per_radian` and unwrapped yaw in
+radians. The scale also converts trajectory and tracking limits. Bound
+each step with `max_translation_meters` and `max_yaw_radians`.
+
+A powered driver must opt in through `HardwareDriver::supports_command_space`.
+It owns device control, measured feedback and stopping on stale commands.
+A base driver must track simultaneous translation and rotation or reject
+the profile. The stand-in models neither wheel dynamics nor obstacles.
 
 ## Hardware power settings in profiles
 
@@ -330,7 +349,7 @@ For live read-only feedback, use the
 [external observation protocol](external-observation.md). Vendor drivers
 can run outside the checkout with an installed server.
 
-For powered rotary joints, implement [`Plant`](../controller/src/plant.rs),
+For powered groups, implement [`Plant`](../controller/src/plant.rs),
 [`GuardedControlGroup`](../controller/src/guard.rs) and
 [`HardwareDriver`](../controller/src/hardware.rs) as in the
 [SO-101 adapter](https://github.com/Hebbian-Robotics/so101/blob/main/rua/src/driver.rs).

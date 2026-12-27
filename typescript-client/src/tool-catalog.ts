@@ -1,8 +1,22 @@
 import { z } from "zod";
 import type { RobotControlGroupCapabilitiesSchemaType } from "./generated/api-schemas.js";
 import { robotToolSpecifications } from "./generated/robot-tools.js";
+import { modelInputScale } from "./units.js";
 
-export type JobAction = "pose" | "joints" | "gripper";
+const jobActionNames = [
+  "pose",
+  "joints",
+  "gripper",
+  "planar",
+  "scalar",
+  "binary",
+] as const;
+export type JobAction = (typeof jobActionNames)[number];
+
+export function isDirectGoal(action: JobAction): boolean {
+  return action === "planar" || action === "scalar" || action === "binary";
+}
+
 /** The selected group's entry from `describeRobot().control_groups` and any model restrictions. */
 export interface JobTarget {
   readonly capabilities: RobotControlGroupCapabilitiesSchemaType;
@@ -65,7 +79,11 @@ export function jobTargetFor(
     }
   }
   const capabilities = target?.capabilities;
+  const commandSpace = capabilities?.command_space;
   const supported = {
+    planar: capabilities === undefined || commandSpace?.kind === "planar",
+    scalar: capabilities === undefined || commandSpace?.kind === "scalar",
+    binary: capabilities === undefined || commandSpace?.kind === "binary",
     pose: capabilities === undefined || capabilities.supports_pose_moves,
     joints: capabilities === undefined || capabilities.supports_joint_moves,
     gripper:
@@ -88,13 +106,15 @@ export function jobTargetFor(
   return {
     actions,
     jointNames: capabilities?.joint_names,
+    commandSpace,
+    hasGoal: [...actions].some((action) => action !== "gripper"),
     supportsPlannedMoves:
       supported.joints && (actions.has("pose") || actions.has("joints")),
     tools: {
       run_job: actions.size > 0,
       preview_pose: supported.pose,
       rehome: supported.joints,
-      stop: supported.pose || supported.joints || supported.gripper,
+      stop: Object.values(supported).some(Boolean),
       observe_robot: true,
     } satisfies Record<RobotToolName, boolean>,
   };
@@ -117,9 +137,7 @@ function jobDescription(
   targets: readonly ReturnType<typeof jobTargetFor>[],
   scope: JobScope,
 ): string {
-  const hasMotion = targets.some(
-    ({ actions }) => actions.has("pose") || actions.has("joints"),
-  );
+  const hasMotion = targets.some(({ hasGoal }) => hasGoal);
   const planned = targets.filter((target) => target.supportsPlannedMoves);
   let description = "Run steps in order, waiting for each to finish. ";
   if (!hasMotion)
@@ -133,6 +151,9 @@ function jobDescription(
     if (planned.some(({ actions }) => actions.has("gripper")))
       description += "A waypoint gripper_opening starts at that crossing. ";
   }
+  if (targets.some(({ actions }) => [...actions].some(isDirectGoal)))
+    description +=
+      "Planar, scalar and binary goals take no waypoints, timing, joint limits or gripper opening. ";
   return `${description}A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.`;
 }
 
@@ -140,6 +161,8 @@ function jobActionSchema(
   template: JsonObject,
   {
     actions,
+    commandSpace,
+    hasGoal,
     jointNames,
     supportsPlannedMoves,
   }: ReturnType<typeof jobTargetFor>,
@@ -148,15 +171,38 @@ function jobActionSchema(
   const properties = schemaObject(action["properties"]);
   // WHY: The generated command description also lists actions outside the model's scope.
   delete action["description"];
-  if (actions.has("pose") || actions.has("joints")) {
+  if (hasGoal) {
     const selectConfigurations = (goal: JsonObject) => {
       const variants = Array.isArray(goal["oneOf"]) ? goal["oneOf"] : [goal];
       const available = variants.filter((variant) => {
         const movementProperties = schemaObject(
           schemaObject(variant)["properties"],
         );
-        if (!("joints_degrees" in movementProperties))
-          return actions.has("pose");
+        if ("position_mm" in movementProperties) return actions.has("pose");
+        if ("scalar" in movementProperties) return actions.has("scalar");
+        if ("binary" in movementProperties) return actions.has("binary");
+        if ("forward_mm" in movementProperties) {
+          if (commandSpace?.kind === "planar") {
+            const distance =
+              commandSpace.max_translation_meters /
+              modelInputScale("forward_mm");
+            const yaw =
+              commandSpace.max_yaw_radians / modelInputScale("yaw_degrees");
+            for (const [field, limit] of [
+              ["forward_mm", distance],
+              ["left_mm", distance],
+              ["yaw_degrees", yaw],
+            ] as const) {
+              const numeric = schemaObject(movementProperties[field]);
+              numeric["minimum"] = -limit;
+              numeric["maximum"] = limit;
+            }
+            schemaObject(variant)["description"] =
+              `Translate at most ${distance} mm in total in the starting chassis frame.`;
+          }
+          return actions.has("planar");
+        }
+        if (!("joints_degrees" in movementProperties)) return false;
         if (jointNames !== undefined) {
           const angles = schemaObject(movementProperties["joints_degrees"]);
           angles["minItems"] = jointNames.length;
@@ -183,6 +229,8 @@ function jobActionSchema(
   } else {
     delete properties["goal"];
   }
+  if ([...actions].every(isDirectGoal))
+    delete properties["max_joint_speed_degrees_per_second"];
   if (!supportsPlannedMoves) {
     delete properties["waypoints"];
     delete properties["at_seconds"];
@@ -212,11 +260,7 @@ export function createRobotToolCatalog(
   const configuredActions = new Set(
     configuration.jobActions ?? defaults.jobActions ?? [],
   );
-  if (
-    [...configuredActions].some(
-      (action) => !["pose", "joints", "gripper"].includes(action),
-    )
-  )
+  if ([...configuredActions].some((action) => !jobActionNames.includes(action)))
     throw new Error("Unknown job action");
   const jobScope = structuredClone(configuration.jobScope ?? defaults.jobScope);
   const requestedToolNames = configuration.tools ?? defaults.tools;
@@ -352,9 +396,7 @@ function robotToolCapabilities(
         ? {
             name,
             scope: structuredClone(scope),
-            actions: [
-              ...(configuration.jobActions ?? ["pose", "joints", "gripper"]),
-            ],
+            actions: [...(configuration.jobActions ?? jobActionNames)],
           }
         : { name },
   );

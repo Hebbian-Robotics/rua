@@ -284,6 +284,7 @@ impl Loop<'_> {
     pub(super) fn request_group_stop(&mut self, detail: &str) {
         if let Activity::Group(member) = &mut self.activity {
             member.stop_reason.get_or_insert_with(|| detail.to_owned());
+            self.core.stop_pending_gripper(detail, Now::current());
         }
     }
 
@@ -560,7 +561,11 @@ pub(super) fn initialize_loop<'a>(
 ) -> anyhow::Result<Loop<'a>> {
     let robot = load_shared_robot(config)?;
     let reference = Reference::at_rest(&first.positions, None);
-    let self_collision = build_self_collision(config, robot.as_ref())?.map(std::sync::Arc::new);
+    let guard = build_guard(config, robot.as_ref())?;
+    let self_collision = build_self_collision(config, robot.as_ref())?.map(|mut collision| {
+        collision.surface_floor = guard.as_ref().map(|guard| guard.floor);
+        std::sync::Arc::new(collision)
+    });
     if let (Some(guard), Some(base)) = (&self_collision, &config.base_pose) {
         core.group_collision = Some(crate::self_collision::CollisionParticipant {
             guard: guard.clone(),
@@ -574,7 +579,7 @@ pub(super) fn initialize_loop<'a>(
         config,
         core,
         filter: ReferenceFilter::new(config, &first.positions)?,
-        guard: build_guard(config, robot.as_ref())?,
+        guard,
         self_collision,
         policy: config
             .policy

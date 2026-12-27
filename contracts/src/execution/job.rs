@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::{ControlGroupRecord, GripperOpening, JointSpeed, PoseOrientation};
 
-/// The final pose or joint configuration where this move settles.
+/// A goal in the configured command space.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MoveGoal {
@@ -17,6 +17,64 @@ pub enum MoveGoal {
         position: [f64; 3],
         orientation: PoseOrientation,
     },
+    #[schemars(title = "JobPlanarGoal")]
+    Planar {
+        forward_meters: f64,
+        left_meters: f64,
+        yaw_radians: f64,
+    },
+    #[schemars(title = "JobScalarGoal")]
+    Scalar {
+        #[schemars(range(min = 0.0, max = 1.0))]
+        scalar: f64,
+    },
+    #[schemars(title = "JobBinaryGoal")]
+    Binary { binary: bool },
+}
+
+impl MoveGoal {
+    /// # Errors
+    /// Rejects commands outside the selected space or its per-step limits.
+    pub fn validate_for_space(
+        &self,
+        space: Option<crate::CommandSpace>,
+    ) -> Result<(), &'static str> {
+        use crate::CommandSpace;
+        match (self, space) {
+            (
+                Self::Planar {
+                    forward_meters,
+                    left_meters,
+                    yaw_radians,
+                },
+                Some(CommandSpace::Planar {
+                    max_translation_meters,
+                    max_yaw_radians,
+                    ..
+                }),
+            ) => {
+                if !forward_meters.is_finite()
+                    || !left_meters.is_finite()
+                    || !yaw_radians.is_finite()
+                    || forward_meters.hypot(*left_meters) > max_translation_meters
+                    || yaw_radians.abs() > max_yaw_radians
+                {
+                    return Err(
+                        "Planar displacement must be finite and within translation and yaw limits",
+                    );
+                }
+            }
+            (Self::Scalar { scalar }, Some(CommandSpace::Scalar { .. })) => {
+                if !(0.0..=1.0).contains(scalar) {
+                    return Err("Scalar goal must be between 0 and 1");
+                }
+            }
+            (Self::Binary { .. }, Some(CommandSpace::Binary { .. }))
+            | (Self::Joints { .. } | Self::Pose { .. }, None) => {}
+            _ => return Err("Goal does not match the control group's command space"),
+        }
+        Ok(())
+    }
 }
 
 /// An intermediate configuration along one continuous move.
@@ -238,21 +296,35 @@ impl CompiledStep {
             },
             Self::SingleControlGroup { .. } => None,
             Self::SynchronizedGroup { moves, .. } => {
-                moves.get(control_group_name).map(|motion| &motion.goal)
+                moves
+                    .get(control_group_name)
+                    .and_then(|motion| match motion {
+                        CompiledSynchronizedTarget::Move { goal, .. } => Some(goal),
+                        CompiledSynchronizedTarget::Gripper { .. } => None,
+                    })
             }
         };
         match goal {
             Some(MoveGoal::Joints { joints }) => Some(joints),
-            Some(MoveGoal::Pose { .. }) | None => None,
+            _ => None,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CompiledSynchronizedTarget {
-    pub goal: MoveGoal,
-    pub max_joint_speed: Option<JointSpeed>,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CompiledSynchronizedTarget {
+    #[schemars(title = "SynchronizedMove")]
+    Move {
+        goal: MoveGoal,
+        gripper_opening: Option<GripperOpening>,
+        max_joint_speed: Option<JointSpeed>,
+    },
+    #[schemars(title = "SynchronizedGripper")]
+    Gripper {
+        opening: GripperOpening,
+        max_joint_speed: Option<JointSpeed>,
+    },
 }
 
 /// A finite, non-negative lower bound on a section's duration in seconds.
@@ -376,6 +448,8 @@ pub struct CompiledJobPlan {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CompilationTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_space: Option<crate::CommandSpace>,
     pub controller_group: Option<String>,
     pub configuration_identity: String,
     pub joint_count: usize,
@@ -444,7 +518,7 @@ impl std::fmt::Display for CompilationDiagnostic {
     }
 }
 
-pub const COMPILATION_SCHEMA_VERSION: u32 = 8;
+pub const COMPILATION_SCHEMA_VERSION: u32 = 9;
 
 fn deserialize_compilation_version<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -632,7 +706,7 @@ mod compiled_collection_tests {
     fn compiled_collections_reject_invalid_cardinalities_on_the_wire() {
         for moves in [
             serde_json::json!({}),
-            serde_json::json!({"arm": {"goal": {"kind": "joints", "joints": [0.0]}}}),
+            serde_json::json!({"arm": {"kind": "move", "goal": {"kind": "joints", "joints": [0.0]}}}),
         ] {
             let wire = serde_json::json!({"kind": "synchronized_group", "moves": moves});
             let error = serde_json::from_value::<CompiledStep>(wire).unwrap_err();

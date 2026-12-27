@@ -714,6 +714,9 @@ function createRobotToolsCore(
           controlGroup,
           jobScope: catalog.jobScope,
           jobActions: catalog.jobActions,
+          hasJointLimits: motionLimitKeys.some(
+            (key) => options.motionLimits?.[key] != null,
+          ),
           availableToolNames,
         }),
       );

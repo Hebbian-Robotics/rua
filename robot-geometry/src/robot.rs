@@ -268,6 +268,11 @@ impl Robot {
     }
 
     #[must_use]
+    pub fn has_moving_collision_geometry(&self) -> bool {
+        self.shapes.iter().any(|shape| shape.joint.is_some())
+    }
+
+    #[must_use]
     pub(crate) fn collision_shapes(&self) -> &[CollisionShape] {
         &self.shapes
     }
@@ -301,6 +306,24 @@ impl Robot {
             .get(link)
             .ok_or_else(|| anyhow!("The URDF has no link {link}"))?;
         Ok(self.link_poses(joints)[index])
+    }
+
+    // ROBOT-SAFETY: Include both the bare link origins and the complete shape bounds used by
+    // lowest_point. A reduced collision hull may omit a lowest corner.
+    pub(crate) fn surface_joint_reach(&self) -> Vec<f64> {
+        let mut maximum = vec![0.0_f64; self.slot_count];
+        let origins = self.moving_links.iter().map(|&link| (link, 0.0));
+        let shapes = self
+            .shapes
+            .iter()
+            .filter(|shape| self.moving_links.contains(&shape.link))
+            .map(|shape| (shape.link, shape.centre.coords.norm() + shape.radius));
+        for (link, radius) in origins.chain(shapes) {
+            for (limit, reach) in maximum.iter_mut().zip(self.joint_reach(link, radius)) {
+                *limit = limit.max(reach.unwrap_or_default());
+            }
+        }
+        maximum
     }
 
     pub fn lowest_point(&self, joints: &[f64]) -> anyhow::Result<f64> {

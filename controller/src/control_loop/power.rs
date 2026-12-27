@@ -201,11 +201,15 @@ impl<P: Plant> Runner<'_, P> {
         }
     }
 
-    // ROBOT-SAFETY: On shutdown, with nothing left to carry out: return to where the control group
-    // rested unpowered, then release.
+    // ROBOT-SAFETY: Only conventional joints return to the unpowered rest pose.
+    // Restoring odometry or a switch setting could drive or actuate a stopped robot.
     pub(super) fn shutdown_step(&mut self, now: Now) -> bool {
         if !self.state.control_group().shutdown_requested() || !self.state.powered() {
             return false;
+        }
+        if self.config.command_space.is_some() {
+            self.release(now);
+            return true;
         }
         let poses = self.state.control_group().poses().cloned();
         let Some(poses) = poses else {

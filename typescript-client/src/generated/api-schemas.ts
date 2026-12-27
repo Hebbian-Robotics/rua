@@ -894,6 +894,31 @@ export const commandOutcomeSchema = z
 
 export type CommandOutcomeSchemaType = z.infer<typeof commandOutcomeSchema>;
 
+export const commandSpaceSchema = z
+  .discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.enum(["planar"]),
+      max_translation_meters: z.number(),
+      max_yaw_radians: z.number(),
+      meters_per_radian: z.number(),
+    }),
+    z.strictObject({
+      kind: z.enum(["scalar"]),
+      one_radians: z.number(),
+      zero_radians: z.number(),
+    }),
+    z.strictObject({
+      kind: z.enum(["binary"]),
+      off_radians: z.number(),
+      on_radians: z.number(),
+    }),
+  ])
+  .describe(
+    "A profile can replace raw joint goals with one calibrated command space.",
+  );
+
+export type CommandSpaceSchemaType = z.infer<typeof commandSpaceSchema>;
+
 export const controlCommandSchema = z
   .discriminatedUnion("kind", [
     z.strictObject({
@@ -987,8 +1012,22 @@ export const moveGoalSchema = z
       orientation: poseOrientationSchema,
       position: z.array(z.number()).min(3).max(3),
     }),
+    z.strictObject({
+      forward_meters: z.number(),
+      kind: z.enum(["planar"]),
+      left_meters: z.number(),
+      yaw_radians: z.number(),
+    }),
+    z.strictObject({
+      kind: z.enum(["scalar"]),
+      scalar: z.number().min(0).max(1),
+    }),
+    z.strictObject({
+      binary: z.boolean(),
+      kind: z.enum(["binary"]),
+    }),
   ])
-  .describe("The final pose or joint configuration where this move settles.");
+  .describe("A goal in the configured command space.");
 
 export type MoveGoalSchemaType = z.infer<typeof moveGoalSchema>;
 
@@ -1081,13 +1120,31 @@ export type CompiledSingleControlGroupOpSchemaType = z.infer<
   typeof compiledSingleControlGroupOpSchema
 >;
 
-export const compiledSynchronizedTargetSchema = z.strictObject({
-  goal: moveGoalSchema,
-  /**
-   * JointSpeed
-   */
-  max_joint_speed: z.number().gt(0).nullish(),
-});
+export const compiledSynchronizedTargetSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    goal: moveGoalSchema,
+    /**
+     * GripperOpening
+     */
+    gripper_opening: z.number().min(0).max(1).nullish(),
+    kind: z.enum(["move"]),
+    /**
+     * JointSpeed
+     */
+    max_joint_speed: z.number().gt(0).nullish(),
+  }),
+  z.strictObject({
+    kind: z.enum(["gripper"]),
+    /**
+     * JointSpeed
+     */
+    max_joint_speed: z.number().gt(0).nullish(),
+    /**
+     * GripperOpening
+     */
+    opening: z.number().min(0).max(1),
+  }),
+]);
 
 export type CompiledSynchronizedTargetSchemaType = z.infer<
   typeof compiledSynchronizedTargetSchema
@@ -1249,6 +1306,7 @@ export const jawClosingAxisSchema = z
 export type JawClosingAxisSchemaType = z.infer<typeof jawClosingAxisSchema>;
 
 export const compilationTargetSchema = z.object({
+  command_space: z.union([commandSpaceSchema, z.null().nullable()]).optional(),
   configuration_identity: z.string(),
   control_mode: motionStrategySchema,
   controller_group: z.string().nullish(),
@@ -1276,7 +1334,7 @@ export const compiledJobSchema = z
     /**
      * CompilationSchemaVersion
      */
-    schema_version: z.literal(8),
+    schema_version: z.literal(9),
     server_instance_id: z.string(),
     source: jobSchema,
     structural_compilation_seconds: z.number(),
@@ -1546,7 +1604,7 @@ export const fixedJointOriginSchema = z
       .array(z.number())
       .min(3)
       .max(3)
-      .describe("Origin in the server world frame, in metres."),
+      .describe("Origin in the shared planning frame, in metres."),
   })
   .describe("A named arm joint origin fixed in the server world frame.");
 
@@ -1607,7 +1665,7 @@ export const controlGroupStateSchema = z
     base_pose: z
       .union([basePoseSchema, z.null().nullable()])
       .describe(
-        "The control group's URDF root in the server world frame. None means the world origin.",
+        "URDF root in the shared planning frame, fixed to the chassis on mobile robots.",
       ),
     commanded_joints: z
       .array(z.number())
@@ -1666,6 +1724,12 @@ export const controlGroupStateSchema = z
     max_joint_speed: z
       .number()
       .describe("Maximum joint speed for this group, in radians per second."),
+    measured_binary: z
+      .boolean()
+      .nullish()
+      .describe(
+        "Live binary position. Absent between endpoints or without live feedback.",
+      ),
     measured_joint_efforts: z
       .array(z.number())
       .describe("Measured joint efforts in `measured_joints` order."),
@@ -1675,7 +1739,31 @@ export const controlGroupStateSchema = z
         "Measured joint velocities in radians per second, in `measured_joints` order.",
       ),
     measured_joints: z.array(z.number()),
+    measured_planar_pose: z
+      .union([basePoseSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "Live chassis pose in odometry coordinates, reported by the planar group.",
+      ),
+    measured_scalar: z
+      .number()
+      .nullish()
+      .describe(
+        "Live scalar position relative to the configured zero and one endpoints.",
+      ),
+    mobile_base: z
+      .string()
+      .nullish()
+      .describe(
+        "Planar control group defining the chassis frame on this controller.",
+      ),
     mode: controlGroupModeSchema,
+    odometry_base_pose: z
+      .union([basePoseSchema, z.null().nullable()])
+      .optional()
+      .describe(
+        "URDF root in odometry coordinates, available while this group and its mobile base are live.",
+      ),
     profile: z
       .string()
       .nullable()
@@ -1690,7 +1778,7 @@ export const controlGroupStateSchema = z
       .array(z.number())
       .nullable()
       .describe(
-        "The pose the control group was enabled at; shutdown returns there first.",
+        "The pose the control group was enabled at. Command-space groups release in place.",
       ),
     revision: z
       .int()
@@ -2063,7 +2151,7 @@ export const sampleSchema = z
       .array(z.number())
       .nullable()
       .describe(
-        "Where the control group rested unpowered when it was enabled; shutdown returns there.",
+        "The measured position at enable. Only joint and pose groups return there on shutdown.",
       ),
     segment: z
       .string()
@@ -3432,6 +3520,7 @@ export type RevokeAccountTokenResponseSchemaType = z.infer<
 >;
 
 export const robotControlGroupCapabilitiesSchema = z.object({
+  command_space: z.union([commandSpaceSchema, z.null().nullable()]).optional(),
   description: z.string().nullish(),
   effort_unit: z
     .union([effortUnitSchema, z.null().nullable()])

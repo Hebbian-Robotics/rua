@@ -1,6 +1,6 @@
 [
   {
-    "description": "Run steps in order, waiting for each to finish. A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. A waypoint gripper_opening starts at that crossing. A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.",
+    "description": "Run steps in order, waiting for each to finish. A move passes through waypoints and settles at its goal. Waypoints must pass through without stopping; make a required stop a goal in a separate step. A waypoint gripper_opening starts at that crossing. Planar, scalar and binary goals take no waypoints, timing, joint limits or gripper opening. A refusal, incomplete move, or limited goal ends the job; earlier steps may already have run.",
     "name": "run_job",
     "operation": "start_job",
     "parameters": {
@@ -152,6 +152,58 @@
                       "orientation"
                     ],
                     "title": "JobPoseGoal",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "forward_mm": {
+                        "description": "Forward displacement in mm in the starting chassis frame.",
+                        "type": "number"
+                      },
+                      "left_mm": {
+                        "description": "Left displacement in mm in the starting chassis frame.",
+                        "type": "number"
+                      },
+                      "yaw_degrees": {
+                        "description": "Turn in degrees during this move. Positive turns left.",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "forward_mm",
+                      "left_mm",
+                      "yaw_degrees"
+                    ],
+                    "title": "JobPlanarGoal",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "scalar": {
+                        "maximum": 1.0,
+                        "minimum": 0.0,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "scalar"
+                    ],
+                    "title": "JobScalarGoal",
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "binary": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "binary"
+                    ],
+                    "title": "JobBinaryGoal",
                     "type": "object"
                   }
                 ]

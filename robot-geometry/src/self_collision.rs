@@ -1,6 +1,10 @@
 // CONSTRAINT: Convex hulls fill mesh hollows and permit configured penetration; the guard
 // prevents self-driving collisions rather than all physical contact.
 
+mod grouped;
+
+pub use grouped::{SweptBody, grouped_clearance};
+
 use std::sync::Arc;
 
 use anyhow::{Context, bail, ensure};
@@ -52,6 +56,7 @@ struct Hull {
     centre: Point3<f64>,
     radius: f64,
     bounds: Aabb,
+    joint_reach: Vec<Option<f64>>,
 }
 
 pub struct SelfCollisionModel {
@@ -106,7 +111,6 @@ impl SelfCollisionModel {
         );
         let mut hulls = Vec::new();
         let mut joints = Vec::new();
-        let mut joint_reaches = Vec::new();
         for shape in robot.collision_shapes() {
             ensure!(
                 shape.exact,
@@ -144,9 +148,9 @@ impl SelfCollisionModel {
                 .map(|point| (point - centre).norm())
                 .fold(0.0, f64::max);
             let bounds = hull.compute_local_aabb();
-            joint_reaches.push(robot.joint_reach(shape.link, centre.coords.norm() + radius));
             hulls.push(Hull {
                 link: shape.link,
+                joint_reach: robot.joint_reach(shape.link, centre.coords.norm() + radius),
                 shape: hull,
                 centre,
                 radius,
@@ -164,9 +168,10 @@ impl SelfCollisionModel {
                 if a != b && !neighbours(a, b) && !neighbours(b, a) {
                     // WHY: Common ancestor joints apply the same rigid motion to
                     // both hulls and cannot change their relative clearance.
-                    let joint_reach = joint_reaches[first]
+                    let joint_reach = hulls[first]
+                        .joint_reach
                         .iter()
-                        .zip(&joint_reaches[second])
+                        .zip(&hulls[second].joint_reach)
                         .map(|(first, second)| match (first, second) {
                             (Some(reach), None) | (None, Some(reach)) => *reach,
                             _ => 0.0,
@@ -389,6 +394,17 @@ struct HullPlacement {
     centre: Point3<f64>,
 }
 
+impl Hull {
+    fn place(&self, transform: &Isometry3<f64>) -> HullPlacement {
+        let pose = parry_pose(transform);
+        HullPlacement {
+            bounds: self.bounds.transform_by(&pose),
+            pose,
+            centre: transform * self.centre,
+        }
+    }
+}
+
 impl CollisionBody<'_> {
     fn place_hulls(&self, placements: &mut Vec<HullPlacement>) -> anyhow::Result<()> {
         ensure!(
@@ -397,15 +413,12 @@ impl CollisionBody<'_> {
         );
         let links = self.model.robot.link_poses(self.joints);
         placements.clear();
-        placements.extend(self.model.hulls.iter().map(|hull| {
-            let transform = self.base * links[hull.link];
-            let pose = parry_pose(&transform);
-            HullPlacement {
-                bounds: hull.bounds.transform_by(&pose),
-                pose,
-                centre: transform * hull.centre,
-            }
-        }));
+        placements.extend(
+            self.model
+                .hulls
+                .iter()
+                .map(|hull| hull.place(&(self.base * links[hull.link]))),
+        );
         Ok(())
     }
 }

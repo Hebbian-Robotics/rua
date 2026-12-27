@@ -35,8 +35,8 @@ pub enum ControlCommand {
     /// Approve recovery after inspecting and supporting the control group.
     #[schemars(title = "ApproveRecoveryControl")]
     ApproveRecovery,
-    /// Stop, return to the rest pose, then turn torque off. If the control group cannot
-    /// reach its rest pose, it stays powered and the command is refused.
+    /// Stop and release power. Joint and pose groups first return home and stay
+    /// powered if that fails. Planar, scalar and binary groups release in place.
     #[schemars(title = "DisableControl")]
     Disable {
         /// Turn torque off where the control group is. An unsupported control group will fall.
@@ -61,8 +61,8 @@ pub enum RobotCommand {
     /// Approve recovery after inspecting and supporting the control group.
     #[schemars(title = "ApproveRecoveryCommand")]
     ApproveRecovery,
-    /// Stop, return to the rest pose, then turn torque off. If the control group cannot
-    /// reach its rest pose, it stays powered and the command is refused.
+    /// Stop and release power. Joint and pose groups first return home and stay
+    /// powered if that fails. Planar, scalar and binary groups release in place.
     #[schemars(title = "DisableCommand")]
     Disable {
         /// Turn torque off where the control group is. An unsupported control group will fall.

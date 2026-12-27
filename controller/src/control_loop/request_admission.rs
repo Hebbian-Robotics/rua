@@ -265,6 +265,18 @@ fn prepare_control_group_action(
     let movement = movement
         .map(|movement| -> Result<_, Rejection> {
             Ok(match movement {
+                PreparedMovement::Hold { joint_speed } => {
+                    if !matches!(motion_scope, MotionScope::Grouped) || gripper.is_none() {
+                        return Err(invalid_step(
+                            "A synchronized hold needs a grouped gripper target".into(),
+                        ));
+                    }
+                    AdmittedMovement::Trajectory {
+                        label: "hold".into(),
+                        decision: core.prepare_group_hold(joint_speed)?,
+                        short: ShortOfTarget::default(),
+                    }
+                }
                 PreparedMovement::Trajectory {
                     label,
                     plan,
@@ -307,14 +319,13 @@ struct ClearanceMember {
     geometry: crate::self_collision::CollisionParticipant,
     start: Vec<f64>,
     end: Vec<f64>,
+    independent_jaw: bool,
 }
 
 fn clearance_members(
     actions: &[AdmittedControlGroupAction<'_>],
 ) -> anyhow::Result<Vec<ClearanceMember>> {
     let mut members = Vec::with_capacity(actions.len());
-    let mut moving_control_groups = 0;
-    let mut moving_jaws = 0;
     for action in actions {
         let core = &*action.core;
         let geometry = core.group_collision.as_ref().ok_or_else(|| {
@@ -330,7 +341,6 @@ fn clearance_members(
         );
         let (initial, target) = match &action.movement {
             Some(AdmittedMovement::Trajectory { decision, .. }) => {
-                moving_control_groups += 1;
                 let corners = &decision.plan.segments[0].corners;
                 (corners[0].as_slice(), corners[1].as_slice())
             }
@@ -340,18 +350,19 @@ fn clearance_members(
                     action.control_group
                 );
             }
-            None => {
-                let joints = core.serverary_joints().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "Control group {} must be holding with joint feedback for grouped gripper motion",
-                        action.control_group
-                    )
-                })?;
-                (joints, joints)
-            }
+            None => anyhow::bail!(
+                "Control group {} needs a synchronized hold for grouped gripper motion",
+                action.control_group
+            ),
         };
+        let has_jaw = geometry.has_gripper(initial.len());
         anyhow::ensure!(
-            !geometry.has_gripper(initial.len()) || geometry.gripper_angle.is_some(),
+            action.gripper.is_none() || has_jaw,
+            "Control group {} needs jaw collision geometry for grouped gripper motion",
+            action.control_group
+        );
+        anyhow::ensure!(
+            !has_jaw || geometry.gripper_angle.is_some_and(f64::is_finite),
             "Arm {} needs jaw feedback for grouped motion",
             action.control_group
         );
@@ -359,9 +370,6 @@ fn clearance_members(
             .gripper
             .map(|target| target.angle.radians())
             .or(geometry.gripper_angle);
-        if target_jaw != geometry.gripper_angle {
-            moving_jaws += 1;
-        }
         let initial = geometry.joints_with_gripper(initial, geometry.gripper_angle);
         let target = geometry.joints_with_gripper(target, target_jaw);
         members.push(ClearanceMember {
@@ -369,14 +377,9 @@ fn clearance_members(
             geometry: geometry.clone(),
             start: initial,
             end: target,
+            independent_jaw: has_jaw,
         });
     }
-    // ROBOT-SAFETY: A jaw advances independently from the grouped joint trajectory and
-    // other jaws. Only sweep one independent motion at a time.
-    anyhow::ensure!(
-        moving_jaws == 0 || (moving_jaws == 1 && moving_control_groups == 0),
-        "Use separate steps for grouped arm motion and each jaw movement"
-    );
     Ok(members)
 }
 
@@ -402,6 +405,7 @@ fn append_stationary_siblings(
             geometry: geometry.clone(),
             start: joints.clone(),
             end: joints,
+            independent_jaw: false,
         });
     }
 }
@@ -410,67 +414,33 @@ fn check_group_clearance(
     members: &[ClearanceMember],
     participant_count: usize,
 ) -> anyhow::Result<()> {
-    use hebbian_robot_geometry::self_collision::{CollisionWorkspace, InterBodyCheck};
-
     use crate::self_collision::INTER_GROUP_PENETRATION_METERS;
-    let start = members
+    use hebbian_robot_geometry::self_collision::{SweptBody, grouped_clearance};
+
+    let bodies = members
         .iter()
-        .flat_map(|member| member.start.iter().copied())
+        .map(|member| SweptBody {
+            start: member.geometry.body(&member.start),
+            end: &member.end,
+            independent_jaw: member.independent_jaw,
+            surface_floor: member.geometry.guard.surface_floor,
+        })
         .collect::<Vec<_>>();
-    let end = members
-        .iter()
-        .flat_map(|member| member.end.iter().copied())
-        .collect::<Vec<_>>();
-    let mut joints = members
-        .iter()
-        .map(|member| member.start.clone())
-        .collect::<Vec<_>>();
-    let mut workspace = CollisionWorkspace::default();
-    for fraction in std::iter::once(0.0).chain(crate::robot::path_sample_fractions(&start, &end)) {
-        for (member, motion_joints) in members.iter().zip(&mut joints) {
-            crate::robot::interpolate_path_sample(
-                &member.start,
-                &member.end,
-                fraction,
-                motion_joints,
-            );
-        }
-        let bodies = members
-            .iter()
-            .zip(&joints)
-            .map(|(member, joints)| member.geometry.body(joints))
-            .collect::<Vec<_>>();
-        let (participants, stationary) = bodies.split_at(participant_count);
-        if let Some(hit) =
-            workspace.scene_collision(participants, INTER_GROUP_PENETRATION_METERS)?
-        {
-            let [first, second] = hit.bodies;
-            let [first_link, second_link] = hit.links;
-            anyhow::bail!(
-                "Grouped motion would exceed allowed penetration between {}:{first_link} and {}:{second_link}",
-                members[first].control_group,
-                members[second].control_group
-            );
-        }
-        for (index, moving) in participants.iter().enumerate() {
-            for (outside, still) in stationary.iter().enumerate() {
-                let pair = [
-                    members[index].geometry.body(moving.joints),
-                    members[participant_count + outside]
-                        .geometry
-                        .body(still.joints),
-                ];
-                if let InterBodyCheck::Overlap([moving_link, still_link]) =
-                    workspace.inter_body_overlap(&pair, INTER_GROUP_PENETRATION_METERS, || false)?
-                {
-                    anyhow::bail!(
-                        "Grouped motion would exceed allowed penetration between {}:{moving_link} and stationary {}:{still_link}",
-                        members[index].control_group,
-                        members[participant_count + outside].control_group
-                    );
-                }
-            }
-        }
+    if let Some(hit) =
+        grouped_clearance(&bodies, participant_count, INTER_GROUP_PENETRATION_METERS)?
+    {
+        let [first, second] = hit.bodies;
+        let [first_link, second_link] = hit.links;
+        let stationary = if second >= participant_count {
+            "stationary "
+        } else {
+            ""
+        };
+        anyhow::bail!(
+            "Grouped motion cannot verify allowed penetration between {}:{first_link} and {stationary}{}:{second_link}",
+            members[first].control_group,
+            members[second].control_group
+        );
     }
     Ok(())
 }
@@ -559,7 +529,6 @@ fn admit_action_step(
         id: crate::control_group::new_identifier().into(),
         control_groups: actions
             .iter()
-            .filter(|action| matches!(action.movement, Some(AdmittedMovement::Trajectory { .. })))
             .map(|action| action.control_group.clone())
             .collect(),
     });
@@ -621,6 +590,7 @@ fn check_prepared_clearance(
         checked.len() == members.len()
             && checked.iter().zip(members).all(|(before, current)| {
                 before.control_group == current.control_group
+                    && before.independent_jaw == current.independent_jaw
                     && before.geometry.base == current.geometry.base
                     && Arc::ptr_eq(&before.geometry.guard, &current.geometry.guard)
                     && before
@@ -674,7 +644,7 @@ impl AdmittedControlGroupAction<'_> {
                             .is_some_and(|point| point.gripper_angle.is_some())
                     });
                     let record = core.apply_move(&label, decision, short, group.cloned(), now);
-                    if has_waypoint_jaw {
+                    if has_waypoint_jaw || group.is_some() {
                         jaw_motion_owner = Some(record.command_id.clone());
                     }
                     record
@@ -982,6 +952,30 @@ mod tests {
     }
 
     #[test]
+    fn clearance_catches_jaws_crossing_only_at_different_progress() {
+        let guard = synthetic_sibling_guard();
+        let jaw = |name: &str, offset| ClearanceMember {
+            control_group: name.into(),
+            geometry: crate::self_collision::CollisionParticipant {
+                guard: guard.clone(),
+                base: nalgebra::Isometry3::translation(0.0, offset, 0.0),
+                gripper_angle: Some(-1.0),
+            },
+            start: vec![0.0, -1.0],
+            end: vec![0.0, 1.0],
+            independent_jaw: true,
+        };
+        // WHY: Equal jaw angles always keep the tips 30 cm apart. At +π/6
+        // and -π/6 the tips meet midway between the mounts.
+        let mut members = [jaw("left", 0.0), jaw("right", 0.3)];
+        assert!(check_group_clearance(&members, 2).is_err());
+        for member in &mut members {
+            member.independent_jaw = false;
+        }
+        check_group_clearance(&members, 2).unwrap();
+    }
+
+    #[test]
     fn group_admission_considers_a_measured_stationary_nonparticipant() {
         use crate::self_collision::CollisionParticipant;
         use hebbian_robot_geometry::self_collision::CollisionWorkspace;
@@ -1242,6 +1236,70 @@ mod tests {
     }
 
     #[test]
+    fn synchronized_jaws_are_owned_by_their_moving_or_holding_arm() {
+        let guard = so101_collision_guard();
+        let mut left = so101_member(guard.clone(), 1.0, 0.5, 0.0);
+        let mut right = so101_member(guard, -1.0, 0.5, 0.0);
+        let movement = so101_group_move("left", 1.0, 0.5, 0.6);
+        let hold = PreparedMovement::Hold {
+            joint_speed: movement.joint_speed,
+        };
+        let (_, trajectory, _) =
+            PreparedControlGroupAction::from_group_move("move", movement).into_parts();
+        let paired = |name: &str, motion| {
+            PreparedControlGroupAction::movement(
+                name.into(),
+                motion,
+                Some(crate::action_step::PreparedGripper {
+                    angle: hebbian_contracts::JawAngle::try_from(0.2).unwrap(),
+                    joint_speed: None,
+                }),
+            )
+        };
+        let now = Now::current();
+        let records = admit_test_action_step(
+            BTreeMap::from([("left", &mut left), ("right", &mut right)]),
+            vec![paired("left", trajectory.unwrap()), paired("right", hold)],
+            now,
+        )
+        .unwrap();
+        assert_eq!(records.len(), 4);
+        assert_eq!(
+            records[2].record.destination_joints().unwrap(),
+            so101_joints(-0.5)
+        );
+        assert_eq!(
+            records[0].record.synchronized_move_id(),
+            records[2].record.synchronized_move_id()
+        );
+        for (core, pair) in [&mut left, &mut right]
+            .into_iter()
+            .zip(records.as_chunks::<2>().0)
+        {
+            let hebbian_contracts::RecordedCommand::Gripper {
+                stream_command_id, ..
+            } = &pair[1].record.command
+            else {
+                panic!("expected a jaw receipt");
+            };
+            assert_eq!(stream_command_id.as_ref(), Some(&pair[0].record.command_id));
+            assert!(
+                core.check_gripper_target(
+                    hebbian_contracts::JawAngle::try_from(0.9).unwrap(),
+                    None
+                )
+                .is_err()
+            );
+        }
+        left.cancel_command(&records[0].record.command_id, now);
+        right.cancel_command(&records[3].record.command_id, now);
+        for core in [&mut left, &mut right] {
+            assert!(core.next_job().is_none());
+            assert!(!core.gripper_command_pending());
+        }
+    }
+
+    #[test]
     fn grouped_admission_refuses_a_path_when_the_checked_jaw_pose_changes() {
         let guard = so101_collision_guard();
         let mut left = so101_member(guard.clone(), 1.0, 0.5, 0.0);
@@ -1321,7 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn grouped_motion_refuses_independent_jaw_or_policy_motion_before_either_arm_starts() {
+    fn grouped_motion_refuses_unowned_jaw_or_policy_motion_before_either_arm_starts() {
         let guard = so101_collision_guard();
         for (right_action, reason) in [
             (
@@ -1346,7 +1404,7 @@ mod tests {
                         joint_speed: None,
                     },
                 ),
-                "separate steps",
+                "needs a synchronized hold",
             ),
         ] {
             let mut left = so101_member(guard.clone(), 1.0, 0.5, 0.0);
@@ -1534,9 +1592,12 @@ mod tests {
         .unwrap_err();
         assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
         assert!(refusal.detail.starts_with("right: "), "{}", refusal.detail);
-        assert_eq!(left.serverary_joints(), Some(so101_joints(0.5).as_slice()));
         assert_eq!(
-            right.serverary_joints(),
+            left.poses().map(|poses| poses.hold.as_slice()),
+            Some(so101_joints(0.5).as_slice())
+        );
+        assert_eq!(
+            right.poses().map(|poses| poses.hold.as_slice()),
             Some(so101_joints(-0.5).as_slice())
         );
         assert_eq!(left.last_finished(), Some(&left_previous));

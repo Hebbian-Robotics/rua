@@ -123,6 +123,7 @@
     {
       "includes": [
         "typescript-client/src/server-types.ts",
+        "typescript-client/src/units.ts",
         "typescript-client/src/tool-catalog.ts",
         "typescript-client/src/robot-tool-input.ts",
         "typescript-client/src/robot-tool-types.ts",
@@ -145,6 +146,7 @@
                       "!./generated/arm-commands.js",
                       "!./generated/robot-tools.js",
                       "!./server-types.js",
+                      "!./units.js",
                       "!./robot-tool-types.js",
                       "!./response-format.js",
                       "!./output-format.js",

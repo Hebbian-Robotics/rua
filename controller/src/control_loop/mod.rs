@@ -237,19 +237,38 @@ impl<P: Plant> ControlGroupSetup<P> {
     }
 }
 
-pub fn validate_group_frequency<'a>(
+pub fn validate_control_group_configs<'a>(
     control_groups: impl IntoIterator<Item = (&'a str, &'a ControllerConfig)>,
 ) -> anyhow::Result<()> {
-    let mut control_groups = control_groups.into_iter();
-    if let Some((first_name, first)) = control_groups.next() {
-        for (name, config) in control_groups {
+    let mut frequency = None;
+    let mut mobile_base = None;
+    let mut missing_mount = None;
+    let mut count = 0;
+    for (name, config) in control_groups {
+        let (first_name, first_frequency) =
+            *frequency.get_or_insert((name, config.frequency_hertz));
+        ensure!(
+            (config.frequency_hertz - first_frequency).abs() <= f64::EPSILON,
+            "Control groups in one controller must share a control frequency: {first_name} uses {first_frequency} Hz, {name} uses {} Hz",
+            config.frequency_hertz
+        );
+        if config.is_planar_base() {
             ensure!(
-                (config.frequency_hertz - first.frequency_hertz).abs() <= f64::EPSILON,
-                "Control groups in one controller must share a control frequency: {first_name} uses {} Hz, {name} uses {} Hz",
-                first.frequency_hertz,
-                config.frequency_hertz
+                mobile_base.replace(name).is_none(),
+                "A controller can have only one planar base"
             );
         }
+        if !config.has_group_clearance() {
+            missing_mount = Some(name);
+        }
+        count += 1;
+    }
+    if count > 1
+        && let (Some(base), Some(group)) = (mobile_base, missing_mount)
+    {
+        anyhow::bail!(
+            "Control group {group} on mobile base {base} requires an explicit base pose and collision model"
+        );
     }
     Ok(())
 }
@@ -289,7 +308,7 @@ pub fn run_control_groups<P: Plant>(
             })
             .collect()
     };
-    if let Err(error) = validate_group_frequency(
+    if let Err(error) = validate_control_group_configs(
         control_groups
             .iter()
             .map(|control_group| (control_group.name.as_str(), &control_group.config)),
@@ -503,8 +522,7 @@ fn run_runner_cycles<P: Plant>(
     if !pacing.is_set_by_replies() {
         crate::cycle::request_realtime_scheduling();
     }
-    // WHY: A signal runs the same shutdown as the Shutdown command (return to rest,
-    // release), given this long before the loop ends anyway.
+    // WHY: A signal gives each group time to complete the same shutdown as the Shutdown command.
     let mut signal_deadline: Option<Instant> = None;
     while run_for.is_none_or(|duration| started.elapsed() < duration)
         && signal_deadline.is_none_or(|limit| Instant::now() < limit)

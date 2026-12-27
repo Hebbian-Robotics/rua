@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, Self
+from typing import Literal, Self, get_args
 
 from pydantic import TypeAdapter
 
@@ -10,7 +10,8 @@ from hebbian_rua.bindings import _native
 from hebbian_rua.client.contract.server_api import RobotControlGroupCapabilities
 from hebbian_rua.client.llm.types import RobotToolSpec
 
-JobAction = Literal["pose", "joints", "gripper"]
+JobAction = Literal["pose", "joints", "gripper", "planar", "scalar", "binary"]
+_ALL_JOB_ACTIONS: frozenset[JobAction] = frozenset(get_args(JobAction))
 RobotToolName = Literal[
     "run_job",
     "preview_pose",
@@ -56,9 +57,7 @@ class NamedControlGroupJob:
 
 @dataclass(frozen=True)
 class RobotToolConfiguration:
-    job_actions: frozenset[JobAction] = field(
-        default_factory=lambda: frozenset({"pose", "joints", "gripper"})
-    )
+    job_actions: frozenset[JobAction] = _ALL_JOB_ACTIONS
     job_scope: SingleControlGroupJob | NamedControlGroupJob = field(
         default_factory=SingleControlGroupJob
     )
@@ -70,7 +69,7 @@ class RobotToolConfiguration:
     )
 
     def __post_init__(self) -> None:
-        if not self.job_actions <= {"pose", "joints", "gripper"}:
+        if not self.job_actions <= _ALL_JOB_ACTIONS:
             raise ValueError("Unknown job action")
         if "run_job" in self.tools and not self.job_actions:
             raise ValueError("A job needs at least one available action")
@@ -91,9 +90,7 @@ class JobTool:
     scope: SingleControlGroupJob | NamedControlGroupJob = field(
         default_factory=SingleControlGroupJob
     )
-    actions: frozenset[JobAction] = field(
-        default_factory=lambda: frozenset({"pose", "joints", "gripper"})
-    )
+    actions: frozenset[JobAction] = _ALL_JOB_ACTIONS
     name: Literal["run_job"] = field(default="run_job", init=False)
 
 

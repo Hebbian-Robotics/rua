@@ -280,9 +280,8 @@ A single-arm job supports pose, joint and gripper actions, with
 [optional move timing](control-model.md#optional-move-timing).
 The [Python agent](../examples/python/README.md#run-an-agent) and the
 [TypeScript agent](../examples/typescript/agent/README.md#choose-control-groups)
-add `finish`. They use pose goals where available and joint angles for
-joint-only groups. Each offers gripper targets only when the selected
-group can command its gripper. The Python agent selects one group, and the
+add `finish`. They prefer pose goals where available and use each group's
+[reported actions](control-model.md#jobs) for joints, grippers, bases and actuators. The Python agent selects one group, and the
 TypeScript agent can also coordinate several.
 
 To exclude joint actions from a custom Python loop, apply a filter to both
@@ -307,16 +306,18 @@ robot = RobotTools(server, "arm").map_tools(
 
 ### Compose control groups in one job
 
-For an arm and a turntable on the same robot, build the `run_job` schema
-from the robot description. The model can give the arm a tool pose and
-the turntable a joint angle in [one step](control-model.md#jobs).
+Build the `run_job` schema from the robot description. For example, an
+agent can [drive a base and operate both grippers](controller-configuration.md#drive-a-base-with-two-arms)
+in one step.
 
 ```python
 from hebbian_rua import NamedControlGroupJob, RobotToolConfiguration, RobotTools
 
 groups = (await server.describe_robot()).control_groups
 scope = NamedControlGroupJob.from_capabilities(groups)
-robot = RobotTools(server, "arm", configuration=RobotToolConfiguration(job_scope=scope))
+robot = RobotTools(
+    server, "left", configuration=RobotToolConfiguration(job_scope=scope)
+)
 ```
 
 The schema and input checks use each group's supported actions and joint

@@ -22,9 +22,7 @@ clearance separately before motion.
 ## Batch and interactive jobs
 
 Each run has one mode. Batch jobs execute a plan supplied up front. Interactive
-jobs follow the latest tool pose on one arm. A
-[joint-only control group](controller.md#joint-only-control-groups) accepts
-batch joint moves and rehoming. Interactive jobs require pose support.
+jobs follow the latest tool pose on one arm and require pose support.
 Both modes reserve their control groups automatically
 and share job history, recording, cancellation and controller limits. The server
 keeps the interactive run and its outcome in history. Individual target updates
@@ -125,7 +123,17 @@ For an articulated hand, expose its independently controlled finger joints
 in the profile's joint order. Describe each finger in the profile so the
 agent can interpret the angles.
 
-A move has a required `goal` and optional `waypoints`. The group passes through
+Groups with a [command space](controller.md#calibrated-commands) accept a
+direct `goal` with profile limits. They stop in place on disable and have no
+rehome, waypoints, timing or per-move overrides.
+
+| Goal in `run_job` and default CLI units | Meaning |
+| --- | --- |
+| `{"forward_mm":100,"left_mm":0,"yaw_degrees":90}` | Translate in the heading at the start of the step and turn left 90°. Native `planar` uses `forward_meters`, `left_meters` and `yaw_radians`. |
+| `{"scalar":0.25}` | Move one quarter of the way from the calibrated zero to one. |
+| `{"binary":true}` | Move to the on position. Use `false` for off. |
+
+A joint or pose move has a required `goal` and optional `waypoints`. The group passes through
 the waypoints in order and settles at the goal. A step-level `gripper_opening`
 begins with the move. An opening attached to a waypoint begins as the arm passes
 that configuration. The controller checks measured joint error at the crossing
@@ -232,23 +240,16 @@ and the agent runs it starts. Leave a field blank to use the arm profile.
 
 ## Coordinated motion
 
-A multi-group step needs planned trajectories, fixed base poses, collision
-geometry and fresh feedback for each participant, including the jaw angle
-when modeled. Move the jaws in separate steps. Within a single group, an
-arm and its gripper can move together.
+Put [several groups in one step](controller-configuration.md#drive-a-base-with-two-arms)
+to start them together. A group can move, operate its gripper while
+holding position, or do both. The controller waits for all participants.
+Use one controller with planned trajectories, known mounts, collision
+geometry and fresh feedback. Keep waypoints, timing, acceleration and
+jerk overrides in single-group steps.
 
-The server checks synchronized paths before admission, off the motor
-thread. Admission verifies the paths still match the current hold poses
-and modeled jaw angles. The check allows up to 3 mm of modeled overlap.
-It also samples each path against stationary groups on the same controller
-with geometry and healthy feedback. At admission those groups must still
-be stationary with fresh feedback within one nominal encoder tick.
-
-The sampled check excludes other objects and groups outside the step
-that are moving, busy or missing valid feedback. Verify physical clearance
-separately.
-
-See [geometry guards](control-invariants.md#geometry-guards) for the scope and timing of collision checks.
+The [geometry checks](control-invariants.md#geometry-guards) cover modeled
+parts on that controller. Verify workspace clearance separately, including
+the path of a moving chassis.
 
 ## Compile before running
 

@@ -198,6 +198,7 @@ pub fn controller_config_input(
             .as_ref()
             .and_then(|tool| tool.jaw_yaw_roll_joint.as_ref())
             .map(|joint| profile.urdf_name(control_group, joint)),
+        command_space: profile.command_space,
         base_pose: profile.base_poses.get(control_group).copied(),
         policy: profile
             .policy

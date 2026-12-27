@@ -198,13 +198,14 @@ URDF joint name, including the arm prefix when present.
 
 `GET /state` returns a `control_groups` array. Match each group by its
 `control_group` name and use its own `joint_names` to interpret measured
-and commanded values. For example, a turntable can report one rotation
-and a manipulator can report five angles in the same response. Both
-carry their own `profile`, `description`, `max_joint_speed`, `surface_guard`
-and `jaw_closing_axis`. A bare controller can omit profile information.
+and commanded values. For a [calibrated group](controller.md#calibrated-commands),
+read `measured_planar_pose`, `measured_scalar` or `measured_binary`. These
+fields require live feedback.
 
 Each entry in `fixed_joint_origins` has a `joint` from that group's
-`joint_names` and an `origin_meters` position in the robot world frame.
+`joint_names` and an `origin_meters` position in the shared robot frame.
+On a [mobile robot](controller-configuration.md#drive-a-base-with-two-arms)
+this frame moves with the chassis.
 The server applies the configured base placement and includes driven joints with rigid paths from
 the robot base to their parent links. The list is empty when no fixed origins
 are available. Model-facing tool output uses `origin_mm`.

@@ -242,7 +242,7 @@ impl Provisioner {
                     .map(|(name, control_group)| {
                         let name = name.as_str();
                         let base_pose = poses.get(name).copied();
-                        match control_group {
+                        let configured = match control_group {
                             ProvisionedControlGroup::Registered { serial, .. } => {
                                 registered.build(name, serial, base_pose, directory)
                             }
@@ -264,7 +264,10 @@ impl Provisioner {
                                 };
                                 configured(name, &control_group, None)
                             }
-                        }
+                        }?;
+                        ensure!(!configured.config.is_planar_base() || control_group.relative_to().is_none(),
+                            "A planar base defines the chassis frame and cannot be relative_to another group");
+                        Ok(configured)
                     })
                     .collect()
             }

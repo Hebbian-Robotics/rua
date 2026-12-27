@@ -34,7 +34,7 @@ pub const DEFAULT_MEDIA_SERVER: &str = "http://127.0.0.1:8781";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
-/// Disabling a control group answers only after the control group returns home.
+/// Allow time for groups that return home before disabling.
 const RETURN_HOME_TIMEOUT: Duration = Duration::from_mins(5);
 /// How long a command's outcome is awaited across a lost connection.
 const DISCONNECT_PATIENCE: Duration = Duration::from_secs(30);

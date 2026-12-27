@@ -9,6 +9,7 @@ import {
 import { robotToolInputUnits } from "./generated/robot-tools.js";
 import type { RobotToolCall } from "./robot-tool-types.js";
 import {
+  isDirectGoal,
   type JobAction,
   type JobScope,
   jobTargetFor,
@@ -18,6 +19,7 @@ import {
 
 interface ToolInputContext {
   readonly controlGroup: string;
+  readonly hasJointLimits?: boolean;
   readonly jobScope: JobScope;
   readonly jobActions: ReadonlySet<JobAction>;
   readonly availableToolNames: ReadonlyMap<string, RobotToolName>;
@@ -130,12 +132,19 @@ function addMovementOrientationKind(value: unknown): unknown {
   return { ...value, orientation: addOrientationKind(value.orientation) };
 }
 
+const movementKinds = {
+  joints: "joints",
+  position: "pose",
+  forward_meters: "planar",
+  scalar: "scalar",
+  binary: "binary",
+} satisfies Record<string, JobAction>;
+
 function addMovementKind(value: unknown): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return value;
   if ("kind" in value) return addMovementOrientationKind(value);
-  const kind =
-    "joints" in value ? "joints" : "position" in value ? "pose" : undefined;
+  const kind = Object.entries(movementKinds).find(([key]) => key in value)?.[1];
   return addMovementOrientationKind(
     kind === undefined ? value : { ...value, kind },
   );
@@ -182,11 +191,8 @@ function parseJobAction(
   });
   if (action.kind === "rehome")
     throw new Error("Use the dedicated rehome tool to restore the saved pose");
-  const { actions, jointNames, supportsPlannedMoves } = jobTargetFor(
-    context.jobScope,
-    context.jobActions,
-    controlGroup,
-  );
+  const { actions, jointNames, commandSpace, supportsPlannedMoves } =
+    jobTargetFor(context.jobScope, context.jobActions, controlGroup);
   if (
     !actions.has("gripper") &&
     (action.gripper_opening != null ||
@@ -195,8 +201,18 @@ function parseJobAction(
   )
     throw new Error(`Gripper motion is not available for ${controlGroup}`);
   if (action.kind === "gripper") return action;
+  const direct = isDirectGoal(action.goal.kind);
   if (
-    !supportsPlannedMoves &&
+    direct &&
+    (context.hasJointLimits ||
+      action.max_joint_speed != null ||
+      action.gripper_opening != null)
+  )
+    throw new Error(
+      `This goal for ${controlGroup} cannot include joint limits or a gripper opening`,
+    );
+  if (
+    (direct || !supportsPlannedMoves) &&
     (action.waypoints.length > 0 ||
       action.at_seconds != null ||
       action.max_joint_acceleration != null ||
@@ -204,6 +220,20 @@ function parseJobAction(
   )
     throw new Error(
       `Waypoints, timing, acceleration and jerk require a planned move for ${controlGroup}`,
+    );
+  if (action.waypoints.some(({ at }) => isDirectGoal(at.kind)))
+    throw new Error(
+      `A waypoint for ${controlGroup} requires a joint or pose goal`,
+    );
+  if (
+    action.goal.kind === "planar" &&
+    commandSpace?.kind === "planar" &&
+    (Math.hypot(action.goal.forward_meters, action.goal.left_meters) >
+      commandSpace.max_translation_meters ||
+      Math.abs(action.goal.yaw_radians) > commandSpace.max_yaw_radians)
+  )
+    throw new Error(
+      `Planar goal exceeds the configured limits for ${controlGroup}`,
     );
   for (const goal of [
     action.goal,
