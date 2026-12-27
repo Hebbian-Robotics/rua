@@ -84,7 +84,7 @@ fn reject_superseded_layout(document: &serde_json::Value) -> anyhow::Result<()> 
 }
 
 // WHY: An unmanaged server runs the records in its configuration directory, or
-// the USB control group it discovers when it has none. Nobody edits them over HTTP.
+// the local device it discovers when it has none. Nobody edits them over HTTP.
 struct LocalControllers {
     provisioner: Provisioner,
     records: LocalRecords,

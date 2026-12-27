@@ -29,6 +29,7 @@ CONTROL_GROUP = "arm"
 MUJOCO_PROFILE = REPOSITORY_ROOT / "examples/mujoco_sim/profiles/single.toml"
 HTTP_ANNOUNCEMENT = "HTTP on "
 STOP_SECONDS = 10.0
+type ServerCommand = Path | tuple[Path, *tuple[Path | str, ...]]
 
 
 def controller_pid(server_pid: int) -> int | None:
@@ -94,12 +95,13 @@ def resolve_simulator_control_group(
 
 class ServerProcess:
     def __init__(
-        self, arguments: list[str], executable: Path, workspace_database: Path
+        self, arguments: list[str], executable: ServerCommand, workspace_database: Path
     ) -> None:
         # WHY: Keep test servers out of the developer's own workspace database.
         # Robot IDs live there, so a restarted server must reuse it.
+        command = [executable] if isinstance(executable, Path) else executable
         self.process = subprocess.Popen(
-            [str(executable), "serve", *arguments],
+            [*command, "serve", *arguments],
             env=os.environ | {"RUA_WORKSPACE_DATABASE": str(workspace_database)},
             start_new_session=os.name == "posix",
             stdout=subprocess.DEVNULL,
@@ -199,9 +201,9 @@ def wait_until_server_live(
 
 @contextmanager
 def server_process(
-    executable: Path,
+    executable: ServerCommand,
     *extra_arguments: str,
-    profile: Path = MUJOCO_PROFILE,
+    profile: Path | None = MUJOCO_PROFILE,
     mode: Literal["stand_in", "simulator", "hardware"] = "stand_in",
     control_groups: tuple[str, ...] = (CONTROL_GROUP,),
     http_address: str = "127.0.0.1:0",
@@ -212,19 +214,19 @@ def server_process(
 ) -> Generator[ServerProcess]:
     with tempfile.TemporaryDirectory(prefix="hebbian-test-") as scratch:
         work = work_directory if work_directory is not None else Path(scratch) / "work"
+        configuration = []
+        if profile is not None:
+            path = Path(scratch) / "server.json"
+            directory = write_server_config(path, profile, mode, control_groups)
+            configuration = [
+                "--config",
+                str(path),
+                "--configuration-directory",
+                str(directory),
+            ]
         server = ServerProcess(
             [
-                "--config",
-                str(Path(scratch) / "server.json"),
-                "--configuration-directory",
-                str(
-                    write_server_config(
-                        Path(scratch) / "server.json",
-                        profile,
-                        mode,
-                        control_groups,
-                    )
-                ),
+                *configuration,
                 *(("--local-only-no-remote-cameras",) if local_cameras_only else ()),
                 "--http-address",
                 http_address,

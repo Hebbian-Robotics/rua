@@ -547,7 +547,7 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
     driver_profile.write_text(
         driver_profile.read_text().replace('device = "turntable"', "")
     )
-    adapter = [server_binary, "adapter", tmp_path]
+    adapter = (server_binary, "adapter", tmp_path)
     driver = ["--driver", "software_turntable"]
     [device] = json.loads(subprocess.check_output([*adapter, "discover", *driver]))
     resolved = json.loads(
@@ -572,12 +572,11 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
         math.radians(10)
     )
     with server_process(
-        executable,
-        "--profile-directory",
-        str(profiles),
-        profile=profiles / "driver.toml",
-        mode="hardware",
-        control_groups=("turntable",),
+        adapter,
+        *driver,
+        "--device",
+        device,
+        profile=None,
     ) as server:
         address = server.http_server()
         wait_until_server_live(address)

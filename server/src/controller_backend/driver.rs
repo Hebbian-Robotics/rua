@@ -6,10 +6,21 @@ use hebbian_rua_controller::hardware::profile::{DeviceSource, HardwareProfile};
 use serde::Deserialize;
 
 use super::{
-    Backend, BackendPlant, ControllerPlant, Hardware, ProfileRegistration, required_backend,
+    Backend, BackendPlant, ControllerPlant, Hardware, ProfileRegistration, registered_backend,
+    required_backend,
 };
 
 pub(super) type BindDevice = fn(&mut ControllerConfigInput, DeviceSource<'_>) -> anyhow::Result<()>;
+
+fn without_hardware(_: &mut ControllerConfigInput, source: DeviceSource<'_>) -> anyhow::Result<()> {
+    if let DeviceSource::Assigned { serial, .. } = source {
+        ensure!(
+            serial.is_none(),
+            "An assigned adapter requires a hardware backend"
+        );
+    }
+    Ok(())
+}
 
 fn bind_profile<Profile: HardwareProfile>(
     input: &mut ControllerConfigInput,
@@ -79,7 +90,8 @@ impl Backend {
     pub(super) fn device_binder(&self) -> Option<BindDevice> {
         match &self.plant {
             BackendPlant::Powered(hardware) => hardware.bind_device,
-            BackendPlant::ObservationOnly { .. } => None,
+            // WHY: The controller chooses the observation socket locally.
+            BackendPlant::ObservationOnly { .. } => Some(without_hardware),
         }
     }
 
@@ -88,22 +100,28 @@ impl Backend {
         source: DeviceSource<'_>,
     ) -> anyhow::Result<()> {
         let Some(selection) = &input.backend else {
-            if let DeviceSource::Assigned { serial, .. } = source {
-                ensure!(
-                    serial.is_none(),
-                    "An assigned adapter requires a hardware backend"
-                );
-            }
-            return Ok(());
+            return without_hardware(input, source);
         };
-        match (required_backend(&selection.name)?.device_binder(), source) {
-            (Some(bind), _) => bind(input, source),
-            (None, DeviceSource::Configured) => Ok(()),
-            (None, DeviceSource::Assigned { .. }) => anyhow::bail!(
-                "Driver {:?} does not support automatic assignment. Supply --control-group",
-                selection.name
-            ),
-        }
+        let bind = match source {
+            // WHY: Stand-ins and simulators can use configs for unlinked hardware.
+            // A physical controller requires the backend when it prepares its plant.
+            DeviceSource::Configured => {
+                let Some(bind) = registered_backend(&selection.name).and_then(Self::device_binder)
+                else {
+                    return Ok(());
+                };
+                bind
+            }
+            DeviceSource::Assigned { .. } => required_backend(&selection.name)?
+                .device_binder()
+                .with_context(|| {
+                    format!(
+                        "Driver {:?} does not support automatic assignment. Supply --control-group",
+                        selection.name
+                    )
+                })?,
+        };
+        bind(input, source)
     }
 
     const fn hardware_driver<Driver: HardwareDriver>(
