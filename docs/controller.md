@@ -349,8 +349,12 @@ The registry calls the adapter's validation for each arm before opening a device
   operations. The controller wraps the source and refuses enable and actuator
   commands. The adapter supplies feedback and has no actuator command methods.
 - For powered operation, implement `Plant`, choose a tracking policy, and
-  provide an independent guard. The plant must confirm torque is off before
-  startup and wire its guard into the plant lifecycle.
+  provide an independent guard. Report torque for every motor at
+  [startup](../controller/src/control_loop/mod.rs). Reject mixed torque.
+  A normal enable starts with torque off. If all motors already have torque,
+  the [runner](../controller/src/control_loop/runner.rs) starts supervision
+  and verifies the existing hold before accepting motion. A backend that
+  cannot support this recovery must refuse powered startup.
 
 The [fixed feedback adapter](../adapters/simulator/src/fixed_feedback.rs)
 is a runnable example that uses no hardware. Its deployment mode is

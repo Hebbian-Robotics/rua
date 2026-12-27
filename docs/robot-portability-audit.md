@@ -15,7 +15,8 @@ Since the audit, control groups have gained per-group profiles and joint
 layouts, [joint-only motion](../examples/rotary_joint/README.md), and
 [independently installed observers](external-observation.md). The
 [LIBERO Panda example](../examples/libero/README.md) exercises both SDK
-interfaces in an external simulator.
+interfaces in an external simulator. The [adapter audit](adapter-contract-audit.md)
+traces how those interfaces reach the same controller as a physical device.
 
 ## Reproduced failure at the audited revision
 
