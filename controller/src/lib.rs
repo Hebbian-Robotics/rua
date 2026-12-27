@@ -17,6 +17,8 @@ pub mod feedback;
 pub(crate) mod gripper;
 #[cfg(feature = "host")]
 pub mod guard;
+#[cfg(feature = "host")]
+pub mod hardware;
 pub mod ik;
 pub(crate) mod joint_limits;
 pub mod kinematics;

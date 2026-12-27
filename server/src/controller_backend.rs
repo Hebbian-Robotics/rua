@@ -16,7 +16,6 @@ use hebbian_rua_so101::driver::HardwarePlant;
 use crate::controller_setup::ConfiguredControlGroup;
 
 mod driver;
-pub use driver::HardwareDriver;
 mod setup;
 pub(crate) use setup::{
     ConfiguredPlant, HardwareBindings, HardwareGroup, PlantOptions, PlantStartup,

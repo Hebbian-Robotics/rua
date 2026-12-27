@@ -1,43 +1,35 @@
-# Supported robots
+# Supported robots and examples
 
-| Model | Physical arm | Simulation |
+| Robot or example | What you can run | Code to adapt |
 | --- | --- | --- |
-| [SO-101](so101/README.md) | Powered control for single-arm and bimanual setups | [MuJoCo](../docs/simulation.md) and the [simulator socket](../docs/simulators.md) |
+| [SO-101](so101/README.md) | [Physical control](../docs/getting-started.md) and [MuJoCo](../docs/simulation.md) with one or two arms | [SO-101 driver and setup](https://github.com/Hebbian-Robotics/so101), [RUA adapter](../adapters/so101/src/driver.rs) and [profiles](so101/profiles) |
+| [Franka Panda in LIBERO](../examples/libero/README.md) | Simulation only. Observe native control or run joint targets with a different controller. | [Python adapter](../examples/libero/rua_libero/adapter.py) and [profiles](../examples/libero/model) |
+| [Pan and tilt head](../docs/external-observation.md) | Read-only feedback from a virtual sensor | [Standalone Python package](../examples/external_observation) |
+| [Turntable](../examples/rotary_joint/README.md) | One rotary joint on the stand-in or a software device with a supervised driver | [Minimal profile](../examples/rotary_joint/turntable.toml), [driver profile](../examples/rotary_joint/driver.toml) and [Rust executable](../server/examples/rotary_driver.rs) |
 
 ## Adding a model
 
-Build [matching SDK and server wheels](../docs/install-from-source.md#build-matching-adapter-wheels)
-for the Python adapters.
+Keep the integration in your own repository. Start with the turntable profile,
+supply your URDF and meshes, and set joint order, limits and effort units.
+In the [controller assignment](../examples/rotary_joint/configuration/controllers/main.json),
+`profile` is relative to the server configuration file. The key under
+`control_groups` names the group for clients. The `profile_control_group`
+selects a group inside the profile.
 
-| Goal | What you supply | Starting point |
-| --- | --- | --- |
-| Exercise a new model without hardware | Local TOML profile, URDF and controller assignment | [One rotary joint on the stand-in](../examples/rotary_joint/README.md) |
-| Run a simulator you control | The model and a process that steps physics and returns measured state | [Simulator protocol](../docs/simulators.md) and [LIBERO joint mode](../examples/libero/README.md) |
-| Read a device or a simulator with its own controller | The model and a local sensor process on Unix | [Two-axis driver](../docs/external-observation.md) and [LIBERO observation mode](../examples/libero/README.md) |
-| Power a device that needs a new hardware backend | A Rust driver linked into your own RUA executable | [Controller integration](../docs/controller.md#adding-an-arm-backend) |
+- **Simulation or sensor feedback** — Build [matching wheels](../docs/install-from-source.md#build-matching-adapter-wheels).
+  Use `JointAdapter` to [step a simulator](../docs/simulators.md) or
+  [serve observations](../docs/external-observation.md) on Unix.
+- **Powered hardware** — Implement [`HardwareDriver`](../controller/src/hardware.rs)
+  and [link it into your executable](../docs/controller.md#adding-an-arm-backend).
+  The turntable shows registration. Use SO-101 for an example of physical
+  device access, startup checks and recovery.
 
-All four integrations can live in separate repositories. Keep the model and
-meshes with your profile. In the [controller assignment](../docs/simulators.md),
-set `profile` to the TOML path relative to the server configuration file.
-The key under `control_groups` gives clients the public name. The
-`profile_control_group` selects a group inside the profile.
+Check `describe_robot()` for supported goals and verify
+[live measurements](../examples/python/README.md#read-robot-state) against
+the driver's joint order before commanding motion. RUA supports rotary joints
+with an optional tool frame. For two arms on a parked chassis, supply fixed
+base poses and collision models. Driving the chassis requires base commands,
+odometry and a stop timeout.
 
-Before commanding a group, compare its `joint_names` with the driver order
-and check live feedback in the [state API](../examples/python/README.md#read-robot-state).
-Use `describe_robot()` to check which goals the group accepts. RUA supports
-rotary joints. A group can omit the tool frame for joint targets.
-
-For two arms on a parked chassis, set each group's fixed base pose and
-collision model. Driving the chassis needs base velocity commands, odometry
-and a stop timeout. The joint adapter cannot plan against a moving base.
-
-### Contributing a bundled model
-
-Put its README, `profiles/`, and a minimal server configuration in
-`robots/<model>/`. Pin downloaded models in `assets.toml`. Source setup stages
-them in `model/`. Keep checked-in model assets and attribution in `assets/`.
-Add the model to the table with its supported modes. Document joint order,
-effort units, and which operations you verified.
-
-Keep calibration and device paths in local configuration. Put application
-demos in [examples](../examples/README.md).
+To list an external integration here, link to its repository and setup
+instructions and identify which modes you verified on hardware or in simulation.

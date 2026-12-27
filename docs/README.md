@@ -4,6 +4,7 @@
 
 - **Assigned arm** — [Sign in to Hebbian RUA Cloud](cloud-quickstart.md) and connect with the CLI or viewer.
 - **Your own arm** — [Set up an SO-101 locally](getting-started.md) and run your first agent.
+- **Other robots** — [Browse supported robots and examples](../robots/README.md) or [add your own](../robots/README.md#adding-a-model).
 - **No hardware** — [Run the MuJoCo simulation](simulation.md) and try the Python client.
 
 Use the [CLI guide](../cli/README.md) for terminal access. Coding agents can
@@ -33,7 +34,6 @@ use the [setup](../.agents/skills/rua-setup/SKILL.md),
 
 - [Connect USB or phone cameras](cameras.md) with LiveKit.
 - [Record and play back a session](recording.md) or [export history across robots](recording.md#export-history-across-robots).
-- [Choose an integration for your own robot](../robots/README.md#adding-a-model).
 - [Connect a different simulator](simulators.md) or [try a LIBERO Panda](../examples/libero/README.md).
 - [Read live joint feedback](external-observation.md) from a separately installed sensor driver.
 

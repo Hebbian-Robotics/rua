@@ -8,10 +8,11 @@ use anyhow::ensure;
 
 use crate::plant::{ServoPlant, controller_error};
 use hebbian_rua_controller::config::ControllerConfig;
+use hebbian_rua_controller::control_loop::TrajectoryTracking;
 use hebbian_rua_controller::guard::GuardedControlGroup;
+use hebbian_rua_controller::hardware::{HardwareDriver, millisecond_percentiles};
 use hebbian_rua_controller::plant::{CommunicationFailure, Feedback, Plant};
 use hebbian_so101::config::FeetechConfig;
-pub use hebbian_so101::driver::BusTiming;
 use hebbian_so101::driver::{SerialBus, SerialPortFailure, Servos, serial_port_failure};
 
 pub type HardwarePlant = ServoPlant<SerialBus>;
@@ -24,64 +25,110 @@ fn hardware_bus(config: &ControllerConfig) -> anyhow::Result<FeetechConfig> {
     crate::config::feetech_settings(config)
 }
 
-pub fn validate_hardware_config(config: &ControllerConfig) -> anyhow::Result<()> {
-    hardware_bus(config).map(|_| ())
-}
-
 fn open_servos(config: &ControllerConfig) -> anyhow::Result<Servos<SerialBus>> {
     Servos::open(hardware_bus(config)?)
 }
 
-pub struct HardwareInspection<'a> {
-    pub motor_ids: &'a [u8],
-    pub registers: Vec<(String, Result<Vec<i64>, String>)>,
-    pub feedback: Feedback,
-    pub bus_timing: &'a BusTiming,
+impl HardwareDriver for HardwarePlant {
+    const NAME: &'static str = crate::FEETECH_BACKEND_NAME;
+    const TRACKING: TrajectoryTracking = TrajectoryTracking::SlowOnLag;
+
+    fn validate(config: &ControllerConfig) -> anyhow::Result<()> {
+        hardware_bus(config).map(|_| ())
+    }
+
+    fn open(config: &ControllerConfig) -> anyhow::Result<Self> {
+        let servos = open_servos(config).map_err(|error| {
+            if serial_port_failure(&error).is_some() {
+                let message = error.to_string();
+                error.context(CommunicationFailure(message))
+            } else {
+                error
+            }
+        })?;
+        Ok(ServoPlant::new(servos))
+    }
+
+    fn disable(config: &ControllerConfig) -> anyhow::Result<()> {
+        open_servos(config)?.release()
+    }
+
+    fn bus_timing(&self) -> Option<serde_json::Value> {
+        let timing = self.servos.bus().timing();
+        let mut summary = millisecond_percentiles(&timing.answered_round_trip_microseconds);
+        summary.insert(
+            "answered".to_owned(),
+            timing.answered_round_trip_microseconds.len().into(),
+        );
+        summary.insert("retries".to_owned(), timing.retries.into());
+        summary.insert("failed_requests".to_owned(), timing.failed_requests.into());
+        Some(serde_json::Value::Object(summary))
+    }
+
+    fn inspect(config: &ControllerConfig) -> anyhow::Result<()> {
+        let servos = open_servos(config).map_err(|error| {
+            if serial_port_failure(&error) == Some(SerialPortFailure::PossiblyBusy) {
+                error.context(
+                    "A running RUA server or another process may be holding the serial port",
+                )
+            } else {
+                error
+            }
+        })?;
+        let mut plant = ServoPlant::new(servos);
+        plant.preflight()?;
+        let feedback = plant.read_feedback()?;
+        let registers = plant.servos.inspect_tuning();
+        let motor_ids = plant.servos.driven_ids();
+        print_register_table(motor_ids, &registers);
+        let register_values: serde_json::Map<String, serde_json::Value> = registers
+            .into_iter()
+            .map(|(name, values)| {
+                let value = match values {
+                    Ok(values) => serde_json::json!(values),
+                    Err(error) => serde_json::json!({ "error": error }),
+                };
+                (name, value)
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({
+                "motor_ids": motor_ids,
+                "registers": register_values,
+                "positions": feedback.positions,
+                "efforts": feedback.efforts,
+                "temperatures_celsius": feedback.temperatures_celsius,
+                "gripper_angle": feedback.gripper_angle,
+                "bus": plant.bus_timing(),
+            })
+        );
+        Ok(())
+    }
 }
 
-pub fn inspect_hardware(
-    config: &ControllerConfig,
-    report: impl FnOnce(HardwareInspection<'_>),
-) -> anyhow::Result<()> {
-    let servos = open_servos(config).map_err(|error| {
-        if serial_port_failure(&error) == Some(SerialPortFailure::PossiblyBusy) {
-            error.context("A running RUA server or another process may be holding the serial port")
-        } else {
-            error
+fn print_register_table(ids: &[u8], registers: &[(String, Result<Vec<i64>, String>)]) {
+    eprintln!(
+        "{:<26}{}",
+        "register",
+        ids.iter()
+            .map(|id| format!("{:>8}", format!("id {id}")))
+            .collect::<Vec<String>>()
+            .concat()
+    );
+    for (name, values) in registers {
+        match values {
+            Ok(values) => eprintln!(
+                "{name:<26}{}",
+                values
+                    .iter()
+                    .map(|value| format!("{value:>8}"))
+                    .collect::<Vec<String>>()
+                    .concat()
+            ),
+            Err(error) => eprintln!("{name:<26}unreadable: {error}"),
         }
-    })?;
-    let mut plant = ServoPlant::new(servos);
-    plant.preflight()?;
-    let feedback = plant.read_feedback()?;
-    let registers = plant.servos.inspect_tuning();
-    report(HardwareInspection {
-        motor_ids: plant.servos.driven_ids(),
-        registers,
-        feedback,
-        bus_timing: plant.servos.bus().timing(),
-    });
-    Ok(())
-}
-
-pub fn release_hardware(config: &ControllerConfig) -> anyhow::Result<()> {
-    open_servos(config)?.release()
-}
-
-pub fn open_hardware_plant(config: &ControllerConfig) -> anyhow::Result<HardwarePlant> {
-    let servos = open_servos(config).map_err(|error| {
-        if serial_port_failure(&error).is_some() {
-            let message = error.to_string();
-            error.context(CommunicationFailure(message))
-        } else {
-            error
-        }
-    })?;
-    Ok(ServoPlant::new(servos))
-}
-
-#[must_use]
-pub fn hardware_bus_timing(plant: &HardwarePlant) -> &BusTiming {
-    plant.servos.bus().timing()
+    }
 }
 
 impl GuardedControlGroup for ServoPlant<SerialBus> {
@@ -113,7 +160,7 @@ mod tests {
     fn assert_hardware_config(config: &serde_json::Value, expected_valid: bool, case: &str) {
         let config = ControllerConfig::parse(&config.to_string()).unwrap();
         assert_eq!(
-            validate_hardware_config(&config).is_ok(),
+            HardwarePlant::validate(&config).is_ok(),
             expected_valid,
             "{case}"
         );
@@ -253,7 +300,7 @@ mod tests {
         config["backend"]["settings"]["port"] =
             serde_json::json!(directory.path().join("missing-tty"));
         let config = ControllerConfig::parse(&config.to_string())?;
-        let failure = open_hardware_plant(&config)
+        let failure = HardwarePlant::open(&config)
             .err()
             .context("Opening a missing serial port should fail")?;
         assert!(failure.is::<CommunicationFailure>(), "{failure:#}");
@@ -271,7 +318,7 @@ mod tests {
         let mut config = feetech_config_json();
         config["backend"]["settings"]["port"] = serde_json::json!(path);
         let config = ControllerConfig::parse(&config.to_string())?;
-        let mut hardware = open_hardware_plant(&config)?;
+        let mut hardware = HardwarePlant::open(&config)?;
         let failure = hardware
             .preflight()
             .err()

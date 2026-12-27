@@ -1,16 +1,17 @@
 # SO-101
 
-RUA supports powered joint and pose control for single-arm and bimanual
-SO-101 setups. A single arm can also use a compatible
-[learned pose policy](../../docs/hardware.md#learned-policies).
+Start with the [hardware quickstart](../../docs/getting-started.md) or
+[MuJoCo](../../docs/simulation.md). Both support one or two arms. A single
+arm can also use a compatible [learned pose policy](../../docs/hardware.md#learned-policies).
 
-- [Hardware setup](../../docs/getting-started.md) and
-  [calibration](../../docs/so101-calibration.md)
-- [Bundled hardware profile](profiles/so101.toml) and
-  [simulator profile](profiles/so101-sim-only-no-real-arm.toml)
-- [Feetech adapter and SO-101 integration code](../../adapters/so101/src)
-  and [CLI setup](../../server/src/so101.rs)
-- [Model asset pins](assets.toml) and [SO-101 CLI pin](cli.toml)
+The [SO-101 repository](https://github.com/Hebbian-Robotics/so101) owns
+[servo control and discovery](https://github.com/Hebbian-Robotics/so101/tree/main/runtime),
+[calibration](https://github.com/Hebbian-Robotics/so101/tree/main/setup)
+and robot models. The [RUA adapter](../../adapters/so101/src) maps that
+driver to the controller's joint measurements, commands and guard operations.
 
-Source setup places the pinned model assets in `model/`.
-See [source setup](../../docs/install-from-source.md#prepare-the-checkout).
+The [hardware](profiles/so101.toml) and [simulator](profiles/so101-sim-only-no-real-arm.toml)
+profiles share [control settings](profiles/so101-common.toml).
+[Source setup](../../docs/install-from-source.md#prepare-the-checkout)
+stages the [pinned models](assets.toml) in `model/`. The setup CLI has a
+[separate version pin](cli.toml).

@@ -1,31 +1,7 @@
-//! Compile a trusted hardware driver into the server, controller and guard.
-
-use hebbian_rua_controller::config::ControllerConfig;
-use hebbian_rua_controller::control_loop::TrajectoryTracking;
-use hebbian_rua_controller::guard::{self, GuardedControlGroup, GuardedPlant};
-use hebbian_rua_controller::plant::Plant;
+use hebbian_rua_controller::guard::{self, GuardedPlant};
+use hebbian_rua_controller::hardware::HardwareDriver;
 
 use super::{Backend, BackendPlant, ControllerPlant, Hardware};
-
-/// One powered rotary group. The controller and the independent guard open
-/// the same device in separate processes using the same validated settings.
-pub trait HardwareDriver: Plant + GuardedControlGroup + Sized + 'static {
-    const NAME: &'static str;
-    const TRACKING: TrajectoryTracking;
-
-    /// Reject unsupported configurations without opening a device.
-    fn validate(config: &ControllerConfig) -> anyhow::Result<()>;
-    /// Acquire exclusive access without changing torque or motion targets.
-    fn open(config: &ControllerConfig) -> anyhow::Result<Self>;
-    /// Report read-only diagnostics for the check-control-group command.
-    fn inspect(config: &ControllerConfig) -> anyhow::Result<()>;
-    /// Disable torque without starting a controller.
-    fn disable(config: &ControllerConfig) -> anyhow::Result<()>;
-
-    fn bus_timing(&self) -> Option<serde_json::Value> {
-        None
-    }
-}
 
 impl<Driver: HardwareDriver> ControllerPlant for GuardedPlant<Driver> {
     fn bus_timing(&self) -> Option<serde_json::Value> {

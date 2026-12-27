@@ -95,4 +95,10 @@ uv run ty check
 
 ## Robot integrations
 
-Follow the [robot integration guide](robots/README.md#adding-a-model).
+Follow the [robot integration guide](robots/README.md#adding-a-model) to
+publish an integration in your own repository or list it in the catalog.
+
+For a bundled model, put its README, `profiles/` and minimal configuration in
+`robots/<model>/`. Pin downloads in `assets.toml`. Source setup stages them
+in `model/`. Keep checked-in assets and attribution in `assets/`, calibration
+and device paths in local configuration, and demos in `examples/`.

@@ -42,6 +42,7 @@ directories = [
     "typescript-client",
     "sdk",
     "controller/src/plant.rs",
+    "controller/src/hardware.rs",
     "server/src/controller_backend/driver.rs",
     "contracts",
     "cli/src/commands",

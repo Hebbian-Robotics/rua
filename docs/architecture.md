@@ -188,9 +188,10 @@ it can report a delay in obtaining motor feedback. The
 server uses the profile's model and limits for planning and passes each control group's
 configuration to its controller. The [SO-101 adapter](../adapters/so101/src/plant.rs)
 connects the same servo driver to embedded UART and to the
-[host serial bus](../adapters/so101/src/driver.rs). The host supplies bus timing
-and connects the independent guard to the servo bus. The shared guard manages
-readiness, takeover, and torque release.
+[host serial bus](../adapters/so101/src/driver.rs). The adapter implements
+the controller's [hardware interface](../controller/src/hardware.rs).
+The server registers the adapter and the shared guard manages readiness,
+takeover and torque release.
 See [adding an arm backend](controller.md#adding-an-arm-backend) for registration
 and profile configuration. The media companion owns snapshots and live video
 publishing. See the

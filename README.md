@@ -7,7 +7,7 @@
 <h1 align="center">Hebbian Robot-Use Agents (RUA)</h1>
 
 <p align="center">An open-source toolkit for building LLM agents that observe
-and control SO-101 robot arms.</p>
+and control robots through typed jobs.</p>
 
 <p align="center">
   <a href="https://www.ycombinator.com/companies/hebbian-robotics">
@@ -42,7 +42,7 @@ start with the examples for OpenAI, Claude, and Gemini.
 [sorting]: https://hebbianrobotics.com/videos/manufacturing-demo.mp4
 [wetlab]: https://hebbianrobotics.com/videos/wetlab-demo.mp4
 
-[Get started](#get-started) · [How it works](#how-it-works) · [Documentation](docs/README.md)
+[Get started](#get-started) · [Supported robots and examples](robots/README.md) · [How it works](#how-it-works) · [Documentation](docs/README.md)
 
 ## Get started
 
@@ -61,7 +61,7 @@ discovers the skills when you open this checkout.
 | Connect to an arm already assigned to you | [Hebbian RUA Cloud Quickstart](docs/cloud-quickstart.md) for CLI sign-in, live feedback, and the viewer |
 | Set up and control your own SO-101 locally | [SO-101 quickstart](docs/getting-started.md) for calibration, manual control and running your first agent in the browser viewer |
 | Try RUA without a robot | [SO-101 MuJoCo quickstart](docs/simulation.md) for running RUA with one or two simulated arms |
-| Bring your own robot or simulator | [Robot integration guide](robots/README.md#adding-a-model) for profiles, external drivers and the LIBERO Panda example |
+| Add a robot or simulator | [Choose a working example](robots/README.md) and adapt its profile or driver in your own repository |
 | Connect cameras | [LiveKit camera setup](docs/cameras.md) for USB cameras, phone cameras and JPEG snapshots |
 | Connect to a robot | [Session guide](docs/sessions.md) for sharing control and a recording |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
@@ -164,8 +164,8 @@ for supported platforms, installation and updates.
 
 ## Robot support
 
-See [supported robots](robots/README.md) for hardware and simulation support.
-To add a model or backend, follow the [contribution layout](CONTRIBUTING.md#robot-integrations).
+The [robot catalog](robots/README.md) lists supported hardware, simulator integrations and driver examples.
+The bundled SO-101 integration uses the [standalone SO-101 driver and setup tools](https://github.com/Hebbian-Robotics/so101).
 
 The API can move a real arm. Run it on a trusted network, verify clearance,
 supervise initial motions and keep a physical power cutoff accessible. Support

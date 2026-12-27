@@ -1927,7 +1927,6 @@ dependencies = [
  "dotenvy",
  "flate2",
  "futures-util",
- "hdrhistogram",
  "hebbian-rua",
  "hebbian-rua-contracts",
  "hebbian-rua-controller",

@@ -330,14 +330,15 @@ For live read-only feedback, use the
 [external observation protocol](external-observation.md). Vendor drivers
 can run outside the checkout with an installed server.
 
-For powered rotary joints, build your own executable. Depend on
-`hebbian-rua-server` and `hebbian-rua-controller` (feature `host`) from the
-same source revision. In your crate, implement [`Plant`](../controller/src/plant.rs),
+For powered rotary joints, the adapter crate needs `hebbian-rua-controller`
+with feature `host`. Implement [`Plant`](../controller/src/plant.rs),
 [`GuardedControlGroup`](../controller/src/guard.rs) and
-[`HardwareDriver`](../server/src/controller_backend/driver.rs) for your device.
-The [software turntable](../server/examples/rotary_driver.rs) registers a
-driver through `ServerExtensions` with its own [profile](../examples/rotary_joint/driver.toml).
-The [SO-101 implementation](../server/src/so101.rs) uses the same registration path.
+[`HardwareDriver`](../controller/src/hardware.rs) as in the
+[SO-101 adapter](../adapters/so101/src/driver.rs).
+In your executable, link `hebbian-rua-server` from the same source revision
+and register the driver through `ServerExtensions`. See the
+[software turntable](../server/examples/rotary_driver.rs) and its
+[profile](../examples/rotary_joint/driver.toml).
 
 Use that executable for the local server, controller and guard. A profile
 selects a linked driver by name. It cannot load code or override a built-in
