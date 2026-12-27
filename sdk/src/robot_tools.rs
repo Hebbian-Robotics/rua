@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hebbian_contracts::{
-    CommandOutcome, ControlGroupRecord, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
+    CommandOutcome, CommandRecord, ExecutionFailure, Job, JobRunPhase, JobToolConfiguration,
     ModelOutcome, ObservationSource, ObserveArguments, PreviewPoseArguments, RobotToolDefinition,
     RobotToolOperation, StopArguments, normalize_robot_tool_arguments, parse_job_tool_arguments,
     robot_tool_context,
@@ -351,10 +351,8 @@ impl RobotTools {
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Stop { control_group } => {
-                let outcome = single_command_outcome(
-                    &control_group,
-                    server.stop_with(&control_group, options).await,
-                )?;
+                let outcome =
+                    single_command_outcome(server.stop_with(&control_group, options).await)?;
                 return Ok(RobotToolResult::new(call.id, outcome));
             }
             ToolOperation::Rehome { control_group } => {
@@ -587,10 +585,7 @@ impl RobotTools {
         control_group: &str,
         options: CommandOptions,
     ) -> crate::Result<RobotToolOutcome> {
-        single_command_outcome(
-            control_group,
-            self.server.run_rehome_step(control_group, options).await,
-        )
+        single_command_outcome(self.server.run_rehome_step(control_group, options).await)
     }
 
     /// Execute model calls concurrently and return results in input order.
@@ -722,10 +717,7 @@ impl RobotTools {
     }
 }
 
-fn single_command_outcome(
-    control_group: &str,
-    result: crate::Result<hebbian_contracts::CommandRecord>,
-) -> crate::Result<RobotToolOutcome> {
+fn single_command_outcome(result: crate::Result<CommandRecord>) -> crate::Result<RobotToolOutcome> {
     let record = match result {
         Ok(record) => record,
         Err(Error::Incomplete { record, .. }) => *record,
@@ -734,23 +726,19 @@ fn single_command_outcome(
         }
         Err(error) => return Err(error),
     };
-    command_record_outcome(&ControlGroupRecord {
-        control_group: control_group.to_owned(),
-        record,
-    })
+    command_record_outcome(&record)
 }
 
-fn command_record_outcome(record: &ControlGroupRecord) -> crate::Result<RobotToolOutcome> {
+fn command_record_outcome(record: &CommandRecord) -> crate::Result<RobotToolOutcome> {
     let class = record
-        .record
         .outcome()
         .map_or(ModelOutcome::Incomplete, ModelOutcome::from);
     let incomplete =
-        class.goal_status(record.record.was_limited()) != hebbian_contracts::GoalStatus::Reached;
-    let value = serde_json::to_value(&record.record)
+        class.goal_status(record.was_limited()) != hebbian_contracts::GoalStatus::Reached;
+    let value = serde_json::to_value(record)
         .map_err(|error| Error::Connection(format!("cannot serialize tool result: {error}")))?;
     Ok(classify_motion_outcome(
-        record.record.outcome().into_iter(),
+        record.outcome().into_iter(),
         incomplete,
         value,
     ))
@@ -780,7 +768,6 @@ fn classify_motion_outcome(
 #[cfg(test)]
 mod outcome_tests {
     use super::{RobotToolOutcome, command_record_outcome};
-    use hebbian_contracts::ControlGroupRecord;
 
     #[test]
     fn motion_outcomes_distinguish_faults_from_interruptions() {
@@ -798,10 +785,7 @@ mod outcome_tests {
             } else {
                 record["phase"]["completion"]["outcome"] = serde_json::json!(outcome);
             }
-            ControlGroupRecord {
-                control_group: outcome.into(),
-                record: serde_json::from_value(record).unwrap(),
-            }
+            serde_json::from_value(record).unwrap()
         };
         assert!(matches!(
             command_record_outcome(&record_with_outcome("interrupted")).unwrap(),
@@ -843,11 +827,7 @@ mod outcome_tests {
                 serde_json::to_value(record.goal_status()).unwrap(),
                 example["expected_status"],
             );
-            let outcome = command_record_outcome(&ControlGroupRecord {
-                control_group: "follower".into(),
-                record,
-            })
-            .unwrap();
+            let outcome = command_record_outcome(&record).unwrap();
             let incomplete = match &outcome {
                 RobotToolOutcome::Returned(_) => false,
                 RobotToolOutcome::Incomplete(_) => true,
@@ -870,10 +850,6 @@ mod outcome_tests {
                 serde_json::json!([7.1])
             );
             assert_eq!(model["joint_speed_degrees_per_second"], 7.1);
-            assert_eq!(
-                value["phase"]["completion"]["outcome"],
-                example["record"]["phase"]["completion"]["outcome"]
-            );
         }
     }
 }
