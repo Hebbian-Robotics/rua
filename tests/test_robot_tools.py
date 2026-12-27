@@ -240,8 +240,12 @@ def test_rehome_preserves_terminal_job_failures(
     result = asyncio.run(exercise())
     assert result.interrupted is interrupted
     if interrupted:
-        assert result.data["id"] == "scripted-job-run"
-        assert result.data["phase"]["failure"] == failure
+        data = result.data
+        assert isinstance(data, dict)
+        assert data["id"] == "scripted-job-run"
+        phase = data["phase"]
+        assert isinstance(phase, dict)
+        assert phase["failure"] == failure
     else:
         assert result.data == {
             "status": "refused",

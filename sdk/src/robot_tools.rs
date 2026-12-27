@@ -592,7 +592,7 @@ impl RobotTools {
             }
             Err(error) => return Err(error),
         };
-        rehome_run_outcome(run)
+        rehome_run_outcome(&run)
     }
 
     /// Execute model calls concurrently and return results in input order.
@@ -696,14 +696,15 @@ impl RobotTools {
                 })?
             }
             ToolOperationAnswer::Job { execution } => {
-                return job_run_outcome(execution.wait().await?);
+                let job = execution.wait().await?;
+                return job_run_outcome(&job);
             }
         };
         Ok(RobotToolOutcome::Returned(value))
     }
 }
 
-fn rehome_run_outcome(job: JobRun) -> crate::Result<RobotToolOutcome> {
+fn rehome_run_outcome(job: &JobRun) -> crate::Result<RobotToolOutcome> {
     let records = job.steps.iter().flatten().collect::<Vec<_>>();
     if let [record] = records.as_slice() {
         return command_record_outcome(&record.record);
@@ -725,7 +726,7 @@ fn rehome_run_outcome(job: JobRun) -> crate::Result<RobotToolOutcome> {
     job_run_outcome(job)
 }
 
-fn job_run_outcome(job: JobRun) -> crate::Result<RobotToolOutcome> {
+fn job_run_outcome(job: &JobRun) -> crate::Result<RobotToolOutcome> {
     let incomplete = !matches!(job.phase, JobRunPhase::Completed);
     let uncertain_admission = matches!(
         job.phase,
@@ -741,7 +742,7 @@ fn job_run_outcome(job: JobRun) -> crate::Result<RobotToolOutcome> {
         .flatten()
         .filter_map(|record| record.record.outcome())
         .chain(uncertain_admission.then_some(CommandOutcome::Interrupted));
-    let value = serde_json::to_value(&job)
+    let value = serde_json::to_value(job)
         .map_err(|error| Error::Connection(format!("cannot serialize tool result: {error}")))?;
     Ok(classify_motion_outcome(outcomes, incomplete, value))
 }
