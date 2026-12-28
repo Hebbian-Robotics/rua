@@ -398,7 +398,6 @@ impl JobHistory {
         query: HistoryQuery,
         current_instance: String,
     ) -> Result<HistoryMatches> {
-        const LIMIT: u16 = 100;
         if let HistoryStorage::Postgres(history) = &self.storage {
             return postgres::with_deadline(history.search(query, &current_instance)).await;
         }
@@ -419,23 +418,16 @@ impl JobHistory {
                 query.model,
                 query.failures_only,
                 role,
-                LIMIT + 1,
+                SEARCH_FETCH_LIMIT,
                 current_instance,
                 query.robot_id.as_ref().map(RobotId::as_str),
                 session_ids,
                 sessions::signed(query.from_unix_nano)?,
                 sessions::signed(query.until_unix_nano)?
             ];
-            let mut tasks = search_tasks(connection, filters)?;
-            let mut jobs = search_jobs(connection, filters, &current_instance)?;
-            let truncated = tasks.len() > usize::from(LIMIT) || jobs.len() > usize::from(LIMIT);
-            tasks.truncate(usize::from(LIMIT));
-            jobs.truncate(usize::from(LIMIT));
-            Ok(HistoryMatches {
-                tasks,
-                jobs,
-                truncated,
-            })
+            let tasks = search_tasks(connection, filters)?;
+            let jobs = search_jobs(connection, filters)?;
+            Ok(search_matches(tasks, jobs, &current_instance))
         })
         .await
     }
@@ -676,16 +668,85 @@ fn search_terms(text: &str) -> Option<String> {
     (!terms.is_empty()).then_some(terms)
 }
 
+const SEARCH_LIMIT: u16 = 100;
+const SEARCH_FETCH_LIMIT: i64 = SEARCH_LIMIT as i64 + 1;
+
+struct TaskSearchRow {
+    task_id: String,
+    description: Option<String>,
+    model: Option<String>,
+    last_event_unix_nano: UnixNanos,
+}
+
+struct JobSearchRow {
+    run_id: String,
+    task_id: Option<String>,
+    operator: Option<hebbian_contracts::JobOperator>,
+    demonstration_label: Option<String>,
+    phase: Option<JobRunPhase>,
+    rejection: Option<String>,
+    submitted_unix_nano: UnixNanos,
+    robot_id: Option<RobotId>,
+    session_id: Option<SessionId>,
+    recorded_instance: String,
+}
+
+fn search_matches(
+    tasks: Vec<TaskSearchRow>,
+    jobs: Vec<JobSearchRow>,
+    current_instance: &str,
+) -> HistoryMatches {
+    let truncated =
+        tasks.len() > usize::from(SEARCH_LIMIT) || jobs.len() > usize::from(SEARCH_LIMIT);
+    let tasks = tasks
+        .into_iter()
+        .take(usize::from(SEARCH_LIMIT))
+        .map(|row| HistoryTaskMatch {
+            task_id: row.task_id,
+            description: row.description,
+            model: row.model,
+            last_event_unix_nano: row.last_event_unix_nano,
+        })
+        .collect();
+    let jobs = jobs
+        .into_iter()
+        .take(usize::from(SEARCH_LIMIT))
+        .map(|row| HistoryJobMatch {
+            run_id: row.run_id,
+            task_id: row.task_id,
+            operator: row.operator,
+            demonstration_label: row.demonstration_label,
+            rejection: resolve_interrupted_submission(
+                row.rejection,
+                row.phase.is_some(),
+                &row.recorded_instance,
+                current_instance,
+            ),
+            phase: row.phase.map(|phase| {
+                resolve_interrupted_phase(phase, &row.recorded_instance, current_instance)
+            }),
+            submitted_unix_nano: row.submitted_unix_nano,
+            robot_id: row.robot_id,
+            session_id: row.session_id,
+        })
+        .collect();
+    HistoryMatches {
+        tasks,
+        jobs,
+        truncated,
+    }
+}
+
 fn search_tasks(
     connection: &Connection,
     filters: &[&dyn rusqlite::ToSql],
-) -> Result<Vec<HistoryTaskMatch>> {
+) -> Result<Vec<TaskSearchRow>> {
     let mut statement = connection.prepare(include_str!("history_tasks.sql"))?;
     let mut rows = statement.query(filters)?;
     let mut matches = Vec::new();
     while let Some(row) = rows.next()? {
         let time: String = row.get(3)?;
-        matches.push(HistoryTaskMatch {
+        matches.push(TaskSearchRow {
             task_id: row.get(0)?,
             description: row.get(1)?,
             model: row.get(2)?,
@@ -698,8 +759,7 @@ fn search_tasks(
 fn search_jobs(
     connection: &Connection,
     filters: &[&dyn rusqlite::ToSql],
-    current_instance: &str,
-) -> Result<Vec<HistoryJobMatch>> {
+) -> Result<Vec<JobSearchRow>> {
     let mut statement = connection.prepare(include_str!("history_jobs.sql"))?;
     let mut rows = statement.query(filters)?;
     let mut matches = Vec::new();
@@ -711,21 +771,14 @@ fn search_jobs(
         let robot_id: Option<String> = row.get(8)?;
         let session_id: Option<String> = row.get(9)?;
         let phase = phase.as_deref().map(serde_json::from_str).transpose()?;
-        let rejection = resolve_interrupted_submission(
-            row.get(5)?,
-            phase.is_some(),
-            &recorded_instance,
-            current_instance,
-        );
-        matches.push(HistoryJobMatch {
+        matches.push(JobSearchRow {
             run_id: row.get(0)?,
             task_id: row.get(1)?,
             operator: operator.as_deref().map(serde_json::from_str).transpose()?,
             demonstration_label: row.get(3)?,
-            phase: phase.map(|phase| {
-                resolve_interrupted_phase(phase, &recorded_instance, current_instance)
-            }),
-            rejection,
+            phase,
+            rejection: row.get(5)?,
+            recorded_instance,
             submitted_unix_nano: UnixNanos(time.parse()?),
             robot_id: robot_id
                 .map(RobotId::try_from)
@@ -781,6 +834,90 @@ mod tests {
                 .await?
         );
         Ok(id)
+    }
+
+    #[tokio::test]
+    async fn search_limits_tasks_and_jobs_independently() -> anyhow::Result<()> {
+        use hebbian_contracts::{AgentHistoryEvent, AgentHistoryPayload, UnixNanos};
+
+        for overflow_tasks in [true, false] {
+            let directory = tempfile::tempdir()?;
+            let history = JobHistory::open(
+                &directory.path().join("history.sqlite3"),
+                crate::runtime::HistorySources::none(),
+            )?;
+            let mut task_ids = Vec::new();
+            let mut job_ids = Vec::new();
+            for index in 0..100 {
+                let task_id = format!("task-{index}");
+                history
+                    .append_agent_event(AgentHistoryEvent {
+                        event_id: format!("event-{index}"),
+                        task_id: task_id.clone(),
+                        occurred_unix_nano: UnixNanos(index + 1),
+                        event: AgentHistoryPayload::TaskStarted {
+                            description: format!("task {index}"),
+                        },
+                    })
+                    .await?;
+                task_ids.push(task_id);
+                job_ids.push(reserve_job(&history, "instance").await?);
+            }
+            let exact = history
+                .search(HistoryQuery::default(), "instance".into())
+                .await?;
+            assert!(!exact.truncated);
+            assert_eq!(
+                exact
+                    .tasks
+                    .iter()
+                    .map(|task| &task.task_id)
+                    .collect::<Vec<_>>(),
+                task_ids.iter().rev().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                exact.jobs.iter().map(|job| &job.run_id).collect::<Vec<_>>(),
+                job_ids.iter().rev().collect::<Vec<_>>()
+            );
+            if overflow_tasks {
+                history
+                    .append_agent_event(AgentHistoryEvent {
+                        event_id: "overflow".into(),
+                        task_id: "overflow".into(),
+                        occurred_unix_nano: UnixNanos(101),
+                        event: AgentHistoryPayload::TaskStarted {
+                            description: "overflow".into(),
+                        },
+                    })
+                    .await?;
+                task_ids.push("overflow".into());
+                task_ids.remove(0);
+            } else {
+                job_ids.push(reserve_job(&history, "instance").await?);
+                job_ids.remove(0);
+            }
+            let overflow = history
+                .search(HistoryQuery::default(), "instance".into())
+                .await?;
+            assert!(overflow.truncated);
+            assert_eq!(
+                overflow
+                    .tasks
+                    .iter()
+                    .map(|task| &task.task_id)
+                    .collect::<Vec<_>>(),
+                task_ids.iter().rev().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                overflow
+                    .jobs
+                    .iter()
+                    .map(|job| &job.run_id)
+                    .collect::<Vec<_>>(),
+                job_ids.iter().rev().collect::<Vec<_>>()
+            );
+        }
+        Ok(())
     }
 
     proptest::proptest! {
