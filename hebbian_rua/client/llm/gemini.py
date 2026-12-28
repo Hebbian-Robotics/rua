@@ -11,7 +11,7 @@ from google.genai.interactions import (
     UserInputStepParam,
 )
 
-from hebbian_rua.client.llm.recovery import capture_when_ready
+from hebbian_rua.client.llm.recovery import observe_when_ready
 from hebbian_rua.client.llm.robot_tools import RobotTools
 from hebbian_rua.client.llm.tool_turn import (
     ModelObservation,
@@ -50,11 +50,9 @@ class GeminiRobotTools:
     async def observe(
         self, *, wait_for_recovery: bool = False
     ) -> ModelObservation[types.Content]:
-        if wait_for_recovery:
-            captured, _ = await capture_when_ready(self.robot)
-            observation = captured.observation
-        else:
-            observation = await self.robot.observe()
+        observation = await observe_when_ready(
+            self.robot, wait_for_recovery=wait_for_recovery
+        )
         return ModelObservation(
             _image_message(observation.text, observation.cameras), observation.revisions
         )
@@ -159,11 +157,9 @@ class GeminiInteractionRobotTools:
     async def observe(
         self, *, wait_for_recovery: bool = False
     ) -> ModelObservation[StepParam]:
-        if wait_for_recovery:
-            captured, _ = await capture_when_ready(self.robot)
-            observation = captured.observation
-        else:
-            observation = await self.robot.observe()
+        observation = await observe_when_ready(
+            self.robot, wait_for_recovery=wait_for_recovery
+        )
         return ModelObservation(
             _observation_input(observation.text, observation.cameras),
             observation.revisions,

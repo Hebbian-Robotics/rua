@@ -8,7 +8,7 @@ from openai.types.responses.response_input_content_param import (
 )
 from pydantic import TypeAdapter
 
-from hebbian_rua.client.llm.recovery import capture_when_ready
+from hebbian_rua.client.llm.recovery import observe_when_ready
 from hebbian_rua.client.llm.robot_tools import RobotTools
 from hebbian_rua.client.llm.tool_turn import (
     ModelObservation,
@@ -47,11 +47,9 @@ class OpenAIRobotTools:
     async def observe(
         self, *, wait_for_recovery: bool = False
     ) -> ModelObservation[ResponseInputItemParam]:
-        if wait_for_recovery:
-            captured, _ = await capture_when_ready(self.robot)
-            observation = captured.observation
-        else:
-            observation = await self.robot.observe()
+        observation = await observe_when_ready(
+            self.robot, wait_for_recovery=wait_for_recovery
+        )
         return ModelObservation(
             _image_message(observation.text, observation.cameras), observation.revisions
         )
