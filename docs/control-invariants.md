@@ -58,9 +58,16 @@ link pairs.
 
 Before admitting a synchronized step, the [clearance check](../robot-geometry/src/self_collision/grouped.rs)
 bounds link travel over the shared path and each jaw's independent range.
-It includes stationary siblings with usable feedback and refuses the step
-if that set changes during the check or the check exceeds its budget. Mounts share one
-chassis frame, so its rigid motion leaves relative clearances unchanged.
+It includes stationary siblings with usable feedback (including disabled arms
+with fresh valid feedback and modeled jaw angles where required) and refuses the
+step if that set changes during the check or the check exceeds its budget.
+Single-group planned moves, direct planned moves, and IK pose previews run the
+same 3 mm modeled penetration check off the motor control thread against
+stationary siblings on the same controller, naming both arms on refusal.
+Single-group and direct move admission revalidates the checked stationary
+siblings before committing. Siblings that are moving, busy, or missing fresh
+valid feedback are skipped. Mounts share one chassis frame, so its rigid motion
+leaves relative clearances unchanged.
 
 For groups with collision geometry and configured base poses, the
 [control loop](../controller/src/control_loop/inter_group.rs) checks the next

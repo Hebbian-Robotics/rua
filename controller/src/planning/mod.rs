@@ -32,7 +32,7 @@ pub struct Planner {
     upper: Vec<f64>,
     default_joint_speed: f64,
     max_joint_speed: f64,
-    self_collision: Option<SelfCollisionGuard>,
+    self_collision: Option<Arc<SelfCollisionGuard>>,
     surface: Option<SurfaceGuard>,
 }
 
@@ -57,6 +57,15 @@ impl Planner {
     pub(crate) fn with_robot(
         config: &ControllerConfig,
         robot: Option<&Arc<Robot>>,
+    ) -> anyhow::Result<Option<Self>> {
+        let self_collision = build_self_collision(config, robot)?.map(Arc::new);
+        Self::with_robot_and_self_collision(config, robot, self_collision)
+    }
+
+    pub(crate) fn with_robot_and_self_collision(
+        config: &ControllerConfig,
+        robot: Option<&Arc<Robot>>,
+        self_collision: Option<Arc<SelfCollisionGuard>>,
     ) -> anyhow::Result<Option<Self>> {
         // CONSTRAINT: A standalone gripper has no joint motion planner.
         if config.tool_link.is_none() && config.gripper.is_some() {
@@ -89,7 +98,7 @@ impl Planner {
             upper: config.upper_limits.clone(),
             default_joint_speed: config.default_joint_speed,
             max_joint_speed: config.max_joint_speed,
-            self_collision: build_self_collision(config, robot)?,
+            self_collision,
             surface: build_guard(config, robot)?,
         }))
     }

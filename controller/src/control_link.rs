@@ -56,6 +56,7 @@ enum Outgoing {
     ),
     WaitForRecentReport(SampleRequest),
     View(tokio::sync::oneshot::Sender<ControlGroupView>),
+    ViewBlocking(SyncSender<ControlGroupView>),
 }
 
 struct SampleRequest {
@@ -77,6 +78,7 @@ struct Shared {
     outgoing: Sender<Outgoing>,
     preview: Option<Arc<Mutex<Preview>>>,
     planner: Option<Arc<Planner>>,
+    group_collision: Option<crate::self_collision::CollisionParticipant>,
     fixed_joint_origins: Arc<[FixedJointOrigin]>,
     reach_settings: Option<PoseGoalSettings>,
     gripper: Option<crate::config::GripperLimits>,
@@ -92,6 +94,7 @@ pub struct ControlGroupView {
     pub sample_received_at: Option<UnixNanos>,
     pub active_record: Option<CommandRecord>,
     pub last_record: Option<CommandRecord>,
+    pub has_pending_command: bool,
 }
 
 // WHY: Disconnection reports can repeat old joint readings with a new receipt time.
@@ -358,6 +361,16 @@ impl LinkHandle {
     }
 
     #[must_use]
+    pub fn view_blocking(&self) -> Option<ControlGroupView> {
+        let (answer, answered) = sync_channel(1);
+        self.shared
+            .outgoing
+            .send(Outgoing::ViewBlocking(answer))
+            .ok()?;
+        answered.recv().ok()
+    }
+
+    #[must_use]
     pub fn config(&self) -> &ControllerConfig {
         &self.shared.config
     }
@@ -557,6 +570,81 @@ impl LinkHandle {
         })
     }
 
+    pub fn check_path_against_stationary_siblings(
+        &self,
+        control_group: &str,
+        links: &BTreeMap<String, LinkHandle>,
+        start: &[f64],
+        end: &[f64],
+        gripper_angle: Option<f64>,
+    ) -> Result<(), crate::control_group::Rejection> {
+        use crate::self_collision::INTER_GROUP_PENETRATION_METERS;
+        use hebbian_robot_geometry::self_collision::{SweptBody, swept_inter_body_clearance};
+
+        let Some(geometry) = self.shared.group_collision.as_ref() else {
+            return Ok(());
+        };
+        let has_jaw = geometry.has_gripper(start.len());
+        let measured_jaw = gripper_angle.filter(|angle| angle.is_finite());
+        if has_jaw && self.shared.config.gripper.is_some() && measured_jaw.is_none() {
+            return Ok(());
+        }
+        let mut siblings = Vec::new();
+        for (name, other) in links {
+            if name == control_group || other.controller_group() != self.controller_group() {
+                continue;
+            }
+            let Some(sibling_geometry) = other.shared.group_collision.as_ref() else {
+                continue;
+            };
+            let Some(view) = other.view_blocking() else {
+                continue;
+            };
+            let Some(joints) = stationary_sibling_joints(&view, other.config(), sibling_geometry)
+            else {
+                continue;
+            };
+            siblings.push((name.as_str(), sibling_geometry, joints));
+        }
+        if siblings.is_empty() {
+            return Ok(());
+        }
+        let moving_start = geometry.joints_with_gripper(start, measured_jaw);
+        let moving_end = geometry.joints_with_gripper(end, measured_jaw);
+        let moving = SweptBody {
+            start: geometry.body(&moving_start),
+            end: &moving_end,
+            independent_jaw: false,
+            surface_floor: geometry.guard.surface_floor,
+        };
+        let obstacles: Vec<_> = siblings
+            .iter()
+            .map(|(_, sibling_geometry, joints)| SweptBody {
+                start: sibling_geometry.body(joints),
+                end: joints,
+                independent_jaw: false,
+                surface_floor: sibling_geometry.guard.surface_floor,
+            })
+            .collect();
+        match swept_inter_body_clearance(&moving, &obstacles, INTER_GROUP_PENETRATION_METERS) {
+            Ok(None) => Ok(()),
+            Ok(Some(hit)) => {
+                let [first_link, second_link] = hit.links;
+                let (sibling_name, _, _) = siblings[hit.bodies[1] - 1];
+                Err(crate::control_group::rejection(
+                    RejectionReason::InvalidTarget,
+                    format!(
+                        "Planned motion cannot verify allowed penetration between {control_group}:{first_link} and stationary {sibling_name}:{second_link}"
+                    ),
+                ))
+            }
+            Err(error) => Err(crate::control_group::rejection(
+                RejectionReason::InvalidTarget,
+                format!("{error:#}"),
+            )),
+        }
+    }
+
     // ROBOT-SAFETY: Fence queued commands and wait for the existing loop to settle
     // before a replacement cloud session can send commands.
     #[must_use]
@@ -660,6 +748,7 @@ impl Link {
             PlantAccess::Commandable,
             None,
             None,
+            None,
             Arc::from([]),
         )
     }
@@ -672,7 +761,22 @@ impl Link {
     ) -> anyhow::Result<(Self, ControllerEndpoint)> {
         let preview = Preview::new(config)?.map(|preview| Arc::new(Mutex::new(preview)));
         let robot = crate::motion_guards::load_shared_robot(config)?;
-        let planner = Planner::with_robot(config, robot.as_ref())?.map(Arc::new);
+        let self_collision =
+            crate::motion_guards::build_self_collision(config, robot.as_ref())?.map(Arc::new);
+        let group_collision =
+            self_collision
+                .as_ref()
+                .zip(config.base_pose.as_ref())
+                .map(
+                    |(guard, base)| crate::self_collision::CollisionParticipant {
+                        guard: Arc::clone(guard),
+                        base: crate::kinematics::base_pose_isometry(base),
+                        gripper_angle: None,
+                    },
+                );
+        let planner =
+            Planner::with_robot_and_self_collision(config, robot.as_ref(), self_collision)?
+                .map(Arc::new);
         let fixed_joint_origins =
             crate::robot::Robot::server_fixed_joint_origins(config, robot.as_deref());
         Ok(Self::with_handoff(
@@ -681,17 +785,23 @@ impl Link {
             controller_group,
             plant_access,
             planner,
+            group_collision,
             preview,
             fixed_joint_origins.into(),
         ))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep link handoff dependencies explicit."
+    )]
     fn with_handoff(
         config: &ControllerConfig,
         motion_authority: Arc<MotionAuthority>,
         controller_group: Option<Arc<str>>,
         plant_access: PlantAccess,
         planner: Option<Arc<Planner>>,
+        group_collision: Option<crate::self_collision::CollisionParticipant>,
         preview: Option<Arc<Mutex<Preview>>>,
         fixed_joint_origins: Arc<[FixedJointOrigin]>,
     ) -> (Self, ControllerEndpoint) {
@@ -738,6 +848,7 @@ impl Link {
             outgoing,
             preview,
             planner,
+            group_collision,
             fixed_joint_origins,
             reach_settings: config.policy.as_ref().map(PoseGoalSettings::from),
             gripper: config.gripper.clone(),
@@ -844,6 +955,23 @@ impl Hub {
         self.next_seq.saturating_sub(1)
     }
 
+    fn current_view(&self) -> ControlGroupView {
+        let record = |id: Option<&str>| id.and_then(|id| self.records.get(id)).cloned();
+        let active_record = record(
+            self.latest_sample
+                .as_ref()
+                .and_then(|sample| sample.active_command.as_deref()),
+        );
+        ControlGroupView {
+            sample: self.latest_sample.clone(),
+            sample_age: self.latest_sample_at.map(|at| at.monotonic.elapsed()),
+            sample_received_at: self.latest_sample_at.map(|at| at.unix),
+            active_record,
+            last_record: record(self.settled_last.as_ref().map(|(id, _)| id.as_str())),
+            has_pending_command: self.records.values().any(CommandRecord::is_pending),
+        }
+    }
+
     fn handle(&mut self, message: Outgoing, pending_samples: &AtomicUsize) {
         match message {
             Outgoing::Sample(sample) => self.receive_sample(sample, pending_samples),
@@ -866,19 +994,10 @@ impl Hub {
             }
             Outgoing::Snapshot(client) => self.send_snapshot(client),
             Outgoing::View(answer) => {
-                let record = |id: Option<&str>| id.and_then(|id| self.records.get(id)).cloned();
-                let active_record = record(
-                    self.latest_sample
-                        .as_ref()
-                        .and_then(|sample| sample.active_command.as_deref()),
-                );
-                let _ = answer.send(ControlGroupView {
-                    sample: self.latest_sample.clone(),
-                    sample_age: self.latest_sample_at.map(|at| at.monotonic.elapsed()),
-                    sample_received_at: self.latest_sample_at.map(|at| at.unix),
-                    active_record,
-                    last_record: record(self.settled_last.as_ref().map(|(id, _)| id.as_str())),
-                });
+                let _ = answer.send(self.current_view());
+            }
+            Outgoing::ViewBlocking(answer) => {
+                let _ = answer.send(self.current_view());
             }
             Outgoing::WaitForRecentReport(request) => {
                 let now = Instant::now();
@@ -1091,6 +1210,33 @@ impl Hub {
     }
 }
 
+fn stationary_sibling_joints(
+    view: &ControlGroupView,
+    config: &ControllerConfig,
+    geometry: &crate::self_collision::CollisionParticipant,
+) -> Option<Vec<f64>> {
+    let FeedbackStatus::Live { sample, .. } = view.feedback_status() else {
+        return None;
+    };
+    if !matches!(
+        sample.mode,
+        ControlGroupMode::Holding | ControlGroupMode::Disabled
+    ) || sample.active_command.is_some()
+        || view.has_pending_command
+        || sample.fault.is_some()
+        || sample.positions.len() != config.joint_count
+        || !sample.positions.iter().all(|position| position.is_finite())
+    {
+        return None;
+    }
+    if geometry.has_gripper(sample.positions.len())
+        && !sample.gripper_angle.is_some_and(f64::is_finite)
+    {
+        return None;
+    }
+    Some(geometry.joints_with_gripper(&sample.positions, sample.gripper_angle))
+}
+
 fn enqueue_with_lease<R>(
     shared: &Shared,
     authority: SubmissionAuthority<'_>,
@@ -1262,5 +1408,71 @@ mod tests {
                 .is_ok()
         );
         link.close();
+    }
+
+    #[test]
+    fn stationary_sibling_joints_checks_freshness_mode_pending_and_jaw() {
+        let urdf = r#"<robot name="test_jaw">
+            <link name="base"/><link name="arm"/>
+            <link name="tip"><collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>
+            <link name="jaw"><collision><origin xyz="0.16 0 0"/><geometry><box size="0.06 0.06 0.06"/></geometry></collision></link>
+            <joint name="a" type="revolute"><parent link="base"/><child link="arm"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+            <joint name="b" type="revolute"><parent link="arm"/><child link="tip"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+            <joint name="jaw_joint" type="revolute"><parent link="tip"/><child link="jaw"/><origin xyz="0.3 0 0"/><axis xyz="0 0 1"/><limit lower="-1.6" upper="1.6" effort="10" velocity="3"/></joint>
+        </robot>"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jaw.urdf");
+        std::fs::write(&path, urdf).unwrap();
+        let robot = Arc::new(
+            crate::robot::Robot::load(&path, &["a".into(), "b".into(), "jaw_joint".into()])
+                .unwrap(),
+        );
+        let guard =
+            Arc::new(crate::self_collision::SelfCollisionGuard::new(robot, 0.003, &[]).unwrap());
+        let geometry = crate::self_collision::CollisionParticipant {
+            guard,
+            base: nalgebra::Isometry3::identity(),
+            gripper_angle: None,
+        };
+        let config = ControllerConfig::parse(crate::config::TEST_CONFIG).unwrap();
+        let check = |mode, age, active_command: Option<&str>, has_pending_command, gripper| {
+            let mut sample = Sample::blank();
+            sample.mode = mode;
+            sample.positions = vec![0.1, 0.2];
+            sample.active_command = active_command.map(str::to_owned);
+            sample.gripper_angle = gripper;
+            let view = ControlGroupView {
+                sample: Some(sample),
+                sample_age: Some(age),
+                sample_received_at: Some(UnixNanos(1)),
+                active_record: None,
+                last_record: None,
+                has_pending_command,
+            };
+            stationary_sibling_joints(&view, &config, &geometry)
+        };
+        let fresh = Duration::from_millis(50);
+        let stale = MAX_LIVE_FEEDBACK_AGE + Duration::from_millis(1);
+        for mode in [ControlGroupMode::Holding, ControlGroupMode::Disabled] {
+            assert_eq!(
+                check(mode, fresh, None, false, Some(0.4)),
+                Some(vec![0.1, 0.2, 0.4])
+            );
+        }
+        for (mode, age, active, pending, jaw) in [
+            (ControlGroupMode::Holding, stale, None, false, Some(0.4)),
+            (ControlGroupMode::Moving, fresh, None, false, Some(0.4)),
+            (
+                ControlGroupMode::Holding,
+                fresh,
+                Some("cmd-1"),
+                false,
+                Some(0.4),
+            ),
+            (ControlGroupMode::Holding, fresh, None, true, Some(0.4)),
+            (ControlGroupMode::Holding, fresh, None, false, None),
+        ] {
+            assert!(check(mode, age, active, pending, jaw).is_none());
+        }
     }
 }

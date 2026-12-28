@@ -110,17 +110,12 @@ impl Sweep<'_> {
     }
 }
 
-// CONSTRAINT: Stationary siblings follow the participants. A sibling is checked
-// against each participant because siblings can already touch one another.
-pub fn grouped_clearance<'a>(
-    bodies: &[SweptBody<'a>],
-    participant_count: usize,
+fn validate_swept_bodies(
+    bodies: &[SweptBody<'_>],
     inter_body_tolerance: f64,
-) -> anyhow::Result<Option<CollisionHit<'a>>> {
+) -> anyhow::Result<()> {
     ensure!(
-        participant_count <= bodies.len()
-            && inter_body_tolerance.is_finite()
-            && inter_body_tolerance >= 0.0,
+        inter_body_tolerance.is_finite() && inter_body_tolerance >= 0.0,
         "Invalid grouped clearance parameters"
     );
     for body in bodies {
@@ -130,6 +125,113 @@ pub fn grouped_clearance<'a>(
             "Expected finite start and end values for every driven joint"
         );
     }
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep hull pair indices, swept bodies, travel bounds, tolerance and budget explicit."
+)]
+fn check_swept_hulls<'a>(
+    first_index: usize,
+    first_body: &SweptBody<'a>,
+    first: &Hull,
+    second_index: usize,
+    second_body: &SweptBody<'a>,
+    second: &Hull,
+    travel: [f64; 3],
+    tolerance: f64,
+    budget: &mut usize,
+) -> anyhow::Result<Option<CollisionHit<'a>>> {
+    let same_body = first_index == second_index;
+    let mut sweep = Sweep { travel, budget };
+    let clear = sweep.verify(|[progress, jaw, other_jaw], travel| {
+        let first_pose = first_body.place(first, progress, jaw)?;
+        let second_pose =
+            second_body.place(second, progress, if same_body { jaw } else { other_jaw })?;
+        sweep_clears_pair(
+            (first, &first_pose),
+            (second, &second_pose),
+            travel,
+            tolerance,
+        )
+    })?;
+    Ok((!clear).then(|| CollisionHit {
+        bodies: [first_index, second_index],
+        links: [
+            first_body.start.model.robot.link_name(first.link),
+            second_body.start.model.robot.link_name(second.link),
+        ],
+    }))
+}
+
+fn check_inter_body_swept_pair<'a>(
+    first_index: usize,
+    first_body: &SweptBody<'a>,
+    second_index: usize,
+    second_body: &SweptBody<'a>,
+    inter_body_tolerance: f64,
+    budget: &mut usize,
+) -> anyhow::Result<Option<CollisionHit<'a>>> {
+    for first in &first_body.start.model.hulls {
+        let [progress, jaw] = first_body.hull_travel(first);
+        for second in &second_body.start.model.hulls {
+            let [other_progress, other_jaw] = second_body.hull_travel(second);
+            if let Some(hit) = check_swept_hulls(
+                first_index,
+                first_body,
+                first,
+                second_index,
+                second_body,
+                second,
+                [progress + other_progress, jaw, other_jaw],
+                inter_body_tolerance,
+                budget,
+            )? {
+                return Ok(Some(hit));
+            }
+        }
+    }
+    Ok(None)
+}
+
+// CONSTRAINT: Checks one swept body against stationary or peer obstacles without
+// repeating single-body self-collision or surface-floor checks.
+pub fn swept_inter_body_clearance<'a>(
+    moving: &SweptBody<'a>,
+    obstacles: &[SweptBody<'a>],
+    inter_body_tolerance: f64,
+) -> anyhow::Result<Option<CollisionHit<'a>>> {
+    validate_swept_bodies(std::slice::from_ref(moving), inter_body_tolerance)?;
+    validate_swept_bodies(obstacles, inter_body_tolerance)?;
+    let mut budget = SWEEP_INTERVAL_BUDGET;
+    for (obstacle_index, obstacle) in obstacles.iter().enumerate() {
+        if let Some(hit) = check_inter_body_swept_pair(
+            0,
+            moving,
+            obstacle_index + 1,
+            obstacle,
+            inter_body_tolerance,
+            &mut budget,
+        )? {
+            return Ok(Some(hit));
+        }
+    }
+    Ok(None)
+}
+
+// CONSTRAINT: Stationary siblings follow the participants. A sibling is checked
+// against each participant because siblings can already touch one another.
+pub fn grouped_clearance<'a>(
+    bodies: &[SweptBody<'a>],
+    participant_count: usize,
+    inter_body_tolerance: f64,
+) -> anyhow::Result<Option<CollisionHit<'a>>> {
+    ensure!(
+        participant_count <= bodies.len(),
+        "Invalid grouped clearance parameters"
+    );
+    validate_swept_bodies(bodies, inter_body_tolerance)?;
     let mut budget = SWEEP_INTERVAL_BUDGET;
     for (index, body) in bodies.iter().take(participant_count).enumerate() {
         let model = body.start.model;
@@ -150,66 +252,32 @@ pub fn grouped_clearance<'a>(
                 "Cannot verify table clearance during grouped gripper motion"
             );
         }
-        let mut check = |other_index: usize,
-                         first: &Hull,
-                         second: &Hull,
-                         travel: [f64; 3]|
-         -> anyhow::Result<Option<CollisionHit<'a>>> {
-            let other = &bodies[other_index];
-            let same_body = index == other_index;
-            let tolerance = if same_body {
-                model.penetration_tolerance_meters
-            } else {
-                inter_body_tolerance
-            };
-            let mut sweep = Sweep {
-                travel,
-                budget: &mut budget,
-            };
-            let clear = sweep.verify(|[progress, jaw, other_jaw], travel| {
-                let first_pose = body.place(first, progress, jaw)?;
-                let second_pose =
-                    other.place(second, progress, if same_body { jaw } else { other_jaw })?;
-                sweep_clears_pair(
-                    (first, &first_pose),
-                    (second, &second_pose),
-                    travel,
-                    tolerance,
-                )
-            })?;
-            Ok((!clear).then(|| CollisionHit {
-                bodies: [index, other_index],
-                links: [
-                    model.robot.link_name(first.link),
-                    other.start.model.robot.link_name(second.link),
-                ],
-            }))
-        };
         for pair in &model.pairs {
             let [progress, jaw] = body.travel(pair.joint_reach.iter().copied());
-            if let Some(hit) = check(
+            if let Some(hit) = check_swept_hulls(
                 index,
+                body,
                 &model.hulls[pair.first],
+                index,
+                body,
                 &model.hulls[pair.second],
                 [progress, jaw, 0.0],
+                model.penetration_tolerance_meters,
+                &mut budget,
             )? {
                 return Ok(Some(hit));
             }
         }
         for (other_index, other) in bodies.iter().enumerate().skip(index + 1) {
-            for first in &model.hulls {
-                let [progress, jaw] = body.hull_travel(first);
-                for second in &other.start.model.hulls {
-                    let [other_progress, other_jaw] = other.hull_travel(second);
-                    if let Some(hit) = check(
-                        other_index,
-                        first,
-                        second,
-                        [progress + other_progress, jaw, other_jaw],
-                    )? {
-                        return Ok(Some(hit));
-                    }
-                }
+            if let Some(hit) = check_inter_body_swept_pair(
+                index,
+                body,
+                other_index,
+                other,
+                inter_body_tolerance,
+                &mut budget,
+            )? {
+                return Ok(Some(hit));
             }
         }
     }

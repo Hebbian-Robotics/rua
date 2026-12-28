@@ -4,13 +4,16 @@ use std::sync::mpsc::{Receiver, channel};
 
 use crate::action_step::{PreparedControlGroupAction, PreparedMovement};
 use crate::control_group::{
-    ControlGroupCore, GripperTarget, MotionScope, MoveDecision, Now, ReachGoal, Rejection,
-    ShortOfTarget, SynchronizedMoveMembership,
+    AdmittedPlan, ControlGroupCore, GripperTarget, MotionScope, MoveDecision, Now, ReachGoal,
+    Rejection, ShortOfTarget, SynchronizedMoveMembership,
 };
 use crate::control_group_requests::{
     CommandReply, GroupRequest, SingleControlGroupRequest, loop_not_running,
 };
-use hebbian_contracts::{Command, ControlGroupRecord, RejectionReason, TraceContext};
+use hebbian_contracts::{
+    Command, CommandRecord, ControlGroupRecord, CornerPlan, JawAngle, JointSpeed, RejectionReason,
+    TraceContext,
+};
 
 // INVARIANT: The control loop owns ControlGroupCore mutation and applies requests from the inbox.
 pub(super) fn apply_control_group_request(
@@ -63,13 +66,37 @@ pub(super) fn apply_control_group_request(
 }
 
 type GroupReply = CommandReply<Result<Vec<ControlGroupRecord>, Rejection>>;
+type SingleReply = CommandReply<Result<CommandRecord, Rejection>>;
+
+enum ClearancePayload {
+    ActionStep {
+        actions: Vec<PreparedControlGroupAction>,
+        fencing_tokens: BTreeMap<String, u64>,
+        grouped: bool,
+        reply: GroupReply,
+    },
+    DirectMove {
+        control_group: String,
+        label: String,
+        plan: CornerPlan,
+        joint_speed: JointSpeed,
+        short: ShortOfTarget,
+        fencing_token: u64,
+        reply: SingleReply,
+    },
+}
 
 struct ClearanceWork {
-    actions: Vec<PreparedControlGroupAction>,
-    fencing_tokens: BTreeMap<String, u64>,
+    payload: ClearancePayload,
+    participant_count: usize,
     members: Vec<ClearanceMember>,
     trace_context: Option<TraceContext>,
-    reply: GroupReply,
+}
+
+#[derive(Clone, Copy)]
+struct CheckedClearance<'a> {
+    members: &'a [ClearanceMember],
+    participant_count: usize,
 }
 
 pub(super) struct GroupClearanceWorker {
@@ -84,8 +111,16 @@ impl GroupClearanceWorker {
         let (finished, checked) = channel();
         std::thread::spawn(move || {
             while let Ok(work) = queued.recv() {
-                let result = check_group_clearance(&work.members, work.actions.len())
-                    .map_err(|error| invalid_step(format!("{error:#}")));
+                let result = match &work.payload {
+                    ClearancePayload::ActionStep { grouped: true, .. } => {
+                        check_group_clearance(&work.members, work.participant_count)
+                    }
+                    ClearancePayload::ActionStep { grouped: false, .. }
+                    | ClearancePayload::DirectMove { .. } => {
+                        check_single_arm_clearance(&work.members, work.participant_count)
+                    }
+                }
+                .map_err(|error| invalid_step(format!("{error:#}")));
                 if finished.send((work, result)).is_err() {
                     break;
                 }
@@ -111,17 +146,14 @@ impl GroupClearanceWorker {
             reply,
         } = request;
         if actions.len() <= 1 {
-            if let Some(action) = actions.first() {
-                self.invalidate(Some(action.control_group()));
-            }
-            reply.send(admit_action_step(
-                cores,
+            self.apply_single_action_step(
                 actions,
-                &fencing_tokens,
+                fencing_tokens,
+                trace_context,
                 now,
-                trace_context.as_ref(),
-                None,
-            ));
+                reply,
+                cores,
+            );
             return;
         }
         if self.pending_control_groups.is_some() {
@@ -131,6 +163,7 @@ impl GroupClearanceWorker {
             )));
             return;
         }
+        let participant_count = actions.len();
         let members = match prepare_action_step(&mut cores, actions.clone(), &fencing_tokens)
             .and_then(|actions| {
                 let mut members = clearance_members(&actions)
@@ -148,18 +181,173 @@ impl GroupClearanceWorker {
             .iter()
             .map(|action| action.control_group().to_owned())
             .collect();
-        match self.work.try_send(ClearanceWork {
-            actions,
-            fencing_tokens,
-            members,
-            trace_context,
-            reply,
-        }) {
+        self.enqueue_work(
+            ClearanceWork {
+                payload: ClearancePayload::ActionStep {
+                    actions,
+                    fencing_tokens,
+                    grouped: true,
+                    reply,
+                },
+                participant_count,
+                members,
+                trace_context,
+            },
+            pending_control_groups,
+        );
+    }
+
+    fn apply_single_action_step(
+        &mut self,
+        actions: Vec<PreparedControlGroupAction>,
+        fencing_tokens: BTreeMap<String, u64>,
+        trace_context: Option<TraceContext>,
+        now: Now,
+        reply: GroupReply,
+        mut cores: BTreeMap<&str, &mut ControlGroupCore>,
+    ) {
+        let admitted = match prepare_action_step(&mut cores, actions.clone(), &fencing_tokens) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                reply.send(Err(error));
+                return;
+            }
+        };
+        let clearance = single_arm_action_clearance(&admitted[0], &cores, Now::current());
+        let Some((participant_count, members)) = clearance else {
+            let mut records = Vec::new();
+            for action in admitted {
+                self.invalidate(Some(&action.control_group));
+                action.commit(None, now, trace_context.as_ref(), &mut records);
+            }
+            reply.send(Ok(records));
+            return;
+        };
+        drop(admitted);
+        if self.pending_control_groups.is_some() {
+            reply.send(Err(crate::control_group::rejection(
+                RejectionReason::ControlGroupBusy,
+                "Another clearance check is pending",
+            )));
+            return;
+        }
+        let pending_control_groups = vec![actions[0].control_group().to_owned()];
+        self.enqueue_work(
+            ClearanceWork {
+                payload: ClearancePayload::ActionStep {
+                    actions,
+                    fencing_tokens,
+                    grouped: false,
+                    reply,
+                },
+                participant_count,
+                members,
+                trace_context,
+            },
+            pending_control_groups,
+        );
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Keep the direct move submission fields and control-group cores explicit."
+    )]
+    pub(super) fn apply_direct_move(
+        &mut self,
+        control_group: String,
+        command: Command,
+        fencing_token: u64,
+        trace_context: Option<TraceContext>,
+        now: Now,
+        reply: SingleReply,
+        mut cores: BTreeMap<&str, &mut ControlGroupCore>,
+    ) {
+        let Command::Move {
+            label,
+            plan,
+            joint_speed,
+            path_limited,
+            pose_limited,
+        } = command
+        else {
+            reply.send(Err(invalid_step("Expected a direct move command".into())));
+            return;
+        };
+        let Some(core) = cores.remove(control_group.as_str()) else {
+            reply.send(Err(invalid_step(format!(
+                "No control group {control_group}"
+            ))));
+            return;
+        };
+        if let Err(refusal) = check_fencing_token(core, fencing_token) {
+            reply.send(Err(refusal));
+            return;
+        }
+        let decision = match core.prepare_move(plan.clone(), joint_speed, MotionScope::Individual) {
+            Ok(decision) => decision,
+            Err(refusal) => {
+                reply.send(Err(refusal));
+                return;
+            }
+        };
+        let short = ShortOfTarget {
+            path_limited,
+            pose_limited,
+        };
+        let clearance = single_arm_plan_clearance(
+            &control_group,
+            core,
+            &decision.plan,
+            None,
+            &cores,
+            Now::current(),
+        );
+        let Some((participant_count, members)) = clearance else {
+            self.invalidate(Some(&control_group));
+            core.highest_fencing_token = core.highest_fencing_token.max(fencing_token);
+            core.set_trace_context(trace_context);
+            let record = core.apply_move(&label, decision, short, None, now);
+            core.set_trace_context(None);
+            reply.send(Ok(record));
+            return;
+        };
+        if self.pending_control_groups.is_some() {
+            reply.send(Err(crate::control_group::rejection(
+                RejectionReason::ControlGroupBusy,
+                "Another clearance check is pending",
+            )));
+            return;
+        }
+        let pending_control_groups = vec![control_group.clone()];
+        self.enqueue_work(
+            ClearanceWork {
+                payload: ClearancePayload::DirectMove {
+                    control_group,
+                    label,
+                    plan,
+                    joint_speed,
+                    short,
+                    fencing_token,
+                    reply,
+                },
+                participant_count,
+                members,
+                trace_context,
+            },
+            pending_control_groups,
+        );
+    }
+
+    fn enqueue_work(&mut self, work: ClearanceWork, pending_control_groups: Vec<String>) {
+        match self.work.try_send(work) {
             Ok(()) => self.pending_control_groups = Some(pending_control_groups),
             Err(
                 std::sync::mpsc::TrySendError::Full(work)
                 | std::sync::mpsc::TrySendError::Disconnected(work),
-            ) => work.reply.send(Err(loop_not_running())),
+            ) => match work.payload {
+                ClearancePayload::ActionStep { reply, .. } => reply.send(Err(loop_not_running())),
+                ClearancePayload::DirectMove { reply, .. } => reply.send(Err(loop_not_running())),
+            },
         }
     }
 
@@ -202,24 +390,77 @@ impl GroupClearanceWorker {
             .pending_control_groups
             .take()
             .is_some_and(|control_groups| !control_groups.is_empty());
-        let result = if valid {
-            checked.and_then(|()| {
-                admit_action_step(
-                    cores(),
-                    work.actions,
-                    &work.fencing_tokens,
-                    Now::current(),
-                    work.trace_context.as_ref(),
-                    Some(&work.members),
-                )
-            })
-        } else {
-            Err(crate::control_group::rejection(
-                RejectionReason::ControlGroupBusy,
-                "Grouped admission was superseded",
-            ))
-        };
-        work.reply.send(result);
+        let now = Now::current();
+        match work.payload {
+            ClearancePayload::ActionStep {
+                actions,
+                fencing_tokens,
+                grouped,
+                reply,
+            } => {
+                let result = if valid {
+                    checked.and_then(|()| {
+                        admit_action_step(
+                            cores(),
+                            actions,
+                            &fencing_tokens,
+                            now,
+                            work.trace_context.as_ref(),
+                            Some(CheckedClearance {
+                                members: &work.members,
+                                participant_count: work.participant_count,
+                            }),
+                        )
+                    })
+                } else {
+                    let detail = if grouped {
+                        "Grouped admission was superseded"
+                    } else {
+                        "Motion admission was superseded"
+                    };
+                    Err(crate::control_group::rejection(
+                        RejectionReason::ControlGroupBusy,
+                        detail,
+                    ))
+                };
+                reply.send(result);
+            }
+            ClearancePayload::DirectMove {
+                control_group,
+                label,
+                plan,
+                joint_speed,
+                short,
+                fencing_token,
+                reply,
+            } => {
+                let result = if valid {
+                    checked.and_then(|()| {
+                        admit_checked_direct_move(
+                            cores(),
+                            &control_group,
+                            &label,
+                            plan,
+                            joint_speed,
+                            short,
+                            fencing_token,
+                            now,
+                            work.trace_context.as_ref(),
+                            CheckedClearance {
+                                members: &work.members,
+                                participant_count: work.participant_count,
+                            },
+                        )
+                    })
+                } else {
+                    Err(crate::control_group::rejection(
+                        RejectionReason::ControlGroupBusy,
+                        "Motion admission was superseded",
+                    ))
+                };
+                reply.send(result);
+            }
+        }
     }
 }
 
@@ -410,6 +651,172 @@ fn append_stationary_siblings(
     }
 }
 
+fn single_arm_action_clearance(
+    action: &AdmittedControlGroupAction<'_>,
+    nonparticipants: &BTreeMap<&str, &mut ControlGroupCore>,
+    now: Now,
+) -> Option<(usize, Vec<ClearanceMember>)> {
+    let Some(AdmittedMovement::Trajectory { decision, .. }) = &action.movement else {
+        return None;
+    };
+    single_arm_plan_clearance(
+        &action.control_group,
+        action.core,
+        &decision.plan,
+        action.gripper,
+        nonparticipants,
+        now,
+    )
+}
+
+fn single_arm_plan_clearance(
+    control_group: &str,
+    core: &ControlGroupCore,
+    plan: &AdmittedPlan,
+    step_gripper: Option<GripperTarget>,
+    nonparticipants: &BTreeMap<&str, &mut ControlGroupCore>,
+    now: Now,
+) -> Option<(usize, Vec<ClearanceMember>)> {
+    let mut members = single_arm_clearance_sections(control_group, core, plan, step_gripper)?;
+    let section_count = members.len();
+    append_stationary_siblings(&mut members, nonparticipants, now);
+    (members.len() > section_count).then_some((section_count, members))
+}
+
+fn single_arm_clearance_sections(
+    control_group: &str,
+    core: &ControlGroupCore,
+    plan: &AdmittedPlan,
+    step_gripper: Option<GripperTarget>,
+) -> Option<Vec<ClearanceMember>> {
+    let geometry = core.group_collision.as_ref()?;
+    let joint_count = plan.initial_corner().len();
+    let has_jaw = geometry.has_gripper(joint_count);
+    let measured_jaw = geometry.gripper_angle.filter(|angle| angle.is_finite());
+    if has_jaw && core.has_gripper() && measured_jaw.is_none() {
+        return None;
+    }
+    let mut sections = Vec::new();
+    let mut push_section = |start_joints: &[f64],
+                            end_joints: &[f64],
+                            start_jaw: Option<f64>,
+                            end_jaw: Option<f64>,
+                            independent_jaw: bool| {
+        let start = geometry.joints_with_gripper(start_joints, start_jaw);
+        let end = geometry.joints_with_gripper(end_joints, end_jaw);
+        sections.push(ClearanceMember {
+            control_group: control_group.to_owned(),
+            geometry: geometry.clone(),
+            start,
+            end,
+            independent_jaw: independent_jaw && has_jaw,
+        });
+    };
+    let mut jaw_range = measured_jaw.map(|angle| (angle, angle));
+    if let Some(initial_jaw) = plan.segments[0]
+        .initial_gripper_angle
+        .map(JawAngle::radians)
+    {
+        if let Some(start_jaw) = measured_jaw
+            && (start_jaw - initial_jaw).abs() > 0.0
+        {
+            let initial = plan.initial_corner();
+            push_section(initial, initial, Some(start_jaw), Some(initial_jaw), true);
+        }
+        jaw_range = Some((initial_jaw, initial_jaw));
+    }
+    if let Some(target) = step_gripper.map(|target| target.angle.radians()) {
+        jaw_range = Some(match jaw_range {
+            Some((min, max)) => (min.min(target), max.max(target)),
+            None => (target, target),
+        });
+    }
+    for (segment_index, segment) in plan.segments.iter().enumerate() {
+        if segment_index > 0
+            && let Some(pass_jaw) = plan.segments[segment_index - 1]
+                .pass_through
+                .and_then(|point| point.gripper_angle)
+                .map(JawAngle::radians)
+        {
+            jaw_range = Some(match jaw_range {
+                Some((min, max)) => (min.min(pass_jaw), max.max(pass_jaw)),
+                None => (pass_jaw, pass_jaw),
+            });
+        }
+        let (start_jaw, end_jaw, independent_jaw) = match jaw_range {
+            Some((min, max)) if max > min => (Some(min), Some(max), true),
+            Some((angle, _)) => (Some(angle), Some(angle), false),
+            None => (None, None, false),
+        };
+        for corners in segment.corners.windows(2) {
+            push_section(
+                &corners[0],
+                &corners[1],
+                start_jaw,
+                end_jaw,
+                independent_jaw,
+            );
+        }
+    }
+    if let Some(final_jaw) = plan
+        .final_segment()
+        .final_gripper_angle
+        .map(JawAngle::radians)
+    {
+        let from_jaw = jaw_range.map(|(min, _)| min).or(measured_jaw);
+        if from_jaw.is_none_or(|from| (from - final_jaw).abs() > 0.0) {
+            let final_corner = plan.final_corner();
+            push_section(
+                final_corner,
+                final_corner,
+                from_jaw.or(Some(final_jaw)),
+                Some(final_jaw),
+                true,
+            );
+        }
+    }
+    (!sections.is_empty()).then_some(sections)
+}
+
+fn check_single_arm_clearance(
+    members: &[ClearanceMember],
+    section_count: usize,
+) -> anyhow::Result<()> {
+    use crate::self_collision::INTER_GROUP_PENETRATION_METERS;
+    use hebbian_robot_geometry::self_collision::{SweptBody, swept_inter_body_clearance};
+
+    let (sections, siblings) = members.split_at(section_count);
+    let obstacles = siblings
+        .iter()
+        .map(|member| SweptBody {
+            start: member.geometry.body(&member.start),
+            end: &member.end,
+            independent_jaw: member.independent_jaw,
+            surface_floor: member.geometry.guard.surface_floor,
+        })
+        .collect::<Vec<_>>();
+    for section in sections {
+        let moving = SweptBody {
+            start: section.geometry.body(&section.start),
+            end: &section.end,
+            independent_jaw: section.independent_jaw,
+            surface_floor: section.geometry.guard.surface_floor,
+        };
+        if let Some(hit) =
+            swept_inter_body_clearance(&moving, &obstacles, INTER_GROUP_PENETRATION_METERS)?
+        {
+            let [first_link, second_link] = hit.links;
+            let sibling = &siblings[hit.bodies[1] - 1];
+            anyhow::bail!(
+                "Planned motion cannot verify allowed penetration between {}:{first_link} and stationary {}:{second_link}",
+                section.control_group,
+                sibling.control_group
+            );
+        }
+    }
+    Ok(())
+}
+
 fn check_group_clearance(
     members: &[ClearanceMember],
     participant_count: usize,
@@ -512,7 +919,7 @@ fn admit_action_step(
     fencing_tokens: &BTreeMap<String, u64>,
     now: Now,
     trace_context: Option<&TraceContext>,
-    checked: Option<&[ClearanceMember]>,
+    checked: Option<CheckedClearance<'_>>,
 ) -> Result<Vec<ControlGroupRecord>, Rejection> {
     let actions = prepare_action_step(&mut cores, actions, fencing_tokens)?;
     let grouped = actions.len() > 1;
@@ -522,7 +929,27 @@ fn admit_action_step(
         // ROBOT-SAFETY: A sibling can regain feedback or finish moving while the
         // worker runs. Its pose must also be part of the checked sweep.
         append_stationary_siblings(&mut members, &cores, now);
-        check_prepared_clearance(&members, checked, actions.len())?;
+        check_prepared_clearance(&members, checked, actions.len(), true)?;
+    } else if let Some(checked) = checked {
+        let Some(AdmittedMovement::Trajectory { decision, .. }) = &actions[0].movement else {
+            return Err(invalid_step(
+                "The planned path changed during clearance preparation".into(),
+            ));
+        };
+        let mut members = single_arm_clearance_sections(
+            &actions[0].control_group,
+            actions[0].core,
+            &decision.plan,
+            actions[0].gripper,
+        )
+        .filter(|sections| sections.len() == checked.participant_count)
+        .ok_or_else(|| {
+            invalid_step("The planned path changed during clearance preparation".into())
+        })?;
+        // ROBOT-SAFETY: A sibling can regain feedback or finish moving while the
+        // worker runs. Its pose must also be part of the checked sweep.
+        append_stationary_siblings(&mut members, &cores, now);
+        check_prepared_clearance(&members, Some(checked), checked.participant_count, false)?;
     }
     let group = grouped.then(|| SynchronizedMoveMembership {
         id: crate::control_group::new_identifier().into(),
@@ -538,16 +965,58 @@ fn admit_action_step(
     Ok(records)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep direct move revalidation and commit inputs explicit."
+)]
+fn admit_checked_direct_move(
+    mut cores: BTreeMap<&str, &mut ControlGroupCore>,
+    control_group: &str,
+    label: &str,
+    plan: CornerPlan,
+    joint_speed: JointSpeed,
+    short: ShortOfTarget,
+    fencing_token: u64,
+    now: Now,
+    trace_context: Option<&TraceContext>,
+    checked: CheckedClearance<'_>,
+) -> Result<CommandRecord, Rejection> {
+    let core = cores
+        .remove(control_group)
+        .ok_or_else(|| invalid_step(format!("No control group {control_group}")))?;
+    check_fencing_token(core, fencing_token)?;
+    let decision = core.prepare_move(plan, joint_speed, MotionScope::Individual)?;
+    let mut members = single_arm_clearance_sections(control_group, core, &decision.plan, None)
+        .filter(|sections| sections.len() == checked.participant_count)
+        .ok_or_else(|| {
+            invalid_step("The planned path changed during clearance preparation".into())
+        })?;
+    // ROBOT-SAFETY: A sibling can regain feedback or finish moving while the
+    // worker runs. Its pose must also be part of the checked sweep.
+    append_stationary_siblings(&mut members, &cores, now);
+    check_prepared_clearance(&members, Some(checked), checked.participant_count, false)?;
+    core.highest_fencing_token = core.highest_fencing_token.max(fencing_token);
+    core.set_trace_context(trace_context.cloned());
+    let record = core.apply_move(label, decision, short, None, now);
+    core.set_trace_context(None);
+    Ok(record)
+}
+
 fn check_prepared_clearance(
     members: &[ClearanceMember],
-    checked: Option<&[ClearanceMember]>,
+    checked: Option<CheckedClearance<'_>>,
     participant_count: usize,
+    grouped: bool,
 ) -> Result<(), Rejection> {
     // WHY: Allow one nominal 12-bit encoder tick only on stationary siblings.
     const MAX_SIBLING_JOINT_DRIFT: f64 = std::f64::consts::TAU / 4096.0;
     let checked = checked
-        .filter(|checked| checked.len() >= participant_count)
-        .ok_or_else(|| invalid_step("Missing grouped clearance result".into()))?;
+        .filter(|checked| {
+            checked.participant_count == participant_count
+                && checked.members.len() >= participant_count
+        })
+        .ok_or_else(|| invalid_step("Missing grouped clearance result".into()))?
+        .members;
     for (index, before) in checked.iter().enumerate() {
         let same_joints = |previous: &[f64], measured: &[f64]| {
             previous.len() == measured.len()
@@ -569,7 +1038,11 @@ fn check_prepared_clearance(
         });
         if !matches {
             let detail = if index < participant_count {
-                "The grouped path changed during clearance preparation".into()
+                if grouped {
+                    "The grouped path changed during clearance preparation".into()
+                } else {
+                    "The planned path changed during clearance preparation".into()
+                }
             } else {
                 format!(
                     "Stationary control group {} moved or lost feedback during clearance preparation",
@@ -1590,5 +2063,490 @@ mod tests {
         )
         .unwrap();
         assert_eq!(accepted.len(), 2);
+    }
+
+    fn admit_direct_move_test(
+        mut cores: BTreeMap<&str, &mut ControlGroupCore>,
+        control_group: &str,
+        plan: CornerPlan,
+        joint_speed: JointSpeed,
+        fencing_token: u64,
+        now: Now,
+    ) -> Result<CommandRecord, Rejection> {
+        let mut worker = GroupClearanceWorker::new();
+        let (reply, answer) = channel();
+        worker.apply_direct_move(
+            control_group.to_owned(),
+            Command::Move {
+                label: "direct_move".into(),
+                plan,
+                joint_speed,
+                path_limited: None,
+                pose_limited: None,
+            },
+            fencing_token,
+            None,
+            now,
+            CommandReply::Blocking(reply),
+            cores
+                .iter_mut()
+                .map(|(name, core)| (*name, &mut **core))
+                .collect(),
+        );
+        if worker.pending_control_groups.is_some() {
+            let (work, result) = worker
+                .checked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            worker.commit(work, result, || cores);
+        }
+        answer.recv().unwrap()
+    }
+
+    fn synthetic_jaw_guard() -> Arc<crate::self_collision::SelfCollisionGuard> {
+        use crate::self_collision::SelfCollisionGuard;
+
+        let urdf = r#"<robot name="test_jaw">
+            <link name="base"/><link name="arm"/>
+            <link name="tip"><collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>
+            <link name="jaw"><collision><origin xyz="0.16 0 0"/><geometry><box size="0.06 0.06 0.06"/></geometry></collision></link>
+            <joint name="a" type="revolute"><parent link="base"/><child link="arm"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+            <joint name="b" type="revolute"><parent link="arm"/><child link="tip"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+            <joint name="jaw_joint" type="revolute"><parent link="tip"/><child link="jaw"/><origin xyz="0.3 0 0"/><axis xyz="0 0 1"/><limit lower="-1.6" upper="1.6" effort="10" velocity="3"/></joint>
+        </robot>"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jaw_sibling.urdf");
+        std::fs::write(&path, urdf).unwrap();
+        let robot = Arc::new(
+            crate::robot::Robot::load(&path, &["a".into(), "b".into(), "jaw_joint".into()])
+                .unwrap(),
+        );
+        Arc::new(SelfCollisionGuard::new(robot, 0.003, &[]).unwrap())
+    }
+
+    fn gripper_core() -> ControlGroupCore {
+        ControlGroupCore::new(
+            Limits {
+                live_timeout: std::time::Duration::from_millis(500),
+                joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits::new(
+                    &[-2.0, -2.0],
+                    &[2.0, 2.0],
+                    0.035,
+                )
+                .unwrap(),
+                gripper: Some((-1.6, 1.6)),
+                pose_goals: None,
+                jaw_closing_axis: Some(hebbian_contracts::JawClosingAxis::X),
+                default_joint_speed: 1.0,
+                max_joint_speed: 2.0,
+                trajectory_limits: hebbian_contracts::TrajectoryLimits {
+                    acceleration_limit: 20.0,
+                    jerk_limit: 200.0,
+                },
+            },
+            |_| {},
+        )
+    }
+
+    #[test]
+    fn direct_move_and_single_arm_step_check_stationary_enabled_and_disabled_siblings() {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::Isometry3;
+
+        let guard = synthetic_sibling_guard();
+        let model = |base| CollisionParticipant {
+            guard: guard.clone(),
+            base,
+            gripper_angle: None,
+        };
+        let target = [0.55, 0.0];
+        let speed = JointSpeed::new(1.0).unwrap();
+        for (sibling_enabled, blocked, use_direct_move) in [
+            (true, false, true),
+            (true, true, true),
+            (false, false, true),
+            (false, true, true),
+            (true, false, false),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let mut left = holding_core();
+            let mut sibling = if sibling_enabled {
+                holding_core()
+            } else {
+                core()
+            };
+            let now = Now::current();
+            sibling.observe(now, &[0.0, 0.0], None, None);
+            let sibling_base = if blocked {
+                Isometry3::translation(-0.091, 0.215, 0.0)
+            } else {
+                Isometry3::translation(4.0, 0.0, 0.0)
+            };
+            left.group_collision = Some(model(Isometry3::identity()));
+            sibling.group_collision = Some(model(sibling_base));
+            let movement = part("left", target);
+            let refused_or_ok = if use_direct_move {
+                admit_direct_move_test(
+                    BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+                    "left",
+                    movement.plan,
+                    speed,
+                    0,
+                    now,
+                )
+                .map(|_| ())
+            } else {
+                admit_test_action_step(
+                    BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+                    vec![PreparedControlGroupAction::from_group_move(
+                        "single_step",
+                        movement,
+                    )],
+                    now,
+                )
+                .map(|records| assert_eq!(records.len(), 1))
+            };
+            assert!(sibling.next_job().is_none());
+            if blocked {
+                let refusal = refused_or_ok.expect_err("a stationary sibling blocks the path");
+                assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+                assert!(
+                    refusal.detail.contains("left") && refusal.detail.contains("sibling"),
+                    "{}",
+                    refusal.detail
+                );
+                assert!(left.next_job().is_none());
+            } else {
+                refused_or_ok.expect("clear layout must queue");
+                assert!(left.next_job().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn direct_move_checks_every_section_of_a_multi_segment_path_against_stationary_siblings() {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::Isometry3;
+
+        let guard = synthetic_sibling_guard();
+        let mut left = holding_core();
+        let mut sibling = core();
+        let now = Now::current();
+        sibling.observe(now, &[0.0, 0.0], None, None);
+        left.group_collision = Some(CollisionParticipant {
+            guard: guard.clone(),
+            base: Isometry3::identity(),
+            gripper_angle: None,
+        });
+        sibling.group_collision = Some(CollisionParticipant {
+            guard,
+            base: Isometry3::translation(-0.091, 0.215, 0.0),
+            gripper_angle: None,
+        });
+        let multi_segment = CornerPlan {
+            segments: vec![
+                Segment {
+                    initial_gripper_angle: None,
+                    final_gripper_angle: None,
+                    pass_through: None,
+                    label: "clear_first".into(),
+                    corners: vec![vec![0.0, 0.0], vec![0.15, 0.0]],
+                    minimum_duration_seconds: None,
+                    destination_position: None,
+                    destination_quaternion: None,
+                },
+                Segment {
+                    initial_gripper_angle: None,
+                    final_gripper_angle: None,
+                    pass_through: None,
+                    label: "blocked_second".into(),
+                    corners: vec![vec![0.15, 0.0], vec![0.55, 0.0]],
+                    minimum_duration_seconds: None,
+                    destination_position: None,
+                    destination_quaternion: None,
+                },
+            ],
+            peak_speed: 1.0,
+            trajectory_limits: None,
+        };
+        let refusal = admit_direct_move_test(
+            BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+            "left",
+            multi_segment,
+            JointSpeed::new(1.0).unwrap(),
+            0,
+            now,
+        )
+        .expect_err("second segment collides with stationary sibling");
+        assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+        assert!(refusal.detail.contains("left") && refusal.detail.contains("sibling"));
+        assert!(left.next_job().is_none());
+    }
+
+    #[test]
+    fn direct_move_and_single_arm_step_skip_moving_stale_or_unmeasured_siblings() {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::Isometry3;
+
+        #[derive(Clone, Copy, Debug)]
+        enum SkipScenario {
+            MissingFeedback,
+            StaleFeedback,
+            MovingSibling,
+        }
+
+        let guard = synthetic_sibling_guard();
+        let speed = JointSpeed::new(1.0).unwrap();
+        let target = [0.55, 0.0];
+        for scenario in [
+            SkipScenario::MissingFeedback,
+            SkipScenario::StaleFeedback,
+            SkipScenario::MovingSibling,
+        ] {
+            for use_direct_move in [true, false] {
+                let mut left = holding_core();
+                let mut sibling = if matches!(scenario, SkipScenario::MovingSibling) {
+                    holding_core()
+                } else {
+                    core()
+                };
+                let now = Now::current();
+                match scenario {
+                    SkipScenario::MissingFeedback => {}
+                    SkipScenario::StaleFeedback => {
+                        let mut old = now;
+                        old.instant -= std::time::Duration::from_secs(1);
+                        sibling.observe(old, &[0.0, 0.0], None, None);
+                    }
+                    SkipScenario::MovingSibling => {
+                        sibling.observe(now, &[0.0, 0.0], None, None);
+                        sibling
+                            .submit(
+                                Command::Move {
+                                    label: "busy".into(),
+                                    plan: part("sibling", [0.1, 0.0]).plan,
+                                    joint_speed: speed,
+                                    path_limited: None,
+                                    pose_limited: None,
+                                },
+                                now,
+                            )
+                            .unwrap();
+                    }
+                }
+                left.group_collision = Some(CollisionParticipant {
+                    guard: guard.clone(),
+                    base: Isometry3::identity(),
+                    gripper_angle: None,
+                });
+                sibling.group_collision = Some(CollisionParticipant {
+                    guard: guard.clone(),
+                    base: Isometry3::translation(-0.091, 0.215, 0.0),
+                    gripper_angle: None,
+                });
+                let movement = part("left", target);
+                let result = if use_direct_move {
+                    admit_direct_move_test(
+                        BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+                        "left",
+                        movement.plan,
+                        speed,
+                        0,
+                        now,
+                    )
+                    .map(|_| ())
+                } else {
+                    admit_test_action_step(
+                        BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+                        vec![PreparedControlGroupAction::from_group_move(
+                            "single_step",
+                            movement,
+                        )],
+                        now,
+                    )
+                    .map(|_| ())
+                };
+                result.unwrap_or_else(|error| {
+                    panic!(
+                        "{scenario:?} (direct={use_direct_move}) should be skipped, got: {}",
+                        error.detail
+                    )
+                });
+                assert!(left.next_job().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn direct_move_respects_measured_jaw_angle_on_stationary_siblings() {
+        use crate::self_collision::CollisionParticipant;
+        use hebbian_robot_geometry::self_collision::CollisionWorkspace;
+        use nalgebra::Isometry3;
+
+        let guard = synthetic_jaw_guard();
+        let left_geometry = CollisionParticipant {
+            guard: guard.clone(),
+            base: Isometry3::identity(),
+            gripper_angle: Some(0.0),
+        };
+        let sibling_base = Isometry3::translation(0.0, 0.32, 0.0);
+        let mut workspace = CollisionWorkspace::default();
+        for (sibling_jaw, expected_collision) in
+            [(0.0, false), (-std::f64::consts::FRAC_PI_2, true)]
+        {
+            let sibling_geometry = CollisionParticipant {
+                guard: guard.clone(),
+                base: sibling_base,
+                gripper_angle: Some(sibling_jaw),
+            };
+            let left_end = left_geometry.joints_with_gripper(&[0.5, 0.0], Some(0.0));
+            let sibling_pose = sibling_geometry.joints_with_gripper(&[0.0, 0.0], Some(sibling_jaw));
+            assert_eq!(
+                workspace
+                    .scene_collision(
+                        &[
+                            left_geometry.body(&left_end),
+                            sibling_geometry.body(&sibling_pose)
+                        ],
+                        crate::self_collision::INTER_GROUP_PENETRATION_METERS,
+                    )
+                    .unwrap()
+                    .is_some(),
+                expected_collision
+            );
+        }
+
+        for (sibling_jaw, should_block) in [
+            (Some(0.0), false),
+            (Some(-std::f64::consts::FRAC_PI_2), true),
+            (None, false),
+        ] {
+            let mut left = gripper_core();
+            let now = Now::current();
+            left.enabled(&[0.0, 0.0], None, now);
+            let mut sibling = gripper_core();
+            sibling.observe(now, &[0.0, 0.0], None, None);
+            left.group_collision = Some(left_geometry.clone());
+            sibling.group_collision = Some(CollisionParticipant {
+                guard: guard.clone(),
+                base: sibling_base,
+                gripper_angle: sibling_jaw,
+            });
+            let outcome = admit_direct_move_test(
+                BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+                "left",
+                part("left", [0.5, 0.0]).plan,
+                JointSpeed::new(1.0).unwrap(),
+                0,
+                now,
+            );
+            if should_block {
+                let refusal = outcome.expect_err("open jaw on stationary sibling must block");
+                assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+                assert!(refusal.detail.contains("left") && refusal.detail.contains("sibling"));
+                assert!(left.next_job().is_none());
+            } else {
+                outcome.expect("closed jaw or missing jaw feedback must not block");
+                assert!(left.next_job().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn direct_move_tolerates_encoder_jitter_but_rejects_a_changed_or_stale_sibling() {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::Isometry3;
+
+        let guard = synthetic_sibling_guard();
+        let speed = JointSpeed::new(1.0).unwrap();
+        for (observed_at_start, delta) in [
+            (true, Some(0.001)),
+            (true, Some(0.1)),
+            (true, None),
+            (false, Some(0.0)),
+        ] {
+            let mut left = holding_core();
+            let mut sibling = core();
+            // WHY: Keep geometry clear to isolate snapshot revalidation before commit.
+            left.group_collision = Some(CollisionParticipant {
+                guard: guard.clone(),
+                base: Isometry3::identity(),
+                gripper_angle: None,
+            });
+            sibling.group_collision = Some(CollisionParticipant {
+                guard: guard.clone(),
+                base: Isometry3::translation(4.0, 0.0, 0.0),
+                gripper_angle: None,
+            });
+            let mut second_sibling = core();
+            second_sibling.group_collision = Some(CollisionParticipant {
+                guard: guard.clone(),
+                base: Isometry3::translation(6.0, 0.0, 0.0),
+                gripper_angle: None,
+            });
+            let now = Now::current();
+            // WHY: Keep one stationary sibling observed so the worker runs even when `sibling` starts unobserved.
+            second_sibling.observe(now, &[0.0, 0.0], None, None);
+            if observed_at_start {
+                sibling.observe(now, &[0.0, 0.0], None, None);
+            }
+            let mut worker = GroupClearanceWorker::new();
+            let (reply, answer) = channel();
+            worker.apply_direct_move(
+                "left".into(),
+                Command::Move {
+                    label: "direct_move".into(),
+                    plan: part("left", [0.8, 0.0]).plan,
+                    joint_speed: speed,
+                    path_limited: None,
+                    pose_limited: None,
+                },
+                0,
+                None,
+                now,
+                CommandReply::Blocking(reply),
+                BTreeMap::from([
+                    ("left", &mut left),
+                    ("second", &mut second_sibling),
+                    ("sibling", &mut sibling),
+                ]),
+            );
+            let (work, result) = worker
+                .checked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert!(result.is_ok());
+            assert_eq!(work.members.len(), 2 + usize::from(observed_at_start));
+            if let Some(delta) = delta {
+                sibling.observe(Now::current(), &[0.0, delta], None, None);
+            } else {
+                let mut old = Now::current();
+                old.instant -= std::time::Duration::from_secs(1);
+                sibling.observe(old, &[0.0, 0.0], None, None);
+            }
+            worker.commit(work, result, || {
+                BTreeMap::from([
+                    ("left", &mut left),
+                    ("second", &mut second_sibling),
+                    ("sibling", &mut sibling),
+                ])
+            });
+            let outcome = answer.recv().unwrap();
+            if delta == Some(0.001) {
+                assert!(outcome.is_ok());
+                assert!(left.next_job().is_some());
+            } else {
+                assert!(
+                    outcome
+                        .unwrap_err()
+                        .detail
+                        .contains("Stationary control group sibling")
+                );
+                assert!(left.next_job().is_none());
+            }
+            assert!(sibling.next_job().is_none());
+        }
     }
 }

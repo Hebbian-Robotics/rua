@@ -140,6 +140,19 @@ fn answer_preview(
         &sample.positions,
         sample.gripper_angle,
     )?;
+    if !link.has_policy()
+        && let hebbian_contracts::ProjectionOutcome::Projected {
+            pose: projected, ..
+        } = &projection.outcome
+    {
+        link.check_path_against_stationary_siblings(
+            control_group,
+            links,
+            &sample.positions,
+            &projected.joints,
+            sample.gripper_angle,
+        )?;
+    }
     projection.effective_motion_limits = effective;
     Ok(projection)
 }
@@ -155,6 +168,301 @@ fn preview_answer(
         },
         Err(Rejection { reason, detail }) => {
             hebbian_contracts::PreviewAnswer::Refused { reason, detail }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hebbian_contracts::{
+        BasePose, ControlGroupMode, PlantAccess, PoseOrientation, PosePreviewBatchRequest,
+        PosePreviewCandidate, PreviewAnswer, ProjectionOutcome, Sample,
+    };
+    use hebbian_rua_controller::control_link::Link;
+    use hebbian_rua_controller::motion_authority::MotionAuthority;
+    use std::sync::Arc;
+
+    const SYNTHETIC_JAW_URDF: &str = r#"<robot name="test_jaw_ik">
+        <link name="base"/><link name="arm"/>
+        <link name="tip"><collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>
+        <link name="jaw"><collision><origin xyz="0.16 0 0"/><geometry><box size="0.06 0.06 0.06"/></geometry></collision></link>
+        <joint name="a" type="revolute"><parent link="base"/><child link="arm"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+        <joint name="b" type="revolute"><parent link="arm"/><child link="tip"/><axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>
+        <joint name="jaw_joint" type="revolute"><parent link="tip"/><child link="jaw"/><origin xyz="0.3 0 0"/><axis xyz="0 0 1"/><limit lower="-1.6" upper="1.6" effort="10" velocity="3"/></joint>
+    </robot>"#;
+
+    fn so101_preview_config(y_offset: f64) -> ControllerConfig {
+        let mut input: hebbian_rua_controller::config::ControllerConfigInput =
+            serde_json::from_str(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        input.urdf = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../robots/so101/model/robot-soft-gripper-camera.urdf"
+        )
+        .into();
+        input.driven_joints = [
+            "shoulder_pan",
+            "shoulder_lift",
+            "elbow_flex",
+            "wrist_flex",
+            "wrist_roll",
+            "gripper",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        input.tool_link = Some("gripper_frame_link".into());
+        input.joint_count = 5;
+        input.lower_limits = vec![-1.5; 5];
+        input.upper_limits = vec![1.5; 5];
+        input.joint_effort_limits = vec![10.0; 5];
+        input.base_pose = Some(BasePose {
+            position_meters: [0.0, y_offset, 0.0],
+            yaw_radians: 0.0,
+        });
+        input.self_collision = Some(hebbian_rua_controller::config::SelfCollisionConfig {
+            penetration_tolerance_meters: 0.01,
+            allowed_collision_pairs: Vec::new(),
+        });
+        input.gripper = Some(hebbian_rua_controller::config::GripperLimits {
+            closed_radians: 0.0,
+            open_radians: 1.5,
+            position_tolerance_radians: 0.02,
+            contact_dwell_seconds: 0.1,
+        });
+        input.try_into().unwrap()
+    }
+
+    fn synthetic_jaw_config(urdf_path: &std::path::Path, y_offset: f64) -> ControllerConfig {
+        let mut input: hebbian_rua_controller::config::ControllerConfigInput =
+            serde_json::from_str(crate::TEST_CONTROLLER_CONFIG).unwrap();
+        input.urdf = urdf_path.to_string_lossy().into_owned();
+        input.driven_joints = ["a", "b", "jaw_joint"].map(str::to_owned).to_vec();
+        input.tool_link = Some("tip".into());
+        input.joint_count = 2;
+        input.lower_limits = vec![-2.0, -2.0];
+        input.upper_limits = vec![2.0, 2.0];
+        input.joint_effort_limits = vec![10.0, 10.0];
+        input.base_pose = Some(BasePose {
+            position_meters: [0.0, y_offset, 0.0],
+            yaw_radians: 0.0,
+        });
+        input.self_collision = Some(hebbian_rua_controller::config::SelfCollisionConfig {
+            penetration_tolerance_meters: 0.003,
+            allowed_collision_pairs: Vec::new(),
+        });
+        input.gripper = Some(hebbian_rua_controller::config::GripperLimits {
+            closed_radians: 0.0,
+            open_radians: 1.5,
+            position_tolerance_radians: 0.02,
+            contact_dwell_seconds: 0.1,
+        });
+        input.try_into().unwrap()
+    }
+
+    fn so101_joints(pan: f64) -> Vec<f64> {
+        vec![pan, -1.0, 1.0, 0.5, 0.0]
+    }
+
+    fn sample_with(
+        mode: ControlGroupMode,
+        positions: Vec<f64>,
+        gripper_angle: Option<f64>,
+    ) -> Sample {
+        let mut sample = Sample::blank();
+        sample.mode = mode;
+        if mode == ControlGroupMode::Holding {
+            sample.hold_pose = Some(positions.clone());
+        }
+        sample.positions = positions;
+        sample.gripper_angle = gripper_angle;
+        sample
+    }
+
+    fn preview_pose_for(link: &LinkHandle, joints: &[f64]) -> PreviewPose {
+        let target = link.planner().unwrap().describe(joints).unwrap();
+        PreviewPose {
+            position: target.position,
+            orientation: Some(PoseOrientation::Quaternion {
+                quaternion: target.quaternion,
+            }),
+            max_joint_speed: None,
+            max_joint_acceleration: None,
+            max_joint_jerk: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn ik_preview_checks_stationary_enabled_and_disabled_siblings_on_the_same_controller() {
+        let authority = Arc::new(MotionAuthority::new());
+        let left_config = so101_preview_config(0.190_574_745);
+        for (sibling_y, sibling_mode, sibling_controller, should_block) in [
+            (-1.0, ControlGroupMode::Holding, "main", false),
+            (-0.190_574_745, ControlGroupMode::Holding, "main", true),
+            (-0.190_574_745, ControlGroupMode::Disabled, "main", true),
+            (-0.190_574_745, ControlGroupMode::Moving, "main", false),
+            (-0.190_574_745, ControlGroupMode::Holding, "other", false),
+        ] {
+            let (left, _left_endpoint) = Link::for_server_group(
+                &left_config,
+                Arc::clone(&authority),
+                Arc::from("main"),
+                PlantAccess::Commandable,
+            )
+            .unwrap();
+            let (sibling, _sibling_endpoint) = Link::for_server_group(
+                &so101_preview_config(sibling_y),
+                Arc::clone(&authority),
+                Arc::from(sibling_controller),
+                PlantAccess::Commandable,
+            )
+            .unwrap();
+            left.publish_sample(sample_with(
+                ControlGroupMode::Holding,
+                so101_joints(0.5),
+                Some(0.0),
+            ));
+            sibling.publish_sample(sample_with(sibling_mode, so101_joints(-1.05), Some(0.0)));
+            let target_pose = preview_pose_for(&left.handle(), &so101_joints(1.05));
+            let runtime = JobRuntime::new(&tokio::runtime::Handle::current(), Arc::default());
+            runtime.install_control_groups(
+                BTreeMap::from([
+                    ("left".into(), left.handle()),
+                    ("sibling".into(), sibling.handle()),
+                ]),
+                Arc::clone(&authority),
+            );
+            let response = runtime
+                .preview_poses(PosePreviewBatchRequest {
+                    control_group: "left".into(),
+                    poses: vec![PosePreviewCandidate {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        label: None,
+                        pose: target_pose,
+                    }],
+                })
+                .await
+                .unwrap();
+            let answer = &response.results[0].answer;
+            if should_block {
+                let PreviewAnswer::Refused { reason, detail } = answer else {
+                    panic!(
+                        "expected blocked IK preview refusal for mode={sibling_mode:?}, controller={sibling_controller}, got {answer:?}"
+                    );
+                };
+                assert_eq!(*reason, RejectionReason::InvalidTarget);
+                assert!(
+                    detail.contains("left") && detail.contains("sibling"),
+                    "{detail}"
+                );
+            } else {
+                let PreviewAnswer::Projected { projection } = answer else {
+                    panic!(
+                        "expected clear/skipped IK preview for mode={sibling_mode:?}, controller={sibling_controller}, got {answer:?}"
+                    );
+                };
+                assert!(
+                    matches!(
+                        projection.outcome,
+                        ProjectionOutcome::Projected {
+                            within_tolerance: true,
+                            ..
+                        }
+                    ),
+                    "{:?}",
+                    projection.outcome
+                );
+            }
+            left.close();
+            sibling.close();
+        }
+    }
+
+    fn assert_preview_outcome(case_name: &str, answer: &PreviewAnswer, should_block: bool) {
+        if should_block {
+            let PreviewAnswer::Refused { reason, detail } = answer else {
+                panic!("{case_name}: expected refusal, got {answer:?}");
+            };
+            assert_eq!(*reason, RejectionReason::InvalidTarget);
+            assert!(
+                detail.contains("left") && detail.contains("sibling"),
+                "{case_name}: {detail}"
+            );
+        } else {
+            let PreviewAnswer::Projected { projection } = answer else {
+                panic!("{case_name}: expected projection, got {answer:?}");
+            };
+            assert!(
+                matches!(
+                    projection.outcome,
+                    ProjectionOutcome::Projected {
+                        within_tolerance: true,
+                        ..
+                    }
+                ),
+                "{case_name}: {:?}",
+                projection.outcome
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ik_preview_skips_missing_or_unavailable_sibling_feedback_and_respects_measured_jaw() {
+        let dir = tempfile::tempdir().unwrap();
+        let urdf_path = dir.path().join("jaw_ik.urdf");
+        std::fs::write(&urdf_path, SYNTHETIC_JAW_URDF).unwrap();
+
+        let authority = Arc::new(MotionAuthority::new());
+        let left_config = synthetic_jaw_config(&urdf_path, 0.0);
+        let sibling_config = synthetic_jaw_config(&urdf_path, 0.32);
+        let disabled = |jaw| sample_with(ControlGroupMode::Disabled, vec![0.0, 0.0], jaw);
+        let open_jaw = Some(-std::f64::consts::FRAC_PI_2);
+
+        for (case_name, sibling_sample, mark_unavailable, should_block) in [
+            ("missing_feedback", None, false, false),
+            (
+                "unavailable_feedback",
+                Some(disabled(open_jaw)),
+                true,
+                false,
+            ),
+            ("missing_jaw_feedback", Some(disabled(None)), false, false),
+            ("closed_jaw_clear", Some(disabled(Some(0.0))), false, false),
+            ("open_jaw_blocked", Some(disabled(open_jaw)), false, true),
+        ] {
+            let (left, _left_endpoint) = Link::for_server_group(
+                &left_config,
+                Arc::clone(&authority),
+                Arc::from("main"),
+                PlantAccess::Commandable,
+            )
+            .unwrap();
+            let (sibling, _sibling_endpoint) = Link::for_server_group(
+                &sibling_config,
+                Arc::clone(&authority),
+                Arc::from("main"),
+                PlantAccess::Commandable,
+            )
+            .unwrap();
+            left.publish_sample(sample_with(
+                ControlGroupMode::Holding,
+                vec![0.0, 0.0],
+                Some(0.0),
+            ));
+            if let Some(sample) = sibling_sample {
+                sibling.publish_sample(sample);
+            }
+            if mark_unavailable {
+                sibling.controller_unavailable("stale feedback".into());
+            }
+            let target_pose = preview_pose_for(&left.handle(), &[0.5, 0.0]);
+            let links = BTreeMap::from([
+                ("left".into(), left.handle()),
+                ("sibling".into(), sibling.handle()),
+            ]);
+            let answer = preview_answer(&links, "left", &target_pose);
+            assert_preview_outcome(case_name, &answer, should_block);
+            left.close();
+            sibling.close();
         }
     }
 }

@@ -186,6 +186,11 @@ impl ControlGroupCore {
     }
 
     #[must_use]
+    pub(crate) fn has_gripper(&self) -> bool {
+        self.limits.gripper.is_some()
+    }
+
+    #[must_use]
     pub(crate) fn gripper_command_pending(&self) -> bool {
         self.gripper_command.is_some()
     }
