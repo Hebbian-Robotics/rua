@@ -195,6 +195,25 @@ impl ControlGroupCore {
         self.gripper_command.is_some()
     }
 
+    #[must_use]
+    pub(crate) fn pending_gripper_target_angle(&self) -> Option<f64> {
+        let command = self.gripper_command.as_ref()?;
+        if let Some(target) = command.pending_target {
+            return Some(target.angle.radians());
+        }
+        match self.records.get(command.command_id.as_str())?.command {
+            hebbian_contracts::RecordedCommand::Gripper {
+                target_angle_radians,
+                ..
+            } => Some(target_angle_radians),
+            hebbian_contracts::RecordedCommand::Move { .. }
+            | hebbian_contracts::RecordedCommand::PolicyReach { .. }
+            | hebbian_contracts::RecordedCommand::JointStream { .. }
+            | hebbian_contracts::RecordedCommand::PoseStream { .. }
+            | hebbian_contracts::RecordedCommand::Control { .. } => None,
+        }
+    }
+
     pub(crate) fn grouped_move_pending(&self) -> bool {
         matches!(
             &self.command_state,

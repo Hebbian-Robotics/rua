@@ -465,4 +465,36 @@ mod tests {
             sibling.close();
         }
     }
+
+    #[tokio::test]
+    async fn ik_preview_does_not_treat_standalone_links_without_a_controller_group_as_siblings() {
+        let authority = Arc::new(MotionAuthority::new());
+        let left_config = so101_preview_config(0.190_574_745);
+        let sibling_config = so101_preview_config(-0.190_574_745);
+        let (left, _left_endpoint) =
+            Link::for_server(&left_config, Arc::clone(&authority)).unwrap();
+        let (sibling, _sibling_endpoint) =
+            Link::for_server(&sibling_config, Arc::clone(&authority)).unwrap();
+        assert!(left.handle().controller_group().is_none());
+        assert!(sibling.handle().controller_group().is_none());
+        left.publish_sample(sample_with(
+            ControlGroupMode::Holding,
+            so101_joints(0.5),
+            Some(0.0),
+        ));
+        sibling.publish_sample(sample_with(
+            ControlGroupMode::Holding,
+            so101_joints(-1.05),
+            Some(0.0),
+        ));
+        let target_pose = preview_pose_for(&left.handle(), &so101_joints(1.05));
+        let links = BTreeMap::from([
+            ("left".into(), left.handle()),
+            ("sibling".into(), sibling.handle()),
+        ]);
+        let answer = preview_answer(&links, "left", &target_pose);
+        assert_preview_outcome("standalone_links_no_controller_group", &answer, false);
+        left.close();
+        sibling.close();
+    }
 }

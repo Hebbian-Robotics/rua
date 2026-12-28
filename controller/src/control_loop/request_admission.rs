@@ -713,6 +713,13 @@ fn single_arm_clearance_sections(
         });
     };
     let mut jaw_range = measured_jaw.map(|angle| (angle, angle));
+    if has_jaw && let Some(pending_jaw) = core.pending_gripper_target_angle() {
+        // ROBOT-SAFETY: An active SetGripper runs concurrently with a new move.
+        jaw_range = Some(match jaw_range {
+            Some((min, max)) => (min.min(pending_jaw), max.max(pending_jaw)),
+            None => (pending_jaw, pending_jaw),
+        });
+    }
     if let Some(initial_jaw) = plan.segments[0]
         .initial_gripper_angle
         .map(JawAngle::radians)
@@ -2547,6 +2554,67 @@ mod tests {
                 assert!(left.next_job().is_none());
             }
             assert!(sibling.next_job().is_none());
+        }
+    }
+
+    #[test]
+    fn direct_move_sweeps_an_active_pending_gripper_command_on_the_moving_arm() {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::Isometry3;
+
+        let guard = synthetic_jaw_guard();
+        let speed = JointSpeed::new(1.0).unwrap();
+        let open_jaw = JawAngle::try_from(std::f64::consts::FRAC_PI_2).unwrap();
+        let closed_jaw = JawAngle::try_from(0.0).unwrap();
+        for (already_taken, target_jaw, sibling_y, should_block) in [
+            (false, closed_jaw, 0.24, false),
+            (false, open_jaw, 0.24, true),
+            (true, open_jaw, 0.24, true),
+            (true, open_jaw, 4.0, false),
+        ] {
+            let mut left = gripper_core();
+            let now = Now::current();
+            left.enabled(&[0.0, 0.0], None, now);
+            left.submit(
+                Command::SetGripper {
+                    angle: target_jaw,
+                    joint_speed: None,
+                },
+                now,
+            )
+            .unwrap();
+            if already_taken {
+                assert!(left.take_gripper_target().is_some());
+            }
+            let mut sibling = gripper_core();
+            sibling.observe(now, &[0.0, 0.0], None, None);
+            left.group_collision = Some(CollisionParticipant {
+                guard: guard.clone(),
+                base: Isometry3::identity(),
+                gripper_angle: Some(0.0),
+            });
+            sibling.group_collision = Some(CollisionParticipant {
+                guard: guard.clone(),
+                base: Isometry3::translation(0.0, sibling_y, 0.0),
+                gripper_angle: Some(0.0),
+            });
+            let outcome = admit_direct_move_test(
+                BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+                "left",
+                part("left", [0.1, 0.0]).plan,
+                speed,
+                0,
+                now,
+            );
+            if should_block {
+                let refusal = outcome.expect_err("sweeping pending jaw must block");
+                assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+                assert!(refusal.detail.contains("left") && refusal.detail.contains("sibling"));
+                assert!(left.next_job().is_none());
+            } else {
+                outcome.expect("clear pending jaw sweep must succeed");
+                assert!(left.next_job().is_some());
+            }
         }
     }
 }

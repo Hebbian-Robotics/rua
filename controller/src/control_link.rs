@@ -581,6 +581,9 @@ impl LinkHandle {
         use crate::self_collision::INTER_GROUP_PENETRATION_METERS;
         use hebbian_robot_geometry::self_collision::{SweptBody, swept_inter_body_clearance};
 
+        let Some(controller_group_id) = self.controller_group() else {
+            return Ok(());
+        };
         let Some(geometry) = self.shared.group_collision.as_ref() else {
             return Ok(());
         };
@@ -591,7 +594,10 @@ impl LinkHandle {
         }
         let mut siblings = Vec::new();
         for (name, other) in links {
-            if name == control_group || other.controller_group() != self.controller_group() {
+            if name == control_group
+                || Arc::ptr_eq(&other.shared.generation, &self.shared.generation)
+                || other.controller_group() != Some(controller_group_id)
+            {
                 continue;
             }
             let Some(sibling_geometry) = other.shared.group_collision.as_ref() else {
@@ -937,6 +943,7 @@ struct Hub {
     sample_waiters: Vec<SampleRequest>,
     records: HashMap<hebbian_contracts::CommandId, CommandRecord>,
     record_order: VecDeque<hebbian_contracts::CommandId>,
+    pending_records: usize,
     completion_waiters:
         HashMap<hebbian_contracts::CommandId, Vec<tokio::sync::oneshot::Sender<CommandRecord>>>,
     // INVARIANT: The command that finished latest and still awaits the resting sample that
@@ -968,7 +975,7 @@ impl Hub {
             sample_received_at: self.latest_sample_at.map(|at| at.unix),
             active_record,
             last_record: record(self.settled_last.as_ref().map(|(id, _)| id.as_str())),
-            has_pending_command: self.records.values().any(CommandRecord::is_pending),
+            has_pending_command: self.pending_records > 0,
         }
     }
 
@@ -1136,11 +1143,19 @@ impl Hub {
                 {
                     self.pending_finished = Some((record.command_id.clone(), finished_unix_nano));
                 }
-                if self
+                let previous = self
                     .records
-                    .insert(record.command_id.clone(), record.clone())
-                    .is_none()
-                {
+                    .insert(record.command_id.clone(), record.clone());
+                let was_pending = previous.as_ref().is_some_and(CommandRecord::is_pending);
+                let is_pending = record.is_pending();
+                match (was_pending, is_pending) {
+                    (false, true) => self.pending_records += 1,
+                    (true, false) => {
+                        self.pending_records = self.pending_records.saturating_sub(1);
+                    }
+                    (false, false) | (true, true) => {}
+                }
+                if previous.is_none() {
                     self.record_order.push_back(record.command_id.clone());
                 }
                 while self.record_order.len() > REMEMBERED_RECORDS {
@@ -1151,8 +1166,11 @@ impl Hub {
                     }) else {
                         break;
                     };
-                    if let Some(id) = self.record_order.remove(oldest_finished) {
-                        self.records.remove(&id);
+                    if let Some(id) = self.record_order.remove(oldest_finished)
+                        && let Some(removed) = self.records.remove(&id)
+                        && removed.is_pending()
+                    {
+                        self.pending_records = self.pending_records.saturating_sub(1);
                     }
                 }
             }
@@ -1474,5 +1492,59 @@ mod tests {
         ] {
             assert!(check(mode, age, active, pending, jaw).is_none());
         }
+    }
+
+    #[test]
+    fn hub_tracks_pending_records_in_constant_time_across_updates_outages_and_eviction() {
+        let mut hub = Hub::default();
+        let pending_record = |id: &str| {
+            CommandRecord::new(
+                id.into(),
+                "cmd",
+                UnixNanos(1),
+                hebbian_contracts::RecordedCommand::Control {
+                    action: hebbian_contracts::ControlAction::Enable,
+                },
+            )
+        };
+        let finished_record = |id: &str| {
+            let mut record = pending_record(id);
+            record.phase = hebbian_contracts::CommandPhase::Finished {
+                completion: hebbian_contracts::CommandCompletion {
+                    finished_unix_nano: UnixNanos(2),
+                    outcome: hebbian_contracts::KnownCommandOutcome::Completed,
+                    detail: None,
+                    gripper: None,
+                },
+                achieved: None,
+            };
+            record
+        };
+        assert!(!hub.current_view().has_pending_command);
+        hub.log_event(Event::Record(pending_record("first")));
+        hub.log_event(Event::Record(pending_record("first")));
+        assert_eq!(hub.pending_records, 1);
+        assert!(hub.current_view().has_pending_command);
+
+        hub.log_event(Event::Record(pending_record("second")));
+        assert_eq!(hub.pending_records, 2);
+        hub.log_event(Event::Record(finished_record("first")));
+        assert_eq!(hub.pending_records, 1);
+        assert!(hub.current_view().has_pending_command);
+
+        hub.controller_unavailable("link lost");
+        assert_eq!(hub.pending_records, 0);
+        assert!(!hub.current_view().has_pending_command);
+
+        hub.log_event(Event::Record(pending_record("active")));
+        for index in 0..=REMEMBERED_RECORDS {
+            hub.log_event(Event::Record(finished_record(&format!("done-{index}"))));
+        }
+        assert_eq!(hub.records.len(), REMEMBERED_RECORDS);
+        assert_eq!(hub.pending_records, 1);
+        assert!(hub.current_view().has_pending_command);
+        hub.log_event(Event::Record(finished_record("active")));
+        assert_eq!(hub.pending_records, 0);
+        assert!(!hub.current_view().has_pending_command);
     }
 }
