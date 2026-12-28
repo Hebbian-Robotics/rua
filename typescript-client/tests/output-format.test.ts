@@ -169,6 +169,7 @@ test("observation views select presentation while retaining complete server data
   const state = robotStateSchema.parse(stateMessage([{}]).state);
   const controlGroup = state.control_groups[0];
   if (!controlGroup) throw new Error("Missing fixture control group");
+  controlGroup.profile = "sim";
   controlGroup.measured_joints = [0.123456789];
   controlGroup.measured_joint_velocities = [0.5];
   const stateSpy = vi.spyOn(connection, "captureObservation").mockResolvedValue(
@@ -211,6 +212,13 @@ test("observation views select presentation while retaining complete server data
       lines.filter((line) => line.startsWith("Control group state: ")),
     ).toHaveLength(1);
     expect(lines.at(-1)).toBe("Optional cameras unavailable: wrist");
+    const stateLine = lines.find((line) =>
+      line.startsWith("Control group state: "),
+    );
+    const modelState = JSON.parse(
+      stateLine?.slice("Control group state: ".length) ?? "{}",
+    );
+    expect(modelState.control_groups[0].profile).toBe("sim");
     expect(summary.data).toEqual(state);
     expect(summary.text).toContain('"measured_joints_degrees":[7.1]');
     expect(summary.text).not.toContain("measured_joint_velocities");
