@@ -555,6 +555,12 @@ Local controllers normally write `controller-*-trace.mcap` under
 [Isolated API groups](#serving-independent-controllers-from-one-process)
 keep separate trace directories.
 
+Host controllers, including Raspberry Pis, compress each MCAP chunk with
+Zstandard on the trace writer thread. The writer flushes every 25 cycles
+and seals a segment every 6,000 cycles. Use an MCAP reader with Zstandard
+support. Builds without the controller's `host` feature write uncompressed
+chunks.
+
 HTTPS controllers queue completed segments and retry uploads on reconnect
 with the same enrollment. They retain files until the server confirms the
 digest. With an [object store archive](recording.md#recording-archives),

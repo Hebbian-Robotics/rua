@@ -11,6 +11,7 @@ publish = false
 [features]
 default = []
 host = [
+    "mcap/zstd",
     "dep:nix",
     "dep:hebbian-so101-policy",
     "dep:tokio",

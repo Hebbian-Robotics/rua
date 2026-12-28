@@ -98,9 +98,7 @@ impl TraceSegment {
                 Ok(file) => {
                     // INVARIANT: Check the finished name after reserving the pending name.
                     if !completed_path.try_exists()? {
-                        let mut output = mcap::WriteOptions::new()
-                            .compression(None)
-                            .create(BufWriter::new(file))?;
+                        let mut output = trace_writer_options().create(BufWriter::new(file))?;
                         let channel = output.add_channel(0, topic, "json", metadata)?;
                         output.flush()?;
                         return Ok(Self {
@@ -161,6 +159,19 @@ impl TraceSegment {
             Err(error) => (self.pending_path, Some(error.to_string())),
         }
     }
+}
+
+fn trace_writer_options() -> mcap::WriteOptions {
+    let options = mcap::WriteOptions::new();
+    // WHY: Keep compression on the existing writer thread without competing for every Pi core.
+    #[cfg(feature = "host")]
+    let options = options
+        .compression(Some(mcap::Compression::Zstd))
+        .compression_level(1)
+        .compression_threads(0);
+    #[cfg(not(feature = "host"))]
+    let options = options.compression(None);
+    options
 }
 
 type TraceOutput = (Vec<PathBuf>, u64, Option<String>);
@@ -323,6 +334,14 @@ mod tests {
     fn cycles(path: &Path) -> Vec<serde_json::Value> {
         let bytes = std::fs::read(path).unwrap();
         let summary = mcap::Summary::read(&bytes).unwrap().unwrap();
+        let compression = if cfg!(feature = "host") { "zstd" } else { "" };
+        assert!(!summary.chunk_indexes.is_empty());
+        assert!(
+            summary
+                .chunk_indexes
+                .iter()
+                .all(|chunk| chunk.compression == compression)
+        );
         let samples: Vec<_> = mcap::MessageStream::new(&bytes)
             .unwrap()
             .map(|message| {
