@@ -335,12 +335,13 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         let summary = mcap::Summary::read(&bytes).unwrap().unwrap();
         let compression = if cfg!(feature = "host") { "zstd" } else { "" };
-        assert!(!summary.chunk_indexes.is_empty());
-        assert!(
+        assert_eq!(
             summary
                 .chunk_indexes
                 .iter()
-                .all(|chunk| chunk.compression == compression)
+                .map(|chunk| chunk.compression.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([compression])
         );
         let samples: Vec<_> = mcap::MessageStream::new(&bytes)
             .unwrap()
