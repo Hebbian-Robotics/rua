@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 SNAPSHOT = Path("target/ci-cargo-inputs.json")
+REUSE_EVENTS = {"pull_request", "push"}
 
 
 def tracked_files(*paths: str) -> list[Path]:
@@ -24,13 +25,47 @@ def fingerprint(files: list[Path]) -> str:
 
 def previous_timestamps() -> dict[str, list[int]]:
     # WHY: Scheduled and manual checks also exercise a fresh checkout.
-    if os.environ["GITHUB_EVENT_NAME"] not in {"pull_request", "push"}:
+    if os.environ["GITHUB_EVENT_NAME"] not in REUSE_EVENTS:
+        print("Using fresh Cargo input timestamps for this event.")
         return {}
     try:
         snapshot = json.loads(SNAPSHOT.read_bytes())
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
+        print("No previous Cargo input snapshot on the target volume.")
         return {}
-    return snapshot if isinstance(snapshot, dict) else {}
+    except ValueError:
+        snapshot = None
+    if not isinstance(snapshot, dict):
+        print("Ignoring invalid Cargo input snapshot.")
+        return {}
+    return snapshot
+
+
+def export_server_cache_key(inputs: dict[str, list[int]]) -> None:
+    if (
+        os.environ.get("GITHUB_JOB") != "server-integration"
+        or os.environ["GITHUB_EVENT_NAME"] not in REUSE_EVENTS
+    ):
+        return
+    # WHY: Only the keys identify Cargo inputs. The values are checkout times.
+    build_files = tracked_files(
+        ".github/actions",
+        ".github/scripts",
+        ".github/workflows/check.yml",
+        "tooling/rua_dev/native_build.py",
+    )
+    identity = (
+        sorted(inputs),
+        fingerprint(build_files),
+        str(Path.cwd()),
+        os.environ.get("RUSTFLAGS"),
+        os.environ.get("RUA_BUILD_COMMIT"),
+    )
+    digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    local = Path("target/debug/hebbian-rua-server").is_file()
+    with Path(os.environ["GITHUB_ENV"]).open("a") as output:
+        print(f"RUA_SERVER_CACHE_KEY=server-linux-x64-{digest}", file=output)
+        print(f"RUA_LOCAL_SERVER={str(local).lower()}", file=output)
 
 
 def main() -> None:
@@ -48,6 +83,8 @@ def main() -> None:
         groups[path.parts[0]].append(path)
 
     previous = previous_timestamps()
+    if previous and not any(key.startswith(configuration) for key in previous):
+        print("Cargo configuration or toolchain changed since the previous snapshot.")
     restored_groups = 0
     current: dict[str, list[int]] = {}
     for group, files in groups.items():
@@ -77,6 +114,8 @@ def main() -> None:
     temporary = SNAPSHOT.with_suffix(".tmp")
     temporary.write_text(json.dumps(current))
     temporary.replace(SNAPSHOT)
+    if len(current) == len(groups):
+        export_server_cache_key(current)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a") as output:
             print(

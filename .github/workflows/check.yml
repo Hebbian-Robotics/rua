@@ -323,17 +323,50 @@ jobs:
         with:
           install-media-tools: 'false'
       - uses: ./.github/actions/setup-check-node
+      # WHY: Keep the fallback outside target so Cargo never sees an untracked build.
+      - name: Look up server test binaries for a cold target volume
+        id: server-cache
+        if: env.RUA_SERVER_CACHE_KEY != '' && (env.RUA_LOCAL_SERVER == 'false' || github.event_name == 'push')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rua-server-tests
+          key: ${{ env.RUA_SERVER_CACHE_KEY }}
+          lookup-only: ${{ env.RUA_LOCAL_SERVER == 'true' }}
       - name: Run server integration tests
+        id: server-tests
         env:
           FULL_SERVER_CHECK: ${{ needs.changes.outputs.server }}
+          SERVER_CACHE_HIT: ${{ steps.server-cache.outputs.cache-hit }}
         run: |
-          HEBBIAN_RUA_SERVER="$(uv run --no-sync python -c 'from rua_dev.native_build import build_server; print(build_server())')"
-          export HEBBIAN_RUA_SERVER
+          cache_dir="$RUNNER_TEMP/rua-server-tests"
+          if [[ "$SERVER_CACHE_HIT" == true && -x "$cache_dir/hebbian-rua-server" && -x "$cache_dir/rotary_driver" ]]; then
+            export HEBBIAN_RUA_SERVER="$cache_dir/hebbian-rua-server"
+            export HEBBIAN_RUA_ROTARY_DRIVER="$cache_dir/rotary_driver"
+          else
+            # WHY: Building both in one invocation enables the example's dev dependencies on the server.
+            cargo build --locked --package hebbian-rua-server --bin hebbian-rua-server
+            export HEBBIAN_RUA_SERVER="$PWD/target/debug/hebbian-rua-server"
+            if [[ "$FULL_SERVER_CHECK" == true ]]; then
+              cargo build --locked --package hebbian-rua-server --example rotary_driver
+              export HEBBIAN_RUA_ROTARY_DRIVER="$PWD/target/debug/examples/rotary_driver"
+            fi
+          fi
           if [[ "$FULL_SERVER_CHECK" == true ]]; then
             uv run --no-sync pytest -m server -n 4 --durations=10
+            if [[ "$GITHUB_EVENT_NAME" == push && "$SERVER_CACHE_HIT" != true && -n "${RUA_SERVER_CACHE_KEY:-}" ]]; then
+              mkdir -p "$cache_dir"
+              cp "$HEBBIAN_RUA_SERVER" "$HEBBIAN_RUA_ROTARY_DRIVER" "$cache_dir/"
+              echo "save-key=$RUA_SERVER_CACHE_KEY" >> "$GITHUB_OUTPUT"
+            fi
           else
             uv run --no-sync pytest tests/test_viewer_session.py -n 4 --durations=10
           fi
+      - name: Save tested server binaries for cold target volumes
+        if: github.ref == 'refs/heads/main' && steps.server-tests.outputs.save-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rua-server-tests
+          key: ${{ steps.server-tests.outputs.save-key }}
 
   contracts:
     needs: changes

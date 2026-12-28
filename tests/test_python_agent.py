@@ -15,7 +15,6 @@ from pathlib import Path
 
 import pytest
 from opentelemetry import trace
-from rua_dev.native_build import build_native_binary
 
 from examples.python.agent_quickstart import (
     AgentRobotTools,
@@ -513,6 +512,7 @@ frequency_hertz = 10
 @pytest.mark.server
 def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
     server_binary: Path,
+    rotary_driver_binary: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -559,17 +559,9 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
 
     # WHY: Enabling requires the external registration to survive both the
     # controller and guard launches. The stock server has no turntable driver.
-    if shutil.which("cargo") is None:
-        pytest.skip("The external driver example requires cargo")
-    executable = build_native_binary(
-        "hebbian-rua-server",
-        "rotary_driver",
-        working_directory=REPOSITORY_ROOT,
-        example=True,
-    )
     profiles = REPOSITORY_ROOT / "examples/rotary_joint"
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin/rua-adapter").symlink_to(executable)
+    (tmp_path / "bin/rua-adapter").symlink_to(rotary_driver_binary)
     package_profiles = shutil.copytree(profiles, tmp_path / "robots")
     driver_profile = package_profiles / "driver.toml"
     driver_profile.write_text(

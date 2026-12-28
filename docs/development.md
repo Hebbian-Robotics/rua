@@ -87,6 +87,12 @@ for unchanged crates so Cargo can reuse their builds. To investigate a suspected
 stale build, run Check manually on the same ref. Manual and scheduled runs
 keep fresh checkout timestamps while retaining the dependency cache.
 Job summaries show how many input groups matched the previous snapshot.
+If the server integration runner has no local server binary, pushes and pull
+requests can reuse the server and rotary driver tested together on `main`.
+The cache requires matching Cargo inputs and build configuration. Restored
+binaries stay outside `target/`. A cache miss, a manual run, or a scheduled
+check uses the normal Cargo build.
+
 On `main`, the Rust matrix reports usage across the whole cache volume.
 Above 90 GiB, it clears workspace build products after testing and reports
 the remaining usage. This leaves room for growth before the 100 GiB snapshot
