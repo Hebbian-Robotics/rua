@@ -173,7 +173,7 @@ async fn run_command(matches: &mut clap::ArgMatches) -> ExitCode {
                 )
         );
     let camera_invite = matches!(cli.command, Command::Camera(CameraCommand::Invite { .. }));
-    match execute(cli).await {
+    match execute(&target, cli).await {
         Ok(value) => {
             if camera_invite
                 && !raw
@@ -211,10 +211,9 @@ fn read_bearer_token() -> Result<Option<String>, Error> {
         .transpose()
 }
 
-async fn execute(cli: Cli) -> Result<Value, Failure> {
-    let target = target::Target::resolve(cli.api_url.as_deref(), cli.robot.as_deref()).await?;
-    target::with_robot(&target, async |server| {
-        execute_with_client(server, &target, cli).await
+async fn execute(target: &target::Target, cli: Cli) -> Result<Value, Failure> {
+    target::with_robot(target, async |server| {
+        execute_with_client(server, target, cli).await
     })
     .await
 }
