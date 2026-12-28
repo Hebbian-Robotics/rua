@@ -296,6 +296,45 @@ async fn a_robot_is_chosen_by_flag_then_environment_then_saved_choice()
 }
 
 #[tokio::test]
+async fn a_control_group_takes_one_expected_revision() -> Result<(), Box<dyn std::error::Error>> {
+    let (origin, server) = start_api().await?;
+    let configuration = tempfile::tempdir()?;
+    let environment = [
+        ("RUA_API_TOKEN", "test-session"),
+        ("RUA_API_URL", origin.as_str()),
+    ];
+    let capabilities = async |second: &str| {
+        rua(
+            configuration.path(),
+            &[
+                "capabilities",
+                "--robot",
+                "picker",
+                "--expected-revision",
+                "arm=3",
+                "--expected-revision",
+                second,
+            ],
+            &environment,
+        )
+        .await
+    };
+
+    let duplicate = capabilities("arm=4").await?;
+    assert_eq!(duplicate.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&duplicate.stderr);
+    assert!(
+        error.contains("duplicate --expected-revision for control group \"arm\""),
+        "{error}"
+    );
+
+    let separate = capabilities("left=4").await?;
+    assert_eq!(answered_by(&json_output(&separate)?), PICKER);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_local_version_does_not_need_the_robot() -> Result<(), Box<dyn std::error::Error>> {
     let configuration = tempfile::tempdir()?;
     let output = rua(

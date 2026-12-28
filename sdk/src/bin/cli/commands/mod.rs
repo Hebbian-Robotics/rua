@@ -435,15 +435,10 @@ mod tests {
             cli.expected_revision,
             [("follower".to_owned(), 3), ("left".to_owned(), 0)]
         );
-        assert_eq!(duplicate_expected_revision(&cli.expected_revision), None);
-        assert_eq!(
-            duplicate_expected_revision(&[("arm".to_owned(), 3), ("arm".to_owned(), 4)]),
-            Some("arm")
-        );
-        assert!(parse(&["--expected-revision", "follower", "state"]).is_err());
-        assert!(parse(&["--expected-revision", "follower=-1", "state"]).is_err());
-        assert!(parse(&["--expected-revision", "=3", "state"]).is_err());
-        assert!(parse(&["--expected-revision", "   =3", "state"]).is_err());
+        assert!(parse(&["state", "--expected-revision", "follower"]).is_err());
+        assert!(parse(&["state", "--expected-revision", "follower=-1"]).is_err());
+        assert!(parse(&["state", "--expected-revision", "=3"]).is_err());
+        assert!(parse(&["state", "--expected-revision", "   =3"]).is_err());
     }
 
     #[test]
