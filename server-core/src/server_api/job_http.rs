@@ -4,9 +4,9 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use hebbian_contracts::{CompilationOutcome, CompiledJob, Job, SubmitJobRunRequest};
+use hebbian_contracts::{CompilationOutcome, CompiledJob, Job, JobInput, SubmitJobRunRequest};
 
-use super::http::OPERATION_WAIT;
+use super::OPERATION_WAIT;
 use super::http_error::HttpFailure;
 use super::http_state::ServerHttpState;
 use crate::runtime::{JobCompilation, JobError, SessionAuthorization};
@@ -71,6 +71,20 @@ pub(super) async fn submit_job(
             authorization.map(|Extension(guard)| guard),
             super::submission_context(trace, &headers),
         )
+        .await
+        .map(Json)
+        .map_err(HttpFailure::from)
+}
+
+pub(super) async fn job_input(
+    State(server): State<Arc<ServerHttpState>>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<JobInput>,
+) -> Result<Json<String>, HttpFailure> {
+    server
+        .runtime
+        .job_input(id, input, super::submission_context(None, &headers))
         .await
         .map(Json)
         .map_err(HttpFailure::from)

@@ -17,6 +17,8 @@ pub struct RequestTraceContext(pub hebbian_contracts::TraceContext);
 
 pub const CONNECTION_HEADER: &str = "x-rua-connection";
 
+const OPERATION_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn submission_context(
     trace: Option<axum::Extension<RequestTraceContext>>,
     headers: &axum::http::HeaderMap,
