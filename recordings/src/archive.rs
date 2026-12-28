@@ -251,7 +251,8 @@ impl TraceArchive {
                 Ok(existing) if existing.size == bytes => {}
                 Ok(_) => return Err(Error::IncompleteArchive),
                 Err(object_store::Error::NotFound { .. }) => {
-                    upload_file(&*self.store, &key, file, bytes).await?;
+                    // WHY: The receiver already hashed the trace while staging it.
+                    upload_file(&*self.store, &key, file, bytes, None).await?;
                     *self.listing.lock().await = None;
                 }
                 Err(error) => return Err(error.into()),
@@ -356,8 +357,10 @@ impl RecordingArchive {
         }
         file.rewind().await?;
 
-        let digest = upload_file(&*self.store, &key, file, bytes).await?;
-        if let Some(observer) = &self.observer {
+        let mut checksum = self.observer.as_ref().map(|_| Sha256::new());
+        upload_file(&*self.store, &key, file, bytes, checksum.as_mut()).await?;
+        if let (Some(observer), Some(checksum)) = (&self.observer, checksum) {
+            let digest = hex::encode(checksum.finalize());
             observer
                 .stored(ArchiveReceipt {
                     entry: ArchiveEntry::Recording(name),
@@ -450,26 +453,24 @@ async fn upload_file(
     key: &ObjectPath,
     file: File,
     bytes: u64,
-) -> Result<String, Error> {
+    checksum: Option<&mut Sha256>,
+) -> Result<(), Error> {
     let mut upload =
         WriteMultipart::new_with_chunk_size(store.put_multipart(key).await?, CHUNK_BYTES);
-    let digest = match stream_archive(file, &mut upload, bytes).await {
-        Ok(digest) => digest,
-        Err(error) => {
-            let _ = upload.abort().await;
-            return Err(error);
-        }
-    };
+    if let Err(error) = stream_archive(file, &mut upload, bytes, checksum).await {
+        let _ = upload.abort().await;
+        return Err(error);
+    }
     upload.finish().await?;
-    Ok(digest)
+    Ok(())
 }
 
 async fn stream_archive(
     mut file: File,
     upload: &mut WriteMultipart,
     size_bytes: u64,
-) -> Result<String, Error> {
-    let mut checksum = Sha256::new();
+    mut checksum: Option<&mut Sha256>,
+) -> Result<(), Error> {
     let mut bytes_written = 0;
     let mut buffer = vec![0; CHUNK_BYTES];
     loop {
@@ -479,11 +480,13 @@ async fn stream_archive(
         }
         bytes_written += count as u64;
         upload.wait_for_capacity(2).await?;
-        checksum.update(&buffer[..count]);
+        if let Some(checksum) = checksum.as_deref_mut() {
+            checksum.update(&buffer[..count]);
+        }
         upload.write(&buffer[..count]);
     }
     if bytes_written != size_bytes {
         return Err(Error::IncompleteArchive);
     }
-    Ok(hex::encode(checksum.finalize()))
+    Ok(())
 }
