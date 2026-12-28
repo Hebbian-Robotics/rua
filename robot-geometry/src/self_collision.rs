@@ -3,7 +3,9 @@
 
 mod grouped;
 
-pub use grouped::{SweptBody, grouped_clearance, swept_inter_body_clearance};
+pub use grouped::{
+    SweptBody, grouped_clearance, sampled_stationary_clearance, swept_inter_body_clearance,
+};
 
 use std::sync::Arc;
 

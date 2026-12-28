@@ -68,7 +68,7 @@ impl Sweep<'_> {
         centre: [f64; 3],
         radius: [f64; 3],
         depth: u32,
-        clears: &impl Fn([f64; 3], f64) -> anyhow::Result<bool>,
+        clears: &mut impl FnMut([f64; 3], f64) -> anyhow::Result<bool>,
     ) -> anyhow::Result<bool> {
         if *self.budget == 0 {
             return Ok(false);
@@ -104,9 +104,9 @@ impl Sweep<'_> {
 
     fn verify(
         &mut self,
-        clears: impl Fn([f64; 3], f64) -> anyhow::Result<bool>,
+        mut clears: impl FnMut([f64; 3], f64) -> anyhow::Result<bool>,
     ) -> anyhow::Result<bool> {
-        self.clear([0.5; 3], [0.5; 3], SWEEP_DEPTH_LIMIT, &clears)
+        self.clear([0.5; 3], [0.5; 3], SWEEP_DEPTH_LIMIT, &mut clears)
     }
 }
 
@@ -215,6 +215,75 @@ pub fn swept_inter_body_clearance<'a>(
             &mut budget,
         )? {
             return Ok(Some(hit));
+        }
+    }
+    Ok(None)
+}
+
+// ROBOT-SAFETY: Each bound is a maximum absolute joint speed times section
+// duration, so multiplying by a progress radius bounds travel from the centre
+// even across reversals. The optional last jaw moves independently.
+pub fn sampled_stationary_clearance<'a>(
+    moving: &SweptBody<'a>,
+    obstacles: &[SweptBody<'a>],
+    tolerance: f64,
+    bounds: &[f64],
+    mut sample: impl FnMut(f64, &mut [f64]),
+) -> anyhow::Result<Option<CollisionHit<'a>>> {
+    validate_swept_bodies(std::slice::from_ref(moving), tolerance)?;
+    validate_swept_bodies(obstacles, tolerance)?;
+    let count = bounds.len();
+    ensure!(
+        (count == moving.end.len() && !moving.independent_jaw
+            || count + 1 == moving.end.len()
+                && (moving.independent_jaw || moving.start.joints.last() == moving.end.last()))
+            && bounds.iter().all(|v| v.is_finite() && *v >= 0.0),
+        "Invalid sampled sweep travel bounds"
+    );
+    let mut budget = SWEEP_INTERVAL_BUDGET;
+    let robot = &moving.start.model.robot;
+    let mut joints = moving.start.joints.to_vec();
+    for (index, obstacle) in obstacles.iter().enumerate() {
+        ensure!(
+            obstacle.start.joints == obstacle.end,
+            "Expected stationary obstacle"
+        );
+        let poses = obstacle.start.model.robot.link_poses(obstacle.start.joints);
+        for second in &obstacle.start.model.hulls {
+            let fixed = second.place(&(obstacle.start.base * poses[second.link]));
+            for first in &moving.start.model.hulls {
+                let mut travel = [0.0; 3];
+                for (joint, reach) in first.joint_reach.iter().enumerate() {
+                    let distance = bounds
+                        .get(joint)
+                        .copied()
+                        .unwrap_or_else(|| (moving.end[joint] - moving.start.joints[joint]).abs());
+                    travel[usize::from(moving.jaw(joint))] += reach.unwrap_or_default() * distance;
+                }
+                let mut sweep = Sweep {
+                    travel,
+                    budget: &mut budget,
+                };
+                if !sweep.verify(|[progress, jaw, _], bound| {
+                    sample(progress, &mut joints[..count]);
+                    if moving.independent_jaw {
+                        let start = moving.start.joints[count];
+                        joints[count] = start + (moving.end[count] - start) * jaw;
+                    }
+                    ensure!(robot.accepts(&joints), "Invalid sampled sweep pose");
+                    let pose =
+                        first.place(&(moving.start.base * robot.link_poses(&joints)[first.link]));
+                    sweep_clears_pair((first, &pose), (second, &fixed), bound, tolerance)
+                })? {
+                    return Ok(Some(CollisionHit {
+                        bodies: [0, index + 1],
+                        links: [
+                            robot.link_name(first.link),
+                            obstacle.start.model.robot.link_name(second.link),
+                        ],
+                    }));
+                }
+            }
         }
     }
     Ok(None)

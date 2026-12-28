@@ -86,7 +86,22 @@ enum ClearancePayload {
     },
 }
 
+struct ContinuousCheck {
+    plan: AdmittedPlan,
+    settings: Option<(crate::config::MotionLimits, f64)>,
+}
+
+impl ContinuousCheck {
+    fn for_plan(core: &ControlGroupCore, plan: AdmittedPlan) -> Option<Self> {
+        plan.is_continuous().then(|| Self {
+            plan,
+            settings: core.continuous_settings.clone(),
+        })
+    }
+}
+
 struct ClearanceWork {
+    continuous: Option<ContinuousCheck>,
     payload: ClearancePayload,
     participant_count: usize,
     members: Vec<ClearanceMember>,
@@ -116,9 +131,11 @@ impl GroupClearanceWorker {
                         check_group_clearance(&work.members, work.participant_count)
                     }
                     ClearancePayload::ActionStep { grouped: false, .. }
-                    | ClearancePayload::DirectMove { .. } => {
-                        check_single_arm_clearance(&work.members, work.participant_count)
-                    }
+                    | ClearancePayload::DirectMove { .. } => check_single_arm_clearance(
+                        &work.members,
+                        work.participant_count,
+                        work.continuous.as_ref(),
+                    ),
                 }
                 .map_err(|error| invalid_step(format!("{error:#}")));
                 if finished.send((work, result)).is_err() {
@@ -183,6 +200,7 @@ impl GroupClearanceWorker {
             .collect();
         self.enqueue_work(
             ClearanceWork {
+                continuous: None,
                 payload: ClearancePayload::ActionStep {
                     actions,
                     fencing_tokens,
@@ -214,6 +232,13 @@ impl GroupClearanceWorker {
             }
         };
         let clearance = single_arm_action_clearance(&admitted[0], &cores, Now::current());
+        let clearance = match clearance {
+            Ok(clearance) => clearance,
+            Err(refusal) => {
+                reply.send(Err(refusal));
+                return;
+            }
+        };
         let Some((participant_count, members)) = clearance else {
             let mut records = Vec::new();
             for action in admitted {
@@ -223,7 +248,15 @@ impl GroupClearanceWorker {
             reply.send(Ok(records));
             return;
         };
-        drop(admitted);
+        let continuous = admitted
+            .into_iter()
+            .next()
+            .and_then(|action| match action.movement {
+                Some(AdmittedMovement::Trajectory { decision, .. }) => {
+                    ContinuousCheck::for_plan(action.core, decision.plan)
+                }
+                _ => None,
+            });
         if self.pending_control_groups.is_some() {
             reply.send(Err(crate::control_group::rejection(
                 RejectionReason::ControlGroupBusy,
@@ -234,6 +267,7 @@ impl GroupClearanceWorker {
         let pending_control_groups = vec![actions[0].control_group().to_owned()];
         self.enqueue_work(
             ClearanceWork {
+                continuous,
                 payload: ClearancePayload::ActionStep {
                     actions,
                     fencing_tokens,
@@ -302,6 +336,13 @@ impl GroupClearanceWorker {
             &cores,
             Now::current(),
         );
+        let clearance = match clearance {
+            Ok(clearance) => clearance,
+            Err(refusal) => {
+                reply.send(Err(refusal));
+                return;
+            }
+        };
         let Some((participant_count, members)) = clearance else {
             self.invalidate(Some(&control_group));
             core.highest_fencing_token = core.highest_fencing_token.max(fencing_token);
@@ -321,6 +362,7 @@ impl GroupClearanceWorker {
         let pending_control_groups = vec![control_group.clone()];
         self.enqueue_work(
             ClearanceWork {
+                continuous: ContinuousCheck::for_plan(core, decision.plan),
                 payload: ClearancePayload::DirectMove {
                     control_group,
                     label,
@@ -651,13 +693,15 @@ fn append_stationary_siblings(
     }
 }
 
+type SingleClearance = Result<Option<(usize, Vec<ClearanceMember>)>, Rejection>;
+
 fn single_arm_action_clearance(
     action: &AdmittedControlGroupAction<'_>,
     nonparticipants: &BTreeMap<&str, &mut ControlGroupCore>,
     now: Now,
-) -> Option<(usize, Vec<ClearanceMember>)> {
+) -> SingleClearance {
     let Some(AdmittedMovement::Trajectory { decision, .. }) = &action.movement else {
-        return None;
+        return Ok(None);
     };
     single_arm_plan_clearance(
         &action.control_group,
@@ -676,11 +720,26 @@ fn single_arm_plan_clearance(
     step_gripper: Option<GripperTarget>,
     nonparticipants: &BTreeMap<&str, &mut ControlGroupCore>,
     now: Now,
-) -> Option<(usize, Vec<ClearanceMember>)> {
-    let mut members = single_arm_clearance_sections(control_group, core, plan, step_gripper)?;
+) -> SingleClearance {
+    if core.group_collision.is_none() {
+        return Ok(None);
+    }
+    let mut members =
+        single_arm_clearance_sections(control_group, core, plan, step_gripper).unwrap_or_default();
     let section_count = members.len();
     append_stationary_siblings(&mut members, nonparticipants, now);
-    (members.len() > section_count).then_some((section_count, members))
+    if members.len() == section_count {
+        return Ok(None);
+    }
+    // ROBOT-SAFETY: A modeled moving jaw without feedback leaves no
+    // verifiable sections. It does not remove the stationary obstacles.
+    if section_count == 0 {
+        return Err(invalid_step(format!(
+            "Arm {control_group} needs jaw feedback to check stationary sibling {}",
+            members[0].control_group
+        )));
+    }
+    Ok(Some((section_count, members)))
 }
 
 fn single_arm_clearance_sections(
@@ -730,7 +789,11 @@ fn single_arm_clearance_sections(
             let initial = plan.initial_corner();
             push_section(initial, initial, Some(start_jaw), Some(initial_jaw), true);
         }
-        jaw_range = Some((initial_jaw, initial_jaw));
+        // ROBOT-SAFETY: Rehome may start travel after the release stops short.
+        jaw_range = Some(match jaw_range {
+            Some((min, max)) => (min.min(initial_jaw), max.max(initial_jaw)),
+            None => (initial_jaw, initial_jaw),
+        });
     }
     if let Some(target) = step_gripper.map(|target| target.angle.radians()) {
         jaw_range = Some(match jaw_range {
@@ -788,6 +851,7 @@ fn single_arm_clearance_sections(
 fn check_single_arm_clearance(
     members: &[ClearanceMember],
     section_count: usize,
+    continuous: Option<&ContinuousCheck>,
 ) -> anyhow::Result<()> {
     use crate::self_collision::INTER_GROUP_PENETRATION_METERS;
     use hebbian_robot_geometry::self_collision::{SweptBody, swept_inter_body_clearance};
@@ -802,16 +866,47 @@ fn check_single_arm_clearance(
             surface_floor: member.geometry.guard.surface_floor,
         })
         .collect::<Vec<_>>();
-    for section in sections {
+    // INVARIANT: Continuous plans have exactly one corner pair per segment
+    // and no separate initial or final gripper sections.
+    let mut curve = continuous
+        .map(|check| -> anyhow::Result<_> {
+            let Some((limits, step)) = &check.settings else {
+                anyhow::bail!("Missing continuous motion settings")
+            };
+            anyhow::ensure!(
+                check.plan.segments.len() == section_count,
+                "Invalid continuous section count"
+            );
+            let path = crate::corner_path::ContinuousPath::new(&check.plan, limits, *step)?;
+            let reference =
+                crate::reference_filter::Reference::at_rest(check.plan.initial_corner(), None);
+            Ok((path, reference))
+        })
+        .transpose()?;
+    for (index, section) in sections.iter().enumerate() {
         let moving = SweptBody {
             start: section.geometry.body(&section.start),
             end: &section.end,
             independent_jaw: section.independent_jaw,
             surface_floor: section.geometry.guard.surface_floor,
         };
-        if let Some(hit) =
+        let hit = if let Some((path, reference)) = &mut curve {
+            let (start, end) = path.section_bounds(index);
+            let bounds = path.section_joint_travel_bounds(index)?;
+            hebbian_robot_geometry::self_collision::sampled_stationary_clearance(
+                &moving,
+                &obstacles,
+                INTER_GROUP_PENETRATION_METERS,
+                &bounds,
+                |fraction, joints| {
+                    path.sample(start + fraction * (end - start), reference);
+                    joints.copy_from_slice(&reference.positions);
+                },
+            )?
+        } else {
             swept_inter_body_clearance(&moving, &obstacles, INTER_GROUP_PENETRATION_METERS)?
-        {
+        };
+        if let Some(hit) = hit {
             let [first_link, second_link] = hit.links;
             let sibling = &siblings[hit.bodies[1] - 1];
             anyhow::bail!(
@@ -2429,6 +2524,7 @@ mod tests {
             (Some(0.0), false),
             (Some(-std::f64::consts::FRAC_PI_2), true),
             (None, false),
+            (Some(f64::NAN), false),
         ] {
             let mut left = gripper_core();
             let now = Now::current();
@@ -2614,6 +2710,194 @@ mod tests {
             } else {
                 outcome.expect("clear pending jaw sweep must succeed");
                 assert!(left.next_job().is_some());
+            }
+        }
+    }
+
+    fn curve_limits() -> crate::config::MotionLimits {
+        let mut limits = crate::config::ControllerConfig::parse(crate::config::TEST_CONFIG)
+            .unwrap()
+            .into_input()
+            .motion;
+        limits.acceleration_limit = 20.0;
+        limits.jerk_limit = 200.0;
+        limits
+    }
+
+    fn assert_stationary_hit(joints: &[f64], offset: [f64; 2], link: &str) {
+        use crate::self_collision::{CollisionParticipant, INTER_GROUP_PENETRATION_METERS};
+        use nalgebra::Isometry3;
+        let moving = CollisionParticipant {
+            guard: if joints.len() == 3 {
+                synthetic_jaw_guard()
+            } else {
+                synthetic_sibling_guard()
+            },
+            base: Isometry3::identity(),
+            gripper_angle: None,
+        };
+        let sibling = CollisionParticipant {
+            guard: synthetic_sibling_guard(),
+            base: Isometry3::translation(offset[0], offset[1], 0.0),
+            gripper_angle: None,
+        };
+        let hit = hebbian_robot_geometry::self_collision::scene_collision(
+            &[moving.body(joints), sibling.body(&[0.0, 0.0])],
+            INTER_GROUP_PENETRATION_METERS,
+        )
+        .unwrap()
+        .expect("sample must penetrate the sibling beyond tolerance");
+        assert_eq!(hit.links, [link, "tip"]);
+    }
+
+    #[derive(Clone, Copy)]
+    enum MovingJaw {
+        Absent,
+        Modeled(Option<f64>),
+    }
+
+    fn stationary_case(
+        plan: &CornerPlan,
+        jaw: MovingJaw,
+        offset: [f64; 2],
+        direct: bool,
+        blocked: bool,
+    ) {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::Isometry3;
+        let movement = ControlGroupMove {
+            plan: plan.clone(),
+            ..part("left", [0.0, 0.0])
+        };
+        let (mut left, guard, gripper_angle) = match jaw {
+            MovingJaw::Absent => (core(), synthetic_sibling_guard(), None),
+            MovingJaw::Modeled(angle) => (gripper_core(), synthetic_jaw_guard(), angle),
+        };
+        left.enabled(&[0.0, 0.0], None, Now::current());
+        left.continuous_settings = Some((curve_limits(), 0.04));
+        left.group_collision = Some(CollisionParticipant {
+            guard,
+            base: Isometry3::identity(),
+            gripper_angle,
+        });
+        let mut sibling = core();
+        sibling.group_collision = Some(CollisionParticipant {
+            guard: synthetic_sibling_guard(),
+            base: Isometry3::translation(offset[0], offset[1], 0.0),
+            gripper_angle: None,
+        });
+        let now = Now::current();
+        sibling.observe(now, &[0.0, 0.0], None, None);
+        let cores = BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]);
+        let result = if direct {
+            admit_direct_move_test(cores, "left", movement.plan, movement.joint_speed, 0, now)
+                .map(|_| ())
+        } else {
+            admit_group(cores, "single", vec![movement], now).map(|_| ())
+        };
+        if blocked {
+            let refusal = result.expect_err("stationary obstacle must prevent travel");
+            assert_eq!(refusal.reason, RejectionReason::InvalidTarget);
+            assert!(
+                refusal.detail.contains("left") && refusal.detail.contains("sibling"),
+                "{}",
+                refusal.detail
+            );
+            assert!(left.next_job().is_none());
+        } else {
+            result.unwrap();
+            assert!(left.next_job().is_some());
+        }
+        assert!(sibling.next_job().is_none());
+    }
+
+    #[test]
+    fn stationary_curve_only_collision() {
+        let mut movement = part("left", [1.0, -1.0]);
+        let mut second = part("left", [1.9, 0.0]).plan.segments.remove(0);
+        second.corners[0] = vec![1.0, -1.0];
+        movement.plan.segments.push(second);
+        let obstacle = [0.0, -0.09];
+        stationary_case(&movement.plan, MovingJaw::Absent, obstacle, true, false);
+        movement.plan.segments[0].pass_through = Some(hebbian_contracts::PassThrough {
+            gripper_angle: None,
+        });
+        let limits = curve_limits();
+        let mut path =
+            crate::corner_path::ContinuousPath::new(&movement.plan, &limits, 0.04).unwrap();
+        let mut reference = crate::reference_filter::Reference::at_rest(&[0.0, 0.0], None);
+        path.sample(path.section_bounds(0).1 * 0.9, &mut reference);
+        // WHY: The coaxial joints cancel along the first chord. On the
+        // curve the tip turns toward the obstacle before joint b reverses.
+        assert!(reference.positions.iter().sum::<f64>() < -0.07);
+        assert_stationary_hit(&reference.positions, obstacle, "tip");
+        assert!(reference.positions[1] < -0.8);
+        path.sample(path.section_bounds(1).1, &mut reference);
+        assert!(reference.positions[1].abs() < 1e-8);
+        for direct in [true, false] {
+            stationary_case(
+                &movement.plan,
+                MovingJaw::Absent,
+                [0.0, -0.115],
+                direct,
+                false,
+            );
+            stationary_case(&movement.plan, MovingJaw::Absent, obstacle, direct, true);
+        }
+    }
+
+    #[test]
+    fn stationary_partial_release_collision() {
+        let mut movement = part("left", [1.1, 0.0]);
+        let obstacle = [-0.241, 0.446];
+        assert_stationary_hit(&[1.1, 0.0, 1.0], obstacle, "jaw");
+        for (angle, blocked) in [(0.0, false), (1.57, false), (1.0, true)] {
+            stationary_case(
+                &movement.plan,
+                MovingJaw::Modeled(Some(angle)),
+                obstacle,
+                false,
+                blocked,
+            );
+        }
+        movement.plan.segments[0].initial_gripper_angle = Some(JawAngle::try_from(1.57).unwrap());
+        stationary_case(
+            &movement.plan,
+            MovingJaw::Modeled(Some(0.0)),
+            [-0.241, 0.53],
+            false,
+            false,
+        );
+        stationary_case(
+            &movement.plan,
+            MovingJaw::Modeled(Some(0.0)),
+            obstacle,
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn stationary_missing_moving_jaw() {
+        let movement = part("left", [0.55, 0.0]);
+        let obstacle = [-0.091, 0.215];
+        assert_stationary_hit(&[0.55, 0.0, 0.0], obstacle, "tip");
+        for direct in [true, false] {
+            stationary_case(
+                &movement.plan,
+                MovingJaw::Modeled(Some(0.0)),
+                [-0.091, 0.27],
+                direct,
+                false,
+            );
+            for angle in [Some(0.0), None, Some(f64::NAN), Some(f64::INFINITY)] {
+                stationary_case(
+                    &movement.plan,
+                    MovingJaw::Modeled(angle),
+                    obstacle,
+                    direct,
+                    true,
+                );
             }
         }
     }

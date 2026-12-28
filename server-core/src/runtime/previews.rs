@@ -134,6 +134,20 @@ fn answer_preview(
         ))
     };
     let sample = fresh_sample(link)?;
+    // ROBOT-SAFETY: A nonfinite jaw can make IK unavailable before the
+    // projected path check. Validate feedback against siblings first.
+    if !link.has_policy()
+        && config.gripper.is_some()
+        && sample.gripper_angle.is_some_and(|jaw| !jaw.is_finite())
+    {
+        link.check_path_against_stationary_siblings(
+            control_group,
+            links,
+            &sample.positions,
+            &sample.positions,
+            sample.gripper_angle,
+        )?;
+    }
     let mut projection = link.project(
         pose.position,
         pose.orientation,
@@ -406,6 +420,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stationary_preview_missing_moving_jaw() {
+        let dir = tempfile::tempdir().unwrap();
+        let urdf_path = dir.path().join("jaw_ik.urdf");
+        std::fs::write(&urdf_path, SYNTHETIC_JAW_URDF).unwrap();
+
+        let authority = Arc::new(MotionAuthority::new());
+        let left_config = synthetic_jaw_config(&urdf_path, 0.0);
+        for (y, jaw, blocked) in [
+            (0.32, Some(0.0), false),
+            (0.19, Some(0.0), true),
+            (0.19, None, true),
+            (0.19, Some(f64::NAN), true),
+        ] {
+            let sibling_config = synthetic_jaw_config(&urdf_path, y);
+            let (left, _left_endpoint) = Link::for_server_group(
+                &left_config,
+                Arc::clone(&authority),
+                Arc::from("main"),
+                PlantAccess::Commandable,
+            )
+            .unwrap();
+            let (sibling, _sibling_endpoint) = Link::for_server_group(
+                &sibling_config,
+                Arc::clone(&authority),
+                Arc::from("main"),
+                PlantAccess::Commandable,
+            )
+            .unwrap();
+            left.publish_sample(sample_with(ControlGroupMode::Holding, vec![0.0, 0.0], jaw));
+            sibling.publish_sample(sample_with(
+                ControlGroupMode::Disabled,
+                vec![0.0, 0.0],
+                Some(0.0),
+            ));
+            let target_pose = preview_pose_for(&left.handle(), &[0.5, 0.0]);
+            let links = BTreeMap::from([
+                ("left".into(), left.handle()),
+                ("sibling".into(), sibling.handle()),
+            ]);
+            let answer = preview_answer(&links, "left", &target_pose);
+            assert_preview_outcome("moving jaw", &answer, blocked);
+            left.close();
+            sibling.close();
+        }
+    }
+
+    #[tokio::test]
     async fn ik_preview_skips_missing_or_unavailable_sibling_feedback_and_respects_measured_jaw() {
         let dir = tempfile::tempdir().unwrap();
         let urdf_path = dir.path().join("jaw_ik.urdf");
@@ -426,6 +487,12 @@ mod tests {
                 false,
             ),
             ("missing_jaw_feedback", Some(disabled(None)), false, false),
+            (
+                "nonfinite_jaw_feedback",
+                Some(disabled(Some(f64::NAN))),
+                false,
+                false,
+            ),
             ("closed_jaw_clear", Some(disabled(Some(0.0))), false, false),
             ("open_jaw_blocked", Some(disabled(open_jaw)), false, true),
         ] {

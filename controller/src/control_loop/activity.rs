@@ -567,6 +567,10 @@ pub(super) fn initialize_loop<'a>(
         std::sync::Arc::new(collision)
     });
     if let (Some(guard), Some(base)) = (&self_collision, &config.base_pose) {
+        core.continuous_settings = Some((
+            config.motion.clone(),
+            config.control_timing.maximum_step_seconds,
+        ));
         core.group_collision = Some(crate::self_collision::CollisionParticipant {
             guard: guard.clone(),
             base: crate::kinematics::base_pose_isometry(base),

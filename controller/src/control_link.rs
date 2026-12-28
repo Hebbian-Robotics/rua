@@ -589,9 +589,6 @@ impl LinkHandle {
         };
         let has_jaw = geometry.has_gripper(start.len());
         let measured_jaw = gripper_angle.filter(|angle| angle.is_finite());
-        if has_jaw && self.shared.config.gripper.is_some() && measured_jaw.is_none() {
-            return Ok(());
-        }
         let mut siblings = Vec::new();
         for (name, other) in links {
             if name == control_group
@@ -614,6 +611,15 @@ impl LinkHandle {
         }
         if siblings.is_empty() {
             return Ok(());
+        }
+        if has_jaw && self.shared.config.gripper.is_some() && measured_jaw.is_none() {
+            return Err(crate::control_group::rejection(
+                RejectionReason::InvalidTarget,
+                format!(
+                    "Arm {control_group} needs jaw feedback to check stationary sibling {}",
+                    siblings[0].0
+                ),
+            ));
         }
         let moving_start = geometry.joints_with_gripper(start, measured_jaw);
         let moving_end = geometry.joints_with_gripper(end, measured_jaw);

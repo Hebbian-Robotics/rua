@@ -69,6 +69,7 @@ pub(super) enum CommandState {
 
 pub struct ControlGroupCore {
     pub(crate) highest_fencing_token: u64,
+    pub(crate) continuous_settings: Option<(crate::config::MotionLimits, f64)>,
     pub(crate) group_collision: Option<crate::self_collision::CollisionParticipant>,
     pub(super) limits: Limits,
     pub(super) publish: Box<dyn Fn(LoggedEvent) + Send>,
@@ -107,6 +108,7 @@ impl ControlGroupCore {
             highest_fencing_token: 0,
             motion_origin: Vec::with_capacity(limits.joint_bounds.lower().len()),
             motion_advanced: false,
+            continuous_settings: None,
             group_collision: None,
             limits,
             publish: Box::new(publish),
