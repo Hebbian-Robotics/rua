@@ -100,26 +100,65 @@ impl CompiledJobStore {
         source: Job,
         retention: CompilationRetention,
     ) -> anyhow::Result<JobCompilation> {
-        let started = std::time::Instant::now();
-        let compiled = match hebbian_rua_compiler::compile(&source, targets) {
-            Ok(compiled) => compiled,
-            Err(diagnostics) => return Ok(JobCompilation::Rejected(diagnostics)),
-        };
-        let structural_compilation_seconds = started.elapsed().as_secs_f64();
-        let targets: BTreeMap<_, _> = compiled
-            .control_groups
+        // WHY: The compiler reports unknown groups alongside other diagnostics.
+        let referenced_targets: BTreeMap<_, _> = source
+            .steps
             .iter()
-            .map(|control_group| (control_group.clone(), targets[control_group].clone()))
+            .flat_map(|step| step.control_groups.keys())
+            .filter_map(|name| targets.get_key_value(name))
             .collect();
         let compiler_version = hebbian_rua_compiler::VERSION;
         let identity = serde_json::to_vec(&(
             COMPILATION_SCHEMA_VERSION,
             compiler_version,
-            &targets,
+            &referenced_targets,
             &source,
         ))?;
         let id = hex::encode(Sha256::digest(identity));
-        // INVARIANT: The same lock governs deduplication, promotion and file eviction.
+        // WHY: JSON encodes non-finite speeds as null, just like an omitted limit.
+        if let ArtifactLookup::Found(artifact) = self.lookup(&id, targets)
+            && artifact.compilation.source == source
+        {
+            if matches!(retention, CompilationRetention::InMemory) || artifact.directory().is_some()
+            {
+                return Ok(JobCompilation::Ready(artifact));
+            }
+            return self.retain(instance_id, artifact, retention);
+        }
+
+        let started = std::time::Instant::now();
+        let compiled = match hebbian_rua_compiler::compile(&source, targets) {
+            Ok(compiled) => compiled,
+            Err(diagnostics) => return Ok(JobCompilation::Rejected(diagnostics)),
+        };
+        let artifact = Arc::new(RetainedJobArtifact {
+            compilation: CompiledJob {
+                schema_version: COMPILATION_SCHEMA_VERSION,
+                compiler_version: compiler_version.into(),
+                structural_compilation_seconds: started.elapsed().as_secs_f64(),
+                compilation_id: id,
+                server_instance_id: instance_id.to_owned(),
+                targets: referenced_targets
+                    .into_iter()
+                    .map(|(name, target)| (name.clone(), target.clone()))
+                    .collect(),
+                source,
+                compiled,
+                diagnostics: Vec::new(),
+            },
+            files: OnceLock::new(),
+        });
+        self.retain(instance_id, artifact, retention)
+    }
+
+    fn retain(
+        &self,
+        instance_id: &str,
+        candidate: Arc<RetainedJobArtifact>,
+        retention: CompilationRetention,
+    ) -> anyhow::Result<JobCompilation> {
+        // WHY: Another request may have retained or promoted this job while we compiled.
+        let id = candidate.compilation.compilation_id.as_str();
         let mut state = self
             .state
             .lock()
@@ -135,25 +174,9 @@ impl CompiledJobStore {
             .execution_compilations
             .iter()
             .position(|artifact| artifact.compilation.compilation_id == id);
-        let artifact = existing.map_or_else(
-            || {
-                Arc::new(RetainedJobArtifact {
-                    compilation: CompiledJob {
-                        schema_version: COMPILATION_SCHEMA_VERSION,
-                        compiler_version: compiler_version.into(),
-                        structural_compilation_seconds,
-                        compilation_id: id.clone(),
-                        server_instance_id: instance_id.to_owned(),
-                        targets,
-                        source,
-                        compiled,
-                        diagnostics: Vec::new(),
-                    },
-                    files: OnceLock::new(),
-                })
-            },
-            |index| Arc::clone(&state.execution_compilations[index]),
-        );
+        let artifact = existing.map_or(candidate, |index| {
+            Arc::clone(&state.execution_compilations[index])
+        });
         let expired = match retention {
             CompilationRetention::InMemory => {
                 if existing.is_some() {
@@ -500,6 +523,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_default_speed_cannot_mask_a_non_finite_speed() {
+        let store = CompiledJobStore::default();
+        let (mut source, targets) = inputs();
+        let compile = |job| {
+            store
+                .compile("server", &targets, job, CompilationRetention::InMemory)
+                .unwrap()
+        };
+        assert!(matches!(compile(source.clone()), JobCompilation::Ready(_)));
+        source.steps[0] = JobStep::single(
+            "left",
+            ControlGroupCommand::Gripper {
+                gripper_opening: 0.8,
+                max_joint_speed: Some(f64::NAN),
+            },
+        );
+        assert!(matches!(compile(source), JobCompilation::Rejected(_)));
+    }
+
+    #[test]
     fn identical_content_reuses_the_artifact_and_ignores_unreferenced_targets() {
         let instance = uuid::Uuid::new_v4().to_string();
         let store = CompiledJobStore::default();
@@ -543,6 +586,18 @@ mod tests {
         assert_ne!(
             changed.compilation.compilation_id,
             original.compilation.compilation_id
+        );
+        targets.remove("left");
+        let JobCompilation::Rejected(diagnostics) = store
+            .compile(&instance, &targets, source, CompilationRetention::InMemory)
+            .unwrap()
+        else {
+            panic!("a cached job must still reject a missing target");
+        };
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.control_group.as_deref() == Some("left"))
         );
     }
 
