@@ -1,5 +1,6 @@
 //! A client's connection to a robot session.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use hebbian_contracts::server_sent_events::ServerSentEventDecoder;
@@ -9,8 +10,8 @@ use hebbian_contracts::{
 use reqwest::{Method, StatusCode, Url};
 use tokio::sync::watch;
 
-use crate::authentication::ServerAuthentication;
 use crate::error::{Error, Result};
+use crate::robot_location::RobotEndpoint;
 use crate::transport::endpoint;
 use crate::{RuaClient, server::http::checked};
 
@@ -79,7 +80,7 @@ impl ConnectionSlot {
 /// Keeps one connection's live stream open until the server removes the client.
 struct LiveStream {
     http: reqwest::Client,
-    authentication: ServerAuthentication,
+    endpoint: Arc<RobotEndpoint>,
     url: Url,
 }
 
@@ -93,6 +94,7 @@ impl LiveStream {
     async fn run(&self, on_session: &mut impl FnMut(RobotSession)) -> LiveStreamEnd {
         let opened = async {
             let request = self
+                .endpoint
                 .authentication
                 .request(&self.http, Method::GET, self.url.clone())
                 .await?;
@@ -191,18 +193,18 @@ impl RuaClient {
         if let Some(session) = self.connection.held_session() {
             return Ok(session);
         }
-        let observations = self.reader.observations();
-        let authentication = observations.authentication.clone();
-        let http = authentication
+        let http = self
+            .endpoint
+            .authentication
             .configure(reqwest::Client::builder().read_timeout(LIVE_READ_TIMEOUT))
             .build()?;
-        let robot_url = observations.url.url().await?.to_owned();
+        let robot_url = self.endpoint.location.url().await?.to_owned();
         let connected = self.connect_to_robot_http(request).await?;
         let id = connected.connection_id;
         let stream = LiveStream {
             url: endpoint(&robot_url, &["session", "connections", id.as_str(), "live"])?,
             http,
-            authentication,
+            endpoint: Arc::clone(&self.endpoint),
         };
         self.connection
             .current
@@ -283,6 +285,6 @@ impl RuaClient {
     /// # Errors
     /// No single robot matches, or the API cannot be reached.
     pub async fn robot_url(&self) -> Result<String> {
-        Ok(self.reader.observations().url.url().await?.to_owned())
+        Ok(self.endpoint.location.url().await?.to_owned())
     }
 }

@@ -11,8 +11,7 @@ use hebbian_contracts::{
 };
 use tokio::sync::{broadcast, watch};
 
-use crate::authentication::ServerAuthentication;
-use crate::robot_location::RobotLocation;
+use crate::robot_location::RobotEndpoint;
 
 pub(crate) type DiagnosticReporter = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -323,22 +322,16 @@ impl Drop for EventReader {
 }
 
 pub(crate) struct Shared {
-    pub(crate) url: RobotLocation,
-    pub(crate) authentication: ServerAuthentication,
+    endpoint: Arc<RobotEndpoint>,
     inner: Mutex<Inner>,
     changed: watch::Sender<u64>,
     diagnostic_reporter: Option<DiagnosticReporter>,
 }
 
 impl Shared {
-    pub(crate) fn new(
-        url: RobotLocation,
-        run_after: Option<u64>,
-        authentication: ServerAuthentication,
-    ) -> Self {
+    pub(crate) fn new(endpoint: Arc<RobotEndpoint>, run_after: Option<u64>) -> Self {
         Self {
-            url,
-            authentication,
+            endpoint,
             inner: Mutex::new(Inner {
                 stream_updates: Some(StreamUpdates {
                     run: OnceLock::new(),
@@ -518,13 +511,14 @@ impl Shared {
     }
 
     async fn serve(&self) -> Result<Infallible, StreamFailure> {
-        let client = self
+        let endpoint = &self.endpoint;
+        let client = endpoint
             .authentication
             .configure(reqwest::Client::builder().read_timeout(EVENT_READ_TIMEOUT))
             .build()
             .map_err(|error| StreamFailure::new(StreamFailureReason::RequestPreparation, &error))?;
         let robot_url =
-            self.url.url().await.map_err(|error| {
+            endpoint.location.url().await.map_err(|error| {
                 StreamFailure::new(StreamFailureReason::RequestPreparation, &error)
             })?;
         let mut url = crate::transport::endpoint(robot_url, &["events"])
@@ -533,7 +527,7 @@ impl Shared {
         url.set_fragment(None);
         'snapshot: loop {
             let (cursor, run_cursor) = self.read(Inner::replay_cursors);
-            let mut request = self
+            let mut request = endpoint
                 .authentication
                 .request(&client, reqwest::Method::GET, url.clone())
                 .await

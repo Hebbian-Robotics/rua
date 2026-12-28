@@ -239,7 +239,9 @@ in browsers and Node.js with Promises and `AbortSignal`.
 Each client shares one resumable reader for live observations. The
 [TypeScript lifecycle](../typescript-client/src/server-lifecycle.ts) and
 [Rust reader](../sdk/src/connection.rs) own retries, replay cursors and cache
-invalidation. HTTP calls work without a reader. See [SDK recovery](reference.md#sdk-recovery-behavior).
+invalidation. The Rust client, session and event reader share robot selection and
+authentication independently of the observation cache. HTTP calls work without a
+reader. See [SDK recovery](reference.md#sdk-recovery-behavior).
 
 Keep the server independent of SDKs and model providers. The
 [Python adapters](../hebbian_rua/client/llm/) and

@@ -58,15 +58,15 @@ impl RuaClient {
         body: Option<&(impl Serialize + ?Sized)>,
         query: &[(&str, Option<&str>)],
     ) -> Result<Response> {
-        let shared = self.reader.observations();
-        let mut url = endpoint(shared.url.url().await?, segments)?;
+        let mut url = endpoint(self.endpoint.location.url().await?, segments)?;
         url.set_query(None);
         for &(key, value) in query {
             if let Some(value) = value {
                 url.query_pairs_mut().append_pair(key, value);
             }
         }
-        let request = shared
+        let request = self
+            .endpoint
             .authentication
             .request(&self.http, method, url)
             .await?;

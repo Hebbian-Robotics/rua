@@ -24,7 +24,7 @@ use crate::connection::{
     DiagnosticReporter, EVENT_STREAM_CLOSED, EventReader, HandshakeError, RunUpdate, Shared,
 };
 use crate::error::{Error, Result};
-use crate::robot_location::RobotLocation;
+use crate::robot_location::{RobotEndpoint, RobotLocation};
 use crate::session::ConnectionSlot;
 
 /// The robot ID a synchronous open needs. Aliases need an API lookup.
@@ -99,6 +99,7 @@ pub struct CommandOptions {
 #[derive(Clone)]
 pub struct RuaClient {
     pub(crate) reader: Arc<EventReader>,
+    pub(crate) endpoint: Arc<RobotEndpoint>,
     http: reqwest::Client,
     tracked_jobs: Option<Arc<Mutex<BTreeSet<String>>>>,
     pub(crate) connection: Arc<ConnectionSlot>,
@@ -649,14 +650,18 @@ impl RuaClient {
         authentication: ServerAuthentication,
         diagnostic_reporter: Option<DiagnosticReporter>,
     ) -> Result<Self> {
-        let server = location;
         let http = authentication
             .configure(reqwest::Client::builder().timeout(REPLY_TIMEOUT))
             .build()?;
-        let shared = Shared::new(server, run_after, authentication)
+        let endpoint = Arc::new(RobotEndpoint {
+            location,
+            authentication,
+        });
+        let shared = Shared::new(Arc::clone(&endpoint), run_after)
             .with_diagnostic_reporter(diagnostic_reporter);
         Ok(Self {
             reader: Arc::new(EventReader::new(shared)),
+            endpoint,
             http,
             tracked_jobs: None,
             connection: Arc::default(),
@@ -677,7 +682,7 @@ impl RuaClient {
         // outage. Finding it shares CONNECT_TIMEOUT with the handshake, and a refused
         // connection fails at once.
         let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
-        let found = tokio::time::timeout_at(deadline, self.reader.observations().url.url())
+        let found = tokio::time::timeout_at(deadline, self.endpoint.location.url())
             .await
             .map_err(|_| Error::Timeout("finding the robot"))?;
         found?;
@@ -687,12 +692,12 @@ impl RuaClient {
             stream.wait_for(crate::connection::Inner::handshake_result),
         )
         .await
-        .map_err(|_| Error::Connection(format!("no connection to {}", stream.url)))?;
+        .map_err(|_| Error::Connection(format!("no connection to {}", self.endpoint.location)))?;
         connected.map_err(|error| match error {
             HandshakeError::Closed => Error::Connection(EVENT_STREAM_CLOSED.into()),
             HandshakeError::Refused(error) => Error::Connection(format!(
                 "no server answered at {}: {error}. Check that `serve` is running and the server URL and port are right",
-                stream.url
+                self.endpoint.location
             )),
         })
     }
@@ -703,7 +708,7 @@ impl RuaClient {
     /// [`Error::Timeout`] when no state arrives or [`Error::Connection`] when the event stream is closed.
     pub async fn state(&self) -> Result<RobotState> {
         tokio::time::timeout(CONNECT_TIMEOUT, async {
-            self.reader.observations().url.url().await?;
+            self.endpoint.location.url().await?;
             self.wait_for_live_state(|_| true).await
         })
         .await
@@ -1024,7 +1029,7 @@ impl RuaClient {
             () = stream.wait_for_continuous_disconnect(DISCONNECT_PATIENCE) => {
                 return Err(Error::Connection(format!(
                     "{} has been unreachable for too long",
-                    stream.url
+                    self.endpoint.location
                 )));
             }
         };

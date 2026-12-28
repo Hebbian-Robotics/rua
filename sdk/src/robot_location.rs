@@ -5,7 +5,14 @@ use std::fmt;
 use tokio::sync::OnceCell;
 
 use crate::api::{RobotSelector, RuaApi};
+use crate::authentication::ServerAuthentication;
 use crate::error::Result;
+
+/// Robot selection and credentials shared by every client transport.
+pub(crate) struct RobotEndpoint {
+    pub(crate) location: RobotLocation,
+    pub(crate) authentication: ServerAuthentication,
+}
 
 /// The robot URL a client uses. It is known up front for a robot ID. For an
 /// alias or the API's only robot, it is found through the API on first use, so
