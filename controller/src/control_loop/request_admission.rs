@@ -14,6 +14,7 @@ use hebbian_contracts::{
     Command, CommandRecord, ControlGroupRecord, CornerPlan, JawAngle, JointSpeed, RejectionReason,
     TraceContext,
 };
+use hebbian_robot_geometry::self_collision::StationaryDrift;
 
 // INVARIANT: The control loop owns ControlGroupCore mutation and applies requests from the inbox.
 pub(super) fn apply_control_group_request(
@@ -110,13 +111,14 @@ struct ClearanceWork {
 
 #[derive(Clone, Copy)]
 struct CheckedClearance<'a> {
+    drift: StationaryDrift,
     members: &'a [ClearanceMember],
     participant_count: usize,
 }
 
 pub(super) struct GroupClearanceWorker {
     work: std::sync::mpsc::SyncSender<ClearanceWork>,
-    checked: Receiver<(ClearanceWork, Result<(), Rejection>)>,
+    checked: Receiver<(ClearanceWork, Result<StationaryDrift, Rejection>)>,
     pending_control_groups: Option<Vec<String>>,
 }
 
@@ -425,7 +427,7 @@ impl GroupClearanceWorker {
     fn commit<'a>(
         &mut self,
         work: ClearanceWork,
-        checked: Result<(), Rejection>,
+        checked: Result<StationaryDrift, Rejection>,
         cores: impl FnOnce() -> BTreeMap<&'a str, &'a mut ControlGroupCore>,
     ) {
         let valid = self
@@ -441,7 +443,7 @@ impl GroupClearanceWorker {
                 reply,
             } => {
                 let result = if valid {
-                    checked.and_then(|()| {
+                    checked.and_then(|drift| {
                         admit_action_step(
                             cores(),
                             actions,
@@ -449,6 +451,7 @@ impl GroupClearanceWorker {
                             now,
                             work.trace_context.as_ref(),
                             Some(CheckedClearance {
+                                drift,
                                 members: &work.members,
                                 participant_count: work.participant_count,
                             }),
@@ -477,7 +480,7 @@ impl GroupClearanceWorker {
                 reply,
             } => {
                 let result = if valid {
-                    checked.and_then(|()| {
+                    checked.and_then(|drift| {
                         admit_checked_direct_move(
                             cores(),
                             &control_group,
@@ -489,6 +492,7 @@ impl GroupClearanceWorker {
                             now,
                             work.trace_context.as_ref(),
                             CheckedClearance {
+                                drift,
                                 members: &work.members,
                                 participant_count: work.participant_count,
                             },
@@ -848,14 +852,21 @@ fn single_arm_clearance_sections(
     (!sections.is_empty()).then_some(sections)
 }
 
+// WHY: One nominal 12-bit encoder tick. The worker can narrow this
+// allowance to a total across joints or require an unchanged snapshot.
+const SIBLING_DRIFT: StationaryDrift = StationaryDrift::PerJoint(std::f64::consts::TAU / 4096.0);
+
 fn check_single_arm_clearance(
     members: &[ClearanceMember],
     section_count: usize,
     continuous: Option<&ContinuousCheck>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<StationaryDrift> {
     use crate::self_collision::INTER_GROUP_PENETRATION_METERS;
-    use hebbian_robot_geometry::self_collision::{SweptBody, swept_inter_body_clearance};
+    use hebbian_robot_geometry::self_collision::{
+        SweptBody, swept_inter_body_clearance_with_drift,
+    };
 
+    let mut drift = SIBLING_DRIFT;
     let (sections, siblings) = members.split_at(section_count);
     let obstacles = siblings
         .iter()
@@ -893,7 +904,7 @@ fn check_single_arm_clearance(
         let hit = if let Some((path, reference)) = &mut curve {
             let (start, end) = path.section_bounds(index);
             let bounds = path.section_joint_travel_bounds(index)?;
-            hebbian_robot_geometry::self_collision::sampled_stationary_clearance(
+            hebbian_robot_geometry::self_collision::sampled_stationary_clearance_with_drift(
                 &moving,
                 &obstacles,
                 INTER_GROUP_PENETRATION_METERS,
@@ -902,9 +913,15 @@ fn check_single_arm_clearance(
                     path.sample(start + fraction * (end - start), reference);
                     joints.copy_from_slice(&reference.positions);
                 },
+                &mut drift,
             )?
         } else {
-            swept_inter_body_clearance(&moving, &obstacles, INTER_GROUP_PENETRATION_METERS)?
+            swept_inter_body_clearance_with_drift(
+                &moving,
+                &obstacles,
+                INTER_GROUP_PENETRATION_METERS,
+                &mut drift,
+            )?
         };
         if let Some(hit) = hit {
             let [first_link, second_link] = hit.links;
@@ -916,16 +933,17 @@ fn check_single_arm_clearance(
             );
         }
     }
-    Ok(())
+    Ok(drift)
 }
 
 fn check_group_clearance(
     members: &[ClearanceMember],
     participant_count: usize,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<StationaryDrift> {
     use crate::self_collision::INTER_GROUP_PENETRATION_METERS;
-    use hebbian_robot_geometry::self_collision::{SweptBody, grouped_clearance};
+    use hebbian_robot_geometry::self_collision::{SweptBody, grouped_clearance_with_drift};
 
+    let mut drift = SIBLING_DRIFT;
     let bodies = members
         .iter()
         .map(|member| SweptBody {
@@ -935,9 +953,12 @@ fn check_group_clearance(
             surface_floor: member.geometry.guard.surface_floor,
         })
         .collect::<Vec<_>>();
-    if let Some(hit) =
-        grouped_clearance(&bodies, participant_count, INTER_GROUP_PENETRATION_METERS)?
-    {
+    if let Some(hit) = grouped_clearance_with_drift(
+        &bodies,
+        participant_count,
+        INTER_GROUP_PENETRATION_METERS,
+        &mut drift,
+    )? {
         let [first, second] = hit.bodies;
         let [first_link, second_link] = hit.links;
         let stationary = if second >= participant_count {
@@ -951,7 +972,7 @@ fn check_group_clearance(
             members[second].control_group
         );
     }
-    Ok(())
+    Ok(drift)
 }
 
 fn invalid_step(detail: String) -> Rejection {
@@ -1110,25 +1131,23 @@ fn check_prepared_clearance(
     participant_count: usize,
     grouped: bool,
 ) -> Result<(), Rejection> {
-    // WHY: Allow one nominal 12-bit encoder tick only on stationary siblings.
-    const MAX_SIBLING_JOINT_DRIFT: f64 = std::f64::consts::TAU / 4096.0;
     let checked = checked
         .filter(|checked| {
             checked.participant_count == participant_count
                 && checked.members.len() >= participant_count
         })
-        .ok_or_else(|| invalid_step("Missing grouped clearance result".into()))?
-        .members;
-    for (index, before) in checked.iter().enumerate() {
+        .ok_or_else(|| invalid_step("Missing grouped clearance result".into()))?;
+    for (index, before) in checked.members.iter().enumerate() {
         let same_joints = |previous: &[f64], measured: &[f64]| {
-            previous.len() == measured.len()
-                && previous.iter().zip(measured).all(|(previous, measured)| {
-                    if index < participant_count {
-                        previous.to_bits() == measured.to_bits()
-                    } else {
-                        (previous - measured).abs() <= MAX_SIBLING_JOINT_DRIFT
-                    }
-                })
+            if index < participant_count {
+                previous.len() == measured.len()
+                    && previous
+                        .iter()
+                        .zip(measured)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+            } else {
+                checked.drift.covers(previous, measured)
+            }
         };
         let matches = members.get(index).is_some_and(|current| {
             before.control_group == current.control_group
@@ -1154,7 +1173,7 @@ fn check_prepared_clearance(
             return Err(invalid_step(detail));
         }
     }
-    if let Some(new) = members.get(checked.len()) {
+    if let Some(new) = members.get(checked.members.len()) {
         return Err(invalid_step(format!(
             "Stationary control group {} was not checked during clearance preparation",
             new.control_group
@@ -2898,6 +2917,268 @@ mod tests {
                     direct,
                     true,
                 );
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Route {
+        Direct,
+        Continuous,
+        Step,
+        Group,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Update {
+        Pose,
+        Stale,
+        LostJaw,
+        Cancel,
+    }
+
+    fn drift_fixture(
+        route: Route,
+        offset: f64,
+        jaw: bool,
+    ) -> (
+        ControlGroupCore,
+        ControlGroupCore,
+        ControlGroupCore,
+        ControlGroupMove,
+    ) {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::{Isometry3, Vector3};
+        let target = 0.8 * offset.signum();
+        let geometry = |base| CollisionParticipant {
+            guard: synthetic_sibling_guard(),
+            base,
+            gripper_angle: None,
+        };
+        let mut left = holding_core();
+        left.continuous_settings = Some((curve_limits(), 0.04));
+        left.group_collision = Some(geometry(Isometry3::identity()));
+        let mut right = holding_core();
+        let mut sibling = if jaw { gripper_core() } else { core() };
+        // WHY: Align the tip (or jaw) with the moving tip at the end of
+        // travel. Mirroring the layout reverses the dangerous drift sign.
+        sibling.group_collision = Some(CollisionParticipant {
+            guard: if jaw {
+                synthetic_jaw_guard()
+            } else {
+                synthetic_sibling_guard()
+            },
+            gripper_angle: jaw.then_some(0.0),
+            base: Isometry3::rotation(Vector3::z() * target)
+                * Isometry3::translation(if jaw { -0.16 } else { 0.0 }, offset, 0.0),
+        });
+        if matches!(route, Route::Group) {
+            right.group_collision = Some(geometry(Isometry3::translation(3.0, 0.0, 0.0)));
+        }
+        let mut movement = part("left", [target, 0.0]);
+        if matches!(route, Route::Continuous) {
+            let mut first = part("left", [target * 0.5, 0.0]).plan.segments.remove(0);
+            first.pass_through = Some(hebbian_contracts::PassThrough {
+                gripper_angle: None,
+            });
+            movement.plan.segments[0].corners[0] = first.corners[1].clone();
+            movement.plan.segments.insert(0, first);
+        }
+        (left, right, sibling, movement)
+    }
+
+    fn drift_case(
+        route: Route,
+        offset: f64,
+        ticks: &[f64],
+        update: Update,
+        collision: bool,
+        accepted: bool,
+    ) {
+        let (mut left, mut right, mut sibling, movement) =
+            drift_fixture(route, offset, ticks.len() == 3);
+        let now = Now::current();
+        sibling.observe(now, &[0.0, 0.0], None, None);
+        let mut worker = GroupClearanceWorker::new();
+        let (reply, answer) = channel();
+        let (group_reply, group_answer) = channel();
+        let mut cores = BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]);
+        let grouped = matches!(route, Route::Group);
+        let direct = matches!(route, Route::Direct | Route::Continuous);
+        if direct {
+            worker.apply_direct_move(
+                "left".into(),
+                Command::Move {
+                    label: "direct".into(),
+                    plan: movement.plan,
+                    joint_speed: movement.joint_speed,
+                    path_limited: None,
+                    pose_limited: None,
+                },
+                0,
+                None,
+                now,
+                CommandReply::Blocking(reply),
+                cores,
+            );
+        } else {
+            let mut actions = vec![PreparedControlGroupAction::from_group_move("go", movement)];
+            if grouped {
+                cores.insert("right", &mut right);
+                actions.push(PreparedControlGroupAction::from_group_move(
+                    "go",
+                    part("right", [0.4, 0.0]),
+                ));
+            }
+            worker.apply(
+                GroupRequest::ActionStep {
+                    fencing_tokens: actions
+                        .iter()
+                        .map(|a| (a.control_group().to_owned(), 0))
+                        .collect(),
+                    actions,
+                    trace_context: None,
+                    now,
+                    reply: CommandReply::Blocking(group_reply),
+                },
+                cores,
+            );
+        }
+        let (mut work, result) = worker
+            .checked
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(result.is_ok(), "{route:?} {offset} {result:?}");
+        let pose: Vec<_> = ticks
+            .iter()
+            .map(|ticks| ticks * std::f64::consts::TAU / 4096.0)
+            .collect();
+        verify_drift_geometry(&mut work, &pose, grouped, collision);
+        let mut sampled = Now::current();
+        sibling.group_collision.as_mut().unwrap().gripper_angle = pose.get(2).copied();
+        match update {
+            Update::Pose => {}
+            Update::LostJaw => sibling.group_collision.as_mut().unwrap().gripper_angle = None,
+            Update::Stale => sampled.instant -= std::time::Duration::from_secs(1),
+            Update::Cancel => worker.invalidate(Some("left")),
+        }
+        sibling.observe(sampled, &pose[..2], None, None);
+        worker.commit(work, result, || {
+            BTreeMap::from([
+                ("left", &mut left),
+                ("right", &mut right),
+                ("sibling", &mut sibling),
+            ])
+        });
+        let outcome = if direct {
+            answer.recv().unwrap().map(|_| ())
+        } else {
+            group_answer.recv().unwrap().map(|_| ())
+        };
+        assert_eq!(
+            outcome.is_ok(),
+            accepted,
+            "{route:?} {offset} {ticks:?} {update:?} {outcome:?}"
+        );
+        if let Err(error) = outcome {
+            if matches!(update, Update::Cancel) {
+                assert_eq!(error.reason, RejectionReason::ControlGroupBusy);
+            } else {
+                assert_eq!(error.reason, RejectionReason::InvalidTarget);
+                assert!(error.detail.contains("sibling"));
+            }
+        }
+        assert_eq!(left.next_job().is_some(), accepted);
+        assert_eq!(right.next_job().is_some(), accepted && grouped);
+        assert!(sibling.next_job().is_none());
+    }
+
+    fn verify_drift_geometry(
+        work: &mut ClearanceWork,
+        pose: &[f64],
+        grouped: bool,
+        collision: bool,
+    ) {
+        let count = work.participant_count;
+        let end = if grouped { 0 } else { count - 1 };
+        let original = work.members[count].start.clone();
+        // WHY: Independently check the actual endpoint and re-run the
+        // sweep on the new reading, then commit the original snapshot.
+        for (joints, hit) in [(pose, collision), (original.as_slice(), false)] {
+            let members = &mut work.members;
+            members[count].start.copy_from_slice(joints);
+            members[count].end.copy_from_slice(joints);
+            let scene = [
+                members[end].geometry.body(&members[end].end),
+                members[count].geometry.body(joints),
+            ];
+            assert_eq!(
+                hebbian_robot_geometry::self_collision::scene_collision(&scene, 0.003)
+                    .unwrap()
+                    .is_some(),
+                hit,
+                "{joints:?}"
+            );
+            let sweep = if grouped {
+                check_group_clearance(members, count)
+            } else {
+                check_single_arm_clearance(members, count, work.continuous.as_ref())
+            };
+            assert_eq!(sweep.is_err(), hit, "{joints:?} {sweep:?}");
+        }
+    }
+
+    #[test]
+    fn tick_crosses_clearance_boundary() {
+        for route in [Route::Direct, Route::Continuous, Route::Step, Route::Group] {
+            for sign in [1.0, -1.0] {
+                drift_case(
+                    route,
+                    sign * 0.078,
+                    &[0.0, -sign],
+                    Update::Pose,
+                    false,
+                    true,
+                );
+                drift_case(
+                    route,
+                    sign * 0.0772,
+                    &[0.0, -sign],
+                    Update::Pose,
+                    true,
+                    false,
+                );
+                drift_case(route, sign * 0.0772, &[0.0, 0.0], Update::Pose, false, true);
+            }
+        }
+    }
+
+    #[test]
+    fn tick_drift_includes_all_joints_and_the_jaw() {
+        for route in [Route::Direct, Route::Continuous, Route::Step, Route::Group] {
+            // WHY: A single tick is clear here, but two ticks together are not.
+            drift_case(route, 0.0777, &[-0.5, -0.5], Update::Pose, false, true);
+            drift_case(route, 0.0777, &[-1.0, 0.0], Update::Pose, false, true);
+            drift_case(route, 0.0777, &[-1.0, -1.0], Update::Pose, true, false);
+            drift_case(route, 0.0671, &[0.0, 0.0, -1.0], Update::Pose, true, false);
+            drift_case(
+                route,
+                0.06855,
+                &[-1.0, -1.0, -1.0],
+                Update::Pose,
+                true,
+                false,
+            );
+            drift_case(route, 0.5, &[-1.0, 1.0, -1.0], Update::Pose, false, true);
+            drift_case(route, 0.5, &[0.0, 0.0, 1.01], Update::Pose, false, false);
+        }
+    }
+
+    #[test]
+    fn tick_allowance_does_not_override_stale_feedback_or_cancellation() {
+        for route in [Route::Direct, Route::Continuous, Route::Step, Route::Group] {
+            for update in [Update::Stale, Update::LostJaw, Update::Cancel] {
+                drift_case(route, 0.5, &[0.0, -1.0, 0.0], update, false, false);
             }
         }
     }

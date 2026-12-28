@@ -4,6 +4,29 @@ use super::{
 };
 use anyhow::ensure;
 
+// ROBOT-SAFETY: Start with independent joint errors, then narrow the
+// accepted set if a close pass needs a smaller bound. A single allowance
+// is shared by every pair and section of one admission.
+#[derive(Clone, Copy, Debug)]
+pub enum StationaryDrift {
+    PerJoint(f64),
+    Total(f64),
+    Exact,
+}
+
+impl StationaryDrift {
+    #[must_use]
+    pub fn covers(self, previous: &[f64], measured: &[f64]) -> bool {
+        let mut errors = previous.iter().zip(measured).map(|(a, b)| (a - b).abs());
+        previous.len() == measured.len()
+            && match self {
+                Self::PerJoint(limit) => errors.all(|delta| delta <= limit),
+                Self::Total(limit) => errors.sum::<f64>() <= limit,
+                Self::Exact => previous == measured,
+            }
+    }
+}
+
 pub struct SweptBody<'a> {
     pub start: CollisionBody<'a>,
     pub end: &'a [f64],
@@ -108,6 +131,37 @@ impl Sweep<'_> {
     ) -> anyhow::Result<bool> {
         self.clear([0.5; 3], [0.5; 3], SWEEP_DEPTH_LIMIT, &mut clears)
     }
+
+    fn verify_with_drift(
+        &mut self,
+        drift: &mut StationaryDrift,
+        hull: &Hull,
+        mut clears: impl FnMut([f64; 3], f64) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<bool> {
+        // ROBOT-SAFETY: Each point moves at most sum(reach_i * |delta_i|),
+        // including the jaw. This uncertainty never shrinks on subdivision.
+        // Retrying a smaller domain spends the same interval budget.
+        loop {
+            let reaches = hull.joint_reach.iter().flatten().copied();
+            let (margin, narrower) = match *drift {
+                StationaryDrift::PerJoint(limit) => {
+                    (limit * reaches.sum::<f64>(), StationaryDrift::Total(limit))
+                }
+                StationaryDrift::Total(limit) => {
+                    (limit * reaches.fold(0.0, f64::max), StationaryDrift::Exact)
+                }
+                StationaryDrift::Exact => return self.verify(clears),
+            };
+            ensure!(
+                margin.is_finite() && margin >= 0.0,
+                "Invalid stationary drift bound"
+            );
+            if self.verify(|centre, travel| clears(centre, travel + margin))? {
+                return Ok(true);
+            }
+            *drift = narrower;
+        }
+    }
 }
 
 fn validate_swept_bodies(
@@ -140,12 +194,13 @@ fn check_swept_hulls<'a>(
     second_body: &SweptBody<'a>,
     second: &Hull,
     travel: [f64; 3],
+    drift: &mut StationaryDrift,
     tolerance: f64,
     budget: &mut usize,
 ) -> anyhow::Result<Option<CollisionHit<'a>>> {
     let same_body = first_index == second_index;
     let mut sweep = Sweep { travel, budget };
-    let clear = sweep.verify(|[progress, jaw, other_jaw], travel| {
+    let clear = sweep.verify_with_drift(drift, second, |[progress, jaw, other_jaw], travel| {
         let first_pose = first_body.place(first, progress, jaw)?;
         let second_pose =
             second_body.place(second, progress, if same_body { jaw } else { other_jaw })?;
@@ -171,6 +226,7 @@ fn check_inter_body_swept_pair<'a>(
     second_index: usize,
     second_body: &SweptBody<'a>,
     inter_body_tolerance: f64,
+    drift: &mut StationaryDrift,
     budget: &mut usize,
 ) -> anyhow::Result<Option<CollisionHit<'a>>> {
     for first in &first_body.start.model.hulls {
@@ -185,6 +241,7 @@ fn check_inter_body_swept_pair<'a>(
                 second_body,
                 second,
                 [progress + other_progress, jaw, other_jaw],
+                drift,
                 inter_body_tolerance,
                 budget,
             )? {
@@ -202,6 +259,20 @@ pub fn swept_inter_body_clearance<'a>(
     obstacles: &[SweptBody<'a>],
     inter_body_tolerance: f64,
 ) -> anyhow::Result<Option<CollisionHit<'a>>> {
+    swept_inter_body_clearance_with_drift(
+        moving,
+        obstacles,
+        inter_body_tolerance,
+        &mut StationaryDrift::Exact,
+    )
+}
+
+pub fn swept_inter_body_clearance_with_drift<'a>(
+    moving: &SweptBody<'a>,
+    obstacles: &[SweptBody<'a>],
+    inter_body_tolerance: f64,
+    drift: &mut StationaryDrift,
+) -> anyhow::Result<Option<CollisionHit<'a>>> {
     validate_swept_bodies(std::slice::from_ref(moving), inter_body_tolerance)?;
     validate_swept_bodies(obstacles, inter_body_tolerance)?;
     let mut budget = SWEEP_INTERVAL_BUDGET;
@@ -212,6 +283,7 @@ pub fn swept_inter_body_clearance<'a>(
             obstacle_index + 1,
             obstacle,
             inter_body_tolerance,
+            drift,
             &mut budget,
         )? {
             return Ok(Some(hit));
@@ -228,7 +300,25 @@ pub fn sampled_stationary_clearance<'a>(
     obstacles: &[SweptBody<'a>],
     tolerance: f64,
     bounds: &[f64],
+    sample: impl FnMut(f64, &mut [f64]),
+) -> anyhow::Result<Option<CollisionHit<'a>>> {
+    sampled_stationary_clearance_with_drift(
+        moving,
+        obstacles,
+        tolerance,
+        bounds,
+        sample,
+        &mut StationaryDrift::Exact,
+    )
+}
+
+pub fn sampled_stationary_clearance_with_drift<'a>(
+    moving: &SweptBody<'a>,
+    obstacles: &[SweptBody<'a>],
+    tolerance: f64,
+    bounds: &[f64],
     mut sample: impl FnMut(f64, &mut [f64]),
+    drift: &mut StationaryDrift,
 ) -> anyhow::Result<Option<CollisionHit<'a>>> {
     validate_swept_bodies(std::slice::from_ref(moving), tolerance)?;
     validate_swept_bodies(obstacles, tolerance)?;
@@ -264,7 +354,7 @@ pub fn sampled_stationary_clearance<'a>(
                     travel,
                     budget: &mut budget,
                 };
-                if !sweep.verify(|[progress, jaw, _], bound| {
+                if !sweep.verify_with_drift(drift, second, |[progress, jaw, _], bound| {
                     sample(progress, &mut joints[..count]);
                     if moving.independent_jaw {
                         let start = moving.start.joints[count];
@@ -295,6 +385,20 @@ pub fn grouped_clearance<'a>(
     bodies: &[SweptBody<'a>],
     participant_count: usize,
     inter_body_tolerance: f64,
+) -> anyhow::Result<Option<CollisionHit<'a>>> {
+    grouped_clearance_with_drift(
+        bodies,
+        participant_count,
+        inter_body_tolerance,
+        &mut StationaryDrift::Exact,
+    )
+}
+
+pub fn grouped_clearance_with_drift<'a>(
+    bodies: &[SweptBody<'a>],
+    participant_count: usize,
+    inter_body_tolerance: f64,
+    drift: &mut StationaryDrift,
 ) -> anyhow::Result<Option<CollisionHit<'a>>> {
     ensure!(
         participant_count <= bodies.len(),
@@ -331,12 +435,14 @@ pub fn grouped_clearance<'a>(
                 body,
                 &model.hulls[pair.second],
                 [progress, jaw, 0.0],
+                &mut StationaryDrift::Exact,
                 model.penetration_tolerance_meters,
                 &mut budget,
             )? {
                 return Ok(Some(hit));
             }
         }
+        let mut peer_drift = StationaryDrift::Exact;
         for (other_index, other) in bodies.iter().enumerate().skip(index + 1) {
             if let Some(hit) = check_inter_body_swept_pair(
                 index,
@@ -344,6 +450,11 @@ pub fn grouped_clearance<'a>(
                 other_index,
                 other,
                 inter_body_tolerance,
+                if other_index >= participant_count {
+                    drift
+                } else {
+                    &mut peer_drift
+                },
                 &mut budget,
             )? {
                 return Ok(Some(hit));

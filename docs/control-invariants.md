@@ -69,8 +69,12 @@ when a joint reverses. Rehome checks travel across the opening range from the
 measured jaw angle to the requested release because release can stop short.
 With a valid stationary sibling, a configured, modeled moving jaw requires
 finite feedback for planned moves and IK previews.
-Single-group and direct move admission revalidates the checked stationary
-siblings before committing. Siblings that are moving, busy, or missing fresh
+Before committing a direct move or an action step, the controller rechecks
+stationary feedback against the range verified by the clearance worker.
+The worker bounds drift for every joint, including the jaw. It allows up to
+one 12-bit encoder tick per joint when clearance permits. For close passes it
+can limit the sum of absolute changes per sibling to one tick or require an
+unchanged pose. Siblings that are moving, busy, or missing fresh
 valid feedback are skipped. Mounts share one chassis frame, so its rigid motion
 leaves relative clearances unchanged.
 
