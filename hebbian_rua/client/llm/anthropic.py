@@ -19,7 +19,7 @@ from anthropic.types.beta import (
 from anthropic.types.content_block_param import ContentBlockParam
 from pydantic import TypeAdapter
 
-from hebbian_rua.client.llm.recovery import capture_when_ready
+from hebbian_rua.client.llm.recovery import observe_when_ready
 from hebbian_rua.client.llm.robot_tools import RobotTools
 from hebbian_rua.client.llm.tool_turn import (
     ModelObservation,
@@ -55,11 +55,9 @@ class AnthropicRobotTools:
     async def observe(
         self, *, wait_for_recovery: bool = False
     ) -> ModelObservation[MessageParam]:
-        if wait_for_recovery:
-            captured, _ = await capture_when_ready(self.robot)
-            observation = captured.observation
-        else:
-            observation = await self.robot.observe()
+        observation = await observe_when_ready(
+            self.robot, wait_for_recovery=wait_for_recovery
+        )
         return ModelObservation(
             _image_message(observation.text, observation.cameras), observation.revisions
         )
@@ -127,11 +125,9 @@ class AnthropicThreadRobotTools:
     async def observe(
         self, *, wait_for_recovery: bool = False
     ) -> ModelObservation[BetaMessageParam]:
-        if wait_for_recovery:
-            captured, _ = await capture_when_ready(self.robot)
-            observation = captured.observation
-        else:
-            observation = await self.robot.observe()
+        observation = await observe_when_ready(
+            self.robot, wait_for_recovery=wait_for_recovery
+        )
         message: BetaMessageParam = {
             "role": "user",
             "content": _observation_blocks(observation.text, observation.cameras),

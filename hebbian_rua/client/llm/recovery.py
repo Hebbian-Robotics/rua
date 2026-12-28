@@ -15,6 +15,7 @@ from hebbian_rua.client.llm.robot_tools import (
 from hebbian_rua.client.llm.robot_tools import (
     ControlGroupRecoveryEnded as ControlGroupRecoveryEnded,
 )
+from hebbian_rua.client.llm.types import RobotObservation
 from hebbian_rua.client.rua_client import RuaClient
 
 CONTROL_GROUP_INTERLOCKS = frozenset(
@@ -74,3 +75,13 @@ async def capture_when_ready(
         # INVARIANT: Ignore captures already superseded by the live state feed.
         if latest.revision <= captured_revision:
             return captured, captured_revision
+
+
+async def observe_when_ready(
+    robot: RobotTools, *, wait_for_recovery: bool = False
+) -> RobotObservation:
+    """Return an immediate observation, or wait for recovery and return a fresh one."""
+    if wait_for_recovery:
+        captured, _ = await capture_when_ready(robot)
+        return captured.observation
+    return await robot.observe()
