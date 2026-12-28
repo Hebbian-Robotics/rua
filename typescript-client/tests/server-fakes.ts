@@ -48,6 +48,7 @@ interface ControlGroupOptions {
   sampledAt?: number | null;
   activeCommandId?: string;
   lastCommandId?: string;
+  gripperOpening?: number | null;
   revision?: number;
 }
 
@@ -68,7 +69,7 @@ function controlGroupState(options: ControlGroupOptions) {
     commanded_joints: null,
     controller: "ik",
     fault: null,
-    gripper_opening: null,
+    gripper_opening: options.gripperOpening ?? null,
     last_command: options.lastCommandId
       ? commandRecord(options.lastCommandId, 2)
       : null,
