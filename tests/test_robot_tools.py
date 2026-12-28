@@ -17,7 +17,7 @@ from hebbian_rua.client.llm.tool_catalog import (
 from hebbian_rua.client.llm.types import RobotToolCall, RobotToolResult, RobotToolSpec
 from hebbian_rua.client.rua_client import RuaClient
 from tests.fixture_server import CONTROL_GROUP
-from tests.fixture_server_http import scripted_http_server
+from tests.fixture_server_http import command_record, scripted_http_server
 
 # CONSTRAINT: The JSON Schema keywords the tools use today, all accepted by the Anthropic,
 # OpenAI and Gemini APIs. A new keyword fails here, so someone checks it against
@@ -185,7 +185,7 @@ def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) 
 
 
 @pytest.mark.parametrize(
-    ("failure", "interrupted"),
+    ("failure", "interrupted", "completed_record"),
     [
         (
             {
@@ -194,12 +194,14 @@ def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) 
                 "detail": "No dispatch receipt",
             },
             True,
+            False,
         ),
         (
             {"stage": "authority", "step": 0, "detail": "Authority was lost"},
             True,
+            True,
         ),
-        ({"stage": "runtime", "step": 0, "detail": "Runtime stopped"}, True),
+        ({"stage": "runtime", "step": 0, "detail": "Runtime stopped"}, True, False),
         (
             {
                 "stage": "admission",
@@ -208,13 +210,31 @@ def test_custom_description_is_scoped_to_one_model_tool_view(robot: RobotTools) 
                 "detail": "The control group is busy",
             },
             False,
+            False,
         ),
     ],
-    ids=("uncertain-admission", "authority-loss", "runtime-failure", "real-refusal"),
+    ids=(
+        "uncertain-admission",
+        "authority-loss-with-completed-record",
+        "runtime-failure",
+        "real-refusal",
+    ),
 )
 def test_rehome_preserves_terminal_job_failures(
-    failure: dict[str, object], interrupted: bool
+    failure: dict[str, object], interrupted: bool, completed_record: bool
 ) -> None:
+    steps = (
+        [
+            [
+                {
+                    "control_group": CONTROL_GROUP,
+                    "record": command_record("rehome-command", "2000000000"),
+                }
+            ]
+        ]
+        if completed_record
+        else []
+    )
     run = {
         "continuation": None,
         "id": "scripted-job-run",
@@ -222,7 +242,7 @@ def test_rehome_preserves_terminal_job_failures(
         "control_groups": [CONTROL_GROUP],
         "requested_steps": [{"control_groups": {CONTROL_GROUP: {"kind": "rehome"}}}],
         "phase": {"state": "stopped", "failure": failure},
-        "steps": [],
+        "steps": steps,
     }
 
     async def exercise() -> RobotToolResult:
@@ -246,6 +266,25 @@ def test_rehome_preserves_terminal_job_failures(
         phase = data["phase"]
         assert isinstance(phase, dict)
         assert phase["failure"] == failure
+        recorded_steps = data["steps"]
+        assert isinstance(recorded_steps, list)
+        if completed_record:
+            assert len(recorded_steps) == 1
+            group_records = recorded_steps[0]
+            assert isinstance(group_records, list)
+            assert len(group_records) == 1
+            control_group_record = group_records[0]
+            assert isinstance(control_group_record, dict)
+            record_data = control_group_record["record"]
+            assert isinstance(record_data, dict)
+            assert record_data["command_id"] == "rehome-command"
+            record_phase = record_data["phase"]
+            assert isinstance(record_phase, dict)
+            completion = record_phase["completion"]
+            assert isinstance(completion, dict)
+            assert completion["outcome"] == "completed"
+        else:
+            assert recorded_steps == []
     else:
         assert result.data == {
             "status": "refused",

@@ -705,6 +705,9 @@ impl RobotTools {
 }
 
 fn rehome_run_outcome(job: &JobRun) -> crate::Result<RobotToolOutcome> {
+    if has_uncertain_terminal_failure(job) {
+        return job_run_outcome(job);
+    }
     let records = job.steps.iter().flatten().collect::<Vec<_>>();
     if let [record] = records.as_slice() {
         return command_record_outcome(&record.record);
@@ -726,22 +729,25 @@ fn rehome_run_outcome(job: &JobRun) -> crate::Result<RobotToolOutcome> {
     job_run_outcome(job)
 }
 
-fn job_run_outcome(job: &JobRun) -> crate::Result<RobotToolOutcome> {
-    let incomplete = !matches!(job.phase, JobRunPhase::Completed);
-    let uncertain_admission = matches!(
+fn has_uncertain_terminal_failure(job: &JobRun) -> bool {
+    matches!(
         job.phase,
         JobRunPhase::Stopped {
             failure: ExecutionFailure::AdmissionUnknown { .. }
                 | ExecutionFailure::Authority { .. }
                 | ExecutionFailure::Runtime { .. },
         }
-    );
+    )
+}
+
+fn job_run_outcome(job: &JobRun) -> crate::Result<RobotToolOutcome> {
+    let incomplete = !matches!(job.phase, JobRunPhase::Completed);
     let outcomes = job
         .steps
         .iter()
         .flatten()
         .filter_map(|record| record.record.outcome())
-        .chain(uncertain_admission.then_some(CommandOutcome::Interrupted));
+        .chain(has_uncertain_terminal_failure(job).then_some(CommandOutcome::Interrupted));
     let value = serde_json::to_value(job)
         .map_err(|error| Error::Connection(format!("cannot serialize tool result: {error}")))?;
     Ok(classify_motion_outcome(outcomes, incomplete, value))
