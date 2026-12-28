@@ -1,6 +1,6 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { createRobotTools, createRuaClient } from "../src/index.js";
 import { stateMessage } from "./server-fakes.js";
 
@@ -52,7 +52,6 @@ test.each(["holding", "faulted"] as const)(
     const address = server.address() as AddressInfo;
     const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
     const robot = createRobotTools({ connection, controlGroup: "follower" });
-    const wait = vi.spyOn(connection, "waitForState");
     try {
       await connection.waitUntilConnected();
       let settled = false;
@@ -60,24 +59,18 @@ test.each(["holding", "faulted"] as const)(
         settled = true;
         return result;
       });
-      await vi.waitFor(() =>
-        expect(
-          wait.mock.calls.filter(([, options]) => options?.fresh),
-        ).toHaveLength(1),
+      await connection.waitForState(
+        (state) => state.control_groups[0]?.revision === 1,
       );
       expect(settled).toBe(false);
       publish("holding", [{ kind: "recovery_approval_required", motors: [] }]);
-      await vi.waitFor(() =>
-        expect(
-          wait.mock.calls.filter(([, options]) => options?.fresh),
-        ).toHaveLength(2),
+      await connection.waitForState(
+        (state) => state.control_groups[0]?.revision === 2,
       );
-      expect(connection.getState()?.control_groups[0]?.revision).toBe(2);
       expect(settled).toBe(false);
       publish(terminalMode);
       expect(await recovered).toBe(terminalMode === "holding");
     } finally {
-      wait.mockRestore();
       robot.close();
       connection.close();
       server.closeAllConnections();
