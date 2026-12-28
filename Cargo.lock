@@ -1874,6 +1874,7 @@ dependencies = [
  "async-compression",
  "axum",
  "flate2",
+ "futures-util",
  "hebbian-rua-compiler",
  "hebbian-rua-contracts",
  "hebbian-rua-controller",
@@ -1895,6 +1896,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "urdf-rs",
  "uuid",
 ]

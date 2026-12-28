@@ -185,28 +185,98 @@ mod tests {
 
     fn session(id: u8, started: u64, phase: SessionPhase) -> SessionRecord {
         SessionRecord {
-            id: format!("00000000-0000-4000-8000-0000000000{id:02}")
+            id: format!("00000000-0000-4000-8000-{id:012}")
                 .try_into()
                 .unwrap(),
             origin: SessionOrigin::default(),
             started_at: UnixNanos(started),
             recording: None,
-            connections: vec![ClientConnection {
-                id: format!("10000000-0000-4000-8000-0000000000{id:02}")
-                    .try_into()
-                    .unwrap(),
-                identity: ClientIdentity {
-                    client: "viewer".to_owned().try_into().unwrap(),
-                    account: None,
-                },
-                connected_at: UnixNanos(started),
-                disconnected_at: None,
-            }],
+            connections: vec![client(id, "viewer", started, None)],
             phase,
         }
     }
 
+    fn client(id: u8, name: &str, connected: u64, disconnected: Option<u64>) -> ClientConnection {
+        ClientConnection {
+            id: format!("10000000-0000-4000-8000-{id:012}")
+                .try_into()
+                .unwrap(),
+            identity: ClientIdentity {
+                client: name.to_owned().try_into().unwrap(),
+                account: None,
+            },
+            connected_at: UnixNanos(connected),
+            disconnected_at: disconnected.map(UnixNanos),
+        }
+    }
+
+    fn listed_clients(session: &RobotSession) -> Vec<(&str, u64, Option<u64>)> {
+        session
+            .clients
+            .iter()
+            .map(|client| {
+                (
+                    client.client.as_str(),
+                    client.connected_unix_nano.0,
+                    client.disconnected_unix_nano.map(|time| time.0),
+                )
+            })
+            .collect()
+    }
+
     type OpenHistory<'a> = &'a dyn Fn(HistorySources) -> Result<JobHistory>;
+
+    // WHY: Driver events detect N+1 regressions without relying on application counters.
+    async fn search_with_query_count(history: &JobHistory) -> Result<SessionMatches> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::prelude::*;
+
+        struct HistorySelects(Arc<AtomicUsize>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for HistorySelects {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _context: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                struct Statement(bool);
+                impl tracing::field::Visit for Statement {
+                    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                        if field.name() == "db.statement" {
+                            let sql = value.trim_start();
+                            self.0 = sql.starts_with("SELECT") && sql.contains("FROM rua_history.");
+                        }
+                    }
+
+                    fn record_debug(
+                        &mut self,
+                        _field: &tracing::field::Field,
+                        _value: &dyn std::fmt::Debug,
+                    ) {
+                    }
+                }
+                if event.metadata().target() == "sqlx::query" {
+                    let mut statement = Statement(false);
+                    event.record(&mut statement);
+                    if statement.0 {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(HistorySelects(Arc::clone(&count)));
+        let matches = history
+            .search_sessions(SessionQuery::default(), None)
+            .with_subscriber(subscriber)
+            .await?;
+        if matches!(&history.storage, HistoryStorage::Postgres(_)) {
+            assert_eq!(count.load(Ordering::Relaxed), 2, "history SELECT count");
+        }
+        Ok(matches)
+    }
 
     async fn check_interrupted_sessions(open: OpenHistory<'_>) -> Result<()> {
         let before = UnixNanos::now();
@@ -265,6 +335,87 @@ mod tests {
         let matches = history.search_sessions(chosen, None).await?;
         assert_eq!(matches.sessions.len(), 1);
         assert_eq!(matches.sessions[0].started_unix_nano.0, 70);
+        Ok(())
+    }
+
+    async fn check_session_clients(open: OpenHistory<'_>) -> Result<()> {
+        let history = open(HistorySources::none())?;
+        for (id, connections) in [
+            (
+                1,
+                vec![
+                    client(13, "first", 10, Some(20)),
+                    client(11, "second", 40, None),
+                    client(12, "third", 40, Some(50)),
+                ],
+            ),
+            (2, vec![]),
+            (3, vec![client(31, "only", 30, Some(45))]),
+        ] {
+            let record = SessionRecord {
+                connections,
+                ..session(id, u64::from(id), SessionPhase::Active)
+            };
+            history.save_session(record).await?;
+        }
+        let matches = history
+            .search_sessions(SessionQuery::default(), None)
+            .await?;
+        let clients: Vec<_> = matches
+            .sessions
+            .iter()
+            .map(|session| (session.started_unix_nano.0, listed_clients(session)))
+            .collect();
+        assert_eq!(
+            clients,
+            [
+                (3, vec![("only", 30, Some(45))]),
+                (2, vec![]),
+                (
+                    1,
+                    vec![
+                        ("first", 10, Some(20)),
+                        ("second", 40, None),
+                        ("third", 40, Some(50)),
+                    ]
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    async fn check_session_limit(open: OpenHistory<'_>) -> Result<()> {
+        let history = open(HistorySources::none())?;
+        let search = || search_with_query_count(&history);
+        let empty = search().await?;
+        assert_eq!(empty.sessions, []);
+        assert!(!empty.truncated);
+
+        for id in 1..=100 {
+            let mut record = session(id, u64::from(id), SessionPhase::Active);
+            if id == 100 {
+                record.connections = (102..=251)
+                    .map(|connection| client(connection, "viewer", 100, None))
+                    .collect();
+            }
+            history.save_session(record).await?;
+        }
+        let full = search().await?;
+        assert_eq!(full.sessions.len(), 100);
+        assert_eq!(full.sessions[0].clients.len(), 150);
+        assert!(!full.truncated);
+
+        history
+            .save_session(session(101, 101, SessionPhase::Active))
+            .await?;
+        let overflowing = search().await?;
+        let started: Vec<_> = overflowing
+            .sessions
+            .iter()
+            .map(|session| session.started_unix_nano.0)
+            .collect();
+        assert_eq!(started, (2..=101).rev().collect::<Vec<_>>());
+        assert!(overflowing.truncated);
         Ok(())
     }
 
@@ -341,6 +492,16 @@ mod tests {
             .map(|session| session.workspace_id.as_deref())
             .collect();
         assert_eq!(workspaces, [Some("after-the-move")]);
+        for (workspace, expected) in [("before-the-move", 1), ("after-the-move", 0)] {
+            let chosen = SessionQuery {
+                session_id: Some(session(1, 1, SessionPhase::Active).id),
+                ..SessionQuery::default()
+            };
+            let matches = history
+                .search_sessions(chosen, Some(workspace.into()))
+                .await?;
+            assert_eq!(matches.sessions.len(), expected, "{workspace}");
+        }
         Ok(())
     }
 
@@ -358,6 +519,17 @@ mod tests {
     #[tokio::test]
     async fn a_time_range_selects_the_sessions_open_during_it() -> Result<()> {
         check_with_sqlite(check_time_range).await
+    }
+
+    #[tokio::test]
+    async fn each_session_lists_only_its_own_clients_in_order() -> Result<()> {
+        check_with_sqlite(check_session_clients).await
+    }
+
+    #[tokio::test]
+    async fn a_search_keeps_the_newest_hundred_sessions_however_many_clients_they_have()
+    -> Result<()> {
+        check_with_sqlite(check_session_limit).await
     }
 
     #[tokio::test]
@@ -411,7 +583,70 @@ mod tests {
         }
         check_with_postgres(check_interrupted_sessions).await?;
         check_with_postgres(check_time_range).await?;
+        check_with_postgres(check_session_clients).await?;
+        check_with_postgres(check_session_limit).await?;
         check_with_postgres(check_workspaces_are_separate).await?;
         check_with_postgres(check_session_filters).await
+    }
+
+    fn postgres_history_in_new_group() -> Result<JobHistory> {
+        let url = std::env::var("RUA_HISTORY_TEST_DATABASE_URL")?;
+        Ok(JobHistory::open_postgres(
+            &crate::runtime::PostgresHistoryPool::new(&url)?,
+            uuid::Uuid::new_v4().to_string().into(),
+            HistorySources::none(),
+        ))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    async fn postgres_sessions_list_clients_by_time_then_id_whatever_order_they_were_saved()
+    -> Result<()> {
+        let history = postgres_history_in_new_group()?;
+        let record = SessionRecord {
+            connections: vec![
+                client(12, "third", 40, None),
+                client(11, "second", 40, None),
+                client(13, "first", 10, None),
+            ],
+            ..session(1, 1, SessionPhase::Active)
+        };
+        history.save_session(record).await?;
+        let matches = history
+            .search_sessions(SessionQuery::default(), None)
+            .await?;
+        assert_eq!(
+            listed_clients(&matches.sessions[0]),
+            [
+                ("first", 10, None),
+                ("second", 40, None),
+                ("third", 40, None)
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a TLS Postgres test database with the hosted history migrations"]
+    async fn postgres_sessions_with_the_same_id_stay_in_their_own_group() -> Result<()> {
+        let groups = [
+            (postgres_history_in_new_group()?, "ours"),
+            (postgres_history_in_new_group()?, "theirs"),
+        ];
+        for (history, name) in &groups {
+            let record = SessionRecord {
+                connections: vec![client(1, name, 1, None)],
+                ..session(1, 1, SessionPhase::Active)
+            };
+            history.save_session(record).await?;
+        }
+        for (history, name) in &groups {
+            let matches = history
+                .search_sessions(SessionQuery::default(), None)
+                .await?;
+            let clients: Vec<_> = matches.sessions.iter().map(listed_clients).collect();
+            assert_eq!(clients, [[(*name, 1, None)]]);
+        }
+        Ok(())
     }
 }

@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
+use futures_util::TryStreamExt;
 use hebbian_contracts::{
     RobotId, RobotSession, SessionClient, SessionEndReason, SessionPhase, SessionQuery, UnixNanos,
 };
@@ -22,6 +25,8 @@ type SessionRow = (
     Option<i64>,
     Option<String>,
 );
+
+type ClientRow = (String, i64, Option<i64>);
 
 fn signed_time(time: UnixNanos) -> Result<i64> {
     Ok(time.0.try_into()?)
@@ -159,29 +164,37 @@ impl PostgresHistory {
         )
         .fetch_all(&mut *transaction)
         .await?;
-        let mut sessions = Vec::with_capacity(rows.len());
-        for row in rows {
-            let clients: Vec<(String, i64, Option<i64>)> = query_as(
-                "SELECT client, connected_unix_nano, disconnected_unix_nano
-                 FROM rua_history.session_clients
-                 WHERE api_group = $1 AND session_id = $2
-                 ORDER BY connected_unix_nano, connection_id",
-            )
-            .bind(self.group.as_ref())
-            .bind(row.0)
-            .fetch_all(&mut *transaction)
-            .await?;
-            sessions.push(stored_session(row, clients)?);
+        let session_ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+        let mut client_rows = query_as::<_, (Uuid, String, i64, Option<i64>)>(
+            "SELECT session_id, client, connected_unix_nano, disconnected_unix_nano
+             FROM rua_history.session_clients
+             WHERE api_group = $1 AND session_id = ANY($2)
+             ORDER BY connected_unix_nano, connection_id",
+        )
+        .bind(self.group.as_ref())
+        .bind(session_ids)
+        .fetch(&mut *transaction);
+        let mut clients: HashMap<Uuid, Vec<ClientRow>> = HashMap::new();
+        while let Some((session_id, client, connected, disconnected)) =
+            client_rows.try_next().await?
+        {
+            clients
+                .entry(session_id)
+                .or_default()
+                .push((client, connected, disconnected));
         }
+        drop(client_rows);
         transaction.commit().await?;
-        Ok(sessions)
+        rows.into_iter()
+            .map(|row| {
+                let clients = clients.remove(&row.0).unwrap_or_default();
+                stored_session(row, clients)
+            })
+            .collect()
     }
 }
 
-fn stored_session(
-    row: SessionRow,
-    clients: Vec<(String, i64, Option<i64>)>,
-) -> Result<RobotSession> {
+fn stored_session(row: SessionRow, clients: Vec<ClientRow>) -> Result<RobotSession> {
     let (id, robot_id, workspace_id, devices, recording, started, ended, reason) = row;
     Ok(RobotSession {
         id: id.to_string().try_into().map_err(anyhow::Error::msg)?,

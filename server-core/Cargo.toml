@@ -25,6 +25,7 @@ tracing.workspace = true
 hebbian-rua-compiler = { path = "../compiler" }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["server"] }
 anyhow = "1.0.105"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 async-compression = { optional = true, version = "0.4.52", features = ["tokio", "gzip"] }
 axum = { version = "0.8.9", optional = true }
 nalgebra = "0.35.0"
@@ -48,6 +49,7 @@ sqlx-postgres = { version = "0.9.1", default-features = false, features = ["json
 tempfile = "3"
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
 mcap = { version = "=0.26.0", default-features = false }
 tokio = { version = "1", features = ["test-util"] }
 hebbian-rua-simulator = { path = "../adapters/simulator" }
