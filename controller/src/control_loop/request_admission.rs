@@ -2189,12 +2189,32 @@ mod tests {
     }
 
     fn admit_direct_move_test(
+        cores: BTreeMap<&str, &mut ControlGroupCore>,
+        control_group: &str,
+        plan: CornerPlan,
+        joint_speed: JointSpeed,
+        fencing_token: u64,
+        now: Now,
+    ) -> Result<CommandRecord, Rejection> {
+        admit_direct_move_with_feedback(
+            cores,
+            control_group,
+            plan,
+            joint_speed,
+            fencing_token,
+            now,
+            |_| {},
+        )
+    }
+
+    fn admit_direct_move_with_feedback(
         mut cores: BTreeMap<&str, &mut ControlGroupCore>,
         control_group: &str,
         plan: CornerPlan,
         joint_speed: JointSpeed,
         fencing_token: u64,
         now: Now,
+        before_commit: impl FnOnce(&mut BTreeMap<&str, &mut ControlGroupCore>),
     ) -> Result<CommandRecord, Rejection> {
         let mut worker = GroupClearanceWorker::new();
         let (reply, answer) = channel();
@@ -2221,6 +2241,7 @@ mod tests {
                 .checked
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap();
+            before_commit(&mut cores);
             worker.commit(work, result, || cores);
         }
         answer.recv().unwrap()
@@ -3226,6 +3247,19 @@ mod tests {
         sibling
     }
 
+    // WHY: Simulate continuing feedback so a slow debug sweep tests the
+    // interval budget independently of the age of the initial observation.
+    fn repeat_zero_pose<const N: usize>(cores: &mut BTreeMap<&str, &mut ControlGroupCore>) {
+        let now = Now::current();
+        cores
+            .get_mut("sibling")
+            .unwrap()
+            .observe(now, &[0.0; N], None, None);
+        if let Some(far) = cores.get_mut("far") {
+            far.observe(now, &[0.0; 6], None, None);
+        }
+    }
+
     fn check_fixed_base<const N: usize>(
         x: f64,
         u: f64,
@@ -3267,13 +3301,14 @@ mod tests {
         if extra {
             cores.insert("far", &mut far);
         }
-        let result = admit_direct_move_test(
+        let result = admit_direct_move_with_feedback(
             cores,
             "left",
             part("left", [u, -u - 0.00002]).plan,
             JointSpeed::new(1.0).unwrap(),
             7,
             now,
+            repeat_zero_pose::<N>,
         );
         if accepted {
             result.unwrap();
@@ -3334,13 +3369,14 @@ mod tests {
                 let mut sibling = six_axis_sibling(y);
                 let now = Now::current();
                 sibling.observe(now, &[0.0; 6], None, None);
-                let outcome = admit_direct_move_test(
+                let outcome = admit_direct_move_with_feedback(
                     BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
                     "left",
                     part("left", target).plan,
                     JointSpeed::new(1.0).unwrap(),
                     0,
                     now,
+                    repeat_zero_pose::<6>,
                 );
                 if outcome.is_err() || left.next_job().is_none() {
                     failures.push((target, y));
