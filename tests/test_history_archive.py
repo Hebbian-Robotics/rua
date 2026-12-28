@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 from contextlib import closing
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from hebbian_rua.client.contract.server_api import (
 )
 from hebbian_rua.client.rua_client import RuaClient
 from hebbian_rua.history_archive import (
+    HistoryArchiveError,
     export_history,
     history_command,
     merge_history,
@@ -159,6 +161,184 @@ def test_merged_traces_keep_unidentified_robots_separate(
         ]
 
 
+SessionRow = tuple[str, int, int, int | None, str, str]
+
+
+def session_row(
+    session_id: str = "s",
+    *,
+    robot: str = "a",
+    started: int = 10,
+    confirmed: int = 20,
+    ended: int | None = None,
+    reason: str = "server_interrupted",
+    clients: tuple[str, ...] = ("agent",),
+) -> SessionRow:
+    phase = (
+        {"state": "active"}
+        if ended is None
+        else {"state": "ended", "reason": reason, "ended_unix_nano": str(ended)}
+    )
+    session = {
+        "id": session_id,
+        "robot_id": robot,
+        "started_unix_nano": str(started),
+        "clients": [{"label": client} for client in clients],
+        "phase": phase,
+    }
+    accounts = [f"{client}@example.com" for client in clients]
+    return (
+        session_id,
+        started,
+        confirmed,
+        ended,
+        json.dumps(session),
+        json.dumps(accounts),
+    )
+
+
+def session_archive(directory: Path, *rows: SessionRow, table: bool = True) -> Path:
+    directory.mkdir()
+    with closing(sqlite3.connect(directory / "history.sqlite3")) as history:
+        history.executescript(
+            """
+            CREATE TABLE job_submissions (
+                run_id TEXT PRIMARY KEY, server_instance_id TEXT,
+                submitted_unix_nano TEXT, robot_id TEXT, session_id TEXT
+            );
+            CREATE TABLE job_events (
+                sequence INTEGER PRIMARY KEY, run_id TEXT, received_unix_nano TEXT,
+                kind TEXT, payload TEXT
+            );
+            CREATE TABLE agent_events (
+                sequence INTEGER PRIMARY KEY, event_id TEXT UNIQUE, task_id TEXT,
+                received_unix_nano TEXT, robot_id TEXT, session_id TEXT, payload TEXT
+            );
+            """
+        )
+        if table:
+            history.executescript(
+                """
+                CREATE TABLE sessions (
+                    session_id TEXT PRIMARY KEY NOT NULL,
+                    started_unix_nano INTEGER NOT NULL,
+                    confirmed_unix_nano INTEGER NOT NULL,
+                    ended_unix_nano INTEGER,
+                    session TEXT NOT NULL,
+                    accounts TEXT NOT NULL
+                ) STRICT;
+                CREATE INDEX sessions_by_start ON sessions(started_unix_nano);
+                """
+            )
+            history.executemany("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)", rows)
+        history.commit()
+    return directory
+
+
+def merged_sessions(archives: list[Path], destination: Path) -> list[SessionRow]:
+    merge_history(archives, destination)
+    with closing(sqlite3.connect(destination / "history.sqlite3")) as history:
+        return history.execute(
+            "SELECT session_id, started_unix_nano, confirmed_unix_nano, ended_unix_nano, "
+            "session, accounts FROM sessions ORDER BY session_id"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+@pytest.mark.parametrize(
+    ("earlier", "later"),
+    [
+        pytest.param(
+            session_row(confirmed=20),
+            session_row(confirmed=30, clients=("agent", "viewer")),
+            id="later confirmation",
+        ),
+        pytest.param(
+            session_row(confirmed=20),
+            session_row(confirmed=20, ended=20),
+            id="ended without a new confirmation",
+        ),
+        pytest.param(
+            session_row(confirmed=20, ended=20),
+            session_row(confirmed=30, ended=20),
+            id="ended in both",
+        ),
+    ],
+)
+def test_merge_keeps_the_latest_snapshot_of_a_session(
+    tmp_path: Path, *, earlier: SessionRow, later: SessionRow, reverse: bool
+) -> None:
+    other = session_row("other", robot="b")
+    archives = [
+        session_archive(tmp_path / "earlier", earlier),
+        session_archive(tmp_path / "later", later, other),
+    ]
+    if reverse:
+        archives.reverse()
+
+    merged = tmp_path / "merged"
+    assert merged_sessions(archives, merged) == [other, later]
+    assert merged_sessions([merged, *archives], tmp_path / "again") == [other, later]
+
+
+@pytest.mark.parametrize(
+    "conflicting",
+    [
+        pytest.param([session_row(started=11, ended=20)], id="start time"),
+        pytest.param([session_row(robot="b", ended=20)], id="robot"),
+        pytest.param([session_row(confirmed=30, ended=25)], id="end time"),
+        pytest.param([session_row(ended=20, reason="requested")], id="end reason"),
+        pytest.param([session_row(confirmed=30)], id="open after its end"),
+        pytest.param([session_row(ended=20, clients=("viewer",))], id="clients"),
+        pytest.param(
+            [session_row(confirmed=30), session_row(confirmed=40, ended=20)],
+            id="open between two confirmations of its end",
+        ),
+    ],
+)
+def test_merge_rejects_contradictory_snapshots_in_any_order(
+    tmp_path: Path, conflicting: list[SessionRow]
+) -> None:
+    archives = [
+        session_archive(tmp_path / str(number), row)
+        for number, row in enumerate([session_row(ended=20), *conflicting])
+    ]
+    merged = tmp_path / "merged"
+    for order in permutations(archives):
+        with pytest.raises(HistoryArchiveError, match="session"):
+            merge_history(order, merged)
+        assert not merged.exists()
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["forward", "reverse"])
+def test_merge_accepts_an_archive_without_a_session_table(
+    tmp_path: Path, *, reverse: bool
+) -> None:
+    archives = [
+        session_archive(tmp_path / "older", table=False),
+        session_archive(tmp_path / "newer", session_row()),
+    ]
+    if reverse:
+        archives.reverse()
+
+    assert merged_sessions(archives, tmp_path / "merged") == [session_row()]
+
+
+def test_merge_does_not_run_the_schema_of_an_archive(tmp_path: Path) -> None:
+    older = session_archive(tmp_path / "older", table=False)
+    newer = session_archive(tmp_path / "newer", session_row())
+    with closing(sqlite3.connect(newer / "history.sqlite3")) as history:
+        history.execute("CREATE INDEX planted ON sessions(accounts)")
+
+    merged = tmp_path / "merged"
+    assert merged_sessions([older, newer], merged) == [session_row()]
+    with closing(sqlite3.connect(merged / "history.sqlite3")) as history:
+        assert history.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'index' "
+            "AND tbl_name = 'sessions' AND sql IS NOT NULL"
+        ).fetchall() == [("sessions_by_start",)]
+
+
 def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
     server_binary: Path, tmp_path: Path
 ) -> None:
@@ -267,6 +447,13 @@ def test_archives_merge_two_robots_and_reconstruct_a_model_decision(
         query_history(merged, statement, output)
         return [json.loads(line) for line in output.getvalue().splitlines()]
 
+    assert records(
+        """
+        SELECT COUNT(*) AS linked_jobs, COUNT(s.session_id) AS matched_sessions
+        FROM job_submissions AS j LEFT JOIN sessions AS s USING (session_id)
+        WHERE j.session_id IS NOT NULL
+        """
+    ) == [{"linked_jobs": 2, "matched_sessions": 2}]
     sources = records("SELECT DISTINCT server_instance_id FROM job_submissions")
     assert len(sources) == 2
     indexed_jobs = records(

@@ -3,10 +3,12 @@ import json
 import shutil
 import sqlite3
 from argparse import ArgumentParser
+from collections import defaultdict
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
+from itertools import pairwise
 from pathlib import Path
-from typing import TextIO
+from typing import NamedTuple, TextIO
 from uuid import uuid4
 
 DATABASE_NAME = "history.sqlite3"
@@ -308,6 +310,83 @@ def _merge_job_runs(target: sqlite3.Connection, source: sqlite3.Connection) -> N
         _merge_job_events(target, source, run_id)
 
 
+class _SessionRow(NamedTuple):
+    session_id: str
+    started_unix_nano: int
+    confirmed_unix_nano: int
+    ended_unix_nano: int | None
+    session: str
+    accounts: str
+
+    def identity(self) -> tuple[object, ...]:
+        # INVARIANT: Only these two fields change after a session starts.
+        fixed = {
+            name: value
+            for name, value in json.loads(self.session).items()
+            if name not in {"clients", "phase"} and value is not None
+        }
+        return self.started_unix_nano, fixed
+
+    def outcome(self) -> tuple[object, ...] | None:
+        if self.ended_unix_nano is None:
+            return None
+        return self.ended_unix_nano, json.loads(self.session)["phase"]["reason"]
+
+
+_SESSION_COLUMNS = ", ".join(_SessionRow._fields)
+
+# WHY: The schema text inside an archive is untrusted, so it is never executed.
+_SESSIONS_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        started_unix_nano INTEGER NOT NULL,
+        confirmed_unix_nano INTEGER NOT NULL,
+        ended_unix_nano INTEGER,
+        session TEXT NOT NULL CHECK (json_valid(session)),
+        accounts TEXT NOT NULL CHECK (json_valid(accounts))
+    ) STRICT
+    """,
+    "CREATE INDEX IF NOT EXISTS sessions_by_start ON sessions(started_unix_nano)",
+)
+
+
+def _latest_session(snapshots: set[_SessionRow]) -> _SessionRow:
+    # WHY: Crash recovery ends a session without advancing its confirmation time.
+    ordered = sorted(
+        snapshots,
+        key=lambda row: (row.confirmed_unix_nano, row.ended_unix_nano is not None),
+    )
+    for earlier, later in pairwise(ordered):
+        if earlier.identity() != later.identity():
+            raise HistoryArchiveError(f"Conflicting session ID {later.session_id}")
+        if earlier.outcome() not in {None, later.outcome()} or (
+            earlier.confirmed_unix_nano == later.confirmed_unix_nano
+            and earlier.outcome() == later.outcome()
+        ):
+            raise HistoryArchiveError(
+                f"Conflicting snapshots of session {later.session_id}"
+            )
+    return ordered[-1]
+
+
+def _collect_sessions(
+    target: sqlite3.Connection,
+    source: sqlite3.Connection,
+    snapshots: defaultdict[str, set[_SessionRow]],
+) -> None:
+    # CONSTRAINT: Archives from servers without sessions have no table for them.
+    if not source.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sessions'"
+    ).fetchone():
+        return
+    for statement in _SESSIONS_SCHEMA:
+        target.execute(statement)
+    for values in source.execute(f"SELECT {_SESSION_COLUMNS} FROM sessions"):
+        row = _SessionRow(*values)
+        snapshots[row.session_id].add(row)
+
+
 # WHY: Accepts the robot's directory itself, or a server's recordings directory when the
 # server runs exactly one robot.
 def robot_recordings(recordings: Path) -> Path:
@@ -342,13 +421,23 @@ def merge_history(sources: Sequence[Path], destination: Path) -> None:
         _snapshot(sources[0], destination)
         with closing(sqlite3.connect(destination / DATABASE_NAME)) as target:
             target.execute("PRAGMA foreign_keys = ON")
+            # WHY: A later snapshot can hide a conflict between two others, so none is
+            # dropped before every archive has been read.
+            sessions: defaultdict[str, set[_SessionRow]] = defaultdict(set)
             with target:
+                _collect_sessions(target, target, sessions)
                 for directory in sources[1:]:
                     with closing(_read_history(directory)) as source:
                         source.execute("BEGIN")
+                        _collect_sessions(target, source, sessions)
                         _merge_agent_events(target, source)
                         _merge_job_runs(target, source)
                         _merge_trace_sources(target, source)
+                for snapshots in sessions.values():
+                    target.execute(
+                        f"INSERT OR REPLACE INTO sessions ({_SESSION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+                        _latest_session(snapshots),
+                    )
             _copy_recordings(target, sources, destination)
 
 
