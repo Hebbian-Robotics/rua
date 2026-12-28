@@ -161,6 +161,13 @@ impl Sweep<'_> {
                 margin.is_finite() && margin >= 0.0,
                 "Invalid stationary drift bound"
             );
+            // ROBOT-SAFETY: Without a driven ancestor this hull has the same
+            // pose in every drift domain. Check it once with the shared remaining
+            // budget, preserving any restrictions imposed by other hulls.
+            if joint_reach.iter().all(Option::is_none) {
+                return self.verify(clears);
+            }
+
             // WHY: Give each optional domain one share of the remaining
             // work and reserve two for the measured pose. Unused intervals
             // stay available to later attempts and hull pairs.
@@ -490,6 +497,77 @@ pub fn grouped_clearance_with_drift<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_base_uses_remaining_intervals_without_changing_drift() {
+        for initial in [
+            StationaryDrift::PerJoint(0.0002),
+            StationaryDrift::Total(0.0002),
+            StationaryDrift::Exact,
+        ] {
+            for remaining in [0, 4094, 4095] {
+                let mut drift = initial;
+                let mut budget = remaining;
+                let mut calls = 0;
+                let clear = Sweep {
+                    travel: [1.0, 0.0, 0.0],
+                    budget: &mut budget,
+                }
+                .verify_with_drift(&mut drift, &[None; 6], |_, bound| {
+                    calls += 1;
+                    Ok(bound <= 0.0004)
+                })
+                .unwrap();
+                assert_eq!(clear, remaining == 4095);
+                assert_eq!(calls, remaining);
+                assert_eq!(budget, 0);
+                assert_eq!(
+                    std::mem::discriminant(&drift),
+                    std::mem::discriminant(&initial)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_base_still_rejects_nonfinite_drift() {
+        let mut budget = SWEEP_INTERVAL_BUDGET;
+        let mut sweep = Sweep {
+            travel: [0.0; 3],
+            budget: &mut budget,
+        };
+        let mut drift = StationaryDrift::PerJoint(f64::INFINITY);
+        assert!(
+            sweep
+                .verify_with_drift(&mut drift, &[None; 2], |_, _| Ok(true))
+                .is_err()
+        );
+        assert_eq!(budget, SWEEP_INTERVAL_BUDGET);
+    }
+
+    #[test]
+    fn fixed_base_preserves_driven_hull_restrictions_in_either_order() {
+        let fixed = [None; 2];
+        let driven = [Some(1.0); 2];
+        for order in [[fixed, driven], [driven, fixed]] {
+            let mut drift = StationaryDrift::PerJoint(0.0002);
+            let mut budget = SWEEP_INTERVAL_BUDGET;
+            for reach in order {
+                let mut sweep = Sweep {
+                    travel: [0.0; 3],
+                    budget: &mut budget,
+                };
+                assert!(
+                    sweep
+                        .verify_with_drift(&mut drift, &reach, |_, bound| Ok(bound <= 0.0003))
+                        .unwrap()
+                );
+            }
+            assert!(drift.covers(&[0.0; 2], &[0.0002, 0.0]));
+            assert!(!drift.covers(&[0.0; 2], &[0.0002; 2]));
+            assert_eq!(budget, SWEEP_INTERVAL_BUDGET - 3);
+        }
+    }
 
     #[test]
     fn drift_budget_reserves_exact_work_and_refuses_an_incomplete_tree() {

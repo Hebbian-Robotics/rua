@@ -3185,37 +3185,136 @@ mod tests {
         }
     }
 
-    fn six_axis_sibling(y: f64) -> ControlGroupCore {
-        use crate::self_collision::{CollisionParticipant, SelfCollisionGuard};
+    fn coaxial_guard(
+        count: usize,
+        cubes: &[(usize, f64)],
+    ) -> Arc<crate::self_collision::SelfCollisionGuard> {
         use std::fmt::Write;
-        let mut sibling = test_core_with_joints::<6>();
-        let mut urdf = String::from(r#"<robot name="coaxial"><link name="link0"/>"#);
-        let names: Vec<_> = (1..=6).map(|i| format!("axis{i}")).collect();
+        let mut urdf = String::from(r#"<robot name="coaxial">"#);
+        for &(link, x) in cubes {
+            write!(urdf, r#"<link name="link{link}"><collision><origin xyz="{x} 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision></link>"#).unwrap();
+        }
+        for link in 0..=count {
+            if !cubes.iter().any(|&(index, _)| index == link) {
+                write!(urdf, r#"<link name="link{link}"/>"#).unwrap();
+            }
+        }
+        let names: Vec<_> = (1..=count).map(|i| format!("axis{i}")).collect();
         for (i, name) in names.iter().enumerate() {
             let next = i + 1;
-            let collision = if next == 6 {
-                r#"<collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision>"#
-            } else {
-                ""
-            };
             write!(
                 urdf,
-                r#"<link name="link{next}">{collision}</link>
-                <joint name="{name}" type="revolute"><parent link="link{i}"/><child link="link{next}"/>
+                r#"<joint name="{name}" type="revolute"><parent link="link{i}"/><child link="link{next}"/>
                 <axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>"#
             ).unwrap();
         }
         urdf.push_str("</robot>");
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("six.urdf");
+        let path = dir.path().join("coaxial.urdf");
         std::fs::write(&path, urdf).unwrap();
         let robot = Arc::new(crate::robot::Robot::load(&path, &names).unwrap());
-        sibling.group_collision = Some(CollisionParticipant {
-            guard: Arc::new(SelfCollisionGuard::new(robot, 0.003, &[]).unwrap()),
+        Arc::new(crate::self_collision::SelfCollisionGuard::new(robot, 0.003, &[]).unwrap())
+    }
+
+    fn six_axis_sibling(y: f64) -> ControlGroupCore {
+        let mut sibling = test_core_with_joints::<6>();
+        sibling.group_collision = Some(crate::self_collision::CollisionParticipant {
+            guard: coaxial_guard(6, &[(6, 0.3)]),
             base: nalgebra::Isometry3::translation(0.0, y, 0.0),
             gripper_angle: None,
         });
         sibling
+    }
+
+    fn check_fixed_base<const N: usize>(
+        x: f64,
+        u: f64,
+        y: f64,
+        cubes: &[(usize, f64)],
+        extra: bool,
+        accepted: bool,
+    ) {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::Isometry3;
+        let mut left = holding_core();
+        let mut sibling = test_core_with_joints::<N>();
+        left.group_collision = Some(CollisionParticipant {
+            guard: coaxial_guard(2, &[(2, x)]),
+            base: Isometry3::identity(),
+            gripper_angle: None,
+        });
+        sibling.group_collision = Some(CollisionParticipant {
+            guard: coaxial_guard(N, cubes),
+            base: Isometry3::translation(0.0, y, 0.0),
+            gripper_angle: None,
+        });
+        let scene = [
+            left.group_collision.as_ref().unwrap().body(&[0.0; 2]),
+            sibling.group_collision.as_ref().unwrap().body(&[0.0; N]),
+        ];
+        assert_eq!(
+            hebbian_robot_geometry::self_collision::scene_collision(&scene, 0.003)
+                .unwrap()
+                .is_some(),
+            y < 0.077
+        );
+        let mut far = six_axis_sibling(4.0);
+        let mode = left.mode();
+        let now = Now::current();
+        sibling.observe(now, &[0.0; N], None, None);
+        far.observe(now, &[0.0; 6], None, None);
+        let mut cores = BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]);
+        if extra {
+            cores.insert("far", &mut far);
+        }
+        let result = admit_direct_move_test(
+            cores,
+            "left",
+            part("left", [u, -u - 0.00002]).plan,
+            JointSpeed::new(1.0).unwrap(),
+            7,
+            now,
+        );
+        if accepted {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err().reason, RejectionReason::InvalidTarget);
+            assert_eq!(left.mode(), mode);
+            assert_eq!(left.highest_fencing_token, 0);
+        }
+        assert_eq!(left.next_job().is_some(), accepted);
+        assert!(sibling.next_job().is_none() && far.next_job().is_none());
+    }
+
+    #[test]
+    fn fixed_base_budget_regression() {
+        // WHY: Opposed rotations move the tip slightly away. At 77.20 mm
+        // the overlap is allowed. At 80.45 mm the boxes never touch.
+        for (x, u, y) in [
+            (0.3, 0.8, 0.0772),
+            (0.3, 0.8, 0.0773),
+            (2.0, 1.9, 0.08045),
+            (2.0, 1.9, 0.081),
+        ] {
+            check_fixed_base::<2>(x, u, y, &[(0, x)], false, true);
+            check_fixed_base::<6>(x, u, y, &[(0, x)], false, true);
+        }
+        // WHY: 76 mm violates the limit at rest. At 77.10 mm the initial
+        // pose is clear but the sweep needs more than 4096 intervals.
+        for y in [0.076, 0.0771] {
+            check_fixed_base::<6>(0.3, 0.8, y, &[(0, 0.3)], false, false);
+        }
+    }
+
+    #[test]
+    fn fixed_base_shares_remaining_budget_across_hulls_and_siblings() {
+        // WHY: The base needs 4095 visits and the distant tip one.
+        // Adding a second sibling needs a 4097th visit in either order.
+        for cubes in [[(0, 0.3), (6, -2.0)], [(6, -2.0), (0, 0.3)]] {
+            for extra in [false, true] {
+                check_fixed_base::<6>(0.3, 0.8, 0.0772, &cubes, extra, !extra);
+            }
+        }
     }
 
     #[test]
