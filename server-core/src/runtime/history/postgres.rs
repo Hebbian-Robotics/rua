@@ -14,8 +14,8 @@ use uuid::Uuid;
 use super::{
     AgentEventReceipt, AgentHistoryEvent, AgentHistoryPage, ExecutionTrace, HistoryMatches,
     HistoryQuery, JobEvent, JobRecordingReference, JobRun, JobSubmissionRecord, OperatorRole,
-    RobotId, SEARCH_FETCH_LIMIT, SessionId, TaskSearchRow, UnixNanos, event_payload,
-    resolve_interrupted_run, resolve_interrupted_submission, search_matches,
+    RobotId, SEARCH_FETCH_LIMIT, SEARCH_LIMIT, SearchRows, SessionId, TaskSearchRow, UnixNanos,
+    event_payload, resolve_interrupted_run, resolve_interrupted_submission, search_matches,
 };
 
 mod sessions;
@@ -542,8 +542,11 @@ impl PostgresHistory {
             .fetch_all(&mut *transaction)
             .await?;
         transaction.commit().await?;
+        let tasks_truncated = tasks.len() > usize::from(SEARCH_LIMIT);
+        let jobs_truncated = jobs.len() > usize::from(SEARCH_LIMIT);
         let tasks = tasks
             .into_iter()
+            .take(usize::from(SEARCH_LIMIT))
             .map(|(task_id, description, model, time)| {
                 Ok(TaskSearchRow {
                     task_id,
@@ -555,9 +558,20 @@ impl PostgresHistory {
             .collect::<Result<_>>()?;
         let jobs = jobs
             .into_iter()
+            .take(usize::from(SEARCH_LIMIT))
             .map(decode_job_search_row)
             .collect::<Result<_>>()?;
-        Ok(search_matches(tasks, jobs, current_instance))
+        Ok(search_matches(
+            SearchRows {
+                rows: tasks,
+                truncated: tasks_truncated,
+            },
+            SearchRows {
+                rows: jobs,
+                truncated: jobs_truncated,
+            },
+            current_instance,
+        ))
     }
 }
 

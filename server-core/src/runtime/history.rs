@@ -671,6 +671,11 @@ fn search_terms(text: &str) -> Option<String> {
 const SEARCH_LIMIT: u16 = 100;
 const SEARCH_FETCH_LIMIT: i64 = SEARCH_LIMIT as i64 + 1;
 
+struct SearchRows<T> {
+    rows: Vec<T>,
+    truncated: bool,
+}
+
 struct TaskSearchRow {
     task_id: String,
     description: Option<String>,
@@ -692,15 +697,14 @@ struct JobSearchRow {
 }
 
 fn search_matches(
-    tasks: Vec<TaskSearchRow>,
-    jobs: Vec<JobSearchRow>,
+    tasks: SearchRows<TaskSearchRow>,
+    jobs: SearchRows<JobSearchRow>,
     current_instance: &str,
 ) -> HistoryMatches {
-    let truncated =
-        tasks.len() > usize::from(SEARCH_LIMIT) || jobs.len() > usize::from(SEARCH_LIMIT);
+    let truncated = tasks.truncated || jobs.truncated;
     let tasks = tasks
+        .rows
         .into_iter()
-        .take(usize::from(SEARCH_LIMIT))
         .map(|row| HistoryTaskMatch {
             task_id: row.task_id,
             description: row.description,
@@ -709,8 +713,8 @@ fn search_matches(
         })
         .collect();
     let jobs = jobs
+        .rows
         .into_iter()
-        .take(usize::from(SEARCH_LIMIT))
         .map(|row| HistoryJobMatch {
             run_id: row.run_id,
             task_id: row.task_id,
@@ -740,11 +744,17 @@ fn search_matches(
 fn search_tasks(
     connection: &Connection,
     filters: &[&dyn rusqlite::ToSql],
-) -> Result<Vec<TaskSearchRow>> {
+) -> Result<SearchRows<TaskSearchRow>> {
     let mut statement = connection.prepare(include_str!("history_tasks.sql"))?;
     let mut rows = statement.query(filters)?;
     let mut matches = Vec::new();
     while let Some(row) = rows.next()? {
+        if matches.len() == usize::from(SEARCH_LIMIT) {
+            return Ok(SearchRows {
+                rows: matches,
+                truncated: true,
+            });
+        }
         let time: String = row.get(3)?;
         matches.push(TaskSearchRow {
             task_id: row.get(0)?,
@@ -753,17 +763,26 @@ fn search_tasks(
             last_event_unix_nano: UnixNanos(time.parse()?),
         });
     }
-    Ok(matches)
+    Ok(SearchRows {
+        rows: matches,
+        truncated: false,
+    })
 }
 
 fn search_jobs(
     connection: &Connection,
     filters: &[&dyn rusqlite::ToSql],
-) -> Result<Vec<JobSearchRow>> {
+) -> Result<SearchRows<JobSearchRow>> {
     let mut statement = connection.prepare(include_str!("history_jobs.sql"))?;
     let mut rows = statement.query(filters)?;
     let mut matches = Vec::new();
     while let Some(row) = rows.next()? {
+        if matches.len() == usize::from(SEARCH_LIMIT) {
+            return Ok(SearchRows {
+                rows: matches,
+                truncated: true,
+            });
+        }
         let operator: Option<String> = row.get(2)?;
         let phase: Option<String> = row.get(4)?;
         let time: String = row.get(6)?;
@@ -790,7 +809,10 @@ fn search_jobs(
                 .map_err(anyhow::Error::msg)?,
         });
     }
-    Ok(matches)
+    Ok(SearchRows {
+        rows: matches,
+        truncated: false,
+    })
 }
 
 #[cfg(test)]
@@ -834,6 +856,16 @@ mod tests {
                 .await?
         );
         Ok(id)
+    }
+
+    async fn record_unknown_phase(history: &JobHistory, id: String) -> anyhow::Result<()> {
+        history.access(move |connection| {
+            connection.execute(
+                "INSERT INTO job_events (run_id, received_unix_nano, kind, payload) VALUES (?1, '1', 'run_state', ?2)",
+                rusqlite::params![id, r#"{"phase":{"state":"future_phase"}}"#],
+            )?;
+            Ok(())
+        }).await
     }
 
     #[tokio::test]
@@ -894,7 +926,8 @@ mod tests {
                 task_ids.remove(0);
             } else {
                 job_ids.push(reserve_job(&history, "instance").await?);
-                job_ids.remove(0);
+                let excluded = job_ids.remove(0);
+                record_unknown_phase(&history, excluded).await?;
             }
             let overflow = history
                 .search(HistoryQuery::default(), "instance".into())
@@ -916,6 +949,18 @@ mod tests {
                     .collect::<Vec<_>>(),
                 job_ids.iter().rev().collect::<Vec<_>>()
             );
+            if !overflow_tasks {
+                let included = job_ids.last().expect("newest job").clone();
+                record_unknown_phase(&history, included).await?;
+                let error = history
+                    .search(HistoryQuery::default(), "instance".into())
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.to_string().contains("unknown variant `future_phase`"),
+                    "{error:#}"
+                );
+            }
         }
         Ok(())
     }
