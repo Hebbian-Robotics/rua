@@ -91,9 +91,10 @@ impl Sweep<'_> {
         centre: [f64; 3],
         radius: [f64; 3],
         depth: u32,
+        reserve: usize,
         clears: &mut impl FnMut([f64; 3], f64) -> anyhow::Result<bool>,
     ) -> anyhow::Result<bool> {
-        if *self.budget == 0 {
+        if *self.budget <= reserve {
             return Ok(false);
         }
         *self.budget -= 1;
@@ -118,7 +119,7 @@ impl Sweep<'_> {
         for offset in [-half[split], half[split]] {
             let mut sample = centre;
             sample[split] += offset;
-            if !self.clear(sample, half, depth - 1, clears)? {
+            if !self.clear(sample, half, depth - 1, reserve, clears)? {
                 return Ok(false);
             }
         }
@@ -129,34 +130,48 @@ impl Sweep<'_> {
         &mut self,
         mut clears: impl FnMut([f64; 3], f64) -> anyhow::Result<bool>,
     ) -> anyhow::Result<bool> {
-        self.clear([0.5; 3], [0.5; 3], SWEEP_DEPTH_LIMIT, &mut clears)
+        self.clear([0.5; 3], [0.5; 3], SWEEP_DEPTH_LIMIT, 0, &mut clears)
     }
 
     fn verify_with_drift(
         &mut self,
         drift: &mut StationaryDrift,
-        hull: &Hull,
+        joint_reach: &[Option<f64>],
         mut clears: impl FnMut([f64; 3], f64) -> anyhow::Result<bool>,
     ) -> anyhow::Result<bool> {
         // ROBOT-SAFETY: Each point moves at most sum(reach_i * |delta_i|),
         // including the jaw. This uncertainty never shrinks on subdivision.
         // Retrying a smaller domain spends the same interval budget.
         loop {
-            let reaches = hull.joint_reach.iter().flatten().copied();
-            let (margin, narrower) = match *drift {
-                StationaryDrift::PerJoint(limit) => {
-                    (limit * reaches.sum::<f64>(), StationaryDrift::Total(limit))
-                }
-                StationaryDrift::Total(limit) => {
-                    (limit * reaches.fold(0.0, f64::max), StationaryDrift::Exact)
-                }
+            let reaches = joint_reach.iter().flatten().copied();
+            let (margin, narrower, shares) = match *drift {
+                StationaryDrift::PerJoint(limit) => (
+                    limit * reaches.sum::<f64>(),
+                    StationaryDrift::Total(limit),
+                    4,
+                ),
+                StationaryDrift::Total(limit) => (
+                    limit * reaches.fold(0.0, f64::max),
+                    StationaryDrift::Exact,
+                    3,
+                ),
                 StationaryDrift::Exact => return self.verify(clears),
             };
             ensure!(
                 margin.is_finite() && margin >= 0.0,
                 "Invalid stationary drift bound"
             );
-            if self.verify(|centre, travel| clears(centre, travel + margin))? {
+            // WHY: Give each optional domain one share of the remaining
+            // work and reserve two for the measured pose. Unused intervals
+            // stay available to later attempts and hull pairs.
+            let reserve = *self.budget - *self.budget / shares;
+            if self.clear(
+                [0.5; 3],
+                [0.5; 3],
+                SWEEP_DEPTH_LIMIT,
+                reserve,
+                &mut |centre, travel| clears(centre, travel + margin),
+            )? {
                 return Ok(true);
             }
             *drift = narrower;
@@ -200,17 +215,21 @@ fn check_swept_hulls<'a>(
 ) -> anyhow::Result<Option<CollisionHit<'a>>> {
     let same_body = first_index == second_index;
     let mut sweep = Sweep { travel, budget };
-    let clear = sweep.verify_with_drift(drift, second, |[progress, jaw, other_jaw], travel| {
-        let first_pose = first_body.place(first, progress, jaw)?;
-        let second_pose =
-            second_body.place(second, progress, if same_body { jaw } else { other_jaw })?;
-        sweep_clears_pair(
-            (first, &first_pose),
-            (second, &second_pose),
-            travel,
-            tolerance,
-        )
-    })?;
+    let clear = sweep.verify_with_drift(
+        drift,
+        &second.joint_reach,
+        |[progress, jaw, other_jaw], travel| {
+            let first_pose = first_body.place(first, progress, jaw)?;
+            let second_pose =
+                second_body.place(second, progress, if same_body { jaw } else { other_jaw })?;
+            sweep_clears_pair(
+                (first, &first_pose),
+                (second, &second_pose),
+                travel,
+                tolerance,
+            )
+        },
+    )?;
     Ok((!clear).then(|| CollisionHit {
         bodies: [first_index, second_index],
         links: [
@@ -354,17 +373,21 @@ pub fn sampled_stationary_clearance_with_drift<'a>(
                     travel,
                     budget: &mut budget,
                 };
-                if !sweep.verify_with_drift(drift, second, |[progress, jaw, _], bound| {
-                    sample(progress, &mut joints[..count]);
-                    if moving.independent_jaw {
-                        let start = moving.start.joints[count];
-                        joints[count] = start + (moving.end[count] - start) * jaw;
-                    }
-                    ensure!(robot.accepts(&joints), "Invalid sampled sweep pose");
-                    let pose =
-                        first.place(&(moving.start.base * robot.link_poses(&joints)[first.link]));
-                    sweep_clears_pair((first, &pose), (second, &fixed), bound, tolerance)
-                })? {
+                if !sweep.verify_with_drift(
+                    drift,
+                    &second.joint_reach,
+                    |[progress, jaw, _], bound| {
+                        sample(progress, &mut joints[..count]);
+                        if moving.independent_jaw {
+                            let start = moving.start.joints[count];
+                            joints[count] = start + (moving.end[count] - start) * jaw;
+                        }
+                        ensure!(robot.accepts(&joints), "Invalid sampled sweep pose");
+                        let pose = first
+                            .place(&(moving.start.base * robot.link_poses(&joints)[first.link]));
+                        sweep_clears_pair((first, &pose), (second, &fixed), bound, tolerance)
+                    },
+                )? {
                     return Ok(Some(CollisionHit {
                         bodies: [0, index + 1],
                         links: [
@@ -462,4 +485,35 @@ pub fn grouped_clearance_with_drift<'a>(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drift_budget_reserves_exact_work_and_refuses_an_incomplete_tree() {
+        // WHY: With unit travel the depth-d bound is 0.5 / 2^d. At
+        // 0.0006 the exact tree needs 2047 intervals and both wider
+        // domains need more. At 0.0004 even Exact needs 4095.
+        for (gap, expected, visits) in [(0.0006, true, 4095), (0.0004, false, 4096)] {
+            let mut budget = SWEEP_INTERVAL_BUDGET;
+            let mut calls = 0;
+            let mut drift = StationaryDrift::PerJoint(0.0002);
+            let mut sweep = Sweep {
+                travel: [1.0, 0.0, 0.0],
+                budget: &mut budget,
+            };
+            let clear = sweep
+                .verify_with_drift(&mut drift, &[Some(1.0); 2], |_, bound| {
+                    calls += 1;
+                    Ok(bound <= gap)
+                })
+                .unwrap();
+            assert_eq!(clear, expected);
+            assert!(matches!(drift, StationaryDrift::Exact));
+            assert_eq!(calls, visits);
+            assert_eq!(budget + calls, SWEEP_INTERVAL_BUDGET);
+        }
+    }
 }

@@ -1317,13 +1317,15 @@ mod tests {
     }
 
     fn core() -> ControlGroupCore {
+        test_core_with_joints::<2>()
+    }
+
+    fn test_core_with_joints<const N: usize>() -> ControlGroupCore {
         ControlGroupCore::new(
             Limits {
                 live_timeout: std::time::Duration::from_millis(500),
                 joint_bounds: hebbian_robot_geometry::joint_limits::JointRecoveryLimits::new(
-                    &[-2.0, -2.0],
-                    &[2.0, 2.0],
-                    0.035,
+                    &[-2.0; N], &[2.0; N], 0.035,
                 )
                 .unwrap(),
                 gripper: None,
@@ -3180,6 +3182,197 @@ mod tests {
             for update in [Update::Stale, Update::LostJaw, Update::Cancel] {
                 drift_case(route, 0.5, &[0.0, -1.0, 0.0], update, false, false);
             }
+        }
+    }
+
+    fn six_axis_sibling(y: f64) -> ControlGroupCore {
+        use crate::self_collision::{CollisionParticipant, SelfCollisionGuard};
+        use std::fmt::Write;
+        let mut sibling = test_core_with_joints::<6>();
+        let mut urdf = String::from(r#"<robot name="coaxial"><link name="link0"/>"#);
+        let names: Vec<_> = (1..=6).map(|i| format!("axis{i}")).collect();
+        for (i, name) in names.iter().enumerate() {
+            let next = i + 1;
+            let collision = if next == 6 {
+                r#"<collision><origin xyz="0.3 0 0"/><geometry><box size="0.08 0.08 0.08"/></geometry></collision>"#
+            } else {
+                ""
+            };
+            write!(
+                urdf,
+                r#"<link name="link{next}">{collision}</link>
+                <joint name="{name}" type="revolute"><parent link="link{i}"/><child link="link{next}"/>
+                <axis xyz="0 0 1"/><limit lower="-2" upper="2" effort="10" velocity="3"/></joint>"#
+            ).unwrap();
+        }
+        urdf.push_str("</robot>");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("six.urdf");
+        std::fs::write(&path, urdf).unwrap();
+        let robot = Arc::new(crate::robot::Robot::load(&path, &names).unwrap());
+        sibling.group_collision = Some(CollisionParticipant {
+            guard: Arc::new(SelfCollisionGuard::new(robot, 0.003, &[]).unwrap()),
+            base: nalgebra::Isometry3::translation(0.0, y, 0.0),
+            gripper_angle: None,
+        });
+        sibling
+    }
+
+    #[test]
+    fn drift_budget_preserves_clear_zero_drift_moves() {
+        use crate::self_collision::CollisionParticipant;
+        // WHY: The opposed rotations keep the tip fixed or move it
+        // slightly away. Even the closest control has a 0.30 mm gap.
+        let mut failures = Vec::new();
+        for target in [[0.8, -0.8], [0.8, -0.8002]] {
+            for y in [0.08030, 0.08042, 0.08045, 0.08050, 0.08060] {
+                let mut left = holding_core();
+                left.group_collision = Some(CollisionParticipant {
+                    guard: synthetic_sibling_guard(),
+                    base: nalgebra::Isometry3::identity(),
+                    gripper_angle: None,
+                });
+                let mut sibling = six_axis_sibling(y);
+                let now = Now::current();
+                sibling.observe(now, &[0.0; 6], None, None);
+                let outcome = admit_direct_move_test(
+                    BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+                    "left",
+                    part("left", target).plan,
+                    JointSpeed::new(1.0).unwrap(),
+                    0,
+                    now,
+                );
+                if outcome.is_err() || left.next_job().is_none() {
+                    failures.push((target, y));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "clear moves refused: {failures:?}");
+    }
+
+    #[test]
+    fn drift_budget_checks_all_sections_siblings_and_group_members() {
+        use crate::self_collision::CollisionParticipant;
+        use nalgebra::Isometry3;
+        for grouped in [false, true] {
+            // WHY: The first close sweep needs fallback. A later section
+            // or participant must still be checked against the other arm.
+            for blocked in [false, true] {
+                let mut left = holding_core();
+                left.group_collision = Some(CollisionParticipant {
+                    guard: synthetic_sibling_guard(),
+                    base: Isometry3::identity(),
+                    gripper_angle: None,
+                });
+                let mut near = six_axis_sibling(0.08045);
+                let mut other = gripper_core();
+                let mut right = holding_core();
+                let mut moves = vec![part("left", [0.8, -0.8])];
+                let x = if grouped {
+                    right.group_collision = Some(CollisionParticipant {
+                        guard: synthetic_sibling_guard(),
+                        base: Isometry3::translation(2.0, 0.0, 0.0),
+                        gripper_angle: None,
+                    });
+                    moves.push(part("right", [-0.55, 0.0]));
+                    2.0
+                } else {
+                    let mut second = part("left", [0.25, -0.8]).plan.segments.remove(0);
+                    second.corners[0] = vec![0.8, -0.8];
+                    moves[0].plan.segments.push(second);
+                    0.0
+                };
+                other.group_collision = Some(CollisionParticipant {
+                    guard: synthetic_jaw_guard(),
+                    base: Isometry3::translation(
+                        x - 0.091,
+                        if blocked { -0.215 } else { -0.27 },
+                        0.0,
+                    ),
+                    gripper_angle: Some(0.0),
+                });
+                let now = Now::current();
+                near.observe(now, &[0.0; 6], None, None);
+                other.observe(now, &[0.0; 2], None, None);
+                let result = admit_group(
+                    BTreeMap::from([
+                        ("left", &mut left),
+                        ("near", &mut near),
+                        ("other", &mut other),
+                        ("right", &mut right),
+                    ]),
+                    "budget",
+                    moves,
+                    now,
+                );
+                if blocked {
+                    let refusal = result.unwrap_err();
+                    assert!(refusal.detail.contains("other"), "{}", refusal.detail);
+                } else {
+                    result.unwrap();
+                }
+                assert_eq!(left.next_job().is_some(), !blocked);
+                assert_eq!(right.next_job().is_some(), grouped && !blocked);
+            }
+        }
+    }
+
+    #[test]
+    fn drift_budget_commit_requires_the_proven_range() {
+        use crate::self_collision::CollisionParticipant;
+        let tick = std::f64::consts::TAU / 4096.0;
+        for (y, changes, accepted) in [
+            (0.08045, [tick, 0.0], true),
+            (0.08045, [tick, tick], false),
+            // WHY: The exact clearance at 77.01 mm leaves only 10 microns
+            // below the penetration limit, beyond this subdivision budget.
+            (0.07701, [0.0, 0.0], false),
+        ] {
+            let mut left = holding_core();
+            left.group_collision = Some(CollisionParticipant {
+                guard: synthetic_sibling_guard(),
+                base: nalgebra::Isometry3::identity(),
+                gripper_angle: None,
+            });
+            let mut sibling = six_axis_sibling(y);
+            let now = Now::current();
+            sibling.observe(now, &[0.0; 6], None, None);
+            let mut worker = GroupClearanceWorker::new();
+            let (reply, answer) = channel();
+            worker.apply_direct_move(
+                "left".into(),
+                Command::Move {
+                    label: "budget".into(),
+                    plan: part("left", [0.8, -0.8]).plan,
+                    joint_speed: JointSpeed::new(1.0).unwrap(),
+                    path_limited: None,
+                    pose_limited: None,
+                },
+                0,
+                None,
+                now,
+                CommandReply::Blocking(reply),
+                BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)]),
+            );
+            let (work, result) = worker
+                .checked
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            if y > 0.08 {
+                assert!(matches!(result, Ok(StationaryDrift::Total(_))));
+            } else {
+                assert!(result.is_err());
+            }
+            let mut observed = [0.0; 6];
+            observed[..2].copy_from_slice(&changes);
+            sibling.observe(Now::current(), &observed, None, None);
+            worker.commit(work, result, || {
+                BTreeMap::from([("left", &mut left), ("sibling", &mut sibling)])
+            });
+            let outcome = answer.recv().unwrap();
+            assert_eq!(outcome.is_ok(), accepted, "{outcome:?}");
+            assert_eq!(left.next_job().is_some(), accepted);
         }
     }
 }
