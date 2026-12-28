@@ -175,16 +175,42 @@ test("observation views select presentation while retaining complete server data
     observationAnswerSchema.parse({
       status: "observation_captured",
       state,
-      cameras: {},
-      missing_optional_cameras: [],
+      cameras: {
+        table: { jpeg_base64: "AQ==", retrieved_between_unix_seconds: [1, 2] },
+      },
+      missing_optional_cameras: ["wrist"],
     }),
   );
   const robot = createRobotTools({
     connection,
     controlGroup: "follower",
+    cameras: ["table", "wrist"],
   });
   try {
-    const summary = await robot.observe();
+    const summary = await robot.observe({
+      note: "After the tools ran.",
+      extraLines: ["Notes:", "- red block"],
+    });
+    expect(stateSpy).toHaveBeenCalledWith(
+      {
+        control_groups: [],
+        required_cameras: [],
+        optional_cameras: ["table", "wrist"],
+      },
+      expect.anything(),
+    );
+    expect(summary.cameras).toEqual({ table: new Uint8Array([1]) });
+    const lines = summary.text.split("\n");
+    expect(lines.slice(0, 4)).toEqual([
+      "Notes:",
+      "- red block",
+      "After the tools ran.",
+      "Selected control group: follower.",
+    ]);
+    expect(
+      lines.filter((line) => line.startsWith("Control group state: ")),
+    ).toHaveLength(1);
+    expect(lines.at(-1)).toBe("Optional cameras unavailable: wrist");
     expect(summary.data).toEqual(state);
     expect(summary.text).toContain('"measured_joints_degrees":[7.1]');
     expect(summary.text).not.toContain("measured_joint_velocities");
