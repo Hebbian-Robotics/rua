@@ -266,6 +266,132 @@ async fn a_selected_robot_is_found_when_first_used_not_when_opened() -> TestResu
 }
 
 #[tokio::test]
+async fn event_waits_fail_immediately_when_selected_robot_is_missing() -> TestResult {
+    let app = Router::new().route(
+        "/events",
+        get(|| async {
+            (
+                [("x-rua-run-cursor", "server")],
+                Sse::new(
+                    stream::iter([Ok::<_, Infallible>(rotation_test_snapshot())])
+                        .chain(stream::pending()),
+                ),
+            )
+        }),
+    );
+    let api = RuaApi::open(&start_router(app).await?, None)?;
+
+    // Passing control: a matching selected robot resolves and satisfies wait_for_state.
+    let only = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &api,
+        RobotSelector::Only,
+        None,
+        |_| {},
+    )?;
+    let state = tokio::time::timeout(
+        Duration::from_secs(2),
+        only.wait_for_state(|state| state.control_groups.is_empty()),
+    )
+    .await??;
+    assert_eq!(state.control_groups.len(), 0);
+
+    let diagnostics = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let reported = std::sync::Arc::clone(&diagnostics);
+    let missing = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &api,
+        RobotSelector::Alias("bench".into()),
+        None,
+        move |message| {
+            reported
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(message.to_owned());
+        },
+    )?;
+
+    let wait_state =
+        tokio::time::timeout(Duration::from_secs(1), missing.wait_for_state(|_| true)).await?;
+    assert!(
+        matches!(wait_state, Err(Error::RobotSelection(ref message)) if message.contains("No robot matches alias bench")),
+        "expected RobotSelection from wait_for_state, got {wait_state:?}"
+    );
+
+    let next_job = tokio::time::timeout(Duration::from_secs(1), missing.next_job_run(0)).await?;
+    assert!(
+        matches!(next_job, Err(Error::RobotSelection(ref message)) if message.contains("No robot matches alias bench")),
+        "expected RobotSelection from next_job_run, got {next_job:?}"
+    );
+
+    let outcome =
+        tokio::time::timeout(Duration::from_secs(1), missing.wait_for_outcome("cmd-1")).await?;
+    assert!(
+        matches!(outcome, Err(Error::RobotSelection(ref message)) if message.contains("No robot matches alias bench")),
+        "expected RobotSelection from wait_for_outcome, got {outcome:?}"
+    );
+
+    let recorded = diagnostics
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(
+        *recorded,
+        Vec::<String>::new(),
+        "selection failure must not start background reconnect diagnostics"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn event_waits_on_a_closed_unselected_client_do_not_query_robots() -> TestResult {
+    let robot_queries = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&robot_queries);
+    let app = Router::new().route(
+        "/v1/robots",
+        get(move || {
+            let counted = std::sync::Arc::clone(&counted);
+            async move {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                axum::Json(json!([]))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let api = RuaApi::open(&url, None)?;
+
+    let closed = RuaClient::open_selected_robot_with_diagnostic_reporter(
+        &api,
+        RobotSelector::Alias("bench".into()),
+        None,
+        |_| {},
+    )?;
+    closed.close_event_stream();
+
+    let wait_state =
+        tokio::time::timeout(Duration::from_secs(1), closed.wait_for_state(|_| true)).await?;
+    assert!(
+        matches!(wait_state, Err(Error::Connection(ref message)) if message == "the server event stream is closed"),
+        "expected closed stream error from wait_for_state, got {wait_state:?}"
+    );
+
+    let next_job = tokio::time::timeout(Duration::from_secs(1), closed.next_job_run(0)).await?;
+    assert!(
+        matches!(next_job, Err(Error::Connection(ref message)) if message == "the server event stream is closed"),
+        "expected closed stream error from next_job_run, got {next_job:?}"
+    );
+
+    let outcome =
+        tokio::time::timeout(Duration::from_secs(1), closed.wait_for_outcome("cmd-1")).await?;
+    assert!(
+        matches!(outcome, Err(Error::Connection(ref message)) if message == "the server event stream is closed"),
+        "expected closed stream error from wait_for_outcome, got {outcome:?}"
+    );
+
+    assert_eq!(robot_queries.load(std::sync::atomic::Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn recording_requests_are_independent_of_the_shared_reader() -> TestResult {
     let (requests, mut received) = mpsc::unbounded_channel();
     let app = Router::new()
