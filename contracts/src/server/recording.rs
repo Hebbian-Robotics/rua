@@ -17,7 +17,6 @@ pub const RECORDER_LOW_DISK_SPACE_EXIT_CODE: u8 = 21;
 #[serde(rename_all = "snake_case")]
 pub enum RecordingWarning {
     ControllerInterrupted,
-    // The recorder finalized the file early because the disk was nearly full.
     LowDiskSpace,
 }
 

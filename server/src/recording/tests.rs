@@ -42,7 +42,7 @@ fn a_low_disk_exit_finishes_with_a_warning_even_before_a_stop_request() {
             }
         ));
     }
-    // Control: any other unrequested exit is still a failure.
+    // WHY: Any other unrequested exit must still be a failure.
     assert!(matches!(
         finalized_recording("take".into(), false, Ok(ProcessExit::Unexpected(exit(1)))),
         RecordingStatus::Failed { .. }

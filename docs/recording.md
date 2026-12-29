@@ -67,7 +67,8 @@ The recorder checks free space on the recordings disk every five seconds. If it
 falls below 1 GiB, it stops and writes the MCAP index while there is still room,
 so the file stays readable. The `/recording/status` channel marks the data
 `incomplete`, and `/server/recording_errors` records why. The session keeps
-running without a recording. Free up space and connect again to record.
+running without a recording. Free up space, end the current session, then
+connect again to start a new recording.
 
 While recording, the recorder flushes buffered MCAP records to the file once
 per second. A process crash can still leave the file without its final index

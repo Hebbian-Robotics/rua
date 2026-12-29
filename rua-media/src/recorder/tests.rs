@@ -368,7 +368,7 @@ async fn low_disk_space_stops_the_recording_and_failed_checks_do_not()
     ));
 
     let checks_done = || *checks.lock().expect("check counter lock");
-    // Control: a failed check and readings at or above the minimum keep recording.
+    // WHY: A failed check and readings at or above the minimum must keep recording.
     while checks_done() < 3 {
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         tokio::task::yield_now().await;

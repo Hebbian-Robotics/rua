@@ -9,12 +9,15 @@ function recordingProblem(
   status: RecordingStatusSchemaType | undefined,
 ): string {
   if (status?.state === "failed") return `Recording failed: ${status.detail}`;
-  if (
-    status?.state === "finished" &&
-    status.warning === "controller_interrupted"
-  )
-    return "Recording saved with a gap in control group telemetry.";
-  return "";
+  if (status?.state !== "finished") return "";
+  switch (status.warning) {
+    case "controller_interrupted":
+      return "Recording saved with a gap in control group telemetry.";
+    case "low_disk_space":
+      return "Recording stopped early because the disk is nearly full. The rest of this session is not recorded.";
+    default:
+      return "";
+  }
 }
 
 export function RecordingStatus({
