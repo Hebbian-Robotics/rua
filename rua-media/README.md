@@ -68,4 +68,5 @@ submission age, and sample time. Use one path per publisher process.
 | Snapshot routes, camera names and expiry | [Snapshots](src/snapshots.rs) |
 | Server telemetry, MCAP topic mapping and resume | [Server stream adapter](src/recorder/server_telemetry.rs) |
 | Video channels and archive layout | [Recorder output](src/recorder/video_output.rs), [archive](src/recorder/archive.rs) |
-| Presentation and playback | [Recording library](../recordings/src/library.rs) |
+| Recording lookup and byte ranges | [Recording library](../recordings/src/library.rs), [HTTP routes](../recordings/src/routes.rs) |
+| Timeline and camera playback | [Recording timeline](../examples/typescript/viewer/src/recording-timeline.ts), [viewer](../examples/typescript/viewer/src/features/recordings/recordings-app.tsx) |
