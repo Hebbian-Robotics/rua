@@ -26,7 +26,7 @@ const readable = await finalizedRecording(bytes, 1_700_000_002_000_000_000n);
 async function videoBytes(recording: LoadedRecording, clip: RecordingClip) {
   const window = await recording.videoWindow(
     clip.startNanoseconds,
-    clip.endNanoseconds + 1n,
+    clip.startNanoseconds + 5_000_000_000n,
     new AbortController().signal,
   );
   const video = window.get(clip.segment);
