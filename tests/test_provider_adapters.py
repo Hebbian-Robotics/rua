@@ -340,7 +340,7 @@ def test_anthropic_refusal_runs_no_tools_and_ends_the_turn(
                     expected_revisions=captured.revisions,
                 )
 
-            # Control: the same tool_use blocks run when the reply is not a refusal.
+            # WHY: The same tool_use blocks must run when the reply is not a refusal.
             control = await execute("tool_use")
             assert [result.call.call_id for result in control.results] == [
                 "first",
