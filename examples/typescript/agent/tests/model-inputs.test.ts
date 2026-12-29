@@ -70,7 +70,10 @@ function modelReply(provider: Provider, turn: number): Response {
         status: "completed",
         output: [],
       });
-    case "openai_chat":
+    case "openai_chat": {
+      // INVARIANT: Each reply calls the tools whose results the test adds next.
+      const callIds =
+        [["inspect-left", "inspect-right"], ["no-images"]][turn - 1] ?? [];
       return Response.json({
         id: `completion-${turn}`,
         object: "chat.completion",
@@ -79,11 +82,21 @@ function modelReply(provider: Provider, turn: number): Response {
         choices: [
           {
             index: 0,
-            finish_reason: "stop",
-            message: { role: "assistant", content: "Done", refusal: null },
+            finish_reason: callIds.length > 0 ? "tool_calls" : "stop",
+            message: {
+              role: "assistant",
+              content: null,
+              refusal: null,
+              tool_calls: callIds.map((id) => ({
+                id,
+                type: "function",
+                function: { name: "observe_robot", arguments: "{}" },
+              })),
+            },
           },
         ],
       });
+    }
     case "gemini":
       return Response.json({
         id: `interaction-${turn}`,
@@ -224,5 +237,25 @@ test.each(PROVIDERS)(
         submittedImages(provider, input as RequestWithImages),
       ),
     ).toEqual(expected.map((turn) => turn.map((bytes) => Buffer.from(bytes))));
+    if (provider === "openai_chat") {
+      const roles = (requests[1]?.messages ?? []).map(
+        (message) => message.role,
+      );
+      // INVARIANT: Every tool result answers its call before images follow.
+      expect(roles).toEqual([
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "tool",
+        "user",
+        "user",
+        "user",
+      ]);
+      // INVARIANT: Older frames are dropped, while the first observation stays.
+      const third = JSON.stringify(requests[2]);
+      expect(third).toContain(Buffer.from([1, 2]).toString("base64"));
+      expect(third).not.toContain(Buffer.from([3, 4]).toString("base64"));
+    }
   },
 );

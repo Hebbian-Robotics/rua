@@ -35,6 +35,8 @@ export async function estimateModelCost(
   usage: TokenUsage,
   inferenceMode: InferenceMode = DEFAULT_INFERENCE_MODE,
 ): Promise<number | null> {
+  // WHY: Chat Completions names an API format, not who bills the request.
+  if (provider === "openai_chat") return null;
   const priceContext =
     usage.priceContext ?? requestedPriceContext(provider, inferenceMode);
   const billedTier =
@@ -51,12 +53,7 @@ export async function estimateModelCost(
     cache_write_tokens: usage.cacheWriteTokens,
   };
   const options = {
-    providerId:
-      provider === "gemini"
-        ? "google"
-        : provider === "openai_chat"
-          ? "openai"
-          : provider,
+    providerId: provider === "gemini" ? "google" : provider,
     timestamp: new Date(),
   };
   const calculate = (): number | null => {

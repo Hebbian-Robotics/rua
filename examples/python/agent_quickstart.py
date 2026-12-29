@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext, suppres
 from dataclasses import dataclass
 from functools import partial
 from itertools import count
-from typing import Annotated, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Literal, TypedDict, cast
 from uuid import uuid4
 
 from cyclopts import App, Parameter
@@ -53,6 +53,13 @@ from hebbian_rua.client.llm.robot_tools import CallWrapper
 from hebbian_rua.client.llm.tool_catalog import JobAction, RobotToolName
 from hebbian_rua.client.rua_client import commands_parented_to
 from hebbian_rua.client.server_types import jobs_traced_with
+
+if TYPE_CHECKING:
+    from openai.types.chat import (
+        ChatCompletionContentPartParam,
+        ChatCompletionMessageParam,
+        ChatCompletionUserMessageParam,
+    )
 
 CLI_HELP = """Build a robot-use agent with OpenAI, Anthropic or Gemini.
 
@@ -578,6 +585,38 @@ async def run_openai(
             revisions = next_observation_revisions(revisions, turn.results)
 
 
+def without_older_images(
+    history: Sequence[ChatCompletionMessageParam],
+) -> list[ChatCompletionMessageParam]:
+    # WHY: The loop resends the whole history, so frames the model already
+    # answered would grow every request. Keep the first observation and
+    # everything since the last reply, and replace older frames with a note.
+    roles = [message["role"] for message in history]
+    if "assistant" not in roles:
+        return list(history)
+    first = roles.index("assistant")
+    last = len(roles) - 1 - roles[::-1].index("assistant")
+    trimmed: list[ChatCompletionMessageParam] = []
+    for index, message in enumerate(history):
+        content = message.get("content")
+        if (
+            first < index < last
+            and message["role"] == "user"
+            and isinstance(content, list)
+        ):
+            parts: list[ChatCompletionContentPartParam] = [
+                {"type": "text", "text": "(Earlier camera image omitted.)"}
+                if part["type"] == "image_url"
+                else part
+                for part in cast("list[ChatCompletionContentPartParam]", content)
+            ]
+            older: ChatCompletionUserMessageParam = {"role": "user", "content": parts}
+            trimmed.append(older)
+        else:
+            trimmed.append(message)
+    return trimmed
+
+
 async def run_openai_chat(
     robot: AgentRobotTools, task: str, model: str, instructions: str
 ) -> None:
@@ -601,14 +640,15 @@ async def run_openai_chat(
                 history.append(observation.message)
                 revisions = observation.revisions
             with agent_span(robot.tracer, "model turn", {"hebbian.turn": turn_number}):
+                sent = without_older_images(history)
                 completion = await client.chat.completions.create(
-                    model=model, messages=history, tools=tools
+                    model=model, messages=sent, tools=tools
                 )
             async with robot.record_model_turn(
                 provider="openai_chat",
                 model=completion.model,
                 response_id=completion.id,
-                model_input={"messages": list(history), "tools": tools},
+                model_input={"messages": sent, "tools": tools},
                 output=completion.model_dump(mode="json"),
                 settings={"model": model},
                 calls=robot_tools.tool_calls(completion),

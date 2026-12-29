@@ -26,6 +26,7 @@ from examples.python.agent_quickstart import (
     run_openai,
     run_openai_chat,
     run_task,
+    without_older_images,
 )
 from hebbian_rua import (
     HttpError,
@@ -819,3 +820,26 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
         json.loads(observation)["control_groups"][0]["sampled_unix_nano"]
         == "2000000000"
     )
+
+
+def test_chat_history_drops_frames_the_model_already_answered() -> None:
+    def frame(data: str) -> dict[str, object]:
+        return {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{data}"},
+        }
+
+    history = [
+        {"role": "system", "content": "instructions"},
+        {"role": "user", "content": [frame("Zmlyc3Q=")]},
+        {"role": "assistant", "content": "one"},
+        {"role": "user", "content": [frame("b2xk")]},
+        {"role": "assistant", "content": "two"},
+        {"role": "user", "content": [frame("bmV3")]},
+    ]
+    sent = json.dumps(without_older_images(history))  # ty: ignore[invalid-argument-type]
+    # WHY: The first observation and the newest frames must still reach the model.
+    assert "Zmlyc3Q=" in sent
+    assert "bmV3" in sent
+    assert "b2xk" not in sent
+    assert "Earlier camera image omitted" in sent

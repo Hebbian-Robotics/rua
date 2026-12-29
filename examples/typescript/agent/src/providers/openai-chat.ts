@@ -88,6 +88,34 @@ function observationMessage(
   return { role: "user", content };
 }
 
+// WHY: The client resends the whole history, so camera frames from turns the
+// model has already answered would grow every request without bound. Keep the
+// first observation and everything since the last reply, and replace older
+// frames with a note.
+export function withoutOlderImages(
+  messages: ChatCompletionMessageParam[],
+): ChatCompletionMessageParam[] {
+  const first = messages.findIndex((message) => message.role === "assistant");
+  const last = messages.findLastIndex(
+    (message) => message.role === "assistant",
+  );
+  return messages.map((message, index) =>
+    index > first &&
+    index < last &&
+    message.role === "user" &&
+    Array.isArray(message.content)
+      ? {
+          ...message,
+          content: message.content.map((part) =>
+            part.type === "image_url"
+              ? { type: "text", text: "(Earlier camera image omitted.)" }
+              : part,
+          ),
+        }
+      : message,
+  );
+}
+
 // CONSTRAINT: Chat Completions keeps no history on the server, so every request
 // resends the whole conversation. Point it at a compatible server (Ollama, vLLM,
 // OpenRouter) with OPENAI_BASE_URL. Reasoning effort and inference mode are not
@@ -120,7 +148,7 @@ export class OpenAIChatConversation implements ModelConversation {
   async nextTurn(signal?: AbortSignal): Promise<ModelTurn | ModelRefusal> {
     const request: ChatCompletionCreateParamsNonStreaming = {
       model: this.settings.model,
-      messages: [...this.messages],
+      messages: withoutOlderImages(this.messages),
       ...(this.tools.length > 0 ? { tools: this.tools } : {}),
     };
     const completion = await this.client.chat.completions.create(request, {
