@@ -13,8 +13,10 @@ their controllers run on the same machine.
 A robot ID identifies a particular controller host, its devices, mounts,
 calibration and camera placement. For example, an SO-101 setup includes
 each arm's USB controller board. The server records that composition when a configuration is applied.
-The same composition keeps its robot ID. Any change, including undoing an
-earlier one, gives the controller a new robot ID. The previous ID answers
+The same composition keeps its robot ID. Learning which board an unidentified
+host already ran on also preserves the ID. Any other composition change,
+including undoing an earlier one, gives the controller a new robot ID.
+The previous ID answers
 `410 Gone` with its record, which names the controller but no successor:
 list `/v1/robots` to choose the robot the controller runs now. Robots that
 share parts can still be compared, because every record keeps its composition.

@@ -274,8 +274,16 @@ unknown camera. `commit_camera` creates the camera when the expected revision
 is 0, and otherwise advances it by one. Keep every revision readable.
 
 `record_robot` returns the [robot record](../contracts/src/server/robot_registry.rs)
-for the controller's composition. `current_robot` looks up the current record
-by controller. `read_robot` looks up a record by ID, including retired robots.
+for the controller's composition. Serialize calls for each namespace and
+controller, including the first call. If the composition matches the current
+record, return it unchanged. Keep the robot ID when filling in a missing
+composition or when the only change is identifying a previously unknown
+host board. For any other composition change, retire the current record
+and create a new robot ID in the same transaction. Returning to an earlier
+composition also creates a new ID.
+
+`current_robot` looks up the current record by controller. `read_robot`
+looks up a record by ID, including retired robots.
 Both lookups return null if there is no match. `list_robot_records` returns
 a JSONB array of all records, including retired robots.
 
