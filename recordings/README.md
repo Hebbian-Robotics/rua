@@ -15,6 +15,9 @@ The archive stores H.264 video as `foxglove.CompressedVideo` on
 `/cameras/<camera>/video` and measured joints as ROS 2
 `sensor_msgs/msg/JointState` on `/<name>/joint_states`. The
 [archive writer](../rua-media/src/recorder/archive.rs) owns the encodings.
+Each camera has its own chunk group so indexed reads can skip other cameras.
+Telemetry shares a separate group. Each group buffers roughly 512 KiB plus
+the message that crosses the threshold, with a periodic flush every second.
 
 Every finalized recording includes a `/recording/status` message with the
 outcome `complete` or `incomplete`. The viewer requires this message when

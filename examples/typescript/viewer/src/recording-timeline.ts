@@ -1,8 +1,12 @@
 import {
-  compressedVideoData,
-  remuxToMp4,
-} from "@hebbian/mcap-tools/compressed-video";
-import { RemoteFileError } from "@hebbian/mcap-tools/http-range-readable";
+  RemoteFileError,
+  sparseChunkReads,
+} from "@hebbian/mcap-tools/http-range-readable";
+import {
+  readVideoWindow,
+  type VideoMessages,
+  type VideoWindow,
+} from "@hebbian/mcap-tools/video-window";
 import {
   type IReadable,
   MCAP_MAGIC,
@@ -286,11 +290,7 @@ interface TopicMessage {
 
 interface MessageSource {
   telemetry(): AsyncIterable<TopicMessage>;
-  video(
-    camera: string,
-    startNanoseconds: bigint,
-    endNanoseconds: bigint,
-  ): AsyncIterable<TopicMessage>;
+  video: VideoMessages;
 }
 
 const zstd = new ZSTDDecoder();
@@ -317,14 +317,17 @@ async function indexedSource(readable: IReadable): Promise<MessageSource> {
     reader.channelsById.get(channelId)?.topic ?? "";
   async function* messages(
     topics: string[],
-    startTime?: bigint,
-    endTime?: bigint,
+    startingAt?: bigint,
+    endingBefore?: bigint,
+    signal?: AbortSignal,
   ): AsyncGenerator<TopicMessage> {
     if (topics.length === 0) return;
     for await (const message of reader.readMessages({
       topics,
-      startTime,
-      endTime,
+      startingAt,
+      endingBefore,
+      readOptions:
+        startingAt === undefined ? sparseChunkReads(reader, topics) : signal,
     }))
       yield {
         topic: topicOf(message.channelId),
@@ -339,8 +342,7 @@ async function indexedSource(readable: IReadable): Promise<MessageSource> {
           .map((channel) => channel.topic)
           .filter(isTimelineTopic),
       ),
-    video: (camera, startNanoseconds, endNanoseconds) =>
-      messages([videoTopic(camera)], startNanoseconds, endNanoseconds + 1n),
+    video: messages,
   };
 }
 
@@ -377,12 +379,13 @@ function streamedSource(bytes: Uint8Array): {
         for (const message of all)
           if (isTimelineTopic(message.topic)) yield message;
       },
-      video: async function* (camera, startNanoseconds, endNanoseconds) {
+      video: async function* (topics, startingAt, endingBefore) {
+        const selected = new Set(topics);
         for (const message of all)
           if (
-            message.topic === videoTopic(camera) &&
-            message.logTime >= startNanoseconds &&
-            message.logTime <= endNanoseconds
+            selected.has(message.topic) &&
+            message.logTime >= startingAt &&
+            message.logTime < endingBefore
           )
             yield message;
       },
@@ -517,10 +520,16 @@ async function buildTimeline(
   };
 }
 
+export type RecordingVideos = Map<string, VideoWindow | Error>;
+
 export interface LoadedRecording {
   timeline: RecordingTimeline;
 
-  clipVideo(clip: RecordingClip): Promise<Uint8Array>;
+  videoWindow(
+    startingAt: bigint,
+    endingBefore: bigint,
+    signal: AbortSignal,
+  ): Promise<RecordingVideos>;
 }
 
 export async function loadRecording(
@@ -540,24 +549,24 @@ export async function loadRecording(
     truncated = streamed.truncated;
   }
   const timeline = await buildTimeline(source.telemetry(), truncated);
+  const segments = timeline.clips.map((clip) => ({
+    id: clip.segment,
+    topic: videoTopic(clip.cameraName),
+    startNanoseconds: clip.startNanoseconds,
+    endNanoseconds: clip.endNanoseconds,
+    // WHY: A still frame can cross a window boundary without a second packet.
+    displayUntilNanoseconds:
+      clip.startNanoseconds === clip.endNanoseconds
+        ? clip.startNanoseconds +
+          BigInt(Math.round(clip.durationSeconds * NANOSECONDS_PER_SECOND))
+        : undefined,
+    width: clip.width,
+    height: clip.height,
+  }));
   return {
     timeline,
-    async clipVideo(clip) {
-      const packets = [];
-      for await (const message of source.video(
-        clip.cameraName,
-        clip.startNanoseconds,
-        clip.endNanoseconds,
-      ))
-        packets.push({
-          logTimeNanoseconds: message.logTime,
-          data: compressedVideoData(message.data),
-        });
-      packets.sort((first, second) =>
-        Number(first.logTimeNanoseconds - second.logTimeNanoseconds),
-      );
-      return remuxToMp4(packets, clip.width, clip.height);
-    },
+    videoWindow: (startingAt, endingBefore, signal) =>
+      readVideoWindow(source.video, segments, startingAt, endingBefore, signal),
   };
 }
 

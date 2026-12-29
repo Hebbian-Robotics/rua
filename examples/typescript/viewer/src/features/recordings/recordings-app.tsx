@@ -1,9 +1,5 @@
+import { RemoteFileError } from "@hebbian/mcap-tools/http-range-readable";
 import {
-  httpRangeReadable,
-  RemoteFileError,
-} from "@hebbian/mcap-tools/http-range-readable";
-import {
-  MAXIMUM_CONTINUOUS_PLAYBACK_RATE,
   RecordingClock,
   type SyncedClip,
 } from "@hebbian/mcap-tools/playback-clock";
@@ -33,7 +29,6 @@ import { recordedRunTelemetry } from "../../recorded-run.js";
 import {
   groupRecordingClips,
   type LoadedRecording,
-  loadRecording,
   recordingBounds,
 } from "../../recording-timeline.js";
 import { ConfirmationDialog } from "../../shared/confirmation-dialog.js";
@@ -46,7 +41,8 @@ import type {
 } from "../settings/preferences.js";
 import { useViewerPreferences } from "../settings/use-viewer-preferences.js";
 import { JointCharts } from "../telemetry/joint-charts.js";
-import { PlaybackVideo } from "./playback-video.js";
+import { PlaybackVideo, usePlaybackWindows } from "./playback-video.js";
+import { openRecording } from "./recording-client.js";
 import { recordingNavigationLinks } from "./recording-navigation.js";
 import "../../app/ui.css";
 import "../../app/workspace.css";
@@ -96,10 +92,12 @@ function sampleAtOrBefore(times: number[], time: number): number {
 
 function Playback({
   recording,
+  path,
   preferences,
   colorScheme,
 }: {
   recording: LoadedRecording;
+  path: string;
   preferences: ViewerPreferences;
   colorScheme: ViewerColorScheme;
 }) {
@@ -113,10 +111,11 @@ function Playback({
   );
   const [clock, setClock] = useState<RecordingClock | null>(null);
   const { start, end } = useMemo(() => recordingBounds(timeline), [timeline]);
-  const [time, setTime] = useState(start);
+  const initialTime = timeline.clips[0]?.startTime ?? start;
+  const [time, setTime] = useState(initialTime);
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
-  const [preparingFastPlayback, setPreparingFastPlayback] = useState(false);
+  const windows = usePlaybackWindows(recording, path, time, playing);
   const [speed, setSpeed] = useState(1);
   const lastRender = useRef(0);
   const { memoryUpdates, usageUpdates } = useMemo(
@@ -134,10 +133,8 @@ function Playback({
     [],
   );
   useEffect(() => {
-    if (registered.size !== timeline.clips.length || end <= start) return;
-    const recordingClock = new RecordingClock(start, end, [
-      ...registered.values(),
-    ]);
+    if (end <= start) return;
+    const recordingClock = new RecordingClock(start, end, []);
     const unsubscribe = recordingClock.onChange(
       (now, isPlaying, isBuffering) => {
         const frame = performance.now();
@@ -150,39 +147,18 @@ function Playback({
       },
     );
     setClock(recordingClock);
-    if (timeline.clips.length)
-      recordingClock.seek(
-        timeline.clips.reduce(
-          (earliest, clip) => Math.min(earliest, clip.startTime),
-          Number.POSITIVE_INFINITY,
-        ),
-      );
+    recordingClock.seek(initialTime);
     return () => {
       unsubscribe();
       recordingClock.destroy();
-      setClock(null);
     };
-  }, [registered, timeline.clips, start, end]);
+  }, [start, end, initialTime]);
   useEffect(() => {
-    if (!clock) return;
-    clock.playbackRate = speed;
-    if (speed <= MAXIMUM_CONTINUOUS_PLAYBACK_RATE) {
-      setPreparingFastPlayback(false);
-      return;
-    }
-    let active = true;
-    setPreparingFastPlayback(true);
-    void Promise.all(
-      [...registered.values()]
-        .filter((clip) => !clip.failed)
-        .map((clip) => clip.cacheLocally()),
-    ).then(() => {
-      if (active) setPreparingFastPlayback(false);
-    });
-    return () => {
-      active = false;
-    };
-  }, [clock, speed, registered]);
+    clock?.setClips([...registered.values()]);
+  }, [clock, registered]);
+  useEffect(() => {
+    if (clock) clock.playbackRate = speed;
+  }, [clock, speed]);
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent): void {
       if (
@@ -255,9 +231,6 @@ function Playback({
             </label>
             <span>{new Date(time * 1000).toLocaleTimeString()}</span>
             {buffering && <span role="status">Buffering…</span>}
-            {preparingFastPlayback && (
-              <span role="status">Preparing fast playback…</span>
-            )}
           </div>
           <label>
             Recording time
@@ -279,7 +252,7 @@ function Playback({
           <PlaybackVideo
             key={camera}
             clips={clips}
-            loadVideo={recording.clipVideo}
+            windows={windows}
             register={register}
           />
         ))}
@@ -346,25 +319,19 @@ export function RecordingsApp() {
     (entry) => entry.name === name,
   );
   const recordingPath = recording?.mcapPath;
-  // WHY: A retry can reuse the ranges already downloaded for this recording.
-  const readable = useMemo(
-    () =>
-      recordingPath
-        ? httpRangeReadable(recordingFileUrl(recordingPath))
-        : undefined,
-    [recordingPath],
-  );
   const recordingQuery = useQuery({
     queryKey: ["recording", recordingPath],
-    queryFn: () => {
-      if (!readable) throw new Error("This recording has no data file.");
-      return loadRecording(readable);
+    queryFn: ({ signal }) => {
+      if (!recordingPath) throw new Error("This recording has no data file.");
+      return openRecording(recordingFileUrl(recordingPath), signal);
     },
-    enabled: Boolean(readable && recordings?.active !== name),
+    enabled: Boolean(recordingPath && recordings?.active !== name),
     staleTime: Infinity,
+    gcTime: 0,
     retry: false,
   });
   const loaded = recordingQuery.data ?? null;
+  useEffect(() => () => loaded?.close(), [loaded]);
   const loadingMessage = recordingsQuery.isPending
     ? "Loading recordings…"
     : recordingQuery.isLoading
@@ -518,6 +485,7 @@ export function RecordingsApp() {
         {loaded && (
           <Playback
             recording={loaded}
+            path={recordingPath ?? ""}
             preferences={preferences}
             colorScheme={colorScheme}
           />

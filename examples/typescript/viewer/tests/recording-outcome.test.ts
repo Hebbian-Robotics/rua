@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
 
-import { httpRangeReadable } from "@hebbian/mcap-tools/http-range-readable";
+import "@vitest/web-worker";
 import { McapWriter, TempBuffer } from "@mcap/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
 import { loadRecording, recordingBounds } from "../src/recording-timeline.js";
-
-vi.mock("@hebbian/mcap-tools/http-range-readable");
+import { recordingResponse } from "./recording-fixture.js";
 
 const gap =
   "The motor controller was unavailable during the recording; control group telemetry has a gap";
@@ -68,8 +67,15 @@ test.each([
       addEventListener() {},
       removeEventListener() {},
     }));
-    vi.stubGlobal("fetch", async () =>
-      Response.json({
+    vi.stubGlobal("fetch", async (input: Request | string) => {
+      if (
+        input instanceof Request &&
+        new URL(input.url).pathname === "/api/recordings/sample/recording.mcap"
+      )
+        return recordingResponse(input, recording);
+      if (input !== "/api/recordings")
+        return new Response(null, { status: 404 });
+      return Response.json({
         recordings: [
           {
             name: "sample",
@@ -77,9 +83,8 @@ test.each([
             sizeBytes: Number(await recording.size()),
           },
         ],
-      }),
-    );
-    vi.mocked(httpRangeReadable).mockReturnValue(recording);
+      });
+    });
     const queryClient = new QueryClient();
     const container = document.createElement("div");
     document.body.append(container);
@@ -100,10 +105,10 @@ test.each([
       const statusSelector = '[role="status"][aria-atomic="true"]';
       const statusBeforeLoad = container.querySelector(statusSelector);
       const textBeforeLoad = statusBeforeLoad?.textContent;
-      for (let tick = 0; tick < 5; tick++) {
+      await vi.waitFor(async () => {
         await act(async () => vi.advanceTimersByTimeAsync(10));
-      }
-      expect(container.textContent).toContain("Recording time");
+        expect(container.textContent).toContain("Recording time");
+      });
       if (reason) {
         const statusAfterLoad = container.querySelector(statusSelector);
         expect(statusAfterLoad?.textContent).toContain(reason);

@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use object_store::{GetOptions, GetRange};
+use object_store::{GetOptions, GetRange, GetResult};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 pub fn router(library: RecordingLibrary) -> Router {
@@ -108,6 +108,24 @@ pub async fn serve_archive(
         ..GetOptions::default()
     };
     if !head && let Some(raw_range) = range {
+        let requested = raw_range.to_str().ok().and_then(parse_range);
+        // WHY: The viewer requests bounded byte ranges. One GET returns both
+        // the object's size and the selected bytes from the same version.
+        let range_error = if let Some(GetRange::Bounded(interval)) = &requested {
+            let bounded = GetOptions {
+                range: Some(GetRange::Bounded(interval.clone())),
+                ..GetOptions::default()
+            };
+            match archive.get(name, bounded).await {
+                Ok(result) => return archive_response(result, false, true),
+                Err(error @ Error::Archive(_)) => Some(error),
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        // CONSTRAINT: Azure requires explicit offsets for suffix requests.
+        // Failed ranges also need the object size to distinguish 416 from a storage error.
         let metadata = archive
             .get(
                 name,
@@ -116,28 +134,28 @@ pub async fn serve_archive(
                     ..GetOptions::default()
                 },
             )
-            .await?;
-        let Some(range) = raw_range
-            .to_str()
-            .ok()
-            .and_then(parse_range)
-            .and_then(|range| range.as_range(metadata.meta.size).ok())
+            .await?
+            .meta;
+        let Some(interval) = requested
+            .and_then(|range| range.as_range(metadata.size).ok())
             .filter(|range| !range.is_empty())
         else {
-            return Ok((
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                [(
-                    header::CONTENT_RANGE,
-                    format!("bytes */{}", metadata.meta.size),
-                )],
-            )
-                .into_response());
+            return Ok(unsatisfiable_range(metadata.size));
         };
-        options.range = Some(GetRange::Bounded(range));
-        options.if_match = metadata.meta.e_tag;
+        if let Some(error) = range_error {
+            return Err(error);
+        }
+        options.range = Some(GetRange::Bounded(interval));
+        options.if_match = metadata.e_tag;
     }
     let partial = options.range.is_some();
-    let result = archive.get(name, options).await?;
+    archive_response(archive.get(name, options).await?, head, partial)
+}
+
+fn archive_response(result: GetResult, head: bool, partial: bool) -> Result<Response, Error> {
+    if partial && result.range.is_empty() {
+        return Ok(unsatisfiable_range(result.meta.size));
+    }
     let range = &result.range;
     let length = if head {
         result.meta.size
@@ -173,6 +191,14 @@ pub async fn serve_archive(
         .body(body)
         .map_err(std::io::Error::other)
         .map_err(Into::into)
+}
+
+fn unsatisfiable_range(size: u64) -> Response {
+    (
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        [(header::CONTENT_RANGE, format!("bytes */{size}"))],
+    )
+        .into_response()
 }
 
 fn parse_range(value: &str) -> Option<GetRange> {

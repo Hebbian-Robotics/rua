@@ -174,7 +174,8 @@ impl RecordingArchive {
         let mut archive = self.0.lock().map_err(|_| RecorderError::WriterPoisoned)?;
         let (schema, encoding, group, effort_unit) = match payload {
             Payload::Json(unit) => (0, "json", "telemetry", unit),
-            Payload::Video => (archive.video_schema, "protobuf", "video", None),
+            // WHY: Index each camera separately so playback can skip other video streams.
+            Payload::Video => (archive.video_schema, "protobuf", topic, None),
             Payload::JointState(unit) => (archive.joint_state_schema, "cdr", "telemetry", unit),
         };
         // INVARIANT: Channel metadata describes every message on the channel, even
