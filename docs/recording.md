@@ -82,10 +82,15 @@ The default path is `recordings/<recording-name>/recording.mcap`. Override
 the root with `serve --recordings-directory` or `HEBBIAN_RECORDINGS_DIRECTORY`.
 Relative paths use the server's working directory.
 
-The viewer reuses nearby MCAP byte ranges when loading the timeline and camera
-clips. It retries temporary HTTP failures twice. If the timeline still fails
-to load, choose **Retry loading** to reuse the downloaded ranges or
-**Download recording MCAP** to inspect the file locally.
+For indexed recordings the viewer reads the timeline from selected MCAP
+chunks. It prepares five seconds of video across cameras at a time and
+prefetches the next five seconds during playback. Seeking loads the requested
+interval from a preceding keyframe. During normal playback the clock waits
+for active cameras to buffer. At 8× and 16× it skips ahead while video loads.
+
+Files without a usable index require a full download. The viewer retries
+transient HTTP failures twice. If the timeline still fails to load, choose
+**Retry loading** or **Download recording MCAP** to inspect the file locally.
 
 To inspect a recording in another tool, open the downloaded file in an MCAP
 viewer such as [Foxglove](https://docs.foxglove.dev/docs).
@@ -133,7 +138,10 @@ recordings locally.
 The server removes the local MCAP only after a confirmed upload. Failed
 uploads report an error and leave the file available. Local files remain
 listed and deletable during outages. The usual playback endpoints support
-byte ranges for archived recordings. Configure retention in the archive backend.
+byte ranges for archived recordings. A successful request with explicit
+start and end offsets takes one storage read. Suffix and open-ended requests
+use the object metadata to resolve the offsets. Configure retention in the
+archive backend.
 
 ### Postgres run history
 

@@ -30,26 +30,24 @@ test("a failed segment explains the clip load failure", async () => {
     [...container.querySelectorAll("p")]
       .filter((message) => !message.closest("[hidden]"))
       .map((message) => message.textContent);
-  let rejectClip!: (error: Error) => void;
-  const clipLoad = new Promise<Uint8Array>((_resolve, reject) => {
-    rejectClip = reject;
-  });
+  function view(failed: boolean) {
+    return createElement(PlaybackVideo, {
+      clips,
+      register,
+      windows: [
+        {
+          start: 1_000_000_000n,
+          end: 2_000_000_000n,
+          video: undefined,
+          failed,
+        },
+      ],
+    });
+  }
   try {
-    await act(async () => {
-      root.render(
-        createElement(PlaybackVideo, {
-          clips,
-          loadVideo: () => clipLoad,
-          register,
-        }),
-      );
-    });
+    await act(async () => root.render(view(false)));
     expect(visibleMessages()).toEqual(["Loading clip…"]);
-
-    await act(async () => {
-      rejectClip(new Error("Could not decode clip"));
-      await clipLoad.catch(() => undefined);
-    });
+    await act(async () => root.render(view(true)));
     expect(visibleMessages()).toEqual(["Could not load this clip"]);
   } finally {
     await act(async () => root.unmount());

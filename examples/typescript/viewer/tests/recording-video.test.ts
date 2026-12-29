@@ -9,7 +9,9 @@ import {
 import { expect, test, vi } from "vitest";
 import {
   groupRecordingClips,
+  type LoadedRecording,
   loadRecording,
+  type RecordingClip,
   recordingBounds,
 } from "../src/recording-timeline.js";
 import { finalizedRecording } from "./recording-fixture.js";
@@ -20,6 +22,17 @@ const bytes = new Uint8Array(
   readFileSync(new URL("fixtures/with-video.mcap", import.meta.url)),
 );
 const readable = await finalizedRecording(bytes, 1_700_000_002_000_000_000n);
+
+async function videoBytes(recording: LoadedRecording, clip: RecordingClip) {
+  const window = await recording.videoWindow(
+    clip.startNanoseconds,
+    clip.endNanoseconds + 1n,
+    new AbortController().signal,
+  );
+  const video = window.get(clip.segment);
+  if (!video || video instanceof Error) throw video ?? new Error("No clip");
+  return video.bytes;
+}
 
 test("segment markers become clips with their capture times and picture sizes", async () => {
   const { timeline } = await loadRecording(readable);
@@ -42,7 +55,7 @@ test("a clip's packets become an MP4 with the recorded timestamps", async () => 
   const recording = await loadRecording(readable);
   const clip = recording.timeline.clips[0];
   if (!clip) throw new Error("no clip");
-  const mp4 = await recording.clipVideo(clip);
+  const mp4 = await videoBytes(recording, clip);
   const input = new Input({
     source: new BufferSource(mp4),
     formats: ALL_FORMATS,
@@ -65,9 +78,17 @@ test.each([1, 2])("shows the recorded frame in segment %i", async (index) => {
   const clip = recording.timeline.clips[index];
   if (!clip) throw new Error("no clip");
   expect(clip.endNanoseconds).toBe(clip.startNanoseconds);
+  const nextWindow = await recording.videoWindow(
+    clip.startNanoseconds + 10_000_000n,
+    clip.startNanoseconds + 50_000_000n,
+    new AbortController().signal,
+  );
+  expect(nextWindow.get(clip.segment)).toMatchObject({
+    startNanoseconds: clip.startNanoseconds,
+  });
 
   const input = new Input({
-    source: new BufferSource(await recording.clipVideo(clip)),
+    source: new BufferSource(await videoBytes(recording, clip)),
     formats: ALL_FORMATS,
   });
   const track = await input.getPrimaryVideoTrack();
@@ -101,7 +122,6 @@ test.each([1, 2])("shows the recorded frame in segment %i", async (index) => {
       durationSeconds: clip.durationSeconds,
       failed: false,
       setIdle,
-      cacheLocally: vi.fn(async () => {}),
     },
   ]);
   try {

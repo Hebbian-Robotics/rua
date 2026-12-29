@@ -72,6 +72,7 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
         format!("bytes 0-7/{}", bytes.len())
     );
     assert_eq!(response.into_body().collect().await?.to_bytes(), bytes[..8]);
+    assert_archive_ranges(&left_router, &bytes).await?;
     let response = left_router
         .oneshot(
             Request::builder()
@@ -89,6 +90,52 @@ async fn completed_recording_can_be_replayed_off_box_within_its_scope()
         right_router.oneshot(request()?).await?.status(),
         StatusCode::NOT_FOUND
     );
+    Ok(())
+}
+
+async fn assert_archive_ranges(
+    left_router: &axum::Router,
+    bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let request = |requested: String| {
+        Request::builder()
+            .uri("/recordings/take/recording.mcap")
+            .header(header::RANGE, requested)
+            .body(Body::empty())
+    };
+    for requested in [
+        "bytes=-8".to_owned(),
+        format!("bytes={}-", bytes.len() - 8),
+        format!("bytes={}-{}", bytes.len() - 8, bytes.len() + 8),
+    ] {
+        let response = left_router.clone().oneshot(request(requested)?).await?;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            response.headers()[header::CONTENT_RANGE],
+            format!(
+                "bytes {}-{}/{}",
+                bytes.len() - 8,
+                bytes.len() - 1,
+                bytes.len()
+            )
+        );
+        assert_eq!(
+            response.into_body().collect().await?.to_bytes(),
+            bytes[bytes.len() - 8..]
+        );
+    }
+    for requested in [
+        "bytes=3-1".to_owned(),
+        format!("bytes={}-{}", bytes.len(), bytes.len() + 1),
+        format!("bytes={}-", bytes.len()),
+    ] {
+        let response = left_router.clone().oneshot(request(requested)?).await?;
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            response.headers()[header::CONTENT_RANGE],
+            format!("bytes */{}", bytes.len())
+        );
+    }
     Ok(())
 }
 

@@ -6,6 +6,7 @@ use livekit_camera_recorder::CameraWriter;
 use prost::Message;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Cursor, Seek, SeekFrom, Write},
     path::Path,
@@ -141,6 +142,9 @@ fn recording_preserves_irregular_timestamps_and_rotates_segments()
         first_at + 350_000_000,
     )?;
     writer.finish()?;
+    let mut wrist = CameraWriter::new("wrist".into(), false, Arc::new(archive.clone()))?;
+    wrist.write(&frame, VideoRotation::VideoRotation0, first_at)?;
+    wrist.finish()?;
     archive.finish()?;
 
     check_archive(directory.path(), first_at)?;
@@ -213,26 +217,29 @@ async fn periodic_flush_persists_messages_and_empty_ticks_leave_the_archive_unch
 }
 
 fn assert_chunks_are_grouped(data: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    // WHY: Video and telemetry never share a chunk, so a reader fetches only what it wants.
     let summary = mcap::Summary::read(data)?.ok_or("missing summary")?;
-    let (mut video_chunks, mut telemetry_chunks) = (0, 0);
+    let mut video_topics = BTreeSet::new();
+    let mut has_telemetry = false;
     for chunk in &summary.chunk_indexes {
-        let video = chunk
-            .message_index_offsets
-            .keys()
-            .map(|id| summary.channels[id].topic.ends_with("/video"))
-            .collect::<Vec<_>>();
-        assert!(
-            video.iter().all(|is_video| *is_video) || video.iter().all(|is_video| !is_video),
-            "a chunk mixes video and telemetry"
-        );
-        if video.first() == Some(&true) {
-            video_chunks += 1;
-        } else {
-            telemetry_chunks += 1;
+        for id in chunk.message_index_offsets.keys() {
+            let topic = summary.channels[id].topic.as_str();
+            if topic.ends_with("/video") {
+                assert_eq!(
+                    chunk.message_index_offsets.len(),
+                    1,
+                    "{topic} shares a chunk"
+                );
+                video_topics.insert(topic);
+            } else {
+                has_telemetry = true;
+            }
         }
     }
-    assert!(video_chunks > 0 && telemetry_chunks > 0);
+    assert_eq!(
+        video_topics,
+        BTreeSet::from(["/cameras/chest/video", "/cameras/wrist/video"])
+    );
+    assert!(has_telemetry);
     Ok(())
 }
 
@@ -294,7 +301,7 @@ fn check_archive(directory: &Path, first_at: u64) -> Result<(), Box<dyn std::err
         ends[0]["ended_unix_nano"],
         (first_at + 175_111_000).to_string()
     );
-    assert_eq!(statistics.len(), 3);
+    assert_eq!(statistics.len(), 4);
     assert!(
         statistics
             .iter()
