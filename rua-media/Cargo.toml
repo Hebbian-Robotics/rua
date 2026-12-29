@@ -28,6 +28,7 @@ mcap = "=0.26.0"
 hebbian-mcap = { git = "https://github.com/Hebbian-Robotics/mcap-tools", rev = "13e1dff44f941b9f419bfe3fd7445a092491fa18" }
 hebbian-contracts = { package = "hebbian-rua-contracts", path = "../contracts", default-features = false, features = ["server"] }
 axum = "0.8.9"
+rustix = { version = "1", features = ["fs"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1", features = ["derive"] }

@@ -16,7 +16,7 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{finalize_recording, flush_periodically};
+use super::{finalize_recording, flush_periodically, stop_on_low_disk_space};
 
 struct FailingOutput {
     bytes: Cursor<Vec<u8>>,
@@ -78,6 +78,7 @@ fn periodic_flush_io_error_wins_over_all_finalization_failures()
             &archive,
             interruption_marker_exists,
             false,
+            None,
             Ok(()),
             Ok(()),
             Err(flush_error),
@@ -326,6 +327,103 @@ fn check_archive(directory: &Path, first_at: u64) -> Result<(), Box<dyn std::err
             .ok_or("missing Annex B frames")?
             .len(),
         3
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn low_disk_space_stops_the_recording_and_failed_checks_do_not()
+-> Result<(), Box<dyn std::error::Error>> {
+    let readings = Arc::new(Mutex::new(
+        vec![
+            Err(io::Error::other("statvfs failed")),
+            Ok(5_000),
+            Ok(1_500),
+            Ok(999),
+        ]
+        .into_iter(),
+    ));
+    let checks = Arc::new(Mutex::new(0_u32));
+    let (low_disk_space, stopped) = (
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        CancellationToken::new(),
+    );
+    let watcher = tokio::spawn(stop_on_low_disk_space(
+        std::path::PathBuf::from("/recordings/take"),
+        1_000,
+        std::time::Duration::from_secs(5),
+        {
+            let (readings, checks) = (readings.clone(), checks.clone());
+            move |_: &Path| {
+                *checks.lock().expect("check counter lock") += 1;
+                readings
+                    .lock()
+                    .expect("disk readings lock")
+                    .next()
+                    .unwrap_or(Ok(u64::MAX))
+            }
+        },
+        low_disk_space.clone(),
+        stopped.clone(),
+    ));
+
+    let checks_done = || *checks.lock().expect("check counter lock");
+    // Control: a failed check and readings at or above the minimum keep recording.
+    while checks_done() < 3 {
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(!stopped.is_cancelled());
+    assert!(!low_disk_space.load(std::sync::atomic::Ordering::SeqCst));
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), watcher).await??;
+    assert!(stopped.is_cancelled());
+    assert!(low_disk_space.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(checks_done(), 4);
+    Ok(())
+}
+
+#[test]
+fn low_disk_finalization_keeps_a_readable_archive_and_reports_why()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let archive = RecordingArchive::create(directory.path(), false)?;
+    archive.json("/test/payload", &json!({"kept": true}), 1)?;
+
+    let warning = finalize_recording(
+        &archive,
+        false,
+        false,
+        Some(1_000),
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        true,
+    )?;
+    assert!(matches!(
+        warning,
+        Some(hebbian_contracts::RecordingWarning::LowDiskSpace)
+    ));
+
+    let finished = fs::read(directory.path().join("recording.mcap"))?;
+    mcap::Summary::read(&finished)?.ok_or("low disk finalization must write the summary")?;
+    let messages = mcap::MessageStream::new(&finished)?.collect::<Result<Vec<_>, _>>()?;
+    let payload = |topic: &str| -> Result<Value, Box<dyn std::error::Error>> {
+        let message = messages
+            .iter()
+            .find(|message| message.channel.topic == topic)
+            .ok_or_else(|| format!("missing {topic}"))?;
+        Ok(serde_json::from_slice(&message.data)?)
+    };
+    assert_eq!(payload("/test/payload")?["kept"], true);
+    assert_eq!(payload("/server/recording_errors")?["source"], "disk");
+    let status = payload("/recording/status")?;
+    assert_eq!(status["status"], "incomplete");
+    assert!(
+        status["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Free disk space")),
+        "{status}"
     );
     Ok(())
 }

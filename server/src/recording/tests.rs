@@ -27,6 +27,28 @@ fn only_a_confirmed_finalization_can_report_a_controller_warning() {
     ));
 }
 
+#[test]
+fn a_low_disk_exit_finishes_with_a_warning_even_before_a_stop_request() {
+    let exit = |code: u8| std::process::ExitStatus::from_raw(i32::from(code) << 8);
+    for finalized in [
+        ProcessExit::Requested(exit(RECORDER_LOW_DISK_SPACE_EXIT_CODE)),
+        ProcessExit::Unexpected(exit(RECORDER_LOW_DISK_SPACE_EXIT_CODE)),
+    ] {
+        assert!(matches!(
+            finalized_recording("take".into(), true, Ok(finalized)),
+            RecordingStatus::Finished {
+                warning: Some(RecordingWarning::LowDiskSpace),
+                ..
+            }
+        ));
+    }
+    // Control: any other unrequested exit is still a failure.
+    assert!(matches!(
+        finalized_recording("take".into(), false, Ok(ProcessExit::Unexpected(exit(1)))),
+        RecordingStatus::Failed { .. }
+    ));
+}
+
 #[tokio::test]
 async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn std::error::Error>>
 {

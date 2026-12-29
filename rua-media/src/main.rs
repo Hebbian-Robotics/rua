@@ -31,7 +31,9 @@ enum MediaCommand {
 
 use config::ServeArguments;
 use error::PublisherError;
-use hebbian_contracts::{RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RecordingWarning};
+use hebbian_contracts::{
+    RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RECORDER_LOW_DISK_SPACE_EXIT_CODE, RecordingWarning,
+};
 use livekit_camera_publisher::capture;
 use server_access::Credentials;
 use std::{ffi::OsString, io, process::ExitCode, sync::Arc};
@@ -178,6 +180,10 @@ async fn run() -> Result<ExitCode, PublisherError> {
             Some(RecordingWarning::ControllerInterrupted) => {
                 tracing::warn!("Recording finalized with a gap in control group telemetry");
                 return Ok(ExitCode::from(RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE));
+            }
+            Some(RecordingWarning::LowDiskSpace) => {
+                tracing::warn!("Recording finalized early because the disk is nearly full");
+                return Ok(ExitCode::from(RECORDER_LOW_DISK_SPACE_EXIT_CODE));
             }
         },
     }

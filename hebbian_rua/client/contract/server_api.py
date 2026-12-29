@@ -1896,6 +1896,7 @@ class RecordingStatus6(BaseModel):
 
 class RecordingWarning(StrEnum):
     controller_interrupted = "controller_interrupted"
+    low_disk_space = "low_disk_space"
 
 
 class Recordings(BaseModel):

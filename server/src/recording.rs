@@ -2,8 +2,8 @@ use crate::child_process_group::{ChildProcessGroup, ProcessExit};
 use crate::web::TelemetrySource;
 use axum::{Json, Router, extract::State, routing::get};
 use hebbian_contracts::{
-    CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE, RECORDER_READY,
-    RecordingStatus, RecordingWarning,
+    CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE,
+    RECORDER_LOW_DISK_SPACE_EXIT_CODE, RECORDER_READY, RecordingStatus, RecordingWarning,
 };
 use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 use nix::sys::signal::Signal;
@@ -219,11 +219,20 @@ fn finalized_recording(
     finalized: std::io::Result<ProcessExit>,
 ) -> RecordingStatus {
     let outcome = match finalized {
-        Ok(ProcessExit::Requested(status)) if status.success() => Ok(controller_interrupted),
+        Ok(ProcessExit::Requested(status)) if status.success() => {
+            Ok(controller_interrupted.then_some(RecordingWarning::ControllerInterrupted))
+        }
         Ok(ProcessExit::Requested(status))
             if status.code() == Some(i32::from(RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE)) =>
         {
-            Ok(true)
+            Ok(Some(RecordingWarning::ControllerInterrupted))
+        }
+        // WHY: The recorder stops itself on low disk space, so this exit can
+        // arrive before the server asks it to stop. The archive is finalized either way.
+        Ok(ProcessExit::Requested(status) | ProcessExit::Unexpected(status))
+            if status.code() == Some(i32::from(RECORDER_LOW_DISK_SPACE_EXIT_CODE)) =>
+        {
+            Ok(Some(RecordingWarning::LowDiskSpace))
         }
         Ok(ProcessExit::Requested(status)) => Err(format!(
             "Recorder failed to finalize the archive ({status})"
@@ -234,9 +243,9 @@ fn finalized_recording(
         Err(error) => Err(error.to_string()),
     };
     match outcome {
-        Ok(interrupted) => RecordingStatus::Finished {
+        Ok(warning) => RecordingStatus::Finished {
             name: recording_name,
-            warning: interrupted.then_some(RecordingWarning::ControllerInterrupted),
+            warning,
         },
         Err(detail) => RecordingStatus::Failed {
             name: recording_name,

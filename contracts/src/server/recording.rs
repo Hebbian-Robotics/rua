@@ -10,10 +10,15 @@ pub const RECORDER_READY: &[u8] = b"ready\n";
 /// Recorder exit code for a finalized archive with a gap in control group telemetry.
 pub const RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE: u8 = 20;
 
+/// Recorder exit code for an archive finalized early because the disk was nearly full.
+pub const RECORDER_LOW_DISK_SPACE_EXIT_CODE: u8 = 21;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingWarning {
     ControllerInterrupted,
+    // The recorder finalized the file early because the disk was nearly full.
+    LowDiskSpace,
 }
 
 /// Where the server's recorder is. Recording starts and stops only on request,

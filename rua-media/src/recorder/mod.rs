@@ -12,7 +12,7 @@ use hebbian_contracts::{CONTROLLER_INTERRUPTION_MARKER, RecordingWarning, unix_n
 use livekit_camera_recorder::{VideoOutput, record_room};
 use serde_json::json;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc,
@@ -23,6 +23,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const ARCHIVE_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+const DISK_SPACE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const DEFAULT_MINIMUM_FREE_DISK_BYTES: u64 = 1 << 30;
 
 #[derive(clap::Args)]
 pub struct TelemetryArguments {
@@ -63,6 +65,10 @@ pub struct Arguments {
     /// Notify the supervising server on stdout once the archive has its initial snapshot.
     #[arg(long)]
     notify_ready: bool,
+    /// Finalize the recording early when free space on its disk falls below this
+    /// many bytes, so the MCAP index can still be written. 0 turns the check off.
+    #[arg(long, default_value_t = DEFAULT_MINIMUM_FREE_DISK_BYTES)]
+    minimum_free_disk_bytes: u64,
 }
 
 /// Record until Ctrl-C or SIGTERM, then finish the encoders and MCAP index.
@@ -113,6 +119,17 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         state_stopped.cancel();
         result
     });
+    let low_disk_space = Arc::new(AtomicBool::new(false));
+    let disk_task = (arguments.minimum_free_disk_bytes > 0).then(|| {
+        tokio::spawn(stop_on_low_disk_space(
+            arguments.directory.clone(),
+            arguments.minimum_free_disk_bytes,
+            DISK_SPACE_CHECK_INTERVAL,
+            available_disk_space,
+            low_disk_space.clone(),
+            stopped.clone(),
+        ))
+    });
     let flush_archive = archive.clone();
     let flush_stopped = stopped.clone();
     let flush_task = tokio::spawn(flush_periodically(
@@ -136,6 +153,9 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         .map_err(RecorderError::from)
         .and_then(|result| result);
     signal_task.abort();
+    if let Some(disk_task) = disk_task {
+        disk_task.abort();
+    }
     if let Some(server_exit_watcher) = server_exit_watcher {
         server_exit_watcher.abort();
     }
@@ -150,6 +170,9 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         &archive,
         interruption_marker_exists,
         server_exited,
+        low_disk_space
+            .load(Ordering::SeqCst)
+            .then_some(arguments.minimum_free_disk_bytes),
         result,
         state_result,
         flush_result,
@@ -157,10 +180,15 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each input is one separately collected outcome of the recording."
+)]
 fn finalize_recording(
     archive: &RecordingArchive,
     interruption_marker_exists: bool,
     server_exited: bool,
+    low_disk_minimum_bytes: Option<u64>,
     result: Result<(), RecorderError>,
     state_result: Result<(), RecorderError>,
     flush_result: Result<(), RecorderError>,
@@ -175,8 +203,18 @@ fn finalize_recording(
     } else {
         Ok(())
     };
+    let low_disk_result = if let Some(minimum) = low_disk_minimum_bytes {
+        archive.json(
+            "/server/recording_errors",
+            &json!({"source": "disk", "detail": low_disk_space_reason(minimum)}),
+            unix_nanoseconds(),
+        )
+    } else {
+        Ok(())
+    };
     let status = recording_verdict(
         server_exited,
+        low_disk_minimum_bytes,
         result
             .as_ref()
             .err()
@@ -190,6 +228,7 @@ fn finalize_recording(
     // WHY: A failed periodic flush poisons GroupedWriter, so preserve its original I/O error.
     flush_result?;
     interruption_marker_result?;
+    low_disk_result?;
     status_result?;
     finish_result?;
     if server_exited {
@@ -198,7 +237,58 @@ fn finalize_recording(
     }
     result?;
     state_result?;
+    if low_disk_minimum_bytes.is_some() {
+        return Ok(Some(RecordingWarning::LowDiskSpace));
+    }
     Ok(controller_interrupted.then_some(RecordingWarning::ControllerInterrupted))
+}
+
+fn low_disk_space_reason(minimum_bytes: u64) -> String {
+    format!(
+        "Free disk space fell below {minimum_bytes} bytes; the recording was finalized early so the disk would not fill up"
+    )
+}
+
+/// Free bytes an unprivileged process can still write on the disk holding `directory`.
+fn available_disk_space(directory: &Path) -> std::io::Result<u64> {
+    let stats = rustix::fs::statvfs(directory)?;
+    Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
+}
+
+/// Stop the recording before a full disk can stop the MCAP index from being written.
+async fn stop_on_low_disk_space<F>(
+    directory: PathBuf,
+    minimum_bytes: u64,
+    period: Duration,
+    available: F,
+    low_disk_space: Arc<AtomicBool>,
+    stopped: CancellationToken,
+) where
+    F: Fn(&Path) -> std::io::Result<u64> + Send + 'static,
+{
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut reported_error = false;
+    loop {
+        tokio::select! {
+            biased;
+            () = stopped.cancelled() => return,
+            _ = interval.tick() => match available(&directory) {
+                Ok(free) if free < minimum_bytes => {
+                    tracing::warn!(free, minimum_bytes, "Disk is nearly full; finalizing recording");
+                    low_disk_space.store(true, Ordering::SeqCst);
+                    stopped.cancel();
+                    return;
+                }
+                // WHY: A failed check says nothing about the recording, so keep it running.
+                Err(error) if !reported_error => {
+                    reported_error = true;
+                    tracing::warn!(%error, "Cannot check free disk space for the recording");
+                }
+                Ok(_) | Err(_) => {}
+            },
+        }
+    }
 }
 
 async fn flush_periodically<F>(
@@ -236,6 +326,7 @@ where
 
 fn recording_verdict(
     server_exited: bool,
+    low_disk_minimum_bytes: Option<u64>,
     capture_error: Option<&RecorderError>,
     controller_interrupted: bool,
 ) -> serde_json::Value {
@@ -243,6 +334,8 @@ fn recording_verdict(
         json!({"status": "incomplete", "reason": "The supervising server exited; the recording ended before it was asked to stop"})
     } else if let Some(error) = capture_error {
         json!({"status": "incomplete", "reason": error.to_string()})
+    } else if let Some(minimum) = low_disk_minimum_bytes {
+        json!({"status": "incomplete", "reason": low_disk_space_reason(minimum)})
     } else if controller_interrupted {
         json!({"status": "incomplete", "reason": "The motor controller was unavailable during the recording; control group telemetry has a gap"})
     } else {

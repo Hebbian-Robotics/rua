@@ -7140,7 +7140,8 @@
       },
       "RecordingWarning": {
         "enum": [
-          "controller_interrupted"
+          "controller_interrupted",
+          "low_disk_space"
         ],
         "type": "string"
       },
