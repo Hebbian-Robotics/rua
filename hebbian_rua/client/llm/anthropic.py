@@ -65,6 +65,10 @@ class AnthropicRobotTools:
     async def execute(
         self, response: Message, *, expected_revisions: Mapping[str, int]
     ) -> RobotToolTurn[MessageParam]:
+        # A refusal is a complete reply. Like the thread adapter, run none of its
+        # tool calls and return an empty turn so callers stop the loop.
+        if response.stop_reason == "refusal":
+            return RobotToolTurn([], [])
         if response.stop_reason not in {"tool_use", "end_turn", "stop_sequence"}:
             raise ValueError(
                 f"Cannot execute an incomplete model response: {response.stop_reason}"
