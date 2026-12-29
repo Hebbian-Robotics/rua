@@ -586,21 +586,33 @@ async def run_openai(
 
 
 def without_older_images(
-    history: Sequence[ChatCompletionMessageParam],
-) -> list[ChatCompletionMessageParam]:
+    history: "Sequence[ChatCompletionMessageParam]",
+) -> "list[ChatCompletionMessageParam]":
     # WHY: The loop resends the whole history, so frames the model already
-    # answered would grow every request. Keep the first observation and
-    # everything since the last reply, and replace older frames with a note.
+    # answered would grow every request. Keep the first observation and the
+    # newest frames, even when later turns added none, and replace the frames
+    # in between with a note.
+    def has_image(message: "ChatCompletionMessageParam") -> bool:
+        content = message.get("content")
+        return (
+            message["role"] == "user"
+            and isinstance(content, list)
+            and any(part["type"] == "image_url" for part in content)
+        )
+
     roles = [message["role"] for message in history]
     if "assistant" not in roles:
         return list(history)
     first = roles.index("assistant")
-    last = len(roles) - 1 - roles[::-1].index("assistant")
+    images = [index for index, message in enumerate(history) if has_image(message)]
+    newest_image = images[-1] if images else -1
+    replies = [index for index in range(newest_image) if roles[index] == "assistant"]
+    newest_frames = replies[-1] if replies else -1
     trimmed: list[ChatCompletionMessageParam] = []
     for index, message in enumerate(history):
         content = message.get("content")
         if (
-            first < index < last
+            first < index < newest_frames
             and message["role"] == "user"
             and isinstance(content, list)
         ):

@@ -843,3 +843,9 @@ def test_chat_history_drops_frames_the_model_already_answered() -> None:
     assert "bmV3" in sent
     assert "b2xk" not in sent
     assert "Earlier camera image omitted" in sent
+
+    # WHY: A turn that adds no frame must not hide the newest camera view.
+    progress_only = [*history, {"role": "assistant", "content": "three"}]
+    sent = json.dumps(without_older_images(progress_only))  # ty: ignore[invalid-argument-type]
+    assert "bmV3" in sent
+    assert "b2xk" not in sent

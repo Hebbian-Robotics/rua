@@ -252,10 +252,14 @@ test.each(PROVIDERS)(
         "user",
         "user",
       ]);
+      const frame = (bytes: number[]) => Buffer.from(bytes).toString("base64");
+      // INVARIANT: A turn that adds no frame keeps the newest camera view.
+      expect(JSON.stringify(requests[2])).toContain(frame([3, 4]));
       // INVARIANT: Older frames are dropped, while the first observation stays.
-      const third = JSON.stringify(requests[2]);
-      expect(third).toContain(Buffer.from([1, 2]).toString("base64"));
-      expect(third).not.toContain(Buffer.from([3, 4]).toString("base64"));
+      const fourth = JSON.stringify(requests[3]);
+      expect(fourth).toContain(frame([1, 2]));
+      expect(fourth).toContain(frame([11, 12]));
+      expect(fourth).not.toContain(frame([3, 4]));
     }
   },
 );

@@ -90,18 +90,23 @@ function observationMessage(
 
 // WHY: The client resends the whole history, so camera frames from turns the
 // model has already answered would grow every request without bound. Keep the
-// first observation and everything since the last reply, and replace older
-// frames with a note.
-export function withoutOlderImages(
+// first observation and the newest frames, even when later turns added none,
+// and replace the frames in between with a note.
+function withoutOlderImages(
   messages: ChatCompletionMessageParam[],
 ): ChatCompletionMessageParam[] {
+  const hasImage = (message: ChatCompletionMessageParam) =>
+    message.role === "user" &&
+    Array.isArray(message.content) &&
+    message.content.some((part) => part.type === "image_url");
   const first = messages.findIndex((message) => message.role === "assistant");
-  const last = messages.findLastIndex(
-    (message) => message.role === "assistant",
+  const newestImage = messages.findLastIndex(hasImage);
+  const newestFrames = messages.findLastIndex(
+    (message, index) => index < newestImage && message.role === "assistant",
   );
   return messages.map((message, index) =>
     index > first &&
-    index < last &&
+    index < newestFrames &&
     message.role === "user" &&
     Array.isArray(message.content)
       ? {
