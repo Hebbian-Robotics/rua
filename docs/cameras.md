@@ -157,50 +157,21 @@ Use your hosted admin session or supply the publisher credential through
 identical labels. Update `robots` at the current revision to grant viewing
 access. Changing viewers keeps the publisher in the same room.
 
-### Import shared cameras
+### Migrate shared cameras
 
-The first time a managed server starts with shared cameras and none
-registered, it imports `shared_cameras` from the server JSON. Each import keeps
-the viewing access robots had: the publisher, and viewers whose saved
-configuration selects the camera. On an unmanaged server,
-declare which controller publishes each shared camera and which other
-controllers can watch it. Add this entry to the server JSON alongside
-`controllers`:
-
-```json
-{
-  "shared_cameras": {
-    "overview": {
-      "publisher_group": "arm-a",
-      "viewer_groups": ["arm-b", "arm-c"]
-    }
-  }
-}
-```
+The server rejects `shared_cameras` and `controllers` in the server JSON.
+Move each controller into the [configuration store](controller-configuration.md)
+and remove those keys before startup. With the management API enabled,
+[create a record](#share-a-camera-across-arm-groups) for each shared camera.
+Set its publisher and list the controller names in `robots` for each robot
+allowed to view the feed. Include the publisher's controller if its users
+need to see the feed too.
 
 For a hosted server with several controllers, set a top-level
 `media_room_namespace` to a deployment-specific UUID to keep controller and
 shared camera rooms stable across server restarts. Use a distinct UUID for
 each deployment. When changing workspace ownership, rotate the namespace and
 reconnect publishers.
-
-The keys under `shared_cameras` are camera names. Any native or external RUA
-publisher can use a configured name. For a webcam attached to the camera host,
-request a publishing grant for the publisher group only:
-
-```sh
-cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT_A --name overview --device DEVICE
-```
-
-If the camera is configured as a native input of the publisher group, the
-server sends it to the shared room automatically. To share a browser camera,
-configure its exact camera name and create the invite from its
-publisher group. The publishing group and the
-listed viewer groups receive separate subscribe-only grants for that room.
-Hosted RUA still authorizes access to each arm before forwarding requests.
-Viewers, snapshot services and recordings include the shared feed alongside the
-group's own cameras. Cameras absent from `shared_cameras` remain in their arm
-group's room.
 
 ### Configure hosted camera publishing
 
