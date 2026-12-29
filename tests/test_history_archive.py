@@ -610,6 +610,28 @@ def test_history_command_rejects_duplicate_column_names(
     assert "distinct SQL aliases" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [("1e309", "non-finite"), ("-1e309", "non-finite"), ("X'00FF'", "hex()")],
+)
+def test_history_query_stops_before_writing_a_non_json_value(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    expression: str,
+    message: str,
+) -> None:
+    archive = _history_archive(tmp_path)
+    output = io.StringIO()
+    statement = f"SELECT 1.5 AS value UNION ALL SELECT {expression} UNION ALL SELECT 2"
+    with pytest.raises(SystemExit) as raised:
+        history_command(["query", str(archive), statement], output)
+    assert raised.value.code == 1
+    assert [json.loads(line) for line in output.getvalue().splitlines()] == [
+        {"value": 1.5}
+    ]
+    assert message in capsys.readouterr().err
+
+
 def test_history_query_rejects_writes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
