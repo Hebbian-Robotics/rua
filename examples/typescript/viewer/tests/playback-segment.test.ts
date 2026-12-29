@@ -27,10 +27,10 @@ test("a failed segment explains the clip load failure", async () => {
     synced?.setIdle(false);
   }
   const visibleMessages = () =>
-    [...container.querySelectorAll("p")]
+    [...container.querySelectorAll(".playback-segment p")]
       .filter((message) => !message.closest("[hidden]"))
       .map((message) => message.textContent);
-  function view(failed: boolean) {
+  function view(videos: "pending" | "error") {
     return createElement(PlaybackVideo, {
       clips,
       register,
@@ -38,16 +38,15 @@ test("a failed segment explains the clip load failure", async () => {
         {
           start: 1_000_000_000n,
           end: 2_000_000_000n,
-          video: undefined,
-          failed,
+          videos,
         },
       ],
     });
   }
   try {
-    await act(async () => root.render(view(false)));
+    await act(async () => root.render(view("pending")));
     expect(visibleMessages()).toEqual(["Loading clip…"]);
-    await act(async () => root.render(view(true)));
+    await act(async () => root.render(view("error")));
     expect(visibleMessages()).toEqual(["Could not load this clip"]);
   } finally {
     await act(async () => root.unmount());

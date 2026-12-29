@@ -1,25 +1,32 @@
 import type { SyncedClip } from "@hebbian/mcap-tools/playback-clock";
 import type { VideoWindow } from "@hebbian/mcap-tools/video-window";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button.js";
 import type {
   LoadedRecording,
   RecordingClip,
+  RecordingVideos,
 } from "../../recording-timeline.js";
 
 const WINDOW_SECONDS = 5;
 const WINDOW_NANOSECONDS = BigInt(WINDOW_SECONDS) * 1_000_000_000n;
+
+type PlaybackWindow = {
+  start: bigint;
+  end: bigint;
+  videos: "pending" | "error" | RecordingVideos;
+};
 
 function useVideoWindow(
   recording: LoadedRecording,
   path: string,
   start: bigint,
   enabled: boolean,
-) {
+): PlaybackWindow {
   const end = start + WINDOW_NANOSECONDS;
   const query = useQuery({
-    queryKey: ["video", path, start.toString()],
+    queryKey: ["video", path, enabled ? start.toString() : null],
     queryFn: ({ signal }) => recording.videoWindow(start, end, signal),
     enabled,
     // WHY: The mounted windows own the bytes. Keeping past queries would retain
@@ -29,7 +36,7 @@ function useVideoWindow(
     retry: false,
     structuralSharing: false,
   });
-  return { start, end, video: query.data, failed: query.isError };
+  return { start, end, videos: query.isSuccess ? query.data : query.status };
 }
 
 export function usePlaybackWindows(
@@ -51,13 +58,9 @@ export function usePlaybackWindows(
   const prefetch =
     Boolean(first) &&
     playing &&
-    (index < 0 || active.video !== undefined || active.failed);
-  const next = useVideoWindow(
-    recording,
-    path,
-    active.end,
-    prefetch && index >= -1,
-  );
+    index >= -1 &&
+    (index < 0 || active.videos !== "pending");
+  const next = useVideoWindow(recording, path, active.end, prefetch);
   return prefetch ? [active, next] : [active];
 }
 
@@ -69,22 +72,10 @@ export function PlaybackVideo({
   register,
 }: {
   clips: readonly RecordingClip[];
-  windows: ReturnType<typeof usePlaybackWindows>;
+  windows: readonly PlaybackWindow[];
   register: RegisterClip;
 }) {
-  const [activeSegments, setActiveSegments] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   const [focused, setFocused] = useState(false);
-  const onActive = useCallback((segment: string, active: boolean) => {
-    setActiveSegments((previous) => {
-      if (previous.has(segment) === active) return previous;
-      const next = new Set(previous);
-      if (active) next.add(segment);
-      else next.delete(segment);
-      return next;
-    });
-  }, []);
   return (
     <figure className={`playback-video ${focused ? "is-focused" : ""}`}>
       <figcaption>{clips[0]?.cameraName.replaceAll("_", " ")}</figcaption>
@@ -98,7 +89,10 @@ export function PlaybackVideo({
             );
             if (start >= end) return null;
             const id = `${window.start}/${clip.segment}`;
-            const video = window.video?.get(clip.segment);
+            const video =
+              typeof window.videos === "string"
+                ? window.videos
+                : window.videos.get(clip.segment);
             return (
               <PlaybackSegment
                 key={id}
@@ -106,18 +100,13 @@ export function PlaybackVideo({
                 camera={clip.cameraName}
                 start={start}
                 duration={end - start}
-                video={video instanceof Error ? undefined : video}
-                failed={
-                  window.failed ||
-                  Boolean(window.video && (!video || video instanceof Error))
-                }
+                source={!video || video instanceof Error ? "error" : video}
                 register={register}
-                onActive={onActive}
               />
             );
           }),
         )}
-        {activeSegments.size === 0 && <p>Not recording at this time</p>}
+        <p className="playback-gap">Not recording at this time</p>
         <Button variant="outline" onClick={() => setFocused((value) => !value)}>
           {focused ? "Restore size" : "Enlarge"}
         </Button>
@@ -131,40 +120,30 @@ function PlaybackSegment({
   camera,
   start,
   duration,
-  video,
-  failed,
+  source,
   register,
-  onActive,
 }: {
   id: string;
   camera: string;
   start: number;
   duration: number;
-  video?: VideoWindow;
-  failed: boolean;
+  source: VideoWindow | "pending" | "error";
   register: RegisterClip;
-  onActive: (segment: string, active: boolean) => void;
 }) {
   const elementRef = useRef<HTMLVideoElement>(null);
   const [idle, setIdle] = useState(true);
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [mediaState, setMediaState] = useState<"pending" | "ready" | "error">(
+    "pending",
+  );
+  const state = typeof source === "string" ? source : mediaState;
   useEffect(() => {
     const element = elementRef.current;
     if (!element) return;
-    let wasIdle = true;
-    let loadFailed = failed;
-    const loaded = () => setState("ready");
-    const fail = () => {
-      loadFailed = true;
-      setState("failed");
-    };
-    element.addEventListener("loadeddata", loaded);
-    element.addEventListener("error", fail);
+    const video = typeof source === "string" ? undefined : source;
     const url = video
       ? URL.createObjectURL(new Blob([video.bytes], { type: "video/mp4" }))
       : null;
     if (url) element.src = url;
-    if (failed) fail();
     register(id, {
       video: element,
       startTime: start,
@@ -173,40 +152,35 @@ function PlaybackSegment({
         ? Math.max(0, start - Number(video.startNanoseconds) / 1e9)
         : 0,
       get failed() {
-        return loadFailed;
+        return source === "error" || element.error !== null;
       },
-      setIdle(next) {
-        if (next === wasIdle) return;
-        wasIdle = next;
-        setIdle(next);
-        onActive(id, !next);
-      },
+      setIdle,
     });
     return () => {
       register(id, null);
-      onActive(id, false);
-      element.removeEventListener("loadeddata", loaded);
-      element.removeEventListener("error", fail);
       if (url) {
         element.removeAttribute("src");
         element.load();
         URL.revokeObjectURL(url);
       }
     };
-  }, [id, start, duration, video, failed, register, onActive]);
+  }, [id, start, duration, source, register]);
   return (
     <div className="playback-segment" hidden={idle}>
       <video
         ref={elementRef}
+        onLoadStart={() => setMediaState("pending")}
+        onLoadedData={() => setMediaState("ready")}
+        onError={() => setMediaState("error")}
         muted
         playsInline
         preload="auto"
         aria-label={`${camera} recording`}
       />
-      {state === "loading" && <p>Loading clip…</p>}
-      {state === "failed" && <p aria-hidden="true">Could not load this clip</p>}
+      {state === "pending" && <p>Loading clip…</p>}
+      {state === "error" && <p aria-hidden="true">Could not load this clip</p>}
       <span className="sr-only" role="status">
-        {state === "failed" ? "Could not load this clip" : ""}
+        {state === "error" ? "Could not load this clip" : ""}
       </span>
     </div>
   );

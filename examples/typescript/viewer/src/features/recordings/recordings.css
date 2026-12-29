@@ -90,6 +90,9 @@
   background: color-mix(in srgb, var(--media) 87%, transparent);
   color: var(--media-ink);
 }
+.playback-segment:not([hidden]) ~ .playback-gap {
+  display: none;
+}
 .playback-picture button {
   position: absolute;
   right: 8px;

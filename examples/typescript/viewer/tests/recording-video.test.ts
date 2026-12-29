@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import "@vitest/web-worker";
+import { RemoteFileError } from "@hebbian/mcap-tools/http-range-readable";
 import { RecordingClock } from "@hebbian/mcap-tools/playback-clock";
 import {
   ALL_FORMATS,
@@ -7,6 +9,7 @@ import {
   Input,
 } from "mediabunny";
 import { expect, test, vi } from "vitest";
+import { openRecording } from "../src/features/recordings/recording-client.js";
 import {
   groupRecordingClips,
   type LoadedRecording,
@@ -14,7 +17,7 @@ import {
   type RecordingClip,
   recordingBounds,
 } from "../src/recording-timeline.js";
-import { finalizedRecording } from "./recording-fixture.js";
+import { finalizedRecording, recordingResponse } from "./recording-fixture.js";
 
 // CONSTRAINT: Migrated from the recorder's production output: camera "chest", three segments
 // of 3, 1 and 1 frames at irregular times, the second one rotated.
@@ -141,4 +144,56 @@ test("successive segments are grouped into one camera without discarding frames"
   const cameras = groupRecordingClips(timeline.clips);
   expect([...cameras.keys()]).toEqual(["chest"]);
   expect(cameras.get("chest")).toEqual(timeline.clips);
+});
+
+test("the worker preserves retryable recording download errors", async () => {
+  vi.stubGlobal("location", new URL("https://viewer.test/"));
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+  try {
+    await expect(
+      openRecording("/missing.mcap", new AbortController().signal),
+    ).rejects.toBeInstanceOf(RemoteFileError);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("cancelling one seek leaves other windows playable and closing stops pending reads", async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal("location", new URL("https://viewer.test/"));
+  vi.stubGlobal("fetch", async (request: Request) =>
+    recordingResponse(request, readable),
+  );
+  try {
+    const recording = await openRecording(
+      "/recording.mcap",
+      new AbortController().signal,
+    );
+    onTestFinished(recording.close);
+    const clip = recording.timeline.clips[0];
+    if (!clip) throw new Error("No recording clip");
+    const seek = new AbortController();
+    const cancelled = recording.videoWindow(
+      clip.startNanoseconds,
+      clip.endNanoseconds,
+      seek.signal,
+    );
+    const active = videoBytes(recording, clip);
+    seek.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    const input = new Input({
+      source: new BufferSource(await active),
+      formats: ALL_FORMATS,
+    });
+    expect((await input.getPrimaryVideoTrack())?.codec).toBe("avc");
+    const pending = videoBytes(recording, clip);
+    recording.close();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await expect(videoBytes(recording, clip)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

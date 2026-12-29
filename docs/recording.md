@@ -82,8 +82,9 @@ The default path is `recordings/<recording-name>/recording.mcap`. Override
 the root with `serve --recordings-directory` or `HEBBIAN_RECORDINGS_DIRECTORY`.
 Relative paths use the server's working directory.
 
-For indexed recordings the viewer reads the timeline from selected MCAP
-chunks. It prepares five seconds of video across cameras at a time and
+Playback requires a browser with module Web Worker support. For indexed
+recordings the worker reads the timeline from selected MCAP chunks. It
+prepares five seconds of video across cameras at a time and
 prefetches the next five seconds during playback. Seeking loads the requested
 interval from a preceding keyframe. During normal playback the clock waits
 for active cameras to buffer. At 8× and 16× it skips ahead while video loads.

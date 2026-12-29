@@ -520,6 +520,8 @@ async function buildTimeline(
   };
 }
 
+export type RecordingVideos = Map<string, VideoWindow | Error>;
+
 export interface LoadedRecording {
   timeline: RecordingTimeline;
 
@@ -527,7 +529,7 @@ export interface LoadedRecording {
     startingAt: bigint,
     endingBefore: bigint,
     signal: AbortSignal,
-  ): Promise<Map<string, VideoWindow | Error>>;
+  ): Promise<RecordingVideos>;
 }
 
 export async function loadRecording(
