@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { ClaudeConversation } from "../src/providers/claude.js";
 import { GeminiConversation } from "../src/providers/gemini.js";
 import { OpenAIConversation } from "../src/providers/openai.js";
+import { OpenAIChatConversation } from "../src/providers/openai-chat.js";
 import {
   type Observation,
   PROVIDERS,
@@ -12,6 +13,7 @@ import {
 const testModelIds = {
   anthropic: "claude-fable-5-2",
   openai: "gpt-6.2-astra",
+  openai_chat: "local-model",
   gemini: "gemini-4-neon",
 };
 
@@ -23,7 +25,7 @@ afterEach(() => {
 type ImageBlock = {
   type: string;
   source?: { data: string };
-  image_url?: string;
+  image_url?: string | { url: string };
   data?: string;
 };
 
@@ -36,15 +38,25 @@ function submittedImages(
   provider: Provider,
   request: RequestWithImages,
 ): Buffer[] {
+  const messages = request.messages ?? [];
+  const newMessages = messages.slice(
+    messages.findLastIndex((message) => message.role === "assistant") + 1,
+  );
   const blocks =
     provider === "anthropic"
-      ? request.messages?.findLast((message) => message.role === "user")
-          ?.content
-      : request.input?.flatMap((item) => item.content ?? []);
+      ? messages.findLast((message) => message.role === "user")?.content
+      : provider === "openai_chat"
+        ? newMessages.flatMap((message) =>
+            Array.isArray(message.content) ? message.content : [],
+          )
+        : request.input?.flatMap((item) => item.content ?? []);
   return (blocks ?? []).flatMap((block) => {
     const encoded =
       block.source?.data ??
-      block.image_url?.split(",")[1] ??
+      (typeof block.image_url === "string"
+        ? block.image_url
+        : block.image_url?.url
+      )?.split(",")[1] ??
       (block.type === "image" ? block.data : undefined);
     return encoded === undefined ? [] : [Buffer.from(encoded, "base64")];
   });
@@ -57,6 +69,20 @@ function modelReply(provider: Provider, turn: number): Response {
         id: `response-${turn}`,
         status: "completed",
         output: [],
+      });
+    case "openai_chat":
+      return Response.json({
+        id: `completion-${turn}`,
+        object: "chat.completion",
+        created: 0,
+        model: testModelIds.openai_chat,
+        choices: [
+          {
+            index: 0,
+            finish_reason: "stop",
+            message: { role: "assistant", content: "Done", refusal: null },
+          },
+        ],
       });
     case "gemini":
       return Response.json({
@@ -146,6 +172,7 @@ test.each(PROVIDERS)(
     const Conversation = {
       anthropic: ClaudeConversation,
       openai: OpenAIConversation,
+      openai_chat: OpenAIChatConversation,
       gemini: GeminiConversation,
     }[provider];
 

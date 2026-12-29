@@ -6,7 +6,12 @@ import type {
   RobotToolResult,
 } from "hebbian-rua";
 
-export const PROVIDERS = ["openai", "gemini", "anthropic"] as const;
+export const PROVIDERS = [
+  "openai",
+  "openai_chat",
+  "gemini",
+  "anthropic",
+] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
 export const DEFAULT_OPENAI_MODEL = "gpt-6.3-astra";
@@ -54,6 +59,7 @@ export const PROVIDER_INFERENCE_MODES: Record<
   readonly InferenceMode[]
 > = {
   openai: ["standard", "fast", "ultrafast"],
+  openai_chat: ["standard"],
   anthropic: ["standard", "fast"],
   gemini: ["standard", "fast"],
 };
@@ -94,6 +100,8 @@ export const ANTHROPIC_MAX_OUTPUT_TOKENS = 128_000;
 export const API_KEY_VARIABLES: Record<Provider, string> = {
   anthropic: "ANTHROPIC_API_KEY",
   openai: "OPENAI_API_KEY",
+  // WHY: The Chat Completions provider reuses the OpenAI client and its variables.
+  openai_chat: "OPENAI_API_KEY",
   gemini: "GEMINI_API_KEY",
 };
 

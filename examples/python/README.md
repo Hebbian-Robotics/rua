@@ -59,6 +59,17 @@ uv run agent_quickstart.py --provider openai \
     "Describe what you see. Keep the arm still."
 ```
 
+To run a model behind a Chat Completions server, such as Ollama, vLLM or
+OpenRouter, pass `--provider openai_chat` with its model ID and point the
+OpenAI client at the server. The model needs tool calling, and image input
+to see the cameras. Local servers usually accept any API key.
+
+```sh
+OPENAI_BASE_URL=http://localhost:11434/v1 OPENAI_API_KEY=local \
+    uv run agent_quickstart.py --provider openai_chat --model qwen3-vl \
+    "Describe what you see. Keep the arm still."
+```
+
 Add `--persistent-reasoning` to opt in on GPT-6.3 Astra. The example polls
 OpenAI in background mode and includes the hosted clock on each turn. The
 deadline is 24 hours and includes time spent waiting on robot tools.

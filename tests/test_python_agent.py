@@ -24,6 +24,7 @@ from examples.python.agent_quickstart import (
     run_anthropic,
     run_gemini,
     run_openai,
+    run_openai_chat,
     run_task,
 )
 from hebbian_rua import (
@@ -281,6 +282,36 @@ def provider_reply(
                         "arguments": json.dumps(arguments),
                     }
                     for call_id, name, arguments in calls
+                ],
+            }
+        case "openai_chat":
+            return {
+                "id": "chat_first" if first_turn else "chat_second",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "local-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        # WHY: Compatible servers often say "stop" even with tool calls.
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": None if first_turn else "Done",
+                            "tool_calls": [
+                                {
+                                    "id": call_id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": name,
+                                        "arguments": json.dumps(arguments),
+                                    },
+                                }
+                                for call_id, name, arguments in calls
+                            ]
+                            or None,
+                        },
+                    }
                 ],
             }
         case "anthropic":
@@ -623,6 +654,7 @@ def test_agent_turns_a_joint_only_group_and_rejects_unadvertised_calls(
     ("provider", "run_agent", "base_url_variable"),
     [
         ("openai", run_openai, "OPENAI_BASE_URL"),
+        ("openai_chat", run_openai_chat, "OPENAI_BASE_URL"),
         ("anthropic", run_anthropic, "ANTHROPIC_BASE_URL"),
         ("gemini", run_gemini, "GOOGLE_GEMINI_BASE_URL"),
     ],
@@ -654,6 +686,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
 
     model_id = {
         "openai": "gpt-6.2-astra",
+        "openai_chat": "local-model",
         "gemini": "gemini-4-neon",
         "anthropic": "claude-fable-5-2",
     }[provider]
@@ -665,6 +698,7 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
             scripted_http_server(capture_observation=capture_observation) as server,
         ):
             monkeypatch.setenv(base_url_variable, origin)
+            monkeypatch.setenv("OPENAI_API_KEY", "local-test-key")
             monkeypatch.setenv(f"{provider.upper()}_API_KEY", "local-test-key")
             monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "false")
             monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
@@ -688,7 +722,9 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
                 ]
                 assert started["kind"] == "task_started"
                 assert finished["kind"] == "task_finished"
-                input_key = "messages" if provider == "anthropic" else "input"
+                input_key = (
+                    "messages" if provider in ("anthropic", "openai_chat") else "input"
+                )
                 for turn, first in ((first_turn, True), (second_turn, False)):
                     assert turn["kind"] == "model_turn"
                     assert turn["provider"] == provider
@@ -724,13 +760,29 @@ def test_python_agent_continues_with_new_tool_results_and_observations(
     assert "initial task" in first
     assert "1000000000" in first
     assert "aW5pdGlhbCBmcmFtZQ==" in first
-    assert "initial task" not in second
-    assert "1000000000" not in second
-    assert "aW5pdGlhbCBmcmFtZQ==" not in second
+    # WHY: Chat Completions keeps no server-side history, so the loop resends it.
+    resends_history = provider == "openai_chat"
+    assert ("initial task" in second) == resends_history
+    assert ("1000000000" in second) == resends_history
+    assert ("aW5pdGlhbCBmcmFtZQ==" in second) == resends_history
     assert second.count("ZnJlc2ggZnJhbWU=") == 1
 
     follow_up = json.loads(second)
     match provider:
+        case "openai_chat":
+            assert [message["role"] for message in follow_up["messages"][:3]] == [
+                "system",
+                "user",
+                "user",
+            ]
+            assistant, *outputs, images = follow_up["messages"][3:]
+            assert assistant["role"] == "assistant"
+            assert [call["id"] for call in assistant["tool_calls"]] == expected_ids
+            assert images["role"] == "user"
+            assert all(output["role"] == "tool" for output in outputs)
+            assert [output["tool_call_id"] for output in outputs] == expected_ids
+            observation = outputs[0]["content"]
+            assert outputs[-1]["content"].startswith("Error:")
         case "openai":
             assert follow_up["previous_response_id"] == "resp_first"
             *outputs, images = follow_up["input"]

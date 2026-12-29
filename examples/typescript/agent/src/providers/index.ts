@@ -1,6 +1,7 @@
 import { ClaudeConversation } from "./claude.js";
 import { GeminiConversation } from "./gemini.js";
 import { OpenAIConversation } from "./openai.js";
+import { OpenAIChatConversation } from "./openai-chat.js";
 import type {
   ConversationSettings,
   ModelConversation,
@@ -16,6 +17,8 @@ export function startConversation(
       return new ClaudeConversation(settings);
     case "openai":
       return new OpenAIConversation(settings);
+    case "openai_chat":
+      return new OpenAIChatConversation(settings);
     case "gemini":
       return new GeminiConversation(settings);
   }

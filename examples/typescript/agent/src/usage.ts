@@ -21,6 +21,8 @@ function requestedPriceContext(
   switch (provider) {
     case "openai":
       return { service_tier: inferenceMode };
+    case "openai_chat":
+      return undefined;
     case "anthropic":
       return { speed: inferenceMode };
     case "gemini":
@@ -49,7 +51,12 @@ export async function estimateModelCost(
     cache_write_tokens: usage.cacheWriteTokens,
   };
   const options = {
-    providerId: provider === "gemini" ? "google" : provider,
+    providerId:
+      provider === "gemini"
+        ? "google"
+        : provider === "openai_chat"
+          ? "openai"
+          : provider,
     timestamp: new Date(),
   };
   const calculate = (): number | null => {
