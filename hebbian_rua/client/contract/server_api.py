@@ -436,6 +436,11 @@ class CommandPose(BaseModel):
     quaternion: Annotated[list[StrictFloat], Field(max_length=4, min_length=4)]
 
 
+class PlanarMotion(StrEnum):
+    holonomic = "holonomic"
+    straight_or_turn = "straight_or_turn"
+
+
 class PlanarCommandSpace(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -445,6 +450,13 @@ class PlanarCommandSpace(BaseModel):
     max_translation_meters: StrictFloat
     max_yaw_radians: StrictFloat
     meters_per_radian: StrictFloat
+    motion: Annotated[
+        PlanarMotion,
+        Field(
+            description="Holonomic bases can combine translation and rotation in one step.\nA straight-or-turn base can drive forward or backward, or rotate in place.",
+            title="PlanarMotion",
+        ),
+    ] = PlanarMotion.holonomic
 
 
 class ScalarCommandSpace(BaseModel):

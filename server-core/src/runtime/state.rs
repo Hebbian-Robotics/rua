@@ -195,6 +195,7 @@ mod tests {
         input.base_pose = Some(BasePose::IDENTITY);
         let mount = ControllerConfig::try_from(input.clone())?;
         input.command_space = Some(CommandSpace::Planar {
+            motion: hebbian_contracts::PlanarMotion::Holonomic,
             meters_per_radian: 0.5,
             max_translation_meters: 1.0,
             max_yaw_radians: 1.0,

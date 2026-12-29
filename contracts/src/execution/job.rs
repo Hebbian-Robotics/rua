@@ -48,11 +48,19 @@ impl MoveGoal {
                     yaw_radians,
                 },
                 Some(CommandSpace::Planar {
+                    motion,
                     max_translation_meters,
                     max_yaw_radians,
                     ..
                 }),
             ) => {
+                if motion == crate::PlanarMotion::StraightOrTurn
+                    && (*left_meters != 0.0 || (*forward_meters != 0.0 && *yaw_radians != 0.0))
+                {
+                    return Err(
+                        "Drive straight or turn in place per step. Sideways travel is unavailable.",
+                    );
+                }
                 if !forward_meters.is_finite()
                     || !left_meters.is_finite()
                     || !yaw_radians.is_finite()

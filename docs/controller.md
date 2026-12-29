@@ -328,8 +328,12 @@ each step with `max_translation_meters` and `max_yaw_radians`.
 
 A powered driver must opt in through `HardwareDriver::supports_command_space`.
 It owns device control, measured feedback and stopping on stale commands.
-A base driver must track simultaneous translation and rotation or reject
-the profile. The stand-in models neither wheel dynamics nor obstacles.
+The default `motion = "holonomic"` allows simultaneous translation and rotation.
+For a base that drives straight or turns in place, set
+`motion = "straight_or_turn"` in `[command_space]`. Each step must set
+`left_mm` to zero and leave either `forward_mm` or `yaw_degrees` at zero.
+A driver must reject a profile if it cannot track all allowed motions.
+The stand-in models neither wheel dynamics nor obstacles.
 
 ## Hardware power settings in profiles
 

@@ -1096,6 +1096,7 @@ fn select_goal_variants(goal: &mut Value, permissions: &JobPermissions<'_>, wayp
             JobAction::Pose
         } else if fields.get("forward_mm").is_some() {
             if let Some(CommandSpace::Planar {
+                motion,
                 max_translation_meters,
                 max_yaw_radians,
                 ..
@@ -1113,9 +1114,21 @@ fn select_goal_variants(goal: &mut Value, permissions: &JobPermissions<'_>, wayp
                     fields[field]["minimum"] = json!(-limit);
                     fields[field]["maximum"] = json!(limit);
                 }
-                variant["description"] = json!(format!(
-                    "Translate at most {distance} mm in total in the starting chassis frame."
-                ));
+                match motion {
+                    crate::PlanarMotion::Holonomic => {
+                        variant["description"] = json!(format!(
+                            "Translate at most {distance} mm in total in the starting chassis frame."
+                        ));
+                    }
+                    crate::PlanarMotion::StraightOrTurn => {
+                        fields["left_mm"] = json!({"type":"number","const":0});
+                        variant["anyOf"] = json!([
+                            {"properties":{"forward_mm":{"const":0}}},
+                            {"properties":{"yaw_degrees":{"const":0}}}
+                        ]);
+                        variant["description"] = json!("Drive straight forward or backward, or turn in place. Use separate steps. Set left_mm to zero.");
+                    }
+                }
             }
             JobAction::Planar
         } else if fields.get("scalar").is_some() {
@@ -1466,8 +1479,9 @@ mod sequence_configuration_tests {
 
     #[test]
     fn planar_goals_respect_the_group_range_and_never_become_waypoints() {
-        let base = RobotControlGroupCapabilities {
+        let base = |motion| RobotControlGroupCapabilities {
             command_space: Some(CommandSpace::Planar {
+                motion,
                 meters_per_radian: 0.1,
                 max_translation_meters: 0.35,
                 max_yaw_radians: std::f64::consts::FRAC_PI_2,
@@ -1481,10 +1495,11 @@ mod sequence_configuration_tests {
             supports_pose_moves: false,
             gripper_access: None,
         };
-        let configured = JobToolConfiguration {
-            scope: JobScope::SingleControlGroup(Some(base.into())),
+        let configuration = |motion| JobToolConfiguration {
+            scope: JobScope::SingleControlGroup(Some(base(motion).into())),
             ..JobToolConfiguration::default()
         };
+        let configured = configuration(crate::PlanarMotion::Holonomic);
         let schema = job_tool_schema(&configured).unwrap();
         let fields = &schema["properties"]["steps"]["items"]["properties"];
         assert_eq!(fields.as_object().unwrap().len(), 1);
@@ -1500,6 +1515,20 @@ mod sequence_configuration_tests {
         };
         let drive = json!({"forward_mm": 350, "left_mm": 0, "yaw_degrees": 90});
         parse(json!({"goal":drive}), &configured).unwrap();
+
+        let restricted = configuration(crate::PlanarMotion::StraightOrTurn);
+        let restricted_schema = job_tool_schema(&restricted).unwrap();
+        let movement = &restricted_schema["properties"]["steps"]["items"]["properties"]["goal"];
+        assert_eq!(movement["properties"]["left_mm"]["const"], 0);
+        for (forward, left, yaw, accepted) in [
+            (-200, 0, 0, true),
+            (0, 0, 90, true),
+            (0, 5, 0, false),
+            (10, 0, 5, false),
+        ] {
+            let action = json!({"goal":{"forward_mm":forward,"left_mm":left,"yaw_degrees":yaw}});
+            assert_eq!(parse(action, &restricted).is_ok(), accepted);
+        }
         for invalid in [
             json!({"goal":{"forward_mm":350,"left_mm":1,"yaw_degrees":0}}),
             json!({"goal":{"forward_mm":0,"left_mm":0,"yaw_degrees":91}}),

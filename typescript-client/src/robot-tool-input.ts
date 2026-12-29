@@ -240,16 +240,24 @@ function parseJobAction(
     throw new Error(
       `A waypoint for ${controlGroup} requires a joint or pose goal`,
     );
-  if (
-    action.goal.kind === "planar" &&
-    commandSpace?.kind === "planar" &&
-    (Math.hypot(action.goal.forward_meters, action.goal.left_meters) >
-      commandSpace.max_translation_meters ||
-      Math.abs(action.goal.yaw_radians) > commandSpace.max_yaw_radians)
-  )
-    throw new Error(
-      `Planar goal exceeds the configured limits for ${controlGroup}`,
-    );
+  if (action.goal.kind === "planar" && commandSpace?.kind === "planar") {
+    const { forward_meters, left_meters, yaw_radians } = action.goal;
+    if (
+      commandSpace.motion === "straight_or_turn" &&
+      (left_meters !== 0 || (forward_meters !== 0 && yaw_radians !== 0))
+    )
+      throw new Error(
+        `Drive straight or turn in place per step for ${controlGroup}. Sideways travel is unavailable.`,
+      );
+    if (
+      Math.hypot(forward_meters, left_meters) >
+        commandSpace.max_translation_meters ||
+      Math.abs(yaw_radians) > commandSpace.max_yaw_radians
+    )
+      throw new Error(
+        `Planar goal exceeds the configured limits for ${controlGroup}`,
+      );
+  }
   for (const goal of [
     action.goal,
     ...action.waypoints.map((point) => point.at),
