@@ -390,6 +390,7 @@ fn validate_command_space(
             meters_per_radian,
             max_translation_meters,
             max_yaw_radians,
+            ..
         } => {
             anyhow::ensure!(
                 input
@@ -683,6 +684,7 @@ mod tests {
         input.upper_limits = vec![2.0; 3];
         input.joint_effort_limits = vec![1.0; 3];
         input.command_space = Some(CommandSpace::Planar {
+            motion: hebbian_contracts::PlanarMotion::Holonomic,
             meters_per_radian: 0.5,
             max_translation_meters: 1.0,
             max_yaw_radians: 1.0,

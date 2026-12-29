@@ -901,6 +901,16 @@ export const commandSpaceSchema = z
       max_translation_meters: z.number(),
       max_yaw_radians: z.number(),
       meters_per_radian: z.number(),
+      /**
+       * PlanarMotion
+       */
+      motion: z
+        .enum(["holonomic", "straight_or_turn"])
+        .optional()
+        .default("holonomic")
+        .describe(
+          "Holonomic bases can combine translation and rotation in one step.\nA straight-or-turn base can drive forward or backward, or rotate in place.",
+        ),
     }),
     z.strictObject({
       kind: z.enum(["scalar"]),

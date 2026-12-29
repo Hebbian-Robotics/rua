@@ -3,6 +3,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::BasePose;
 
+/// Holonomic bases can combine translation and rotation in one step.
+/// A straight-or-turn base can drive forward or backward, or rotate in place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum PlanarMotion {
+    #[default]
+    Holonomic,
+    StraightOrTurn,
+}
+
 /// A profile can replace raw joint goals with one calibrated command space.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -10,6 +21,9 @@ pub enum CommandSpace {
     /// Odometry coordinates are x and y divided by the scale, followed by unwrapped yaw.
     #[schemars(title = "PlanarCommandSpace")]
     Planar {
+        #[serde(default)]
+        #[schemars(title = "PlanarMotion")]
+        motion: PlanarMotion,
         meters_per_radian: f64,
         max_translation_meters: f64,
         max_yaw_radians: f64,

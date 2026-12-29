@@ -167,40 +167,47 @@ test("standard command spaces select their own goals and reject incompatible opt
     supports_pose_moves: false,
     gripper_access: null,
   };
-  const catalog = createRobotToolCatalog({
-    tools: ["run_job", "rehome", "stop", "preview_pose"],
-    jobScope: {
-      kind: "named",
-      controlGroups: ["base", "lift", "light"],
-      targets: {
-        base: {
-          capabilities: {
-            ...axis,
-            joint_count: 3,
-            joint_names: ["x", "y", "yaw"],
-            command_space: {
-              kind: "planar",
-              meters_per_radian: 0.1,
-              max_translation_meters: 0.35,
-              max_yaw_radians: Math.PI / 2,
+  const catalogFor = (motion: "holonomic" | "straight_or_turn") =>
+    createRobotToolCatalog({
+      tools: ["run_job", "rehome", "stop", "preview_pose"],
+      jobScope: {
+        kind: "named",
+        controlGroups: ["base", "lift", "light"],
+        targets: {
+          base: {
+            capabilities: {
+              ...axis,
+              joint_count: 3,
+              joint_names: ["x", "y", "yaw"],
+              command_space: {
+                kind: "planar",
+                motion,
+                meters_per_radian: 0.1,
+                max_translation_meters: 0.35,
+                max_yaw_radians: Math.PI / 2,
+              },
+            },
+          },
+          lift: {
+            capabilities: {
+              ...axis,
+              command_space: {
+                kind: "scalar",
+                zero_radians: 0,
+                one_radians: 1,
+              },
+            },
+          },
+          light: {
+            capabilities: {
+              ...axis,
+              command_space: { kind: "binary", off_radians: 0, on_radians: 1 },
             },
           },
         },
-        lift: {
-          capabilities: {
-            ...axis,
-            command_space: { kind: "scalar", zero_radians: 0, one_radians: 1 },
-          },
-        },
-        light: {
-          capabilities: {
-            ...axis,
-            command_space: { kind: "binary", off_radians: 0, on_radians: 1 },
-          },
-        },
       },
-    },
-  });
+    });
+  const catalog = catalogFor("holonomic");
   expect(catalog.tools.map(({ name }) => name)).toEqual(["run_job", "stop"]);
   const schema = catalog.tools[0]?.parameters;
   expect(JSON.stringify(schema)).not.toMatch(
@@ -212,6 +219,20 @@ test("standard command spaces select their own goals and reject incompatible opt
   );
   const run = namedJobParser(jobContext(catalog, "base"));
   const drive = { forward_mm: 350, left_mm: 0, yaw_degrees: 90 };
+  const restricted = catalogFor("straight_or_turn");
+  const driveRover = namedJobParser(jobContext(restricted, "base"));
+  expect(restricted.tools[0]?.parameters).toHaveProperty(
+    "properties.steps.items.properties.control_groups.properties.base.properties.goal.properties.left_mm.const",
+    0,
+  );
+  for (const [goal, kind] of [
+    [{ ...drive, yaw_degrees: 0 }, "run_job"],
+    [{ ...drive, forward_mm: 0 }, "run_job"],
+    [{ ...drive, forward_mm: 0, left_mm: 1, yaw_degrees: 0 }, "invalid"],
+    [drive, "invalid"],
+  ] as const) {
+    expect(driveRover({ base: { goal } }).kind).toBe(kind);
+  }
   const valid = {
     base: { goal: drive },
     lift: { goal: { scalar: 0.5 } },

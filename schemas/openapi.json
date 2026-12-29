@@ -1349,6 +1349,16 @@
               "meters_per_radian": {
                 "format": "double",
                 "type": "number"
+              },
+              "motion": {
+                "default": "holonomic",
+                "description": "Holonomic bases can combine translation and rotation in one step.\nA straight-or-turn base can drive forward or backward, or rotate in place.",
+                "enum": [
+                  "holonomic",
+                  "straight_or_turn"
+                ],
+                "title": "PlanarMotion",
+                "type": "string"
               }
             },
             "required": [

@@ -185,8 +185,19 @@ function jobActionSchema(
               numeric["minimum"] = -limit;
               numeric["maximum"] = limit;
             }
-            schemaObject(variant)["description"] =
-              `Translate at most ${distance} mm in total in the starting chassis frame.`;
+            const planar = schemaObject(variant);
+            if (commandSpace.motion === "straight_or_turn") {
+              movementProperties["left_mm"] = { type: "number", const: 0 };
+              planar["anyOf"] = [
+                { properties: { forward_mm: { const: 0 } } },
+                { properties: { yaw_degrees: { const: 0 } } },
+              ];
+              planar["description"] =
+                "Drive straight forward or backward, or turn in place. Use separate steps. Set left_mm to zero.";
+            } else {
+              planar["description"] =
+                `Translate at most ${distance} mm in total in the starting chassis frame.`;
+            }
           }
           return actions.has("planar");
         }

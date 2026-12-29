@@ -129,9 +129,12 @@ rehome, waypoints, timing or per-move overrides.
 
 | Goal in `run_job` and default CLI units | Meaning |
 | --- | --- |
-| `{"forward_mm":100,"left_mm":0,"yaw_degrees":90}` | Translate in the heading at the start of the step and turn left 90°. Native `planar` uses `forward_meters`, `left_meters` and `yaw_radians`. |
+| `{"forward_mm":100,"left_mm":0,"yaw_degrees":90}` | On a holonomic base, translate in the starting heading and turn left 90°. Native `planar` uses `forward_meters`, `left_meters` and `yaw_radians`. |
 | `{"scalar":0.25}` | Move one quarter of the way from the calibrated zero to one. |
 | `{"binary":true}` | Move to the on position. Use `false` for off. |
+
+For [straight-or-turn bases](controller.md#calibrated-commands), use separate
+steps for driving and turning. Set `left_mm` to zero in both.
 
 A joint or pose move has a required `goal` and optional `waypoints`. The group passes through
 the waypoints in order and settles at the goal. A step-level `gripper_opening`
