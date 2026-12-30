@@ -157,23 +157,13 @@ Use your hosted admin session or supply the publisher credential through
 identical labels. Update `robots` at the current revision to grant viewing
 access. Changing viewers keeps the publisher in the same room.
 
-### Migrate shared cameras
-
-The server rejects `shared_cameras` and `controllers` in the server JSON.
-Move each controller into the [configuration store](controller-configuration.md)
-and remove those keys before startup. With the management API enabled,
-[create a record](#share-a-camera-across-arm-groups) for each shared camera.
-Set its publisher and list the controller names in `robots` for each robot
-allowed to view the feed. Include the publisher's controller if its users
-need to see the feed too.
+### Configure hosted camera publishing
 
 For a hosted server with several controllers, set a top-level
 `media_room_namespace` to a deployment-specific UUID to keep controller and
 shared camera rooms stable across server restarts. Use a distinct UUID for
 each deployment. When changing workspace ownership, rotate the namespace and
 reconnect publishers.
-
-### Configure hosted camera publishing
 
 A hosted origin needs LiveKit enabled and a dedicated issuer credential. Generate
 one random UUID per deployment with `uuidgen --random` on Linux or `uuidgen` on
@@ -373,8 +363,13 @@ SDK clients use the robot server URL for cameras, observations, and job image hi
 See [source setup](install-from-source.md#build-the-media-companion) for
 the media build and server startup options.
 
-On Linux, the camera worker bundles TurboJPEG for eligible MJPEG 4:2:2 frames.
-Unsupported frames and decode failures fall back to the Rust decoder.
+For LiveKit and local USB snapshots, RUA encodes the latest received frame
+on request. Requests for the same frame share one JPEG. If encoding fails,
+the camera reports that the snapshot is unavailable until a new frame arrives.
+
+On Linux, RUA uses the bundled TurboJPEG library to encode snapshots and
+decode eligible MJPEG 4:2:2 camera frames. Unsupported camera frames and
+decode failures fall back to the Rust decoder.
 
 Each server start creates a new room unless you pass `--room NAME`.
 Give each running server a distinct room.

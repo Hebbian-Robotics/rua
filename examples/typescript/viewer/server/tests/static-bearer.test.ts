@@ -9,30 +9,23 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { defaultApiUrlForToken } from "../src/cloud-connection.js";
 
-test("only a production account issuer selects Hebbian RUA Cloud implicitly", () => {
-  const tokenWithIssuer = (iss: string) =>
-    `header.${Buffer.from(JSON.stringify({ iss })).toString("base64url")}.signature`;
-  expect(
-    defaultApiUrlForToken(
-      tokenWithIssuer("https://mybtjxwounfbatvdperz.supabase.co/auth/v1"),
-    ),
-  ).toBe("https://api.hebbianrobotics.com");
+const jwt = `header.${Buffer.from(
+  JSON.stringify({ iss: "https://api.hebbianrobotics.com" }),
+).toString("base64url")}.signature`;
+
+test("only a RUA Cloud account token selects Hebbian RUA Cloud implicitly", () => {
   expect(defaultApiUrlForToken(`rua_cloud_account_${"a".repeat(64)}`)).toBe(
     "https://api.hebbianrobotics.com",
   );
-  for (const token of [
-    `rua_account_${"a".repeat(64)}`,
-    "opaque-token",
-    tokenWithIssuer("https://self-hosted.example"),
-  ]) {
+  for (const token of [`rua_account_${"a".repeat(64)}`, "opaque-token", jwt]) {
     expect(() => defaultApiUrlForToken(token)).toThrow(
       "Set --api-url or RUA_API_URL",
     );
   }
 });
 
-test("the viewer uses a token from .env without calling the RUA CLI", async () => {
-  const token = "test-viewer-token";
+test("the viewer sends a JWT to the configured API without calling the RUA CLI", async () => {
+  const token = jwt;
   const requests: {
     path: string | undefined;
     authorization: string | undefined;
