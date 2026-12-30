@@ -441,6 +441,19 @@
     "license_text_source": "https://github.com/spdx/license-list-data/blob/main/text/MIT.txt"
   },
   {
+    "name": "objc2-system-configuration",
+    "version": "0.3.2",
+    "repository": "https://github.com/madsmtm/objc2",
+    "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "directory": "sources/objc2-7b1abfd750a2",
+    "files": [
+      "LICENSE.md",
+      "MIT.txt",
+      "PROVENANCE.md"
+    ],
+    "license_text_source": "https://github.com/spdx/license-list-data/blob/main/text/MIT.txt"
+  },
+  {
     "name": "objc_exception",
     "version": "0.1.2",
     "repository": "https://github.com/SSheldon/rust-objc-exception",
