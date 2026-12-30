@@ -281,7 +281,6 @@ async fn event_waits_fail_immediately_when_selected_robot_is_missing() -> TestRe
     );
     let api = RuaApi::open(&start_router(app).await?, None)?;
 
-    // Passing control: a matching selected robot resolves and satisfies wait_for_state.
     let only = RuaClient::open_selected_robot_with_diagnostic_reporter(
         &api,
         RobotSelector::Only,
