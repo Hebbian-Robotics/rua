@@ -9,15 +9,19 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { defaultApiUrlForToken } from "../src/cloud-connection.js";
 
-const jwt = `header.${Buffer.from(
-  JSON.stringify({ iss: "https://api.hebbianrobotics.com" }),
+const formerCloudIssuerJwt = `header.${Buffer.from(
+  JSON.stringify({ iss: "https://mybtjxwounfbatvdperz.supabase.co/auth/v1" }),
 ).toString("base64url")}.signature`;
 
 test("only a RUA Cloud account token selects Hebbian RUA Cloud implicitly", () => {
   expect(defaultApiUrlForToken(`rua_cloud_account_${"a".repeat(64)}`)).toBe(
     "https://api.hebbianrobotics.com",
   );
-  for (const token of [`rua_account_${"a".repeat(64)}`, "opaque-token", jwt]) {
+  for (const token of [
+    `rua_account_${"a".repeat(64)}`,
+    "opaque-token",
+    formerCloudIssuerJwt,
+  ]) {
     expect(() => defaultApiUrlForToken(token)).toThrow(
       "Set --api-url or RUA_API_URL",
     );
@@ -25,7 +29,7 @@ test("only a RUA Cloud account token selects Hebbian RUA Cloud implicitly", () =
 });
 
 test("the viewer sends a JWT to the configured API without calling the RUA CLI", async () => {
-  const token = jwt;
+  const token = formerCloudIssuerJwt;
   const requests: {
     path: string | undefined;
     authorization: string | undefined;
