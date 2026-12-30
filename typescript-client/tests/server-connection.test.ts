@@ -889,3 +889,191 @@ test("a connection wait survives repeated failures after a healthy stream", asyn
     server.close();
   }
 });
+
+function parseRunCursor(
+  header: string | string[] | undefined,
+  instance: string,
+  newest: number,
+): { kind: "resume"; after: number } | { kind: "restarted" } {
+  const value = Array.isArray(header) ? header[0] : header;
+  if (value === undefined || value === "latest") {
+    return { kind: "resume", after: newest };
+  }
+  const separator = value.lastIndexOf(":");
+  const cursorInstance = separator === -1 ? "" : value.slice(0, separator);
+  const sequence = Number(
+    separator === -1 ? value : value.slice(separator + 1),
+  );
+  assert.ok(Number.isInteger(sequence) && sequence >= 0);
+  if (cursorInstance === "" || cursorInstance === instance) {
+    return { kind: "resume", after: sequence };
+  }
+  return { kind: "restarted" };
+}
+
+function runEventLabel(event: unknown): string {
+  if (typeof event !== "object" || event === null || !("label" in event)) {
+    return "";
+  }
+  return String(event["label"]);
+}
+
+test.each([
+  "after the resync listener returns",
+  "inside a run listener",
+  "after closing on resync",
+  "when a run listener throws",
+] as const)(
+  "reconnecting %s keeps the resynced run cursor instance",
+  async (timing) => {
+    const robotId = "00000000-0000-4000-8000-0000000000aa";
+    const eventsPath = `/v1/robots/${robotId}/events`;
+    const firstInstance = "11111111-1111-4111-8111-111111111111";
+    const secondInstance = "22222222-2222-4222-8222-222222222222";
+    const firstRuns = [{ seq: 1, label: "before-restart" }];
+    const secondRuns: { seq: number; label: string }[] = [];
+    let activeInstance = firstInstance;
+    let requestCount = 0;
+    let firstStream: ServerResponse | undefined;
+    let notifySecondStreamClosed: () => void = () => {};
+    const secondStreamClosed = new Promise<void>((resolve) => {
+      notifySecondStreamClosed = resolve;
+    });
+    const requestedRunCursors: (string | string[] | undefined)[] = [];
+    const requestedEventCursors: (string | string[] | undefined)[] = [];
+
+    const server = createServer((request, response) => {
+      if (request.method !== "GET" || request.url !== eventsPath) {
+        response.writeHead(404).end();
+        return;
+      }
+      requestCount += 1;
+      const instance = activeInstance;
+      const records = instance === firstInstance ? firstRuns : secondRuns;
+      const newest = records.at(-1)?.seq ?? 0;
+      const runCursor = request.headers["x-rua-run-cursor"];
+      requestedRunCursors.push(runCursor);
+      requestedEventCursors.push(request.headers["last-event-id"]);
+      if (requestCount === 1) firstStream = response;
+      if (requestCount === 2) response.on("close", notifySecondStreamClosed);
+
+      response.writeHead(200, eventStreamHeaders(instance));
+      const snapshot = JSON.stringify({
+        server_instance_id: instance,
+        sequence: requestCount,
+        run_sequence: newest,
+        items: [stateMessage([{ revision: requestCount }])],
+      });
+      response.write(
+        `id: ${instance}:${requestCount}\nevent: snapshot\ndata: ${snapshot}\n\n`,
+      );
+      const replay = parseRunCursor(runCursor, instance, newest);
+      if (replay.kind === "restarted") {
+        const resync = JSON.stringify({
+          kind: "run_resync",
+          oldest_retained: 1,
+          newest,
+        });
+        response.write(`event: run\ndata: ${resync}\n\n`);
+        if (requestCount === 2) {
+          secondRuns.push({ seq: 1, label: "after-restart" });
+        }
+        return;
+      }
+      for (const record of records) {
+        if (record.seq <= replay.after) continue;
+        const runEvent = JSON.stringify({
+          kind: "run_event",
+          seq: record.seq,
+          received_unix_nano: String(requestCount),
+          event: { label: record.label },
+        });
+        response.write(`event: run\ndata: ${runEvent}\n\n`);
+      }
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const address = server.address() as AddressInfo;
+    const connection = createRuaClient(
+      `http://127.0.0.1:${address.port}/v1/robots/${robotId}`,
+      { runAfter: 0 },
+    );
+    const delivered: string[] = [];
+    let handledResync = false;
+    let notifyResynced: () => void = () => {};
+    const resynced = new Promise<void>((resolve) => {
+      notifyResynced = resolve;
+    });
+    connection.onRunRecord((record) => {
+      if (record.kind === "run_event") {
+        delivered.push(`event:${record.seq}:${runEventLabel(record.event)}`);
+        return;
+      }
+      if (record.kind !== "run_resync") return;
+      delivered.push(`resync:${record.newest}`);
+      if (handledResync) return;
+      handledResync = true;
+      if (timing === "when a run listener throws") {
+        throw new Error("Run listener failed during resync");
+      }
+      if (timing === "after the resync listener returns") {
+        notifyResynced();
+        return;
+      }
+      connection.close();
+      if (timing === "inside a run listener") connection.start();
+      else notifyResynced();
+    });
+    try {
+      connection.start();
+      await vi.waitFor(() =>
+        expect(delivered).toEqual(["event:1:before-restart"]),
+      );
+      activeInstance = secondInstance;
+      assert(firstStream);
+      firstStream.end();
+      if (timing === "after the resync listener returns") {
+        await resynced;
+        connection.close();
+        await secondStreamClosed;
+        connection.start();
+      } else if (timing === "after closing on resync") {
+        await resynced;
+        await secondStreamClosed;
+        connection.start();
+      } else {
+        await secondStreamClosed;
+      }
+      const state = await connection.waitForState(
+        (current) => current.control_groups[0]?.revision === 3,
+      );
+      expect(state.control_groups[0]?.revision).toBe(3);
+      await vi.waitFor(() =>
+        expect(delivered).toEqual([
+          "event:1:before-restart",
+          "resync:0",
+          "event:1:after-restart",
+        ]),
+      );
+      expect(requestedRunCursors).toEqual([
+        "0",
+        `${firstInstance}:1`,
+        `${secondInstance}:0`,
+      ]);
+      expect(requestedEventCursors).toEqual([
+        undefined,
+        `${firstInstance}:1`,
+        timing === "when a run listener throws"
+          ? `${secondInstance}:2`
+          : undefined,
+      ]);
+    } finally {
+      connection.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  },
+);
