@@ -39,11 +39,18 @@ the servo board by USB. Configure the server to accept that remote controller,
 even when both processes are on one laptop. See
 [configuring the server and controller](../../docs/controller.md#configuring-the-server).
 
-The image includes the media companion and the SO-101 profiles and assets.
-It runs as UID and GID 1000 and starts `hebbian-rua-server serve` with
-`/etc/rua/server.json` by default. Mount your server configuration there or pass
-an explicit `--config` path. For a local simulation, use a simulator or stand-in
-controller in the [server configuration](../../docs/controller.md#configuring-the-server).
+The [image](Dockerfile) starts the server. Mount your configuration at
+`/etc/rua/server.json` or pass `--config` with a different path.
+
+For a simulator or stand-in, use `docker exec` in a second terminal to run
+the [printed controller command](../../docs/controller.md#start-a-controller-on-the-server-host)
+inside the same container. For example, with a container named `rua-demo`,
+controller `main` and `--work-directory /tmp/rua-server`, run
+
+```sh
+docker exec rua-demo /opt/rua/bin/hebbian-rua-server controller \
+  --connection-file /tmp/rua-server/controllers/main/controller.connection
+```
 
 The HTTP and media APIs are unauthenticated. Keep their default loopback
 listeners or protect them with an authenticated gateway on a trusted network.
