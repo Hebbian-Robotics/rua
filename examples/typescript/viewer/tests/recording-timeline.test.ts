@@ -386,3 +386,69 @@ test("playback bounds exclude replayed events and support many camera segments",
   }));
   expect(recordingBounds(timeline)).toEqual({ start: 10, end: 200_011 });
 });
+
+test.each([
+  {
+    label: "top-level joint_names",
+    payload: {
+      joint_names: ["shoulder", "elbow"],
+      arms: [
+        {
+          arm: "left",
+          measured_joints: [0.25, -0.5],
+          commanded_joints: [0.3, -0.4],
+          gripper_opening: 0.6,
+        },
+      ],
+    },
+  },
+  {
+    label: "per-arm joint_names",
+    payload: {
+      arms: [
+        {
+          arm: "left",
+          joint_names: ["shoulder", "elbow"],
+          measured_joints: [0.25, -0.5],
+          commanded_joints: [0.3, -0.4],
+          gripper_opening: 0.6,
+        },
+      ],
+    },
+  },
+])(
+  "replays archived arms /server/state snapshots with $label",
+  async ({ payload }) => {
+    const recording = new TempBuffer();
+    const writer = new McapWriter({ writable: recording, useChunks: false });
+    await writer.start();
+    const channelId = await writer.registerChannel({
+      topic: "/server/state",
+      schemaId: 0,
+      messageEncoding: "json",
+      metadata: new Map(),
+    });
+    const logTime = 1_000_000_000n;
+    await writer.addMessage({
+      channelId,
+      sequence: 0,
+      logTime,
+      publishTime: logTime,
+      data: new TextEncoder().encode(JSON.stringify(payload)),
+    });
+    await finishRecording(writer, 2_000_000_000n);
+
+    const { timeline } = await loadRecording(recording);
+    expect(timeline.events).toEqual([]);
+    expect(timeline.state?.times).toEqual([1]);
+    expect(timeline.state?.controlGroups).toMatchObject([
+      {
+        controlGroup: "left",
+        jointNames: ["shoulder", "elbow"],
+        measuredJoints: [[0.25], [-0.5]],
+        commandedJoints: [[0.3], [-0.4]],
+        gripperOpening: [0.6],
+      },
+    ]);
+  },
+);
