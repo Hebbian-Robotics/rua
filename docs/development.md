@@ -118,6 +118,8 @@ where their compilation overlapped.
 
 Host builds using `cargo build --release` or `cargo run --release` use ThinLTO,
 as does the `python-extension` profile used to build Python wheels.
+The Check workflow skips Rust optimization and LTO for the Python extension
+and the CLI bundled in test wheels. Publish builds and tests optimized wheels.
 Use the default Cargo development profile for edit-build-test loops. It
 keeps incremental builds and skips link-time optimization across crates.
 
