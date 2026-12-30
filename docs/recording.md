@@ -62,9 +62,11 @@ Check `GET /recording/status`, or `rua debug recording`, for state and warnings.
 | Server shutdown | The session ends. The server finishes the active recording and waits for a final LiveKit announcement or timeout. |
 | Unexpected server exit | The recorder marks the file incomplete when possible. |
 | Disk nearly full | The recorder finalizes the file early and reports `finished` with `low_disk_space`. |
+| Disk already nearly full at start | No recording is started. The status is `failed` and says there is not enough free disk space. |
 
-The recorder checks free space on the recordings disk every five seconds. If it
-falls below 1 GiB, it stops and writes the MCAP index while there is still room,
+Before it creates the file, the recorder checks free space on the recordings
+disk. Below 1 GiB, it starts no recording, and the status says why. After that
+it checks every five seconds. If free space falls below 1 GiB, it stops and writes the MCAP index while there is still room,
 so the file stays readable. The `/recording/status` channel marks the data
 `incomplete`, and `/server/recording_errors` records why. The session keeps
 running without a recording. Free up space, end the current session, then

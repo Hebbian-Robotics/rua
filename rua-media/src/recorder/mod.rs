@@ -77,6 +77,11 @@ pub struct Arguments {
 /// Returns credential, room, file, encoding, or MCAP errors. A single camera's
 /// failure is logged to `/server/recording_errors` without stopping the others.
 pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, RecorderError> {
+    ensure_disk_space_to_start(
+        &arguments.directory,
+        arguments.minimum_free_disk_bytes,
+        available_disk_space,
+    )?;
     let archive = RecordingArchive::create(&arguments.directory, arguments.notify_ready)?;
     let interruption_marker = arguments.directory.join(CONTROLLER_INTERRUPTION_MARKER);
     archive.metadata(&arguments.room)?;
@@ -119,17 +124,11 @@ pub async fn record(arguments: Arguments) -> Result<Option<RecordingWarning>, Re
         state_stopped.cancel();
         result
     });
-    let low_disk_space = Arc::new(AtomicBool::new(false));
-    let disk_task = (arguments.minimum_free_disk_bytes > 0).then(|| {
-        tokio::spawn(stop_on_low_disk_space(
-            arguments.directory.clone(),
-            arguments.minimum_free_disk_bytes,
-            DISK_SPACE_CHECK_INTERVAL,
-            available_disk_space,
-            low_disk_space.clone(),
-            stopped.clone(),
-        ))
-    });
+    let (low_disk_space, disk_task) = watch_disk_space(
+        &arguments.directory,
+        arguments.minimum_free_disk_bytes,
+        &stopped,
+    );
     let flush_archive = archive.clone();
     let flush_stopped = stopped.clone();
     let flush_task = tokio::spawn(flush_periodically(
@@ -235,12 +234,77 @@ fn finalize_recording(
         // WHY: Distinct from a requested stop, so the exit status says it ended early.
         return Err(RecorderError::ServerExited);
     }
+    if let Some(minimum_bytes) = low_disk_minimum_bytes
+        && archive.check_startup().is_err()
+    {
+        // WHY: The disk check stopped the recorder before its initial snapshot, so
+        // report low disk space instead of the startup failure it caused.
+        return Err(RecorderError::LowDiskSpaceAtStartup { minimum_bytes });
+    }
     result?;
     state_result?;
     if low_disk_minimum_bytes.is_some() {
         return Ok(Some(RecordingWarning::LowDiskSpace));
     }
     Ok(controller_interrupted.then_some(RecordingWarning::ControllerInterrupted))
+}
+
+/// Start the low disk space watcher, unless the check is turned off.
+fn watch_disk_space(
+    directory: &Path,
+    minimum_bytes: u64,
+    stopped: &CancellationToken,
+) -> (Arc<AtomicBool>, Option<tokio::task::JoinHandle<()>>) {
+    let low_disk_space = Arc::new(AtomicBool::new(false));
+    let task = (minimum_bytes > 0).then(|| {
+        tokio::spawn(stop_on_low_disk_space(
+            directory.to_path_buf(),
+            minimum_bytes,
+            DISK_SPACE_CHECK_INTERVAL,
+            available_disk_space,
+            low_disk_space.clone(),
+            stopped.clone(),
+        ))
+    });
+    (low_disk_space, task)
+}
+
+/// Refuse to start a recording that the disk watcher would stop right away.
+///
+/// # Errors
+/// Returns [`RecorderError::LowDiskSpaceAtStartup`] when free space is already
+/// below `minimum_bytes`. A failed check does not block the recording.
+fn ensure_disk_space_to_start<F>(
+    directory: &Path,
+    minimum_bytes: u64,
+    available: F,
+) -> Result<(), RecorderError>
+where
+    F: Fn(&Path) -> std::io::Result<u64>,
+{
+    if minimum_bytes == 0 {
+        return Ok(());
+    }
+    // WHY: The recording directory is created later, so check the disk that will hold it.
+    let Some(existing) = directory.ancestors().find(|path| path.exists()) else {
+        return Ok(());
+    };
+    match available(existing) {
+        Ok(free) if free < minimum_bytes => {
+            tracing::warn!(
+                free,
+                minimum_bytes,
+                "Disk is nearly full; not starting a recording"
+            );
+            Err(RecorderError::LowDiskSpaceAtStartup { minimum_bytes })
+        }
+        Ok(_) => Ok(()),
+        Err(error) => {
+            // WHY: A failed check says nothing about the recording, so let it start.
+            tracing::warn!(%error, "Cannot check free disk space before recording");
+            Ok(())
+        }
+    }
 }
 
 fn low_disk_space_reason(minimum_bytes: u64) -> String {
@@ -268,6 +332,9 @@ async fn stop_on_low_disk_space<F>(
 {
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // WHY: The startup check already ran, so the first check waits one period
+    // and cannot stop the recorder before its initial snapshot.
+    interval.tick().await;
     let mut reported_error = false;
     loop {
         tokio::select! {

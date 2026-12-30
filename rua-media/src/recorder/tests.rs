@@ -16,7 +16,10 @@ use std::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{finalize_recording, flush_periodically, stop_on_low_disk_space};
+use super::{
+    RecorderError, ensure_disk_space_to_start, finalize_recording, flush_periodically,
+    stop_on_low_disk_space,
+};
 
 struct FailingOutput {
     bytes: Cursor<Vec<u8>>,
@@ -425,5 +428,52 @@ fn low_disk_finalization_keeps_a_readable_archive_and_reports_why()
             .is_some_and(|reason| reason.contains("Free disk space")),
         "{status}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_threshold_above_free_space_refuses_to_start_a_recording()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parent = tempfile::tempdir()?;
+    let directory = parent.path().join("take");
+    let refused = ensure_disk_space_to_start(&directory, u64::MAX, super::available_disk_space);
+    assert!(matches!(
+        refused,
+        Err(RecorderError::LowDiskSpaceAtStartup {
+            minimum_bytes: u64::MAX
+        })
+    ));
+    // WHY: Refusing must not leave an empty recording behind.
+    assert!(!directory.exists());
+    ensure_disk_space_to_start(&directory, 1, super::available_disk_space)?;
+    ensure_disk_space_to_start(&directory, 0, |_: &Path| Ok(0))?;
+    ensure_disk_space_to_start(&directory, 1_000, |_: &Path| {
+        Err(io::Error::other("statvfs failed"))
+    })?;
+    Ok(())
+}
+
+#[test]
+fn a_disk_stop_before_the_initial_snapshot_reports_low_disk_space()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let archive = RecordingArchive::create(directory.path(), true)?;
+    let startup = archive.check_startup();
+    let finalized = finalize_recording(
+        &archive,
+        false,
+        false,
+        Some(1_000),
+        Ok(()),
+        startup,
+        Ok(()),
+        false,
+    );
+    assert!(matches!(
+        finalized,
+        Err(RecorderError::LowDiskSpaceAtStartup {
+            minimum_bytes: 1_000
+        })
+    ));
     Ok(())
 }

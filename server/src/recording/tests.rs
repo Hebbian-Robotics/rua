@@ -49,6 +49,36 @@ fn a_low_disk_exit_finishes_with_a_warning_even_before_a_stop_request() {
     ));
 }
 
+#[test]
+fn a_recorder_refused_for_low_disk_reports_why_instead_of_a_startup_failure() {
+    let exit = |code: u8| std::process::ExitStatus::from_raw(i32::from(code) << 8);
+    let missing_ready = || {
+        Err(std::io::Error::other(
+            "Recorder failed before startup completed",
+        ))
+    };
+    let outcome = recorder_outcome(
+        missing_ready(),
+        Ok(ProcessExit::Unexpected(exit(
+            RECORDER_LOW_DISK_SPACE_AT_STARTUP_EXIT_CODE,
+        ))),
+    );
+    let RecordingStatus::Failed { detail, .. } = finalized_recording("take".into(), false, outcome)
+    else {
+        panic!("a recorder refused for low disk space must fail the recording");
+    };
+    assert_eq!(detail, LOW_DISK_SPACE_AT_STARTUP_DETAIL);
+    // WHY: Any other exit before readiness keeps the startup error.
+    let RecordingStatus::Failed { detail, .. } = finalized_recording(
+        "take".into(),
+        false,
+        recorder_outcome(missing_ready(), Ok(ProcessExit::Unexpected(exit(1)))),
+    ) else {
+        panic!("a recorder that never became ready must fail the recording");
+    };
+    assert_eq!(detail, "Recorder failed before startup completed");
+}
+
 #[tokio::test]
 async fn shutdown_waits_for_the_final_room_announcement() -> Result<(), Box<dyn std::error::Error>>
 {

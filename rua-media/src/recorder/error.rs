@@ -29,6 +29,10 @@ pub enum RecorderError {
     Timeout(&'static str),
     #[error("the supervising server exited; the recording was finalized as incomplete")]
     ServerExited,
+    #[error(
+        "free disk space is below the {minimum_bytes}-byte minimum, so no recording was started"
+    )]
+    LowDiskSpaceAtStartup { minimum_bytes: u64 },
     #[error("MCAP writer lock was poisoned")]
     WriterPoisoned,
 }

@@ -3,7 +3,8 @@ use crate::web::TelemetrySource;
 use axum::{Json, Router, extract::State, routing::get};
 use hebbian_contracts::{
     CONTROLLER_INTERRUPTION_MARKER, RECORDER_CONTROLLER_INTERRUPTED_EXIT_CODE,
-    RECORDER_LOW_DISK_SPACE_EXIT_CODE, RECORDER_READY, RecordingStatus, RecordingWarning,
+    RECORDER_LOW_DISK_SPACE_AT_STARTUP_EXIT_CODE, RECORDER_LOW_DISK_SPACE_EXIT_CODE,
+    RECORDER_READY, RecordingStatus, RecordingWarning,
 };
 use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 use nix::sys::signal::Signal;
@@ -180,6 +181,25 @@ impl RecordingState {
     }
 }
 
+const LOW_DISK_SPACE_AT_STARTUP_DETAIL: &str =
+    "Not enough free disk space to start a recording. Free up space, then start recording again.";
+
+fn recorder_outcome(
+    startup: std::io::Result<()>,
+    finalized: std::io::Result<ProcessExit>,
+) -> std::io::Result<ProcessExit> {
+    match (startup, finalized) {
+        // WHY: A recorder that refused to start for low disk space never signals
+        // readiness, and its exit code says why better than the missing signal.
+        (Err(_), Ok(ProcessExit::Requested(status) | ProcessExit::Unexpected(status)))
+            if status.code() == Some(i32::from(RECORDER_LOW_DISK_SPACE_AT_STARTUP_EXIT_CODE)) =>
+        {
+            Ok(ProcessExit::Unexpected(status))
+        }
+        (startup, finalized) => startup.and(finalized),
+    }
+}
+
 async fn wait_for_recorder(mut output: ChildStdout) -> std::io::Result<()> {
     let mut message = [0; RECORDER_READY.len()];
     tokio::time::timeout(RECORDER_START_TIMEOUT, output.read_exact(&mut message))
@@ -233,6 +253,11 @@ fn finalized_recording(
             if status.code() == Some(i32::from(RECORDER_LOW_DISK_SPACE_EXIT_CODE)) =>
         {
             Ok(Some(RecordingWarning::LowDiskSpace))
+        }
+        Ok(ProcessExit::Requested(status) | ProcessExit::Unexpected(status))
+            if status.code() == Some(i32::from(RECORDER_LOW_DISK_SPACE_AT_STARTUP_EXIT_CODE)) =>
+        {
+            Err(LOW_DISK_SPACE_AT_STARTUP_DETAIL.into())
         }
         Ok(ProcessExit::Requested(status)) => Err(format!(
             "Recorder failed to finalize the archive ({status})"
@@ -532,7 +557,7 @@ impl RecordingManager {
                 },
             )
             .await;
-        self.finish_capture(recording_name, startup.and(finalized))
+        self.finish_capture(recording_name, recorder_outcome(startup, finalized))
             .await;
     }
 
