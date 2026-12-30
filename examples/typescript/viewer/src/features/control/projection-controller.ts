@@ -26,16 +26,20 @@ export function createProjectionController(dependencies: {
   onFailure: (message: string) => void;
   onSolution: (solved: SolvedProjection, confirm: boolean) => void;
 }) {
-  // INVARIANT: Bumped when the target is cleared: an answer from an older epoch is dropped.
+  // INVARIANT: Bumped when the target is cleared or the controller is destroyed:
+  // an answer or failure from an older epoch is dropped.
   let epoch = 0;
   let hasTarget = false;
   const latestRequest = createLatestOnly<ProjectionRequest>(
     async (request) => {
       const askedInEpoch = epoch;
-      const answer = await dependencies.preview(
-        request.controlGroup,
-        request.pose,
-      );
+      let answer: PreviewAnswer;
+      try {
+        answer = await dependencies.preview(request.controlGroup, request.pose);
+      } catch (error: unknown) {
+        if (askedInEpoch !== epoch) return;
+        throw error;
+      }
       if (askedInEpoch !== epoch) return;
       if (answer.status === "refused") throw new Error(answer.detail);
       const current = dependencies.currentRequest();
