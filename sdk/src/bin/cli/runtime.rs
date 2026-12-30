@@ -28,6 +28,7 @@ pub(super) fn commands(client: clap::Command) -> clap::Command {
 }
 
 fn companion(executable: &Path, name: &str) -> Option<PathBuf> {
+    let executable = executable.canonicalize().ok()?;
     let directory = executable.parent()?;
     // CONSTRAINT: The standalone archive preserves the wheel's data directory. Python
     // installers move its contents into the environment prefix.
@@ -49,7 +50,7 @@ const CAMERA: &str = "hebbian-rua-camera";
 const CONTROLLER: &str = "hebbian-rua-controller";
 
 fn bundled_companion(bundle: &Path, name: &str) -> Option<PathBuf> {
-    companion(&bundle.join("bin/rua").canonicalize().ok()?, name)
+    companion(&bundle.join("bin/rua"), name)
 }
 
 fn cached_companion(name: &str) -> Result<PathBuf, String> {
@@ -183,4 +184,28 @@ pub(super) async fn dispatch(arguments: &[OsString]) -> Option<ExitCode> {
         );
     }
     Some(ExitCode::FAILURE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_launcher_finds_tools_in_the_wheel_data_directory() -> std::io::Result<()> {
+        let bundle = tempfile::tempdir()?;
+        let wheel = bundle.path().join("rua.data");
+        let tools = wheel.join("data/share/hebbian-rua-cli/bin");
+        fs::create_dir_all(&tools)?;
+        fs::create_dir(wheel.join("scripts"))?;
+        fs::File::create(wheel.join("scripts/rua"))?;
+        fs::create_dir(bundle.path().join("bin"))?;
+        let launcher = bundle.path().join("bin/rua");
+        std::os::unix::fs::symlink("../rua.data/scripts/rua", &launcher)?;
+        for name in [CAMERA, CONTROLLER] {
+            let tool = tools.join(name);
+            fs::File::create(&tool)?;
+            assert_eq!(companion(&launcher, name), Some(tool.canonicalize()?));
+        }
+        Ok(())
+    }
 }

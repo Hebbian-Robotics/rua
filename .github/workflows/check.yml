@@ -494,8 +494,31 @@ jobs:
             --format pylock.toml -o "$dependency_lock"
           UV_OFFLINE=1 uv run --no-sync rua-dev package check "$wheel" --dependency-lock "$dependency_lock"
 
+  macos-standalone:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.wheel == 'true'
+    runs-on:
+      - nscloud-macos-sequoia-arm64-6x14-with-cache
+      - nscloud-cache-tag-rua-artifacts-cli-macos-arm64
+      - nscloud-cache-allow-commit-from-main
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-check-server
+        with:
+          install-python-dev-dependencies: 'false'
+          install-python-sdk: 'false'
+      - name: Build and smoke-test the Apple Silicon archive
+        env:
+          PLATFORM: macos-arm64
+          RUA_BUILD_COMMIT: ${{ github.sha }}
+          MACOSX_DEPLOYMENT_TARGET: '14.0'
+        run: bash scripts/build-standalone-cli.sh "$RUNNER_TEMP/standalone" "$RUNNER_TEMP/cli-wheel"
+
   integration:
-    needs: [changes, architecture, windows-client, server-integration, installed-wheel, arm64-installed-wheel, contracts, release-workflow]
+    needs: [changes, architecture, windows-client, server-integration, installed-wheel, arm64-installed-wheel, macos-standalone, contracts, release-workflow]
     if: >-
       always() && (needs.changes.result != 'success' ||
       needs.changes.outputs.rust == 'true' || needs.changes.outputs.windows_client == 'true' ||
@@ -518,6 +541,8 @@ jobs:
           SERVER_RESULT: ${{ needs.server-integration.result }}
           WHEEL_RESULT: ${{ needs.installed-wheel.result }}
           ARM64_WHEEL_RESULT: ${{ needs.arm64-installed-wheel.result }}
+          MACOS_STANDALONE_REQUIRED: ${{ github.event_name == 'pull_request' && needs.changes.outputs.wheel == 'true' }}
+          MACOS_STANDALONE_RESULT: ${{ needs.macos-standalone.result }}
           CONTRACT_RESULT: ${{ needs.contracts.result }}
           RELEASE_WORKFLOW_RESULT: ${{ needs.release-workflow.result }}
         run: |
@@ -526,5 +551,6 @@ jobs:
           [[ "$WINDOWS_CLIENT_REQUIRED" == false || "$WINDOWS_CLIENT_RESULT" == success ]]
           [[ "$SERVER_REQUIRED" == false || "$SERVER_RESULT" == success ]]
           [[ "$WHEEL_REQUIRED" == false || ( "$WHEEL_RESULT" == success && "$ARM64_WHEEL_RESULT" == success ) ]]
+          [[ "$MACOS_STANDALONE_REQUIRED" == false || "$MACOS_STANDALONE_RESULT" == success ]]
           [[ "$CONTRACT_REQUIRED" == false || "$CONTRACT_RESULT" == success ]]
           [[ "$RELEASE_WORKFLOW_REQUIRED" == false || "$RELEASE_WORKFLOW_RESULT" == success ]]
