@@ -24,7 +24,7 @@ fn read_reports(mut stderr: impl Read, reports: &Mutex<ReportPipe>) {
         match stderr.read(&mut buffer) {
             Ok(0) => break (ReportPipe::Eof, None),
             Ok(count) => {
-                // Keep watching for guard EOF even if the supervisor's log sink closes.
+                // WHY: Keep watching for guard EOF even if the supervisor's log sink closes.
                 let _ = std::io::stderr().write_all(&buffer[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
