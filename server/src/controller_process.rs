@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read};
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -18,15 +18,14 @@ enum ReportPipe {
     Failed,
 }
 
-fn read_reports(stderr: impl Read, reports: &Mutex<ReportPipe>) {
-    let mut reader = BufReader::new(stderr);
-    let mut bytes = Vec::new();
+fn read_reports(mut stderr: impl Read, reports: &Mutex<ReportPipe>) {
+    let mut buffer = [0; 8192];
     let (pipe, failure) = loop {
-        match reader.read_until(b'\n', &mut bytes) {
+        match stderr.read(&mut buffer) {
             Ok(0) => break (ReportPipe::Eof, None),
-            Ok(_) => {
-                let line = String::from_utf8_lossy(&bytes);
-                eprint!("{line}");
+            Ok(count) => {
+                // Keep watching for guard EOF even if the supervisor's log sink closes.
+                let _ = std::io::stderr().write_all(&buffer[..count]);
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => {
