@@ -1,7 +1,9 @@
 # Release RUA
 
 A release ties the Python distribution and both SDKs to one version and one
-source commit. Public standalone archives contain the client CLI. Python wheels include the client and SDK. Self-hosters [build the runtime from source](install-from-source.md).
+source commit. Linux and macOS [client bundles](../tooling/rua_dev/packaging.py)
+include the CLI, controller and camera publisher. The Windows ZIP contains the
+CLI. Self-hosters [build the server from source](install-from-source.md).
 
 | Registry | Package | Purpose |
 | --- | --- | --- |
@@ -63,23 +65,14 @@ of the deployment revision.
 
 ## Build artifacts from main
 
-The [artifact workflow](../.github/workflows/build-artifacts.yml) runs
-on pushes to `main` unless all changed paths are excluded. Exclusions include
-documentation, examples, Python client sources and tests, type stubs,
-TypeScript client sources and tests, and selected CI tooling. Bundled notices
-still trigger builds.
+The [artifact workflow](../.github/workflows/build-artifacts.yml) defines
+build triggers, platforms and retention. CLI builds run independently, so
+a commit can have a CLI archive without both Linux runtime bundles.
+Run the workflow manually on `main` to rebuild the current commit.
 
-CLI builds start independently for Linux x86-64, Linux ARM64 and Apple Silicon.
-Each Linux platform finishes its active server and media build and keeps only
-the newest pending push. Intermediate commits can therefore have CLI archives
-without both runtime bundles. Manual builds bypass this queue. Pushes reuse
-unchanged Cargo inputs, and the CLI smoke test checks the embedded commit.
-
-Publish reuses the standalone archive and its CLI-only wheel from the tagged
-commit. The CLI-only wheel supplies the binary bundled into the Python release
-wheel. If the artifacts are unavailable, Publish builds them from the tagged
-source. Artifacts expire after seven days. To rebuild artifacts for the current
-`main` commit, run the artifact workflow manually on `main`.
+[Publish](../.github/workflows/publish.yml) reuses the tagged commit's
+standalone archive and CLI wheel when available, building missing artifacts
+from source. It combines the CLI and Python SDK wheels for release.
 
 ## Publish an approved release
 

@@ -45,10 +45,8 @@ references the current assignment. Use the file in place and keep the server
 running. A server restart or assignment replacement publishes a new file.
 Choose a fixed work directory for a service manager. Exit code 75 requests
 a restart after guard cleanup. Wait for the new connection file before retrying.
-The server never starts or restarts the controller. The former
-`POST /v1/robots/{robot_id}/controller/reconnect` route and viewer restart
-button have been removed. The controller host now reports guard activity
-in its own logs.
+The server never starts or restarts the controller. Check the controller
+host's logs for guard activity.
 
 ## Configuring the server
 
