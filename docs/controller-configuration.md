@@ -61,7 +61,8 @@ target/debug/hebbian-rua-server serve \
   --http-address 127.0.0.1:18792 --local-only-no-remote-cameras
 ```
 
-In another terminal, run the [two-step job](../examples/mobile_manipulator/move.json).
+Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)
+in a separate terminal. After feedback arrives, run the [two-step job](../examples/mobile_manipulator/move.json).
 
 ```sh
 export RUA_API_URL=http://127.0.0.1:18792
@@ -164,7 +165,9 @@ camera permissions remain provisioned. A camera-only change can keep the
 controller connected. An unavailable camera and a controller fault appear
 separately in status.
 
-Once the server has applied the configuration, verify the **exact revision**
+If the assignment changed, start the controller with the new connection file
+after the old controller and any guard have exited. A service manager can
+handle this restart. Once feedback returns, verify the **exact revision**
 returned by apply. Arms and cameras may be offline. For a fresh example the
 new revision is 2.
 

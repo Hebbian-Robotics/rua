@@ -216,8 +216,7 @@ impl ConfigurationStatus {
             ),
             ControllerStatus::Stopping => issues.push("Controller stopping".into()),
             ControllerStatus::Unmanaged => issues.push("The controller is unmanaged".into()),
-            ControllerStatus::Unavailable { reason, .. }
-            | ControllerStatus::WaitingForGuard { reason, .. } => issues.push(reason.clone()),
+            ControllerStatus::Unavailable { reason } => issues.push(reason.clone()),
         }
         for camera in configuration.cameras.keys() {
             if let Some(problem) = self.cameras.get(camera).map_or_else(

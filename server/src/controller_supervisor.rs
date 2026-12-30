@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
-use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::{
     Json, Router,
@@ -18,16 +17,14 @@ use hebbian_rua_controller::controller_transport::{ControllerConnection, Control
 use hebbian_rua_controller::motion_authority::MotionAuthority;
 use hebbian_rua_core::runtime::{AssignmentCheck, confirm_assignment};
 
-use hebbian_contracts::{ControllerStatus, ReconnectRequest};
+use hebbian_contracts::ControllerStatus;
 
+use crate::controller_connection::SharedAssignment;
 use crate::controller_pairing::PairingIssuer;
-use crate::controller_process::{ControllerLaunch, ControllerProcess, PlantSelection};
 use crate::recording::RecordingManager;
 
 const WAITING_FOR_ASSIGNED_CONTROLLER: &str = "Waiting for the assigned controller";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
-const CONTROLLER_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
-const CONTROLLER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 enum ControllerPhase {
     Unmanaged,
@@ -35,8 +32,7 @@ enum ControllerPhase {
     StartingWithIssue {
         reason: String,
     },
-    AwaitingInitialRemote,
-    AwaitingRemote {
+    AwaitingController {
         reason: String,
     },
     Online {
@@ -44,98 +40,12 @@ enum ControllerPhase {
         configuration_id: uuid::Uuid,
     },
     Stopping,
-    Unavailable {
-        reason: String,
-        guard_released: bool,
-        reports: Vec<String>,
-    },
-    WaitingForGuard {
-        reason: String,
-        reports: Vec<String>,
-    },
-}
-
-struct GuardObservation {
-    released: bool,
-    reports: Option<Vec<String>>,
-}
-
-impl GuardObservation {
-    fn read(process: &mut ControllerProcess) -> Self {
-        Self {
-            released: process.guard_released(),
-            reports: process.take_updated_reports(),
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum LaunchDecision {
-    Wait,
-    Start,
 }
 
 #[deny(clippy::disallowed_methods)]
 impl ControllerPhase {
     fn is_available(&self) -> bool {
         matches!(self, Self::Online { .. } | Self::Unmanaged)
-    }
-
-    fn reconnect_requested(&self) -> Result<Self, &'static str> {
-        match self {
-            Self::Unavailable {
-                reason, reports, ..
-            } => Ok(Self::WaitingForGuard {
-                reason: reason.clone(),
-                reports: reports.clone(),
-            }),
-            Self::Online { .. } => Err("The controller is already online"),
-            Self::AwaitingInitialRemote | Self::AwaitingRemote { .. } => {
-                Err("Start the assigned controller on the control group host")
-            }
-            Self::Unmanaged => Err("The server does not supervise a controller"),
-            Self::Stopping => Err("The controller is stopping"),
-            Self::Starting | Self::StartingWithIssue { .. } | Self::WaitingForGuard { .. } => {
-                Err("Controller startup or recovery is already in progress")
-            }
-        }
-    }
-
-    fn poll_launch(&mut self, previous: Option<GuardObservation>) -> LaunchDecision {
-        match self {
-            Self::Starting => LaunchDecision::Start,
-            Self::Unavailable {
-                guard_released,
-                reports,
-                ..
-            } => {
-                if let Some(observation) = previous {
-                    *guard_released = observation.released;
-                    if let Some(updated) = observation.reports {
-                        *reports = updated;
-                    }
-                }
-                LaunchDecision::Wait
-            }
-            Self::WaitingForGuard { reports, .. } => {
-                if let Some(observation) = previous {
-                    if let Some(updated) = observation.reports {
-                        *reports = updated;
-                    }
-                    if !observation.released {
-                        return LaunchDecision::Wait;
-                    }
-                }
-                *self = Self::Starting;
-                LaunchDecision::Start
-            }
-            Self::Online { .. }
-            | Self::StartingWithIssue { .. }
-            | Self::Stopping
-            | Self::Unmanaged
-            | Self::AwaitingInitialRemote
-            | Self::AwaitingRemote { .. } => LaunchDecision::Wait,
-        }
     }
 
     fn status(&self) -> ControllerStatus {
@@ -146,30 +56,10 @@ impl ControllerPhase {
                 reason: Some(reason.clone()),
             },
             Self::Online { .. } => ControllerStatus::Online,
-            Self::AwaitingInitialRemote => ControllerStatus::Unavailable {
-                reason: WAITING_FOR_ASSIGNED_CONTROLLER.into(),
-                guard_released: false,
-                reports: Vec::new(),
-            },
-            Self::AwaitingRemote { reason } => ControllerStatus::Unavailable {
+            Self::AwaitingController { reason } => ControllerStatus::Unavailable {
                 reason: reason.clone(),
-                guard_released: false,
-                reports: Vec::new(),
             },
             Self::Stopping => ControllerStatus::Stopping,
-            Self::Unavailable {
-                reason,
-                guard_released,
-                reports,
-            } => ControllerStatus::Unavailable {
-                reason: reason.clone(),
-                guard_released: *guard_released,
-                reports: reports.clone(),
-            },
-            Self::WaitingForGuard { reason, reports } => ControllerStatus::WaitingForGuard {
-                reason: reason.clone(),
-                reports: reports.clone(),
-            },
         }
     }
 }
@@ -178,34 +68,33 @@ impl ControllerPhase {
 pub struct ControllerSupervisor {
     group: Option<Arc<str>>,
     assignment: Arc<std::sync::OnceLock<AssignmentCheck>>,
-    remote: Option<crate::controller_grpc::RemoteAdmissions>,
+    admissions: Option<crate::controller_grpc::ControllerAdmissions>,
     pairing_issuer: Option<PairingIssuer>,
     phase: Arc<Mutex<ControllerPhase>>,
-    wake_worker: mpsc::Sender<()>,
     recording: Arc<Mutex<Option<RecordingManager>>>,
 }
 
 impl ControllerSupervisor {
     #[must_use]
-    pub fn awaiting_remote_connection(&self) -> bool {
-        self.remote
+    pub fn awaiting_connection(&self) -> bool {
+        self.admissions
             .as_ref()
-            .is_some_and(|remote| remote.attachment.available_permits() == 1)
+            .is_some_and(|admissions| admissions.attachment.available_permits() == 1)
             && matches!(
                 *self
                     .phase
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
-                ControllerPhase::AwaitingInitialRemote | ControllerPhase::AwaitingRemote { .. }
+                ControllerPhase::AwaitingController { .. }
             )
     }
 
     pub fn reserve_attachment(
         &self,
     ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, tokio::sync::TryAcquireError> {
-        self.remote
+        self.admissions
             .as_ref()
-            .map(|remote| remote.maintenance.clone().try_acquire_owned())
+            .map(|admissions| admissions.maintenance.clone().try_acquire_owned())
             .transpose()
     }
 
@@ -240,24 +129,19 @@ impl ControllerSupervisor {
             ControllerPhase::Unmanaged
             | ControllerPhase::Starting
             | ControllerPhase::StartingWithIssue { .. }
-            | ControllerPhase::AwaitingInitialRemote
-            | ControllerPhase::AwaitingRemote { .. }
-            | ControllerPhase::Stopping
-            | ControllerPhase::Unavailable { .. }
-            | ControllerPhase::WaitingForGuard { .. } => (phase.status(), None, None),
+            | ControllerPhase::AwaitingController { .. }
+            | ControllerPhase::Stopping => (phase.status(), None, None),
         }
     }
 
     #[must_use]
     pub fn unmanaged() -> Self {
-        let (wake_worker, _receiver) = mpsc::channel();
         Self {
             group: None,
             assignment: Arc::default(),
-            remote: None,
+            admissions: None,
             pairing_issuer: None,
             phase: Arc::new(Mutex::new(ControllerPhase::Unmanaged)),
-            wake_worker,
             recording: Arc::new(Mutex::new(None)),
         }
     }
@@ -322,82 +206,20 @@ impl ControllerSupervisor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(recording.clone());
     }
-
-    pub fn reconnect(&self) -> Result<(), &'static str> {
-        let mut status = self
-            .phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let next = status.reconnect_requested()?;
-        self.wake_worker
-            .send(())
-            .map_err(|_| "The controller supervisor stopped")?;
-        *status = next;
-        Ok(())
-    }
 }
 
-pub struct ControllerWorker(JoinHandle<Option<ControllerProcess>>);
+pub struct ControllerWorker(JoinHandle<()>);
 
 impl ControllerWorker {
-    pub fn join(self, replacing_until_shutdown: Option<&AtomicBool>) -> anyhow::Result<()> {
-        let previous = self
-            .0
+    pub fn join(self) -> anyhow::Result<()> {
+        self.0
             .join()
-            .map_err(|_| anyhow::anyhow!("Controller worker failed"))?;
-        // INVARIANT: A local replacement must keep its predecessor's launch
-        // files and USB ownership intact until the independent guard exits.
-        if let (Some(mut process), Some(stopping)) = (previous, replacing_until_shutdown) {
-            while !stopping.load(Ordering::Acquire) && !process.guard_released() {
-                thread::sleep(POLL_INTERVAL);
-            }
-        }
-        Ok(())
+            .map_err(|_| anyhow::anyhow!("Controller worker failed"))
     }
-}
-
-// INVARIANT: Keep every handoff fenced until fresh controller feedback confirms readiness.
-#[must_use]
-pub fn start(
-    group: Arc<str>,
-    configuration: ControllerLaunch,
-    session: ServerSession,
-    links: BTreeMap<String, Arc<Link>>,
-    motion_authority: Arc<MotionAuthority>,
-    shutdown: Arc<AtomicBool>,
-) -> (ControllerSupervisor, ControllerWorker) {
-    let (wake_worker, wakeups) = mpsc::channel();
-    let supervisor = ControllerSupervisor {
-        group: Some(group),
-        assignment: Arc::default(),
-        remote: None,
-        pairing_issuer: None,
-        phase: Arc::new(Mutex::new(ControllerPhase::Starting)),
-        wake_worker,
-        recording: Arc::new(Mutex::new(None)),
-    };
-    let worker = supervisor.clone();
-    supervisor.fence_motion(&motion_authority);
-    for link in links.values() {
-        link.controller_unavailable("The controller is starting".into());
-    }
-    let thread = thread::spawn(move || {
-        run(
-            &worker,
-            &configuration,
-            session,
-            &links,
-            &motion_authority,
-            &shutdown,
-            &wakeups,
-        )
-    });
-    (supervisor, ControllerWorker(thread))
 }
 
 #[derive(Clone)]
 pub struct RemoteControllerListener {
-    pub activation: Option<crate::controller_grpc::ControllerActivation>,
     pub address: std::net::SocketAddr,
     pub credential: uuid::Uuid,
     pub identity: tonic::transport::Identity,
@@ -411,22 +233,115 @@ pub struct RemoteControllerListener {
     pub reported_board: Arc<tokio::sync::watch::Sender<Option<hebbian_contracts::BoardSerial>>>,
 }
 
-pub fn start_remote(
-    group: Arc<str>,
-    configuration: RemoteControllerListener,
+pub(crate) struct BoundControllerListener {
+    listener: std::net::TcpListener,
+    server: tonic::transport::Server,
+    ingress: crate::controller_grpc::ControllerIngress,
+    accepted: mpsc::Receiver<crate::controller_grpc::ServerConnection>,
+    configuration_id: uuid::Uuid,
+    pairing_issuer: Option<PairingIssuer>,
+    connection_file: Option<(tempfile::TempPath, std::fs::File)>,
+}
+
+pub(crate) fn bind_controller_listener(
+    deployment: crate::run::ControllerDeployment,
+    activation: Option<crate::controller_grpc::ControllerActivation>,
     control_groups: Vec<(String, std::path::PathBuf)>,
+    names: std::collections::BTreeSet<String>,
+) -> anyhow::Result<BoundControllerListener> {
+    use crate::controller_grpc::{ControllerAssignment, ControllerIngress};
+    use tonic::transport::{Server, ServerTlsConfig};
+
+    use crate::run::ControllerDeployment;
+    let address = match &deployment {
+        ControllerDeployment::Local { .. } => std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+        ControllerDeployment::Remote(configuration) => configuration.address,
+    };
+    let listener = std::net::TcpListener::bind(address)?;
+    listener.set_nonblocking(true)?;
+    let mut server = Server::builder();
+    let mut connection_file = None;
+    let (ingress, accepted, configuration_id, pairing_issuer) = match deployment {
+        ControllerDeployment::Local { path, plant } => {
+            let configuration_id =
+                crate::controller_bootstrap::local_configuration_id(&control_groups)?;
+            let credential = uuid::Uuid::new_v4();
+            let (ingress, accepted) = ControllerIngress::new(
+                credential.to_string(),
+                ControllerAssignment::SharedFiles { configuration_id },
+                names,
+            );
+            connection_file = Some(
+                SharedAssignment {
+                    plant,
+                    control_groups,
+                }
+                .publish(&path, listener.local_addr()?, credential)?,
+            );
+            (ingress, accepted, configuration_id, None)
+        }
+        ControllerDeployment::Remote(configuration) => {
+            server = server.tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
+            let published = crate::controller_bootstrap::PublishedConfiguration::load(
+                control_groups,
+                &configuration.usb_serials,
+            )?;
+            let configuration_id = published.id;
+            let published = match &activation {
+                Some(activation) => published.activate(activation.revision),
+                None => published,
+            };
+            let (ingress, accepted) = ControllerIngress::new(
+                configuration.credential.to_string(),
+                ControllerAssignment::Provisioned(published),
+                names,
+            );
+            let ingress = ingress
+                .with_pairing_code_file(configuration.pairing_code_file)
+                .with_trace_directories(
+                    configuration.trace_directories,
+                    configuration.trace_archive,
+                )
+                .with_reported_board(configuration.reported_board);
+            (
+                ingress,
+                accepted,
+                configuration_id,
+                configuration.pairing_issuer,
+            )
+        }
+    };
+    Ok(BoundControllerListener {
+        listener,
+        server,
+        ingress: ingress.with_activation(activation),
+        accepted,
+        configuration_id,
+        pairing_issuer,
+        connection_file,
+    })
+}
+
+pub(crate) fn listen(
+    group: Arc<str>,
+    bound: BoundControllerListener,
     mut session: ServerSession,
     links: BTreeMap<String, Arc<Link>>,
     motion_authority: Arc<MotionAuthority>,
     shutdown: Arc<AtomicBool>,
 ) -> anyhow::Result<(ControllerSupervisor, ControllerWorker)> {
-    use crate::controller_grpc::{ControllerAssignment, ControllerIngress};
     use hebbian_rua_controller_cloud::wire::controller_link_server::ControllerLinkServer;
     use tokio_stream::wrappers::TcpListenerStream;
-    use tonic::transport::{Server, ServerTlsConfig};
 
-    let listener = std::net::TcpListener::bind(configuration.address)?;
-    listener.set_nonblocking(true)?;
+    let BoundControllerListener {
+        listener,
+        mut server,
+        ingress,
+        accepted,
+        configuration_id,
+        pairing_issuer,
+        connection_file,
+    } = bound;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -435,35 +350,14 @@ pub fn start_remote(
         let _runtime_context = runtime.enter();
         tokio::net::TcpListener::from_std(listener)?
     };
-    let published = crate::controller_bootstrap::PublishedConfiguration::load(
-        control_groups,
-        &configuration.usb_serials,
-    )?;
-    let configuration_id = published.id;
-    let published = match &configuration.activation {
-        Some(activation) => published.activate(activation.revision),
-        None => published,
-    };
-    let (ingress, accepted) = ControllerIngress::new(
-        configuration.credential.to_string(),
-        ControllerAssignment::Provisioned(published),
-        links.keys().cloned().collect(),
-    );
-    let ingress = ingress
-        .with_activation(configuration.activation)
-        .with_pairing_code_file(configuration.pairing_code_file)
-        .with_trace_directories(configuration.trace_directories, configuration.trace_archive)
-        .with_reported_board(configuration.reported_board);
-    let mut server =
-        Server::builder().tls_config(ServerTlsConfig::new().identity(configuration.identity))?;
-    let (wake_worker, _) = mpsc::channel();
     let supervisor = ControllerSupervisor {
         group: Some(group),
         assignment: Arc::default(),
-        remote: Some(ingress.admissions.clone()),
-        pairing_issuer: configuration.pairing_issuer,
-        phase: Arc::new(Mutex::new(ControllerPhase::AwaitingInitialRemote)),
-        wake_worker,
+        admissions: Some(ingress.admissions.clone()),
+        pairing_issuer,
+        phase: Arc::new(Mutex::new(ControllerPhase::AwaitingController {
+            reason: WAITING_FOR_ASSIGNED_CONTROLLER.into(),
+        })),
         recording: Arc::new(Mutex::new(None)),
     };
     supervisor.fence_motion(&motion_authority);
@@ -482,7 +376,7 @@ pub fn start_remote(
                 .serve_with_incoming(TcpListenerStream::new(listener))
                 .await
             {
-                tracing::error!(%error, "Remote controller listener stopped");
+                tracing::error!(%error, "Controller listener stopped");
             }
         });
         while !shutdown.load(Ordering::Acquire) {
@@ -508,163 +402,12 @@ pub fn start_remote(
             for link in links.values() {
                 link.controller_unavailable(reason.clone());
             }
-            worker.set_phase(ControllerPhase::AwaitingRemote { reason });
+            worker.set_phase(ControllerPhase::AwaitingController { reason });
         }
         listener.abort();
-        None
+        drop(connection_file);
     });
     Ok((supervisor, ControllerWorker(thread)))
-}
-
-fn start_connection(
-    process: &mut ControllerProcess,
-    shutdown: &AtomicBool,
-    startup_timeout: Duration,
-) -> Result<crate::controller_grpc::ServerConnection, String> {
-    let started = Instant::now();
-    while !shutdown.load(Ordering::Acquire) {
-        if let Some(socket) = process.try_accept().map_err(|error| format!("{error:#}"))? {
-            return Ok(socket);
-        }
-        if let Some(status) = process.try_wait().map_err(|error| format!("{error:#}"))? {
-            return Err(format!("Controller exited during startup: {status}"));
-        }
-        if started.elapsed() >= startup_timeout {
-            return Err("Controller startup timed out".into());
-        }
-        thread::sleep(POLL_INTERVAL);
-    }
-    Err("Server is shutting down".into())
-}
-
-fn wait_for_exit(process: &mut ControllerProcess) -> anyhow::Result<ExitStatus> {
-    let deadline = Instant::now() + CONTROLLER_EXIT_TIMEOUT;
-    loop {
-        if let Some(status) = process.try_wait()? {
-            return Ok(status);
-        }
-        anyhow::ensure!(Instant::now() < deadline, "Controller did not exit");
-        thread::sleep(POLL_INTERVAL);
-    }
-}
-
-fn finish_controller(process: &mut ControllerProcess, result: Result<(), String>) -> String {
-    let result = result.and_then(|()| match wait_for_exit(process) {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("Controller exited during shutdown: {status}")),
-        Err(error) => Err(format!("Controller shutdown failed: {error:#}")),
-    });
-    match result {
-        Ok(()) => {
-            tracing::info!("Controller shut down cleanly");
-            "Controller shut down cleanly".into()
-        }
-        Err(reason) => {
-            tracing::warn!(%reason, "Motor controller unavailable");
-            if let Err(error) = process
-                .stop_controller()
-                .and_then(|()| wait_for_exit(process))
-            {
-                tracing::error!(error = %format_args!("{error:#}"), "Could not stop the controller");
-            }
-            reason
-        }
-    }
-}
-
-fn run(
-    supervisor: &ControllerSupervisor,
-    configuration: &ControllerLaunch,
-    mut session: ServerSession,
-    links: &BTreeMap<String, Arc<Link>>,
-    motion_authority: &MotionAuthority,
-    shutdown: &AtomicBool,
-    wakeups: &mpsc::Receiver<()>,
-) -> Option<ControllerProcess> {
-    let mut startup_timeout = CONTROLLER_CONNECT_TIMEOUT;
-    if matches!(configuration.plant, PlantSelection::Simulator { .. }) {
-        // WHY: The child accepts each plant and reads its hello before connecting
-        // to the server. Allow those sequential waits on top of normal startup.
-        for link in links.values() {
-            if let Some(timeouts) = link.handle().config().simulator_timeouts() {
-                startup_timeout = startup_timeout
-                    .saturating_add(timeouts.connect)
-                    .saturating_add(timeouts.reply);
-            }
-        }
-    }
-    let mut previous: Option<ControllerProcess> = None;
-    let mut first_launch = true;
-    while !shutdown.load(Ordering::Acquire) {
-        let observation = previous.as_mut().map(GuardObservation::read);
-        let decision = supervisor
-            .phase
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .poll_launch(observation);
-        if decision == LaunchDecision::Wait {
-            match wakeups.recv_timeout(POLL_INTERVAL) {
-                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        if shutdown.load(Ordering::Acquire) {
-            break;
-        }
-        // WHY: A queued relaunch may wait for the previous guard after
-        // the operator's request has returned. Recheck before opening USB.
-        if !first_launch
-            && let Some(check) = supervisor.assignment.get()
-            && let Err(reason) = check()
-        {
-            supervisor.set_phase(ControllerPhase::Unavailable {
-                reason: reason.to_owned(),
-                guard_released: true,
-                reports: Vec::new(),
-            });
-            continue;
-        }
-        first_launch = false;
-        previous = None;
-        let mut process = match ControllerProcess::start(configuration) {
-            Ok(process) => process,
-            Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "Cannot start controller");
-                supervisor.set_phase(ControllerPhase::Unavailable {
-                    reason: format!("Controller startup failed: {error:#}"),
-                    guard_released: true,
-                    reports: Vec::new(),
-                });
-                continue;
-            }
-        };
-        let connection = start_connection(&mut process, shutdown, startup_timeout);
-        let result = connection.and_then(|socket| {
-            serve_connected_controller(
-                socket,
-                (process.instance(), process.configuration_id),
-                &mut session,
-                links,
-                motion_authority,
-                shutdown,
-                supervisor,
-            )
-        });
-        let reason = finish_controller(&mut process, result);
-        supervisor.fence_motion(motion_authority);
-        for link in links.values() {
-            link.controller_unavailable(reason.clone());
-        }
-        let guard_released = process.guard_released();
-        // INVARIANT: Publish the recoverable status once so a queued reconnect stays visible.
-        supervisor.set_phase(ControllerPhase::Unavailable {
-            reason,
-            guard_released,
-            reports: process.take_updated_reports().unwrap_or_default(),
-        });
-        previous = Some(process);
-    }
-    previous
 }
 
 fn serve_connected_controller(
@@ -753,31 +496,9 @@ pub fn group_router(supervisors: BTreeMap<String, ControllerSupervisor>) -> Rout
         issuer.issue(&headers).await
     }
 
-    async fn reconnect_group(
-        State(supervisors): State<BTreeMap<String, ControllerSupervisor>>,
-        Path(group): Path<String>,
-        Json(request): Json<ReconnectRequest>,
-    ) -> Result<Json<ControllerStatus>, crate::web_types::Refusal> {
-        let supervisor = supervisors
-            .get(&group)
-            .ok_or_else(unknown_controller_group)?;
-        if !request.supported {
-            return Err(refusal(
-                StatusCode::BAD_REQUEST,
-                "Support the arm before reconnecting",
-            ));
-        }
-        supervisor.require_assignment().await?;
-        supervisor
-            .reconnect()
-            .map_err(|reason| refusal(StatusCode::CONFLICT, reason))?;
-        Ok(Json(supervisor.status()))
-    }
-
     Router::new()
         .route("/controllers", get(statuses))
         .route("/controllers/{group}", get(group_status))
-        .route("/controllers/{group}/reconnect", post(reconnect_group))
         .route(
             "/controllers/{group}/pairing-code",
             post(issue_group_pairing_code),
@@ -790,25 +511,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maintenance_accepts_a_remote_controller_after_it_disconnects() {
+    fn maintenance_accepts_a_controller_after_it_disconnects() {
         let attachment = Arc::new(tokio::sync::Semaphore::new(1));
         let supervisor = ControllerSupervisor {
-            remote: Some(crate::controller_grpc::RemoteAdmissions {
+            admissions: Some(crate::controller_grpc::ControllerAdmissions {
                 maintenance: Arc::new(tokio::sync::Semaphore::new(1)),
                 attachment: Arc::clone(&attachment),
             }),
             ..ControllerSupervisor::unmanaged()
         };
-        supervisor.set_phase(ControllerPhase::AwaitingInitialRemote);
-        assert!(supervisor.awaiting_remote_connection());
+        supervisor.set_phase(ControllerPhase::AwaitingController {
+            reason: WAITING_FOR_ASSIGNED_CONTROLLER.into(),
+        });
+        assert!(supervisor.awaiting_connection());
 
-        supervisor.set_phase(ControllerPhase::AwaitingRemote {
+        supervisor.set_phase(ControllerPhase::AwaitingController {
             reason: "Controller connection ended".into(),
         });
         let pending_attachment = attachment.try_acquire().unwrap();
-        assert!(!supervisor.awaiting_remote_connection());
+        assert!(!supervisor.awaiting_connection());
         drop(pending_attachment);
-        assert!(supervisor.awaiting_remote_connection());
+        assert!(supervisor.awaiting_connection());
     }
 
     #[test]
@@ -903,54 +626,5 @@ mod tests {
         )?);
         server.close();
         Ok(())
-    }
-
-    #[test]
-    fn reconnect_requires_both_an_operator_request_and_guard_release() {
-        let mut phase = ControllerPhase::Unavailable {
-            reason: "Controller exited".into(),
-            guard_released: false,
-            reports: vec![],
-        };
-        assert_eq!(
-            phase.poll_launch(Some(GuardObservation {
-                released: true,
-                reports: None,
-            })),
-            LaunchDecision::Wait
-        );
-        phase = phase.reconnect_requested().unwrap();
-        assert_eq!(
-            phase.poll_launch(Some(GuardObservation {
-                released: false,
-                reports: Some(vec!["Releasing motors".into()]),
-            })),
-            LaunchDecision::Wait
-        );
-        assert!(
-            matches!(phase.status(), ControllerStatus::WaitingForGuard {reports, ..}
-            if reports == ["Releasing motors"])
-        );
-        assert!(phase.reconnect_requested().is_err());
-        assert_eq!(
-            phase.poll_launch(Some(GuardObservation {
-                released: true,
-                reports: None,
-            })),
-            LaunchDecision::Start
-        );
-        assert!(matches!(phase.status(), ControllerStatus::Starting { .. }));
-    }
-
-    #[test]
-    fn a_failed_spawn_can_be_retried_without_a_previous_process() {
-        let mut phase = ControllerPhase::Unavailable {
-            reason: "Spawn failed".into(),
-            guard_released: true,
-            reports: vec![],
-        };
-        assert_eq!(phase.poll_launch(None), LaunchDecision::Wait);
-        phase = phase.reconnect_requested().unwrap();
-        assert_eq!(phase.poll_launch(None), LaunchDecision::Start);
     }
 }

@@ -17,18 +17,7 @@ pub enum ControllerStatus {
     Stopping,
     Unavailable {
         reason: String,
-        guard_released: bool,
-        reports: Vec<String>,
     },
-    WaitingForGuard {
-        reason: String,
-        reports: Vec<String>,
-    },
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct ReconnectRequest {
-    pub supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

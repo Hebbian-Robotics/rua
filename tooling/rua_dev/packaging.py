@@ -1,3 +1,4 @@
+import json
 import os
 import platform
 import shutil
@@ -154,10 +155,21 @@ def fresh_staging_directory(directory: Path) -> Generator[Path]:
         shutil.rmtree(directory)
 
 
-def stage_media_assets(
-    repository: Path, staging_directory: Path, target: str, environment: dict[str, str]
-) -> None:
-    media_assets = staging_directory / "data/share/hebbian-rua-media"
+def media_build_environment() -> dict[str, str]:
+    return os.environ | {
+        "CXX": os.environ.get(
+            "CXX", "clang++" if platform.system() == "Darwin" else "clang++-21"
+        )
+    }
+
+
+def build_with_media(
+    repository: Path,
+    media_assets: Path,
+    target: str,
+    environment: dict[str, str],
+    binaries: dict[str, str],
+) -> dict[str, Path]:
     media_assets.mkdir(parents=True)
     shutil.copy2(repository / "LICENSE", media_assets / "LICENSE")
     shutil.copy2(
@@ -171,6 +183,9 @@ def stage_media_assets(
     collect_rust_licenses(
         repository, "rua-media", media_assets / "licenses/rust", target
     )
+    targets = []
+    for binary, package in binaries.items():
+        targets.extend(["-p", package, "--bin", binary])
     with tempfile.TemporaryDirectory(prefix="rua-media-build-") as temporary:
         build_messages = Path(temporary) / "messages.jsonl"
         with build_messages.open("w") as output:
@@ -180,9 +195,8 @@ def stage_media_assets(
                     "build",
                     "--locked",
                     "--release",
-                    "-p",
-                    "rua-media",
-                    "--message-format=json",
+                    "--message-format=json-render-diagnostics",
+                    *targets,
                 ],
                 cwd=repository,
                 stdout=output,
@@ -190,6 +204,41 @@ def stage_media_assets(
                 check=True,
             )
         collect_webrtc_license(build_messages, media_assets / "licenses/webrtc")
+        executables = {}
+        for line in build_messages.read_text().splitlines():
+            message = json.loads(line)
+            if message.get("executable") and message["target"]["name"] in binaries:
+                executables[message["target"]["name"]] = Path(message["executable"])
+        if executables.keys() != binaries.keys():
+            raise RuntimeError(
+                f"Missing executables: {binaries.keys() - executables.keys()}"
+            )
+        return executables
+
+
+def stage_cli_assets(repository: Path, staging: Path, target: str) -> None:
+    cli_assets = staging / "data/share/hebbian-rua-cli"
+    client_bin = cli_assets / "bin"
+    client_bin.mkdir(parents=True)
+    shutil.copy2(repository / "LICENSE", cli_assets / "LICENSE")
+    collect_rust_licenses(
+        repository, "hebbian-rua", cli_assets / "licenses/rust", target
+    )
+    collect_rust_licenses(
+        repository, "hebbian-rua-server", cli_assets / "licenses/controller", target
+    )
+    executables = build_with_media(
+        repository,
+        cli_assets / "camera",
+        target,
+        media_build_environment(),
+        {
+            "hebbian-rua-controller": "hebbian-rua-server",
+            "hebbian-rua-camera": "rua-media",
+        },
+    )
+    for name, executable in executables.items():
+        shutil.copy2(executable, client_bin / name)
 
 
 def build_component_wheel(
@@ -235,23 +284,20 @@ def build_component_wheel(
                 )
         case WheelComponent.CLI:
             with fresh_staging_directory(repository / "cli/wheel-data") as staging:
-                cli_assets = staging / "data/share/hebbian-rua-cli"
-                cli_assets.mkdir(parents=True)
-                shutil.copy2(repository / "LICENSE", cli_assets / "LICENSE")
-                collect_rust_licenses(
-                    repository, "hebbian-rua", cli_assets / "licenses/rust", target
-                )
+                stage_cli_assets(repository, staging, target)
                 subprocess.run(build_arguments, cwd=repository / "cli", check=True)
         case WheelComponent.MEDIA:
-            media_environment = os.environ | {
-                "CXX": os.environ.get(
-                    "CXX", "clang++" if platform.system() == "Darwin" else "clang++-21"
-                )
-            }
+            media_environment = media_build_environment()
             with fresh_staging_directory(
                 repository / "rua-media/wheel-data"
             ) as staging:
-                stage_media_assets(repository, staging, target, media_environment)
+                build_with_media(
+                    repository,
+                    staging / "data/share/hebbian-rua-media",
+                    target,
+                    media_environment,
+                    {"hebbian-rua-media": "rua-media"},
+                )
                 subprocess.run(
                     [*build_arguments, "--manifest-path", "rua-media/Cargo.toml"],
                     cwd=repository,

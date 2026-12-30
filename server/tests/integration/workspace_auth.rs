@@ -117,6 +117,7 @@ async fn exercise_workspace_auth(scenario: Scenario) -> anyhow::Result<()> {
     })
     .await??;
 
+    super::controller_process::run_controller_service(instance.path(), "main");
     let client = workspace_client("192.0.2.55")?;
     match scenario {
         Scenario::HostedManagement => verify_management_auth(&base).await?,

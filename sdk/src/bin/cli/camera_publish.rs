@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(unix))]
+use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -59,6 +61,9 @@ async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
     } else {
         arguments.robots.iter().cloned().map(Some).collect()
     };
+    // WHY: Resolve the publisher before requesting short-lived camera grants.
+    #[cfg(unix)]
+    let media = crate::runtime::camera().map_err(Error::Connection)?;
     let destinations = target::with_api(&target.api_url, async |api| {
         if let Some(id) = &arguments.camera_id {
             let request = CameraPublishRequest {
@@ -72,6 +77,7 @@ async fn publish(arguments: Arguments) -> Result<ExitCode, Error> {
         request_access(api, &selections, &arguments.name).await
     })
     .await?;
+    #[cfg(not(unix))]
     let media = std::env::var_os("HEBBIAN_MEDIA")
         .map_or_else(|| PathBuf::from("hebbian-rua-media"), PathBuf::from);
     launch_publisher(publisher_command(

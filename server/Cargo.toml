@@ -8,11 +8,16 @@ license = "MIT"
 description = "Robot-use server and supervised motor controller, with HTTP, recordings, and LiveKit access."
 readme = "../server-core/README.md"
 publish = false
+default-run = "hebbian-rua-server"
 
 
 [[bin]]
 name = "hebbian-rua-server"
 path = "src/main.rs"
+
+[[bin]]
+name = "hebbian-rua-controller"
+path = "src/controller_main.rs"
 
 [dependencies]
 semver = "1"

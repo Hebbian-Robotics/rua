@@ -434,7 +434,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-check-server
+        if: matrix.component == 'cli'
+        with:
+          install-python-dev-dependencies: 'false'
+          install-python-sdk: 'false'
       - uses: ./.github/actions/setup-check-rust-python
+        if: matrix.component == 'sdk'
         with:
           install-python-dev-dependencies: 'false'
           install-python-sdk: 'false'

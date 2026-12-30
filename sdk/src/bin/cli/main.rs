@@ -10,6 +10,8 @@ mod oauth;
 mod operator;
 mod output;
 mod paths;
+#[cfg(unix)]
+mod runtime;
 mod target;
 mod telemetry;
 mod update;
@@ -81,7 +83,16 @@ async fn run() -> ExitCode {
         );
         return ExitCode::from(2);
     }
-    let mut matches = Cli::command()
+    let client = Cli::command();
+    #[cfg(unix)]
+    let (client, arguments) = {
+        let arguments = arguments.collect::<Vec<_>>();
+        if let Some(status) = runtime::dispatch(&arguments).await {
+            return status;
+        }
+        (runtime::commands(client), arguments)
+    };
+    let mut matches = client
         .subcommand(version::command())
         .subcommand(update::command())
         .subcommand(doctor::command())

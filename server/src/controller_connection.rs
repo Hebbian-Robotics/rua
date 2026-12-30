@@ -1,5 +1,5 @@
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
@@ -9,17 +9,79 @@ use serde::{Deserialize, Serialize};
 use tonic::transport::{ClientTlsConfig, Endpoint};
 use uuid::Uuid;
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlantSelection {
+    ConfiguredHardware,
+    Simulator { socket_directory: PathBuf },
+    NoPhysicsStandIn,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SharedAssignment {
+    pub plant: PlantSelection,
+    pub control_groups: Vec<(String, PathBuf)>,
+}
+
+impl SharedAssignment {
+    // INVARIANT: Publish the credential and its assignment together, only for
+    // the lifetime of this listener. Never expose the credential in argv or logs.
+    pub fn publish(
+        mut self,
+        path: &Path,
+        address: std::net::SocketAddr,
+        credential: Uuid,
+    ) -> anyhow::Result<(tempfile::TempPath, std::fs::File)> {
+        ensure!(
+            address.ip().is_loopback(),
+            "Shared configuration requires loopback"
+        );
+        for (_, configuration_path) in &mut self.control_groups {
+            *configuration_path = std::path::absolute(&*configuration_path)?;
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(connection_directory(path))?;
+        serde_json::to_writer(
+            &mut staged,
+            &RememberedController {
+                endpoint: format!("http://{address}"),
+                credential,
+                shared: Some(self),
+            },
+        )?;
+        // WHY: A crash can leave a connection file behind after the port is reused.
+        // Require the publishing listener to still own this exact file.
+        staged.as_file().try_lock()?;
+        let listener_lock = staged.persist(path)?;
+        let published_path = tempfile::TempPath::try_from_path(path)?;
+        let quote = |value: &Path| value.display().to_string().replace('\'', "'\\''");
+        let launch = if crate::entrypoint::started_by_cli() {
+            "rua controller start".to_owned()
+        } else {
+            format!("'{}' controller", quote(&std::env::current_exe()?))
+        };
+        eprintln!(
+            "Start controller: {launch} --connection-file '{}'",
+            quote(&path.canonicalize()?)
+        );
+        Ok((published_path, listener_lock))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RememberedController {
     endpoint: String,
     credential: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<SharedAssignment>,
 }
 
 #[derive(Clone)]
 pub(crate) struct ControllerTarget {
     pub endpoint: Endpoint,
     pub credential: String,
+    pub shared: Option<SharedConnection>,
     pub instance: ControllerInstanceId,
 }
 
@@ -38,13 +100,31 @@ pub(crate) fn claim_saved_connection(
     Ok(connection_lock)
 }
 
+#[derive(Clone)]
+pub(crate) struct SharedConnection {
+    pub assignment: SharedAssignment,
+    publication: std::sync::Arc<std::fs::File>,
+}
+
+impl SharedConnection {
+    fn is_active(&self) -> bool {
+        matches!(
+            self.publication.try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        )
+    }
+}
+
 impl ControllerTarget {
+    pub fn assignment_is_active(&self) -> bool {
+        self.shared.as_ref().is_none_or(SharedConnection::is_active)
+    }
+
     pub(crate) fn load(
         address: Option<String>,
-        instance: Option<Uuid>,
         connection_file: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
-        let (endpoint, credential) = if let Some(address) = address {
+        let (endpoint, credential, shared) = if let Some(address) = address {
             ensure!(
                 connection_file.is_none(),
                 "Use --connection-file without --server-endpoint to load a saved connection"
@@ -65,20 +145,40 @@ impl ControllerTarget {
                 }
                 _ => anyhow::bail!("Controller endpoint must use HTTPS or a loopback IP"),
             };
-            (endpoint, credential)
+            (endpoint, credential, None)
         } else {
             let path = connection_file.map_or_else(default_connection_file, Ok)?;
-            let remembered = read_connection(&path)?;
+            let (remembered, publication) = read_connection(&path)?;
+            let endpoint = if remembered.shared.is_some() {
+                let endpoint = Endpoint::from_shared(remembered.endpoint)?;
+                ensure!(
+                    endpoint.uri().scheme_str() == Some("http")
+                        && endpoint.uri().host() == Some("127.0.0.1"),
+                    "Shared configuration requires a loopback listener"
+                );
+                endpoint
+            } else {
+                https_endpoint(&remembered.endpoint)?
+            };
             (
-                https_endpoint(&remembered.endpoint)?,
+                endpoint,
                 remembered.credential.to_string(),
+                remembered.shared.map(|assignment| SharedConnection {
+                    assignment,
+                    publication: std::sync::Arc::new(publication),
+                }),
             )
         };
+        ensure!(
+            shared.as_ref().is_none_or(SharedConnection::is_active),
+            "The local server is no longer publishing this connection. Start the server first."
+        );
         ensure!(!credential.is_empty(), "Empty controller credential");
         Ok(Self {
             endpoint,
             credential,
-            instance: ControllerInstanceId(*instance.unwrap_or_else(Uuid::new_v4).as_bytes()),
+            shared,
+            instance: ControllerInstanceId(*Uuid::new_v4().as_bytes()),
         })
     }
 }
@@ -127,18 +227,27 @@ fn lock_connection(path: &Path) -> anyhow::Result<std::fs::File> {
     Ok(file)
 }
 
-fn read_connection(path: &Path) -> anyhow::Result<RememberedController> {
-    let file = std::fs::File::open(path).with_context(|| {
-        format!(
-            "Cannot open saved controller connection {}; use --pair to enroll",
-            path.display()
-        )
-    })?;
+fn read_connection(path: &Path) -> anyhow::Result<(RememberedController, std::fs::File)> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+        .with_context(|| {
+            format!(
+                "Cannot open saved controller connection {}; use --pair to enroll",
+                path.display()
+            )
+        })?;
+    let metadata = file.metadata()?;
     ensure!(
-        file.metadata()?.permissions().mode().trailing_zeros() >= 6,
+        metadata.is_file()
+            && metadata.uid() == nix::unistd::geteuid().as_raw()
+            && metadata.permissions().mode().trailing_zeros() >= 6,
         "Saved controller connection must be private"
     );
-    serde_json::from_reader(file).context("Invalid saved controller connection")
+    let remembered: RememberedController =
+        serde_json::from_reader(&file).context("Invalid saved controller connection")?;
+    Ok((remembered, file))
 }
 
 fn pair_controller(address: String, path: &Path) -> anyhow::Result<()> {
@@ -159,6 +268,7 @@ fn pair_controller(address: String, path: &Path) -> anyhow::Result<()> {
         temporary.as_file_mut(),
         &RememberedController {
             endpoint: address,
+            shared: None,
             credential,
         },
     )?;

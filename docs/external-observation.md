@@ -34,18 +34,24 @@ uv pip install --python .venv/bin/python \
 .venv/bin/rua-head-example serve bench
 ```
 
-In a second terminal, change to the directory printed by `pwd`. The operator
-selects the socket on the controller host. Here the server starts that
-controller locally, so it inherits the environment variable.
+In a second terminal, change to the directory printed by `pwd`. Start the server.
 
 ```sh
-RUA_OBSERVATION_SOCKET_HEAD="$PWD/bench/head.sock" \
 RUA_WORKSPACE_DATABASE="$PWD/workspaces.sqlite3" \
 .venv/bin/hebbian-rua-server serve \
   --profile-directory "$PWD/bench" \
+  --work-directory "$PWD/work" \
   --config bench/server.json \
   --configuration-directory bench/configuration \
   --local-only-no-remote-cameras
+```
+
+In a third terminal in the same directory, start the controller with the
+observation socket selected on the robot host.
+
+```sh
+RUA_OBSERVATION_SOCKET_HEAD="$PWD/bench/head.sock" \
+.venv/bin/hebbian-rua-server controller --connection-file "$PWD/work/controllers/main/controller.connection"
 ```
 
 The deployment uses `hardware` to select a registered backend. Both the
@@ -53,9 +59,9 @@ profile and the controller record are required. The camera companion is
 unnecessary for reading joints. Without it, a camera warning is expected.
 If the socket is missing or the handshake fails, the controller stays
 offline. The server still answers HTTP requests for inspection. Check the
-startup diagnostics, fix the driver or binding and restart the example server.
+startup diagnostics, fix the driver or binding and restart the controller.
 
-In a third terminal, change to the same directory. Wait for the inventory
+In a fourth terminal, change to the same directory. Wait for the inventory
 to report `feedback_fresh: true` before checking the first measurement.
 
 ```sh
@@ -81,7 +87,7 @@ false and the robot reports `offline`. In `disconnected` mode, the last
 trusted angles may remain visible for diagnosis. The measurement timestamp
 and tool pose are null and RUA refuses pose previews. Restart the driver
 and verify fresh measurements resume. Stop the
-driver and server with Ctrl+C when finished.
+controller, driver and server with Ctrl+C when finished.
 
 ## Package a driver
 

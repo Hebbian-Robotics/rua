@@ -83,16 +83,15 @@ precedence over these files.
 
 ## Publish a camera from another computer
 
-On the camera computer, [prepare the checkout](install-from-source.md#prepare-the-checkout),
-[build the media companion](install-from-source.md#build-the-media-companion)
-and run `cargo build --locked -p hebbian-rua --bin rua`. Use the
-[device list](#select-a-usb-camera) on that computer to identify `DEVICE`.
-
-To publish to a hosted robot, sign in with `target/debug/rua auth login` and
-find its ID or alias with `target/debug/rua control-groups robots`.
+On the camera computer, [install the RUA CLI](../cli/README.md#install-and-run-the-cli)
+for Linux or macOS. The release includes the publisher. For a hosted robot,
+sign in and choose a robot and a local capture device.
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT --name wrist --device DEVICE
+rua auth login
+rua control-groups robots
+rua camera devices
+rua camera publish --robot ROBOT --name wrist --device DEVICE
 ```
 
 To send a camera to several robots on the same LiveKit server, repeat
@@ -101,7 +100,7 @@ the saved cloud session before starting one camera capture. Robots that share a
 LiveKit room receive one publication in that room.
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT_A --robot ROBOT_B --name overview --device DEVICE
+rua camera publish --robot ROBOT_A --robot ROBOT_B --name overview --device DEVICE
 ```
 
 For a RUA server with LiveKit configured on the same computer, omit `--robot`
@@ -113,7 +112,7 @@ URL and a publishing token issued for that room. Keep the token private and
 out of command-line arguments.
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- camera livekit --name wrist --device DEVICE
+rua camera livekit --name wrist --device DEVICE
 ```
 
 ### Share a camera across arm groups
@@ -147,11 +146,10 @@ to share the feed. Use the returned UUID for `CAMERA_ID`.
 
 ```sh
 printf '%s\n' '{"name":"bench","publisher":{"kind":"standalone"},"robots":[]}' | rua operator cameras create -
-hebbian-rua-server camera devices
-hebbian-rua-server camera publish --camera-id "$CAMERA_ID" --name bench --device "$DEVICE"
+rua camera devices
+rua camera publish --camera-id "$CAMERA_ID" --name bench --device "$DEVICE"
 ```
 
-Run the publisher with the matching RUA CLI and media companion installed.
 Use your hosted admin session or supply the publisher credential through
 `RUA_API_TOKEN` for that process. Verify the lens manually when devices have
 identical labels. Update `robots` at the current revision to grant viewing
@@ -175,7 +173,7 @@ macOS. Store it in the deployment secrets and configure both sides:
    credential as `Authorization: Bearer <issuer-credential>` when forwarding
    `POST /v1/robots/{robot_id}/media/camera-publish-token`. Replace the user's authorization header.
 3. Restart the server and apply the gateway configuration before trying
-   `cargo run --locked -p hebbian-rua-server -- camera publish --robot ROBOT`. A missing or invalid issuer value on a
+   `rua camera publish --robot ROBOT`. A missing or invalid issuer value on a
    grouped server leaves token issuance unavailable. A mismatch between the
    gateway and server returns an invalid issuer credential error.
 

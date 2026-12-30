@@ -46,13 +46,9 @@ pub(super) fn routes(provider: Option<Provider>) -> Router<Workspaces> {
 #[derive(Clone)]
 struct Revalidation(Option<Provider>);
 
-// CONSTRAINT: The controller runtime serves its status and reconnect routes by controller name.
+// CONSTRAINT: Controller status is keyed by controller name in the runtime.
 fn runtime_path(path: &str, controller_id: &str) -> Option<String> {
-    match path {
-        "/controller" => Some(format!("/controllers/{controller_id}")),
-        "/controller/reconnect" => Some(format!("/controllers/{controller_id}/reconnect")),
-        _ => None,
-    }
+    (path == "/controller").then(|| format!("/controllers/{controller_id}"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

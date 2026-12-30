@@ -3,12 +3,12 @@ use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use crate::controller_connection::PlantSelection;
 use anyhow::{Context, ensure};
 use hebbian_contracts::{
     ControllerDeploymentMode, ControllerProvisioning, ProvisionedControlGroup,
 };
 use hebbian_rua_server::controller_pairing::PairingIssuer;
-use hebbian_rua_server::controller_process::PlantSelection;
 use hebbian_rua_server::controller_supervisor::RemoteControllerListener;
 use hebbian_rua_server::profile::{self, RobotProfile};
 use hebbian_rua_server::web::WebSettings;
@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use super::control_groups::{
     ControlGroupBuilder, ControlGroupPlant, SimulatorTimeouts, validate_controller_members,
 };
-use crate::controller_setup::{ConfiguredControlGroup, DEFAULT_STAND_IN_LAG_SECONDS};
+use crate::controller_setup::ConfiguredControlGroup;
 use crate::media::{MediaPlan, SIMULATOR_CAMERA_SOCKET};
 use crate::run::{ApiDeployment, ControllerDeployment, ControllerGroup};
 
@@ -394,11 +394,9 @@ impl Provisioner {
         let plant = match mode {
             ControllerDeploymentMode::Hardware => PlantSelection::ConfiguredHardware,
             ControllerDeploymentMode::Simulator => PlantSelection::Simulator {
-                socket_directory: self.work_directory.clone(),
+                socket_directory: self.work_directory.canonicalize()?,
             },
-            ControllerDeploymentMode::StandIn => PlantSelection::NoPhysicsStandIn {
-                lag_seconds: DEFAULT_STAND_IN_LAG_SECONDS,
-            },
+            ControllerDeploymentMode::StandIn => PlantSelection::NoPhysicsStandIn,
             ControllerDeploymentMode::Remote {
                 address,
                 tls_certificate,
@@ -431,7 +429,6 @@ impl Provisioner {
                 };
                 return Ok(ControllerDeployment::Remote(Box::new(
                     RemoteControllerListener {
-                        activation: None,
                         address: *address,
                         credential,
                         usb_serials: control_groups
@@ -455,7 +452,14 @@ impl Provisioner {
                 )));
             }
         };
-        Ok(ControllerDeployment::Local(plant))
+        Ok(ControllerDeployment::Local {
+            path: self
+                .work_directory
+                .join("controllers")
+                .join(controller)
+                .join("controller.connection"),
+            plant,
+        })
     }
 
     fn media(

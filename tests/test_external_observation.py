@@ -24,7 +24,6 @@ from hebbian_rua.client.contract.server_api import (
 from tests.fixture_server import (
     REPOSITORY_ROOT,
     ServerProcess,
-    controller_pid,
     wait_until_server_live,
 )
 from tests.fixture_wait import wait_until_async
@@ -61,7 +60,7 @@ async def verify_observations(
 ) -> None:
     origin = server.http_server()
     wait_until_server_live(origin)
-    controller = controller_pid(server.process.pid)
+    controller = server.controller_pid()
     assert controller is not None
     async with RuaClient(origin) as client, client.session(record=False) as session:
         group = client.control_group("bench")
@@ -154,7 +153,7 @@ async def verify_observations(
             assert disconnected.effort_unit == initial.effort_unit
             [offline] = await client.list_robots()
             assert offline.readiness == RobotReadiness.offline
-            assert controller_pid(server.process.pid) == controller
+            assert server.controller_pid() == controller
             await same_session()
             [stale] = (await group.preview_poses([candidate])).results
             assert stale.answer.status == "refused"
@@ -173,14 +172,14 @@ async def verify_observations(
         assert await asyncio.wait_for(driver.wait(), timeout=5) == 0
         assert not (directory / "head.sock").exists()
         await wait_for_outage()
-        assert controller_pid(server.process.pid) == controller
+        assert server.controller_pid() == controller
         await same_session()
         (directory / "angles.json").write_text("[0.25, -0.125]")
         async with external_driver(directory) as replacement:
             replacement_measurement = await wait_for_reconnection()
             assert replacement_measurement.measured_joints == [0.25, -0.125]
             await same_session()
-            assert controller_pid(server.process.pid) == controller
+            assert server.controller_pid() == controller
             os.kill(controller, signal.SIGKILL)
             await wait_until_async(lost_feedback)
             assert replacement.returncode is None
@@ -195,6 +194,8 @@ def test_external_feedback_is_read_only_and_worker_loss_preserves_the_session(
         async with external_driver(directory) as driver:
             server = ServerProcess(
                 [
+                    "--work-directory",
+                    str(directory / "work"),
                     "--config",
                     str(directory / "server.json"),
                     "--profile-directory",
@@ -215,6 +216,7 @@ def test_external_feedback_is_read_only_and_worker_loss_preserves_the_session(
                 workspace_database=directory / "workspaces.sqlite3",
             )
             try:
+                server.start_controller(directory / "work")
                 await verify_observations(server, directory, driver)
             finally:
                 server.stop()
