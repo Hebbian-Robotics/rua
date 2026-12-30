@@ -683,10 +683,18 @@ impl RuaClient {
     }
 
     async fn start_event_stream(&self) -> Result<&Shared> {
-        if self.reader.observations().stream_closed() {
+        let observations = self.reader.observations();
+        let closed = observations.wait_for(|inner| inner.stream_closed().then_some(()));
+        tokio::select! {
+            biased;
+            () = closed => return Err(Error::Connection(EVENT_STREAM_CLOSED.into())),
+            url = self.endpoint.location.url() => {
+                url?;
+            }
+        }
+        if observations.stream_closed() {
             return Err(Error::Connection(EVENT_STREAM_CLOSED.into()));
         }
-        self.endpoint.location.url().await?;
         Ok(self.reader.start())
     }
 

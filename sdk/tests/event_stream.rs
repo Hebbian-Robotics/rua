@@ -392,6 +392,71 @@ async fn event_waits_on_a_closed_unselected_client_do_not_query_robots() -> Test
 }
 
 #[tokio::test]
+async fn closing_during_robot_lookup_ends_event_waits_immediately() -> TestResult {
+    #[derive(Clone, Copy)]
+    enum WaitKind {
+        State,
+        NextJobRun,
+        Outcome,
+    }
+    impl WaitKind {
+        const fn label(self) -> &'static str {
+            match self {
+                Self::State => "wait_for_state",
+                Self::NextJobRun => "next_job_run",
+                Self::Outcome => "wait_for_outcome",
+            }
+        }
+    }
+
+    let (lookup_started, mut lookups) = mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/v1/robots",
+        get(move || {
+            let lookup_started = lookup_started.clone();
+            async move {
+                let _ = lookup_started.send(());
+                std::future::pending::<axum::Json<serde_json::Value>>().await
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let api = RuaApi::open(&url, None)?;
+
+    for wait_kind in [WaitKind::State, WaitKind::NextJobRun, WaitKind::Outcome] {
+        let client = RuaClient::open_selected_robot_with_diagnostic_reporter(
+            &api,
+            RobotSelector::Alias("bench".into()),
+            None,
+            |_| {},
+        )?;
+        let waiter = client.clone();
+        let label = wait_kind.label();
+        let handle = tokio::spawn(async move {
+            match wait_kind {
+                WaitKind::State => waiter.wait_for_state(|_| true).await.map(|_| ()),
+                WaitKind::NextJobRun => waiter.next_job_run(0).await.map(|_| ()),
+                WaitKind::Outcome => waiter.wait_for_outcome("cmd-1").await.map(|_| ()),
+            }
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), lookups.recv())
+            .await?
+            .ok_or("expected /v1/robots lookup to start")?;
+        client.close_event_stream();
+
+        let result = tokio::time::timeout(Duration::from_secs(1), handle).await??;
+        assert!(
+            matches!(result, Err(Error::Connection(ref message)) if message == "the server event stream is closed"),
+            "expected closed stream error from {label}, got {result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn recording_requests_are_independent_of_the_shared_reader() -> TestResult {
     let (requests, mut received) = mpsc::unbounded_channel();
     let app = Router::new()
