@@ -48,6 +48,9 @@ impl ContinuousPath {
             plan.is_continuous() && plan.segments.len() >= 2,
             "A continuous move needs one boundary per intermediate waypoint"
         );
+        let limits = plan
+            .trajectory_limits
+            .unwrap_or_else(|| limits.trajectory_limits());
         let start = plan_initial_corner(plan)?;
         let joint_count = start.len();
         validate_plan(plan, joint_count)?;
@@ -87,7 +90,7 @@ impl ContinuousPath {
             );
         }
 
-        let trajectory = calculate_waypoints(plan, limits, input)?;
+        let trajectory = calculate_waypoints(plan, &limits, input)?;
 
         let section_ends = trajectory.get_intermediate_durations();
         ensure!(
@@ -158,7 +161,6 @@ impl ContinuousPath {
         (start, ends[index])
     }
 
-    #[cfg(any(test, feature = "host"))]
     pub(crate) fn section_joint_travel_bounds(&self, index: usize) -> Result<Vec<f64>> {
         let (start, end) = self.section_bounds(index);
         let duration = end - start;
@@ -245,7 +247,7 @@ impl ContinuousPath {
 
 fn calculate_waypoints(
     plan: &CornerPlan,
-    limits: &MotionLimits,
+    limits: &hebbian_contracts::TrajectoryLimits,
     mut input: InputParameter<0>,
 ) -> Result<Trajectory<0>> {
     let joint_count = input.degrees_of_freedom;
@@ -269,7 +271,7 @@ fn calculate_waypoints(
 
 fn waypoint_velocity_limits(
     plan: &CornerPlan,
-    limits: &MotionLimits,
+    limits: &hebbian_contracts::TrajectoryLimits,
 ) -> (Vec<DataArrayOrVec<f64, 0>>, Vec<DataArrayOrVec<f64, 0>>) {
     // WHY: A joint with a short
     // displacement should not accelerate to the same speed as the leading joint.

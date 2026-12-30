@@ -755,6 +755,165 @@ test("HTTP completion waits for the server's state cursor to reach the cache", a
   }
 });
 
+test("job completion can precede the resting state frame and waitForState resolves the settled gripper opening", async () => {
+  const instance = "11111111-1111-4111-8111-111111111111";
+  let stream: ServerResponse | undefined;
+  const rehomeRecord = commandRecord("rehome-1", 2);
+  const shortRehomeRecord = commandRecord("rehome-2", 4);
+  const rehomeJob = (
+    id: string,
+    record: ReturnType<typeof commandRecord>,
+  ): JobRun => ({
+    id,
+    control_groups: ["arm"],
+    compilation_id: "compilation",
+    continuation: null,
+    requested_steps: [{ control_groups: { arm: { kind: "rehome" } } }],
+    phase: { state: "completed" },
+    steps: [[{ control_group: "arm", record }]],
+  });
+  const publish = (sequence: number, kind: string, data: unknown) =>
+    stream?.write(
+      `id: ${instance}:${sequence}\nevent: ${kind}\ndata: ${JSON.stringify(data)}\n\n`,
+    );
+  const server = createServer((request, response) => {
+    const json = (body: unknown) =>
+      response
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify(body));
+    if (request.url === "/events") {
+      stream = response;
+      response.writeHead(200, eventStreamHeaders(instance));
+      publish(1, "snapshot", {
+        server_instance_id: instance,
+        sequence: 1,
+        run_sequence: 0,
+        items: [
+          stateMessage([
+            {
+              controlGroup: "arm",
+              sampledAt: 1,
+              activeCommandId: rehomeRecord.command_id,
+              lastCommandId: "move-1",
+              gripperOpening: 0.05,
+            },
+          ]),
+        ],
+      });
+    } else if (request.url === "/job-runs/rehome-job/completion") {
+      json(rehomeJob("rehome-job", rehomeRecord));
+    } else if (request.url === "/job-runs/rehome-short-job/completion") {
+      json(rehomeJob("rehome-short-job", shortRehomeRecord));
+    } else response.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as AddressInfo;
+  const connection = createRuaClient(`http://127.0.0.1:${address.port}`);
+  try {
+    await connection.waitUntilConnected();
+    const completed = await connection.waitForJobRun("rehome-job");
+    expect(completed.phase.state).toBe("completed");
+
+    // WHY: Reading cached state immediately can still see the in-progress frame.
+    const cached = (await connection.state()).control_groups.find(
+      (controlGroup) => controlGroup.control_group === "arm",
+    );
+    expect(cached?.active_command?.command_id).toBe(rehomeRecord.command_id);
+    expect(cached?.gripper_opening).toBe(0.05);
+
+    let settled = false;
+    const waitSettled = connection
+      .waitForState((state) => {
+        const arm = state.control_groups.find(
+          (controlGroup) => controlGroup.control_group === "arm",
+        );
+        return (
+          arm !== undefined &&
+          arm.active_command?.command_id !== rehomeRecord.command_id &&
+          arm.last_command?.command_id === rehomeRecord.command_id
+        );
+      })
+      .then((state) => {
+        settled = true;
+        return state;
+      });
+    publish(
+      2,
+      "server",
+      stateMessage([
+        {
+          controlGroup: "arm",
+          sampledAt: 2,
+          activeCommandId: rehomeRecord.command_id,
+          lastCommandId: "move-1",
+          gripperOpening: 0.01,
+        },
+      ]),
+    );
+    await connection.waitForState(
+      (state) => state.control_groups[0]?.sampled_unix_nano === "2000000000",
+    );
+    await setImmediate();
+    expect(settled).toBe(false);
+
+    publish(
+      3,
+      "server",
+      stateMessage([
+        {
+          controlGroup: "arm",
+          sampledAt: 3,
+          lastCommandId: rehomeRecord.command_id,
+          gripperOpening: 0.0,
+        },
+      ]),
+    );
+    const rehomedState = await waitSettled;
+    const rehomedOpening = rehomedState.control_groups.find(
+      (controlGroup) => controlGroup.control_group === "arm",
+    )?.gripper_opening;
+    expect(rehomedOpening).toBe(0.0);
+    expect(Math.abs((rehomedOpening ?? 1) - 0.0)).toBeLessThan(0.02);
+
+    // WHY: Waiting on last_command still surfaces an unreturned gripper immediately.
+    const shortCompleted = await connection.waitForJobRun("rehome-short-job");
+    expect(shortCompleted.phase.state).toBe("completed");
+    publish(
+      4,
+      "server",
+      stateMessage([
+        {
+          controlGroup: "arm",
+          sampledAt: 4,
+          lastCommandId: shortRehomeRecord.command_id,
+          gripperOpening: 0.05,
+        },
+      ]),
+    );
+    const shortState = await connection.waitForState((state) => {
+      const arm = state.control_groups.find(
+        (controlGroup) => controlGroup.control_group === "arm",
+      );
+      return (
+        arm !== undefined &&
+        arm.active_command?.command_id !== shortRehomeRecord.command_id &&
+        arm.last_command?.command_id === shortRehomeRecord.command_id
+      );
+    });
+    const shortOpening = shortState.control_groups.find(
+      (controlGroup) => controlGroup.control_group === "arm",
+    )?.gripper_opening;
+    expect(shortOpening).toBe(0.05);
+    expect(Math.abs((shortOpening ?? 0) - 0.0)).toBeGreaterThanOrEqual(0.02);
+  } finally {
+    connection.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 test("commands carry the connection until the server removes the client", async () => {
   const connectionId = "11111111-1111-4111-8111-111111111111";
   const session = (record: boolean): RobotSessionSchemaType => ({

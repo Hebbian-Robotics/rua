@@ -413,6 +413,24 @@ fn serve_requests<P: Plant>(
                 ) if clearance.pending_for(&runners[index].name) => {
                     let _ = reply.send(Ok(false));
                 }
+                ControlGroupRequest::Single(SingleControlGroupRequest::Submit {
+                    command,
+                    fencing_token,
+                    trace_context,
+                    now,
+                    reply,
+                }) if matches!(command.as_ref(), Command::Move { .. }) => {
+                    let control_group = runners[index].name.clone();
+                    clearance.apply_direct_move(
+                        control_group,
+                        *command,
+                        fencing_token,
+                        trace_context,
+                        now,
+                        reply,
+                        admission_cores(runners),
+                    );
+                }
                 ControlGroupRequest::Single(request) => {
                     clearance.invalidate(Some(&runners[index].name));
                     apply_control_group_request(request, runners[index].state.control_group());
