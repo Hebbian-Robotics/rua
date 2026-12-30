@@ -103,14 +103,15 @@ Keep the token out of source control.
 RUA_API_TOKEN=your-token
 ```
 
+A `rua_cloud_account_` token selects Hebbian RUA Cloud automatically.
+For JWTs and other tokens, set `RUA_API_URL` or pass `--api-url ORIGIN`.
+
 Run `pnpm start:viewer` to discover the robots available to the token.
 Use `--workspace NAME_OR_ID` to narrow the
 list and `--robot ROBOT` or `--control-group CONTROL_GROUP_ID` to select a robot. `ROBOT` is a
 robot ID, your alias for it or its location. A paired robot uses one
 connection for both arms. With exactly one robot available, it is used
 automatically.
-To specify the API origin for your token, pass `--api-url ORIGIN` or set
-`RUA_API_URL`.
 
 Keep `.env` out of version control. If your token expires, replace it and
 restart the viewer. The viewer backend sends the token to the configured

@@ -92,7 +92,7 @@ pub(super) fn configured_catalog(
     let tokens = external.account_tokens();
     runtime.block_on(tokens::move_local_tokens(database(), tokens.as_ref()))?;
     Ok(WorkspaceStores {
-        tokens: external.account_tokens(),
+        tokens,
         viewer_grants: Some(external.viewer_grants()),
         catalog: Catalog::external(external),
     })
