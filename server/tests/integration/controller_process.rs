@@ -666,7 +666,8 @@ async fn local_server_waits_for_an_independent_controller() -> anyhow::Result<()
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path();
     let example = root.join("examples/rotary_joint");
-    let mut server = server_command(&root, directory, &example.join("configuration"))
+    let mut server = server_command(&root, Path::new("."), &example.join("configuration"))
+        .current_dir(directory)
         .arg("--config")
         .arg(example.join("server.json"))
         .spawn()?;

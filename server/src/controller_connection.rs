@@ -28,7 +28,7 @@ impl SharedAssignment {
     // INVARIANT: Publish the credential and its assignment together, only for
     // the lifetime of this listener. Never expose the credential in argv or logs.
     pub fn publish(
-        self,
+        mut self,
         path: &Path,
         address: std::net::SocketAddr,
         credential: Uuid,
@@ -37,6 +37,9 @@ impl SharedAssignment {
             address.ip().is_loopback(),
             "Shared configuration requires loopback"
         );
+        for (_, configuration_path) in &mut self.control_groups {
+            *configuration_path = std::path::absolute(&*configuration_path)?;
+        }
         let mut staged = tempfile::NamedTempFile::new_in(connection_directory(path))?;
         serde_json::to_writer(
             &mut staged,
