@@ -1,28 +1,15 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { controllerStatusSchema } from "hebbian-rua";
-import { useId, useState } from "react";
-import { z } from "zod";
+import { useId } from "react";
+import type { z } from "zod";
 import { Alert } from "@/components/ui/alert.js";
 import { Badge } from "@/components/ui/badge.js";
-import { Button } from "@/components/ui/button.js";
 import { serverJson } from "../../api.js";
-import { errorMessage } from "../../errors.js";
 
 const controllerGroupsKey = ["controller-groups"];
 type ControllerStatus = z.infer<typeof controllerStatusSchema>;
 type ControllerGroups = Record<string, ControllerStatus>;
 const CONTROLLER = "Controller";
-
-function lastReport(reports: string[]): string | null {
-  const report = reports.at(-1);
-  if (!report) return null;
-  try {
-    const guard = z.object({ guard: z.string() }).safeParse(JSON.parse(report));
-    return guard.success ? guard.data.guard : report;
-  } catch {
-    return report;
-  }
-}
 
 export function useControllerGroups() {
   return useQuery({
@@ -43,7 +30,6 @@ const controllerPhaseLabel = {
   starting: "connecting",
   stopping: "stopping",
   unavailable: "offline",
-  waiting_for_guard: "recovering",
 } satisfies Record<Exclude<ControllerStatus["phase"], "unmanaged">, string>;
 
 export function ControllerConnectionStatus({
@@ -83,7 +69,7 @@ export function ControllerConnectionStatus({
   );
 }
 
-// WHY: Recovery controls must remain available when the controller no longer supplies state.
+// WHY: Recovery instructions must remain available when the controller no longer supplies state.
 export function ControllerRecovery({
   groups,
 }: {
@@ -104,31 +90,7 @@ function ControllerGroupRecovery({
   group: string;
   status: Exclude<ControllerStatus, { phase: "online" | "unmanaged" }>;
 }) {
-  const queryClient = useQueryClient();
   const titleId = useId();
-  const [supported, setSupported] = useState(false);
-
-  const reconnect = useMutation({
-    mutationFn: async () =>
-      controllerStatusSchema.parse(
-        await serverJson("/api/controller/reconnect", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ supported: true }),
-        }),
-      ),
-    onSuccess: (updatedStatus) => {
-      queryClient.setQueryData<ControllerGroups>(
-        controllerGroupsKey,
-        (current) => current && { ...current, [group]: updatedStatus },
-      );
-      setSupported(false);
-    },
-  });
-  const error = reconnect.error
-    ? `Could not reconnect: ${errorMessage(reconnect.error)}`
-    : "";
-
   if (status.phase === "starting") {
     return (
       <Alert className="mx-6 mb-3 w-auto" role="status">
@@ -143,7 +105,6 @@ function ControllerGroupRecovery({
       </Alert>
     );
   }
-  const report = lastReport(status.reports);
   return (
     <Alert
       variant="destructive"
@@ -154,41 +115,11 @@ function ControllerGroupRecovery({
       <h2 id={titleId}>Controller group {group} unavailable</h2>
       <p className="m-0">{status.reason}</p>
       <p className="m-0">
-        {status.phase === "waiting_for_guard"
-          ? "Waiting for the safety guard to release the connection."
-          : status.guard_released
-            ? "The previous controller and any guard have exited. Motor torque cannot be confirmed until the control group is checked."
-            : "The safety guard may be supervising the control group. Motor torque cannot be confirmed."}
+        Motor torque is unknown. Support all affected arms and check the
+        controller and guard logs on the robot computer. Once the guard has
+        released the device, restart the controller there and verify feedback
+        before enabling motion.
       </p>
-      {report && (
-        <p className="m-0">Latest controller or guard report: {report}</p>
-      )}
-      {status.phase === "unavailable" && (
-        <>
-          <label className="my-2" htmlFor={`${titleId}-supported`}>
-            <input
-              id={`${titleId}-supported`}
-              type="checkbox"
-              checked={supported}
-              onChange={(event) => setSupported(event.currentTarget.checked)}
-            />
-            I have supported the mechanisms in {group}.
-          </label>
-          <Button
-            variant="outline"
-            className="w-fit"
-            disabled={!supported || reconnect.isPending}
-            onClick={() => reconnect.mutate()}
-          >
-            {reconnect.isPending ? "Requesting…" : `Reconnect ${group}`}
-          </Button>
-          <p className="m-0">
-            If the control group still cannot reconnect, check its power and USB
-            connection. After supporting it, power cycle it if needed.
-          </p>
-        </>
-      )}
-      {error && <p role="alert">{error}</p>}
     </Alert>
   );
 }

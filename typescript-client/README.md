@@ -329,7 +329,7 @@ and uncertain outcomes and preserves the arm records.
 Helpers for a loop: `observeWhenReady({ note, extraLines })` puts lines above the state text and
 throws `ControlGroupRecoveryEndedError` when the arm is disabled or faulted;
 `waitForControlGroupRecovery()` waits for a recovered hold with no interlock and returns false when
-the arm faulted; `execute(calls, revisions, wrap)` sends each arm's observed revision as
+the arm is disabled or faulted; `execute(calls, revisions, wrap)` sends each arm's observed revision as
 `expected_revision`, and lets `wrap(call, run)` surround each call
 (for a trace span) and hand `run` the W3C `TraceContext` used to link execution and agent history.
 

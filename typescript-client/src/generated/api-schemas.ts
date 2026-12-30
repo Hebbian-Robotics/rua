@@ -1514,15 +1514,8 @@ export const controllerStatusSchema = z.discriminatedUnion("phase", [
     phase: z.enum(["stopping"]),
   }),
   z.object({
-    guard_released: z.boolean(),
     phase: z.enum(["unavailable"]),
     reason: z.string(),
-    reports: z.array(z.string()),
-  }),
-  z.object({
-    phase: z.enum(["waiting_for_guard"]),
-    reason: z.string(),
-    reports: z.array(z.string()),
   }),
 ]);
 
@@ -3299,12 +3292,6 @@ export const posePreviewBatchResponseSchema = z.object({
 export type PosePreviewBatchResponseSchemaType = z.infer<
   typeof posePreviewBatchResponseSchema
 >;
-
-export const reconnectRequestSchema = z.object({
-  supported: z.boolean(),
-});
-
-export type ReconnectRequestSchemaType = z.infer<typeof reconnectRequestSchema>;
 
 export const robotCorrectionSchema = z
   .discriminatedUnion("kind", [

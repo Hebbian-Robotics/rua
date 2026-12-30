@@ -281,15 +281,11 @@ impl Installed {
         }
     }
 
-    fn retire(
-        mut self,
-        runtime: &Handle,
-        replacing_until_shutdown: Option<&AtomicBool>,
-    ) -> Result<()> {
+    fn retire(mut self, runtime: &Handle) -> Result<()> {
         self.authority.observe(false);
         self.mounted.revoke_shared_camera_grants();
         self.job_runtime.retire();
-        let retired = self.api.controllers.join(replacing_until_shutdown);
+        let retired = self.api.controllers.join();
         runtime.block_on(async {
             self.mounted.recording.shutdown().await;
             self.sessions.close_retired_session().await;
@@ -635,7 +631,7 @@ impl Group {
                     .take()
                     .map(|media| (media, old.api.web.media_status.clone()));
             }
-            old.retire(&self.runtime, Some(&self.shutdown_requested))?;
+            old.retire(&self.runtime)?;
         }
         anyhow::ensure!(
             !self.shutdown_requested.load(Ordering::Acquire),
@@ -738,12 +734,12 @@ impl Group {
             .as_mut()
             .map_or_default(|active| std::mem::take(&mut active.api.controllers.threads));
         for worker in workers {
-            if let Err(error) = worker.join(None) {
+            if let Err(error) = worker.join() {
                 tracing::error!(%error, "Controller shutdown failed");
             }
         }
         if let Some(active) = self.current.blocking_write().take()
-            && let Err(error) = active.retire(&self.runtime, None)
+            && let Err(error) = active.retire(&self.runtime)
         {
             tracing::error!(%error, "Controller shutdown failed");
         }
@@ -1062,7 +1058,7 @@ impl ControllerLifecycleManager {
                 super::ControllerDeployment::Remote(remote) => {
                     Some(remote.reported_board.subscribe())
                 }
-                super::ControllerDeployment::Local(_) => None,
+                super::ControllerDeployment::Local { .. } => None,
             },
             current: RwLock::new(None),
             maintenance: Arc::default(),

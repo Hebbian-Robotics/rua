@@ -107,7 +107,7 @@ fn publish_simulator_control_group_names(directory: &Path, names: &[&str]) -> an
     tracing::info!(
         socket_directory = %directory.display(),
         control_groups = ?names,
-        "Simulator plant sockets are ready"
+        "Simulator configuration is ready"
     );
     Ok(())
 }

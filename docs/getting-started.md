@@ -26,7 +26,7 @@ without LiveKit or FFmpeg, use the [local snapshots option](install-from-source.
 - **RUA setup** — [Start the server](install-from-source.md#start-the-server) with automatic arm discovery.
 - **LeRobot** — [Create a profile and start the server with it](so101-hardware.md#use-an-existing-lerobot-calibration).
 
-1. From the checkout root in a second terminal, run `pnpm start:viewer`.
+1. From the checkout root in a separate terminal, run `pnpm start:viewer`.
    Manual control needs no model key.
 2. Wait for `measured_joints` in
    `cargo run --locked -p hebbian-rua --bin rua -- state --raw`.

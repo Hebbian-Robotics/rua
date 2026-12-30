@@ -13,10 +13,7 @@ use wire::{ControllerFrame, ServerFrame, controller_frame};
 pub type ServerConnection = GrpcConnection<ControllerFrame, ServerFrame>;
 
 pub(crate) enum ControllerAssignment {
-    LocalLaunch {
-        instance: ControllerInstanceId,
-        configuration_id: uuid::Uuid,
-    },
+    SharedFiles { configuration_id: uuid::Uuid },
     Provisioned(PublishedConfiguration),
 }
 
@@ -35,7 +32,7 @@ pub struct ControllerIngress {
     activation: Option<ControllerActivation>,
     control_groups: std::collections::BTreeSet<String>,
     accepted: std::sync::mpsc::SyncSender<ServerConnection>,
-    pub(crate) admissions: RemoteAdmissions,
+    pub(crate) admissions: ControllerAdmissions,
     pairing_code_file: Option<std::path::PathBuf>,
     trace_directories: std::collections::BTreeMap<String, std::path::PathBuf>,
     trace_uploads: Semaphore,
@@ -44,7 +41,7 @@ pub struct ControllerIngress {
 }
 
 #[derive(Clone)]
-pub(crate) struct RemoteAdmissions {
+pub(crate) struct ControllerAdmissions {
     pub(crate) maintenance: Arc<Semaphore>,
     pub(crate) attachment: Arc<Semaphore>,
 }
@@ -64,7 +61,7 @@ impl ControllerIngress {
                 activation: None,
                 control_groups,
                 accepted: sender,
-                admissions: RemoteAdmissions {
+                admissions: ControllerAdmissions {
                     maintenance: Arc::new(Semaphore::new(1)),
                     attachment: Arc::new(Semaphore::new(1)),
                 },
@@ -195,7 +192,7 @@ impl ControllerLink for ControllerIngress {
             ControllerAssignment::Provisioned(configuration) => {
                 Ok(Response::new(configuration.manifest.clone()))
             }
-            ControllerAssignment::LocalLaunch { .. } => Err(Status::failed_precondition(
+            ControllerAssignment::SharedFiles { .. } => Err(Status::failed_precondition(
                 "This listener does not provision controllers",
             )),
         }
@@ -216,7 +213,7 @@ impl ControllerLink for ControllerIngress {
                 .model(&digest)
                 .map(Response::new)
                 .ok_or_else(|| Status::not_found("Model is unavailable for this controller")),
-            ControllerAssignment::LocalLaunch { .. } => Err(Status::failed_precondition(
+            ControllerAssignment::SharedFiles { .. } => Err(Status::failed_precondition(
                 "This listener does not provision controllers",
             )),
         }
@@ -241,14 +238,9 @@ impl ControllerLink for ControllerIngress {
                 .try_into()
                 .map_err(|_| Status::invalid_argument("Invalid controller instance ID"))?,
         );
-        let (wrong_instance, expected_configuration_id) = match &self.assignment {
-            ControllerAssignment::LocalLaunch {
-                instance: expected,
-                configuration_id,
-            } => (instance != *expected, *configuration_id),
-            ControllerAssignment::Provisioned(configuration) => {
-                (false, configuration.attachment_id)
-            }
+        let expected_configuration_id = match &self.assignment {
+            ControllerAssignment::SharedFiles { configuration_id } => *configuration_id,
+            ControllerAssignment::Provisioned(configuration) => configuration.attachment_id,
         };
         // WHY: A handoff can change the control group list while a client is downloading its
         // configuration. Treat a stale download as retryable before checking membership.
@@ -259,7 +251,7 @@ impl ControllerLink for ControllerIngress {
                 "Controller configuration changed; reload the assigned configuration",
             ));
         }
-        if wrong_instance || !hello.control_groups.iter().eq(self.control_groups.iter()) {
+        if !hello.control_groups.iter().eq(self.control_groups.iter()) {
             return Err(Status::permission_denied(
                 "Controller identity or control group assignment mismatch",
             ));
@@ -595,8 +587,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let (ingress, _accepted) = ControllerIngress::new(
             credential.clone(),
-            ControllerAssignment::LocalLaunch {
-                instance: ControllerInstanceId([1; 16]),
+            ControllerAssignment::SharedFiles {
                 configuration_id: uuid::Uuid::new_v4(),
             },
             ["arm".to_owned()].into(),
@@ -705,8 +696,7 @@ mod tests {
         let other = recordings::RecordingArchive::new(store, "staging/right")?.traces();
         let (ingress, _accepted) = ControllerIngress::new(
             credential.clone(),
-            ControllerAssignment::LocalLaunch {
-                instance: ControllerInstanceId([1; 16]),
+            ControllerAssignment::SharedFiles {
                 configuration_id: uuid::Uuid::new_v4(),
             },
             ["arm".to_owned()].into(),

@@ -807,14 +807,14 @@ impl OperatorApi {
                 "Controller updates require an independently managed controller",
             ));
         }
-        // WHY: A remote controller waiting for initial motor feedback has no
+        // WHY: A controller waiting for initial motor feedback has no
         // running trajectory to settle. Actual writes still validate hardware.
         if scope == MaintenanceScope::Configuration
             && matches!(supervisor.status(), ControllerStatus::Starting { .. })
         {
             return Ok(attachment);
         }
-        if scope == MaintenanceScope::ControllerUpdate || !supervisor.awaiting_remote_connection() {
+        if scope == MaintenanceScope::ControllerUpdate || !supervisor.awaiting_connection() {
             self.group
                 .runtime
                 .block_on(require_idle_feedback(installed, supervisor, scope))?;
@@ -835,8 +835,6 @@ impl OperatorApi {
             active_control_groups: Vec::new(),
             controller: ControllerStatus::Unavailable {
                 reason: "The requested controller configuration could not start".into(),
-                guard_released: false,
-                reports: Vec::new(),
             },
             configuration_id: None,
             motor_runtime_id: None,
@@ -886,9 +884,7 @@ async fn require_idle_feedback(
     scope: MaintenanceScope,
 ) -> Result<()> {
     if !matches!(supervisor.status(), ControllerStatus::Online) {
-        return Err(Problem::blocked(
-            "The controller is unavailable or its safety guard is still active",
-        ));
+        return Err(Problem::blocked("The controller is unavailable"));
     }
     let deadline = tokio::time::Instant::now() + MAX_LIVE_FEEDBACK_AGE;
     for (name, link) in &installed.api.controllers.links {

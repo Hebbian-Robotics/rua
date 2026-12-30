@@ -169,7 +169,7 @@ pub enum Command {
     /// Invite a browser camera, list cameras, or save a JPEG frame.
     ///
     /// Use `rua camera list` to get the camera names on the connected server.
-    /// To discover USB devices on the server host, run `hebbian-rua-server camera devices`.
+    /// To discover local USB devices on Linux or macOS, run `rua camera devices`.
     ///
     /// For setup, live video and local previews, see
     /// https://github.com/Hebbian-Robotics/rua/blob/main/docs/cameras.md

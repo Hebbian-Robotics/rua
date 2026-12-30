@@ -10,15 +10,43 @@ Serial I/O, scheduling, torque changes and policy inference can delay a cycle.
 - [Hardware operation](so101-hardware.md)
 - [Simulator adapter contract](simulators.md)
 
+The [Linux and macOS CLI release](../cli/README.md#install-and-run-the-cli)
+includes the controller for built-in drivers. Use `rua controller start` to
+connect to a local server or a [provisioned remote group](#enrolling-a-remote-so-101).
+
 ## Building an executable for an existing install
 
 [Prepare the checkout](install-from-source.md#prepare-the-checkout) on the target
-machine. One executable provides both `serve` and `controller`.
+machine. The source build also provides `hebbian-rua-server` with both `serve` and `controller`.
 
 ```sh
 cargo build --locked --release -p hebbian-rua-server
 target/release/hebbian-rua-server controller --help
 ```
+
+## Start a controller on the server host
+
+Run `serve` first. It prints a `Start controller` command for each local
+controller, including simulators and stand-ins. Run each command separately,
+under the same user account. Until the controller connects and reports fresh
+feedback, the robot is visible but unavailable.
+
+For example, with `--work-directory /tmp/rua-server` and controller `main`,
+run this in another terminal with the CLI installed.
+
+```sh
+rua controller start --connection-file /tmp/rua-server/controllers/main/controller.connection
+```
+
+Use matching server and controller versions and the same driver environment. For an adapter
+package, use `hebbian-rua-server adapter "$package" controller --connection-file PATH`.
+Keep the work directory private. The file contains a loopback credential and
+references the current assignment. Use the file in place and keep the server
+running. A server restart or assignment replacement publishes a new file.
+Choose a fixed work directory for a service manager. Exit code 75 requests
+a restart after guard cleanup. Wait for the new connection file before retrying.
+The server never starts or restarts the controller. Check the controller
+host's logs for guard activity.
 
 ## Configuring the server
 
@@ -38,7 +66,7 @@ Use `rua operator controllers apply` to add the first controller while the
 server runs. Each controller must own at least one control group.
 
 The local deployment modes are `hardware`, `simulator`, and `stand_in`.
-For a separately launched controller, use `remote` with `address`,
+For a controller on another host, use `remote` with `address`,
 `tls_certificate` and `tls_key`. Set `RUA_CONTROLLER_ROOT_KEY` on the
 origin to 32 random bytes encoded as 64 hexadecimal digits. Use a separate
 root per environment. Only the origin and trusted provisioning runner should
@@ -119,8 +147,10 @@ Support and disable the arms before restarting both processes after changes.
 
 Inspect `GET /v1/robots/{robot_id}/controller`. Losing a controller
 fences its arms and stops affected jobs. Other online groups remain available.
-For a **local** controller, [support all affected arms](so101-manual-control.md#recovering-from-a-fault)
-before sending `{"supported": true}` to `POST /v1/robots/{robot_id}/controller/reconnect`.
+For a **local** controller,
+[support all affected arms](so101-manual-control.md#recovering-from-a-fault),
+check the controller logs and wait for guard cleanup before restarting the
+[controller process](#start-a-controller-on-the-server-host).
 
 ### Enrolling a remote SO-101
 
@@ -141,10 +171,10 @@ and endpoint to the gateway.
 On the USB host, enter the code when prompted.
 
 ```sh
-cargo run --locked -p hebbian-rua-server -- controller --pair --server-endpoint https://controller.example.com:8793
+rua controller start --pair --server-endpoint https://controller.example.com:8793
 ```
 
-For subsequent starts, run `cargo run --locked -p hebbian-rua-server -- controller`.
+For subsequent starts, run `rua controller start`.
 Use a distinct `--connection-file PATH` on both invocations for each group.
 
 The controller waits for its adapter and reconnects after brief stream loss.
@@ -424,8 +454,8 @@ name = "my_registered_backend"
 settings = { device = "example-device" }
 ```
 
-Both forms generate controller JSON with a `backend` entry. A separately
-launched controller can receive this JSON directly, so always validate it in
+Both forms generate controller JSON with a `backend` entry. A controller can
+receive this JSON directly, so always validate it in
 `HardwareDriver::validate`. Feetech requires `percent_of_rated_load` for effort
 limits.
 
@@ -450,10 +480,9 @@ Only an explicit `false` means the sensor reported no contact.
 ## Diagnostic logs
 
 The server, controller and media process write timestamped diagnostics to
-stderr. Set `RUST_LOG` when starting the server to choose levels by module.
+stderr. Set `RUST_LOG` on each process to choose levels by module.
 For example, `RUST_LOG=warn,hebbian_rua_controller::guard=debug` shows guard
-startup details alongside warnings and errors. The server's child processes
-inherit the filter. Guard reports and the bound HTTP address are emitted
+startup details alongside warnings and errors. The guard inherits the controller's filter. Guard reports and the bound HTTP address are emitted
 independently of it.
 
 ## Live target updates

@@ -6,6 +6,10 @@ Native Windows server operation is not validated for RUA.
 For Windows setup considerations, see [Windows with WSL2](windows-wsl.md).
 For optional container deployment on Linux, see [Build a RUA container image](../deploy/container/README.md).
 
+If you only need to [connect a provisioned robot](controller.md#enrolling-a-remote-so-101)
+or [publish a camera](cameras.md#publish-a-camera-from-another-computer),
+[install the CLI](../cli/README.md#install-and-run-the-cli) on that machine.
+
 ## Clone the repository
 
 If you already have a checkout, [prepare it](#prepare-the-checkout).
@@ -95,6 +99,11 @@ the command with `--config` in that guide instead.
 ```sh
 cargo run --locked -p hebbian-rua-server -- serve
 ```
+
+Keep the server running. In another terminal at the checkout root, run
+the printed `controller --connection-file` command with
+`target/debug/hebbian-rua-server`. See [local controller startup](controller.md#start-a-controller-on-the-server-host).
+Wait for fresh feedback before enabling the arm.
 
 If several arms are registered, see [selecting a USB adapter](so101-manual-control.md#automatically-select-a-registered-so-101).
 

@@ -13,8 +13,10 @@ their controllers run on the same machine.
 A robot ID identifies a particular controller host, its devices, mounts,
 calibration and camera placement. For example, an SO-101 setup includes
 each arm's USB controller board. The server records that composition when a configuration is applied.
-The same composition keeps its robot ID. Any change, including undoing an
-earlier one, gives the controller a new robot ID. The previous ID answers
+The same composition keeps its robot ID. Learning which board an unidentified
+host already ran on also preserves the ID. Any other composition change,
+including undoing an earlier one, gives the controller a new robot ID.
+The previous ID answers
 `410 Gone` with its record, which names the controller but no successor:
 list `/v1/robots` to choose the robot the controller runs now. Robots that
 share parts can still be compared, because every record keeps its composition.
@@ -144,6 +146,15 @@ report pacing in fault diagnostics.
 
 ### Controller server and client
 
+The Linux and macOS installer and Python wheel package `rua` with private
+[controller](../server/src/controller_main.rs) and
+[camera](../rua-media/src/camera_main.rs) executables.
+The [Cargo CLI](../cli/README.md#controller-and-camera-support-with-cargo) caches
+these same executables on first use. `rua controller start` and `rua camera publish`
+run on the device host.
+`rua server start` requires a separately installed server. Its media
+service handles snapshots and recording on the server host.
+
 The RUA server hosts the gRPC ingress for the
 [ControllerLink protocol](../controller-cloud/controller.proto). Each motor
 controller process acts as a gRPC client and opens one authenticated,
@@ -152,14 +163,16 @@ announces its identity and control groups, signals readiness, and sends feedback
 correlated replies. The server sends control requests and can signal shutdown
 on the same stream. SDK clients use the server's HTTP API.
 
-The server supervisor launches local controllers with a fresh credential and
-control group assignment for each launch. They connect over loopback. Remotely launched
-controllers use the same protocol over a TLS endpoint and authenticate with a
-credential obtained through enrollment or configured manually. The
-[controller session](../controller/src/controller_service.rs) owns readiness,
-feedback deadlines, and disconnect fencing for the group. The [server supervisor](../server/src/controller_supervisor.rs)
-manages local children. Service managers restart independently deployed
-processes. RUA handles peer reconnects and motor guard cleanup.
+Every controller starts independently, including hardware, simulators and
+stand-ins on the server host. The server never launches a controller. On
+the same host, the server publishes a private connection file with the
+loopback endpoint, credential and paths to the assigned configurations.
+Across hosts, the controller uses TLS and fetches the configuration and models
+with a paired or provisioned credential. Both use the same authenticated stream.
+The [controller session](../controller/src/controller_service.rs) owns readiness,
+feedback deadlines and disconnect fencing. The [server listener](../server/src/controller_supervisor.rs)
+accepts replacements. The controller host owns motor guard cleanup and an
+external service manager can restart the process.
 [Connection setup](../server/src/controller_connection.rs) resolves endpoints
 and credentials and locks the saved connection for the process lifetime.
 See [server configuration](controller.md#configuring-the-server) for group
@@ -179,7 +192,7 @@ and uploads. The motor runtime owns the bus, trajectories, feedback and
 guards for the group. Its identity stays stable across network sessions,
 which lets an operator [verify a controller update](controller.md#update-a-controller-while-holding).
 
-Local and separately launched controllers resolve each control group's backend
+Controllers resolve each control group's backend
 through the [controller registry](../server/src/controller_backend.rs).
 [Plant setup](../server/src/controller_backend/setup.rs) validates every control group
 before opening a device. The controller binds all simulator sockets before
@@ -212,7 +225,7 @@ Use a trusted network because reachable clients can issue a stop. See the
 | Artifact store | [Compiled jobs](../server-core/src/runtime/compiled_jobs.rs) | Saved compilations, validity, retention and inspection |
 | Job runtime | [Runtime](../server-core/src/runtime/mod.rs) | Submission, live step preparation, coordinated admission and recovery |
 | HTTP adapter | [Server API](../server-core/src/server_api/mod.rs) | Request decoding, status codes, response encoding and event streams |
-| Server host | [Configuration](../server/src/serve.rs) and [server startup](../server/src/run.rs) | Connect each runtime to history, cameras, HTTP and controller supervisors |
+| Server host | [Configuration](../server/src/serve.rs) and [server startup](../server/src/run.rs) | Connect each runtime to history, cameras, HTTP and controller listeners |
 | Controller host | [Controller startup](../server/src/run/controller.rs) | Connect configured arms, run the motor loop and manage reconnection |
 | Motor controller | [Motor loop](../controller/src/control_loop/mod.rs) | Feedback, setpoints, protective checks and plant commands |
 | Plant adapters | [SO-101](https://github.com/Hebbian-Robotics/so101/tree/main/rua), [external observation](../adapters/observation/src/lib.rs) and [simulator](../adapters/simulator/src/lib.rs) | Device settings, feedback and supported commands for each transport |

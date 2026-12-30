@@ -13,3 +13,7 @@ build-backend = "maturin"
 [tool.maturin]
 bindings = "bin"
 data = "wheel-data"
+
+[[tool.maturin.targets]]
+name = "hebbian-rua-media"
+kind = "bin"

@@ -682,17 +682,31 @@ impl RuaClient {
         })
     }
 
+    async fn start_event_stream(&self) -> Result<&Shared> {
+        let observations = self.reader.observations();
+        let closed = observations.wait_for(|inner| inner.stream_closed().then_some(()));
+        tokio::select! {
+            biased;
+            () = closed => return Err(Error::Connection(EVENT_STREAM_CLOSED.into())),
+            url = self.endpoint.location.url() => {
+                url?;
+            }
+        }
+        if observations.stream_closed() {
+            return Err(Error::Connection(EVENT_STREAM_CLOSED.into()));
+        }
+        Ok(self.reader.start())
+    }
+
     /// The server's latest state: pushed ten times a second, so this is cached.
     ///
     /// # Errors
-    /// [`Error::Timeout`] when no state arrives or [`Error::Connection`] when the event stream is closed.
+    /// [`Error::Timeout`] when no state arrives, [`Error::RobotSelection`] when no single robot
+    /// matches, or [`Error::Connection`] when the event stream is closed.
     pub async fn state(&self) -> Result<RobotState> {
-        tokio::time::timeout(CONNECT_TIMEOUT, async {
-            self.endpoint.location.url().await?;
-            self.wait_for_live_state(|_| true).await
-        })
-        .await
-        .map_err(|_| Error::Timeout("the server state"))?
+        tokio::time::timeout(CONNECT_TIMEOUT, self.wait_for_live_state(|_| true))
+            .await
+            .map_err(|_| Error::Timeout("the server state"))?
     }
 
     /// Waits for a state frame that satisfies `predicate`, for example every control group
@@ -700,7 +714,8 @@ impl RuaClient {
     /// latest frame first.
     ///
     /// # Errors
-    /// [`Error::Timeout`] when no frame satisfies it in time or [`Error::Connection`] when the event stream is closed.
+    /// [`Error::Timeout`] when no frame satisfies it in time, [`Error::RobotSelection`] when no
+    /// single robot matches, or [`Error::Connection`] when the event stream is closed.
     pub async fn wait_for_state(
         &self,
         predicate: impl FnMut(&RobotState) -> bool,
@@ -714,7 +729,7 @@ impl RuaClient {
         &self,
         mut predicate: impl FnMut(&RobotState) -> bool,
     ) -> Result<RobotState> {
-        let stream = self.reader.start();
+        let stream = self.start_event_stream().await?;
         loop {
             let (cursor, state) = stream
                 .wait_for(|inner| {
@@ -745,10 +760,11 @@ impl RuaClient {
     /// Wait for the next sequence snapshot after a caller's last revision.
     ///
     /// # Errors
-    /// [`Error::Connection`] when the event stream is closed.
+    /// [`Error::RobotSelection`] when no single robot matches, or [`Error::Connection`] when the
+    /// event stream is closed.
     pub async fn next_job_run(&self, revision: u64) -> Result<(u64, Option<JobRun>)> {
-        self.reader
-            .start()
+        self.start_event_stream()
+            .await?
             .wait_for(|inner| {
                 if inner.stream_closed() {
                     return Some(Err(Error::Connection(EVENT_STREAM_CLOSED.into())));
@@ -972,10 +988,10 @@ impl RuaClient {
     /// Wait for a command's record to finish, across reconnects.
     ///
     /// # Errors
-    /// [`Error::Connection`] when the event stream closes before the record arrives
-    /// or the server stays unreachable for 30 s.
+    /// [`Error::RobotSelection`] when no single robot matches, or [`Error::Connection`] when the
+    /// event stream closes before the record arrives or the server stays unreachable for 30 s.
     pub async fn wait_for_outcome(&self, command_id: &str) -> Result<CommandRecord> {
-        let stream = self.reader.start();
+        let stream = self.start_event_stream().await?;
         let finished = stream.wait_for(|inner| {
             if let Some(record) = inner
                 .record(command_id)

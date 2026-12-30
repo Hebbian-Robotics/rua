@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
-use crate::commands::{Arguments, Command};
+use crate::commands::{Arguments, Command, ControllerCli, ControllerCommand};
 use crate::workspace_catalog::{WorkspaceCatalogFactory, WorkspaceIdentityFactory};
 use crate::{commands, companion, media, run, serve, status, telemetry, tools};
 
@@ -19,7 +19,48 @@ pub struct ServerExtensions {
     pub recording_archive: Option<RecordingArchiveFactory>,
 }
 
-pub fn run_server_cli(extensions: ServerExtensions) -> anyhow::Result<()> {
+pub fn run_controller_cli() -> anyhow::Result<()> {
+    initialize(&ServerExtensions::default())?;
+    let matches = ControllerCli::command()
+        .mut_subcommand("controller", |command| {
+            command.override_usage("rua controller start [OPTIONS]")
+        })
+        .get_matches();
+    let arguments = ControllerCli::from_arg_matches(&matches)?;
+    let _telemetry = telemetry::initialize(false)?;
+    run_controller_command(arguments.command)
+}
+
+fn run_controller_command(command: ControllerCommand) -> anyhow::Result<()> {
+    match command {
+        ControllerCommand::Controller(arguments) => run::run_controller(arguments),
+        ControllerCommand::MotorRuntime {
+            directory,
+            hardware,
+            protocol,
+            health_address,
+            managed_child,
+        } => {
+            if protocol {
+                println!("{}", run::MOTOR_PROTOCOL);
+                Ok(())
+            } else {
+                run::run_motor_runtime(
+                    directory.context("Missing motor runtime directory")?,
+                    hardware,
+                    managed_child,
+                    health_address,
+                )
+            }
+        }
+        ControllerCommand::Guard {
+            config,
+            controller_pid,
+        } => tools::run_guard(&config, controller_pid),
+    }
+}
+
+fn initialize(extensions: &ServerExtensions) -> anyhow::Result<()> {
     crate::controller_backend::install(extensions.backends)?;
     crate::policy::install(extensions.policies)?;
     // WHY: Tonic needs a default when AWS-LC and ring are both enabled.
@@ -27,7 +68,24 @@ pub fn run_server_cli(extensions: ServerExtensions) -> anyhow::Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("A rustls crypto provider is already installed"))?;
     let _ = dotenvy::dotenv();
-    let command = Arguments::parse().command;
+    Ok(())
+}
+
+pub(crate) fn started_by_cli() -> bool {
+    std::env::args_os()
+        .next()
+        .is_some_and(|name| name == "rua server start")
+}
+
+pub fn run_server_cli(extensions: ServerExtensions) -> anyhow::Result<()> {
+    initialize(&extensions)?;
+    let mut parser = Arguments::command();
+    if started_by_cli() {
+        parser = parser.mut_subcommand("serve", |command| {
+            command.override_usage("rua server start [OPTIONS]")
+        });
+    }
+    let command = Arguments::from_arg_matches(&parser.get_matches())?.command;
     let _telemetry = telemetry::initialize(matches!(command, Command::Serve { .. }))?;
     run_command(command, extensions)
 }
@@ -52,26 +110,7 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
         }
         Command::So101 { arguments } => companion::run_so101(&arguments),
         Command::Serve { arguments, web } => serve::serve(*arguments, &web.settings(), extensions),
-        Command::Controller(arguments) => run::run_controller(arguments),
-        Command::MotorRuntime {
-            directory,
-            hardware,
-            protocol,
-            health_address,
-            managed_child,
-        } => {
-            if protocol {
-                println!("{}", run::MOTOR_PROTOCOL);
-                Ok(())
-            } else {
-                run::run_motor_runtime(
-                    directory.context("Missing motor runtime directory")?,
-                    hardware,
-                    managed_child,
-                    health_address,
-                )
-            }
-        }
+        Command::Control(command) => run_controller_command(command),
         Command::ControllerCredential { controller } => write_controller_credential(&controller),
         Command::PairingCode { file } => write_pairing_code(&file),
         Command::Drivers => crate::controller_backend::discovery::print_drivers(),
@@ -110,10 +149,6 @@ fn run_command(command: Command, extensions: ServerExtensions) -> anyhow::Result
             profile_directory.as_deref(),
             urdf_limits,
         ),
-        Command::Guard {
-            config,
-            controller_pid,
-        } => tools::run_guard(&config, controller_pid),
         Command::Schema {
             sim_plant,
             observation,

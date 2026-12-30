@@ -32,16 +32,6 @@ STOP_SECONDS = 10.0
 type ServerCommand = Path | tuple[Path, *tuple[Path | str, ...]]
 
 
-def controller_pid(server_pid: int) -> int | None:
-    with suppress(psutil.NoSuchProcess):
-        for child in psutil.Process(server_pid).children():
-            with suppress(psutil.NoSuchProcess):
-                arguments = child.cmdline()
-                if len(arguments) > 1 and arguments[1] == "controller":
-                    return child.pid
-    return None
-
-
 def write_server_config(
     path: Path,
     profile: Path,
@@ -100,6 +90,8 @@ class ServerProcess:
         # WHY: Keep test servers out of the developer's own workspace database.
         # Robot IDs live there, so a restarted server must reuse it.
         command = [executable] if isinstance(executable, Path) else executable
+        self.command = command
+        self.controller: subprocess.Popen[bytes] | None = None
         self.process = subprocess.Popen(
             [*command, "serve", *arguments],
             env=os.environ | {"RUA_WORKSPACE_DATABASE": str(workspace_database)},
@@ -110,6 +102,26 @@ class ServerProcess:
         )
         self.recent_errors: collections.deque[str] = collections.deque(maxlen=50)
         threading.Thread(target=self.relay_errors, daemon=True).start()
+
+    def start_controller(self, work: Path, name: str = "main") -> None:
+        connection = work / "controllers" / name / "controller.connection"
+        wait_until(
+            lambda: connection.exists() or self.process.poll() is not None,
+            timeout=20,
+            message=f"Missing {connection}",
+        )
+        assert self.process.poll() is None, "\n".join(self.recent_errors)
+        self.controller = subprocess.Popen(
+            [*self.command, "controller", "--connection-file", connection]
+        )
+
+    def controller_pid(self) -> int | None:
+        if self.controller is not None and self.controller.poll() is None:
+            with suppress(psutil.NoSuchProcess):
+                for child in psutil.Process(self.controller.pid).children():
+                    if "--managed-child" in child.cmdline():
+                        return child.pid
+        return None
 
     def relay_errors(self) -> None:
         assert self.process.stderr is not None
@@ -152,6 +164,9 @@ class ServerProcess:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+        if self.controller is not None and self.controller.poll() is None:
+            self.controller.terminate()
+            self.controller.wait(timeout=STOP_SECONDS)
 
 
 @dataclass(frozen=True)
@@ -249,6 +264,8 @@ def server_process(
             workspace_database or work.parent / f"{work.name}-workspaces.sqlite3",
         )
         try:
+            server.http_server()
+            server.start_controller(work)
             yield server
         finally:
             server.stop()

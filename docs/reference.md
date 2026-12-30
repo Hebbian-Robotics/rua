@@ -12,6 +12,7 @@ Use a separate working directory per server. Run
 
 - [Server configuration](controller.md#configuring-the-server) assigns arms
   to controllers. Profiles define models, hardware mappings and limits.
+  [Local controllers](controller.md#start-a-controller-on-the-server-host) use the printed connection file.
   [Remote controllers](controller.md#enrolling-a-remote-so-101) connect outbound.
 - [Camera and recording options](install-from-source.md#choose-camera-and-recording-options)
   determine startup requirements. A media restart interrupts snapshots and

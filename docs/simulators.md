@@ -42,7 +42,9 @@ uv run cargo run --locked -p hebbian-rua-server -- serve --local-only-no-remote-
   --work-directory /tmp/rua-server
 ```
 
-Then start your simulator integration before the server's connection timeout,
+Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)
+separately. Once the controller opens the plant sockets, start your simulator
+integration before the connection timeout,
 30 seconds by default (`--simulator-connect-seconds`).
 For the bundled SO-101 profile it connects to `/tmp/rua-server/arm.plant.sock`.
 The `so101-sim-only-no-real-arm` preset and the hardware profile share the
@@ -52,7 +54,7 @@ Each control group has a Unix-domain stream socket named `<name>.plant.sock`.
 Control group names in profiles must be unique and use ASCII letters, digits,
 underscores or hyphens.
 Use a separate work directory for each running server. The socket transport
-runs on Unix-like systems. On Windows, run both processes inside WSL2.
+runs on Unix-like systems. On Windows, run all three processes inside WSL2.
 
 For two simulated arms, create a local profile with
 `extends = ["so101-sim-only-no-real-arm", "so101-bimanual-layout"]` and give it a `name`.

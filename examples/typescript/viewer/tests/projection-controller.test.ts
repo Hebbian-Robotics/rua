@@ -74,6 +74,85 @@ test("a cleared target never restores or authorizes an in-flight preview", async
   controller.destroy();
 });
 
+test.each([
+  ["while the target stays set", "none", ["Viewer session ended"], []],
+  ["after the target is cleared", "clear", [], []],
+  [
+    "after clearing and setting a new target",
+    "clear-and-replace",
+    [],
+    [[0.2, 0, 0.2]],
+  ],
+  ["after the panel closes", "destroy", [], []],
+] as const)(
+  "a preview failure %s is reported only while the target is still active",
+  async (_label, action, expectedFailures, expectedConfirmed) => {
+    let target: number[] | null = [0.1, 0, 0.2];
+    const requests: PreviewPose[] = [];
+    const deferred: Array<{
+      resolve: (answer: PreviewAnswer) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const failures: string[] = [];
+    const confirmed: number[][] = [];
+    const controller = createProjectionController({
+      currentRequest: () =>
+        target
+          ? {
+              controlGroup: "follower",
+              position: target,
+              pose: { position: target },
+            }
+          : null,
+      preview: (_controlGroup, pose) => {
+        requests.push(pose);
+        return new Promise((resolve, reject) => {
+          deferred.push({ resolve, reject });
+        });
+      },
+      onPending: () => {},
+      onCalculating: () => {},
+      onClear: () => {},
+      onFailure: (message) => failures.push(message),
+      onSolution: (solved, confirm) => {
+        if (confirm) confirmed.push(solved.requestedPosition);
+      },
+    });
+
+    controller.targetChanged();
+    await flushMicrotasks();
+    expect(deferred).toHaveLength(1);
+
+    if (action === "clear") {
+      target = null;
+      controller.clear();
+    } else if (action === "clear-and-replace") {
+      target = null;
+      controller.clear();
+      target = [0.2, 0, 0.2];
+      controller.targetChanged();
+    } else if (action === "destroy") {
+      controller.destroy();
+    }
+
+    deferred[0]?.reject(new Error("Viewer session ended"));
+    await flushMicrotasks();
+
+    if (action === "clear-and-replace") {
+      expect(requests).toEqual([
+        { position: [0.1, 0, 0.2] },
+        { position: [0.2, 0, 0.2] },
+      ]);
+      deferred[1]?.resolve(projected(0.2));
+      await flushMicrotasks();
+    }
+
+    if (action !== "destroy") controller.destroy();
+    expect(failures).toEqual(expectedFailures);
+    expect(confirmed).toEqual(expectedConfirmed);
+  },
+);
+
 test("a changed target can show an older result but only the latest result is confirmed", async () => {
   let target = [0.1, 0, 0.2];
   let orientation: PreviewPose["orientation"] = null;

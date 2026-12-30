@@ -791,12 +791,13 @@ function createRobotToolsCore(
 
   /**
    * Wait until the control group holds again with no interlock of its own after a
-   * disconnect or a recovery approval. False when the control group faulted first.
+   * disconnect or a recovery approval. False when the control group is disabled or faulted first.
    */
   const waitForControlGroupRecovery = Effect.gen(function* () {
     while (true) {
       const selected = controlGroupOf(yield* serverState());
-      if (selected.mode === "faulted") return false;
+      if (selected.mode === "faulted" || selected.mode === "disabled")
+        return false;
       if (selected.mode === "holding" && selected.interlocks.length === 0)
         return true;
       // WHY: A fresh frame wakes recovery immediately. The timeout is a liveness backstop.

@@ -9,13 +9,16 @@ use std::{
 use crate::error::PublisherError;
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
 use hebbian_contracts::{CameraListing, CameraStatus, MediaState, MediaStatusReport};
-use livekit_camera_frames::{CameraFrame, CameraFrames, LatestFrame, TrackIdentity, camera_frame};
+use livekit_camera_frames::{
+    CameraFrame, CameraFrames, FrameArrival, LatestFrame, TrackIdentity, camera_frame,
+};
 use livekit_camera_publisher::capture::CapturedI420Frame;
 use livekit_camera_publisher::{config::CameraRotation, publisher::livekit_frame};
 use serde::Deserialize;
@@ -92,18 +95,20 @@ impl Snapshots {
         });
     }
 
-    pub(super) fn store_local_frame(&self, name: &str, frame: &CapturedI420Frame) {
-        let Ok(video_frame) = livekit_frame(frame, CameraRotation::Degrees0) else {
-            return;
-        };
-        if let Ok(image) = camera_frame(
-            &video_frame.buffer,
-            video_frame.rotation,
-            Some(frame.captured_at_unix_ns),
-            Instant::now(),
-        ) {
-            self.frames.insert(&format!("local:{name}"), image);
-        }
+    pub(super) fn store_local_frame(&self, name: &str, frame: &Arc<CapturedI420Frame>) {
+        let received_at = Instant::now();
+        let frame = Arc::clone(frame);
+        self.frames
+            .insert_deferred(&format!("local:{name}"), received_at, move || {
+                let video_frame = livekit_frame(&frame, CameraRotation::Degrees0).ok()?;
+                camera_frame(
+                    &video_frame.buffer,
+                    video_frame.rotation,
+                    Some(frame.captured_at_unix_ns),
+                    received_at,
+                )
+                .ok()
+            });
     }
 
     pub fn router(self) -> Router {
@@ -115,8 +120,22 @@ impl Snapshots {
             .with_state(self)
     }
 
-    fn local_frame(&self, track_id: &str) -> Option<CameraFrame> {
-        match self.frames.latest(track_id) {
+    fn latest_fresh_frame(&self, name: &str) -> Option<CameraFrame> {
+        // WHY: Falling back across tracks after conversion fails can show a model an older pose.
+        let (track_sid, arrival) = self
+            .frames
+            .tracks()
+            .into_iter()
+            .filter(|track| track.participant == name)
+            .filter_map(|track| {
+                let arrival = self.frames.latest_arrival(&track.track_sid)?;
+                Some((track.track_sid, arrival))
+            })
+            .max_by_key(|(_, arrival)| arrival.received_at)?;
+        if !arrival_is_available(arrival, Instant::now()) {
+            return None;
+        }
+        match self.frames.latest(&track_sid) {
             LatestFrame::Available(frame) if frame_is_fresh(frame.received_at, Instant::now()) => {
                 Some(frame)
             }
@@ -124,35 +143,34 @@ impl Snapshots {
         }
     }
 
-    fn latest(&self, name: &str) -> Option<CameraFrame> {
-        self.frames
-            .tracks()
-            .into_iter()
-            .filter(|track| track.participant == name)
-            .filter_map(|track| match self.frames.latest(&track.track_sid) {
-                LatestFrame::Available(frame) => Some(frame),
-                LatestFrame::UnknownTrack | LatestFrame::Waiting => None,
-            })
-            .max_by_key(|frame| frame.received_at)
-    }
     fn camera_frame_availability(&self, now: Instant) -> BTreeMap<String, bool> {
-        let mut cameras: BTreeMap<_, _> = self
+        let mut arrivals: BTreeMap<String, Option<FrameArrival>> = self
             .local_status
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .keys()
-            .map(|name| (name.to_string(), false))
+            .map(|name| (name.to_string(), None))
             .collect();
         for track in self.frames.tracks() {
-            if camera_media::validate_camera_name(&track.participant).is_ok() {
-                let fresh = matches!(
-                    self.frames.latest(&track.track_sid),
-                    LatestFrame::Available(frame) if frame_is_fresh(frame.received_at, now)
-                );
-                *cameras.entry(track.participant).or_default() |= fresh;
+            if camera_media::validate_camera_name(&track.participant).is_err() {
+                continue;
+            }
+            let newest = arrivals.entry(track.participant).or_default();
+            if let Some(arrival) = self.frames.latest_arrival(&track.track_sid)
+                && newest.is_none_or(|previous| arrival.received_at > previous.received_at)
+            {
+                *newest = Some(arrival);
             }
         }
-        cameras
+        arrivals
+            .into_iter()
+            .map(|(name, newest)| {
+                (
+                    name,
+                    newest.is_some_and(|arrival| arrival_is_available(arrival, now)),
+                )
+            })
+            .collect()
     }
 
     async fn subscribe(&self, room_name: &str, stopped: CancellationToken) {
@@ -281,6 +299,10 @@ async fn ask_socket(path: &PathBuf, request: serde_json::Value) -> Option<(Socke
     .ok()
     .flatten()
 }
+fn arrival_is_available(arrival: FrameArrival, now: Instant) -> bool {
+    !arrival.conversion_failed && frame_is_fresh(arrival.received_at, now)
+}
+
 fn frame_is_fresh(received_at: Instant, now: Instant) -> bool {
     now.saturating_duration_since(received_at) <= Duration::from_secs(3)
 }
@@ -322,21 +344,22 @@ async fn snapshot(State(state): State<Snapshots>, Path(name): Path<String>) -> R
             && reply.error.is_none()
             && reply.bytes.is_some()
         {
-            return image_response(jpeg, None);
+            return image_response(Bytes::from(jpeg), None);
         }
         return StatusCode::NOT_FOUND.into_response();
     }
-    let frame = state.latest(&name);
-    let now = Instant::now();
-    match frame {
-        Some(frame) if frame_is_fresh(frame.received_at, now) => {
-            image_response(frame.jpeg.to_vec(), frame.captured_at_unix_ns)
+    match tokio::task::spawn_blocking(move || state.latest_fresh_frame(&name)).await {
+        Ok(Some(frame)) => image_response(Bytes::from_owner(frame.jpeg), frame.captured_at_unix_ns),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => {
+            tracing::error!(%error, "Camera snapshot task failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
-        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
 async fn local_cameras(State(state): State<Snapshots>) -> Json<Vec<CameraListing>> {
+    let now = Instant::now();
     let mut cameras: Vec<_> = state
         .frames
         .tracks()
@@ -344,14 +367,17 @@ async fn local_cameras(State(state): State<Snapshots>) -> Json<Vec<CameraListing
         .filter(|track| track.track_sid.starts_with("local:"))
         .map(|track| CameraListing {
             name: track.participant,
-            available: state.local_frame(&track.track_sid).is_some(),
+            available: state
+                .frames
+                .latest_arrival(&track.track_sid)
+                .is_some_and(|arrival| arrival_is_available(arrival, now)),
         })
         .collect();
     cameras.sort_by(|first, second| first.name.cmp(&second.name));
     Json(cameras)
 }
 
-fn image_response(jpeg: Vec<u8>, captured_at_unix_ns: Option<u128>) -> Response {
+fn image_response(jpeg: Bytes, captured_at_unix_ns: Option<u128>) -> Response {
     let content_type = [(header::CONTENT_TYPE, "image/jpeg")];
     if let Some(timestamp) = captured_at_unix_ns {
         (
@@ -450,7 +476,13 @@ mod tests {
             captured_at_unix_ns: Some(12345),
             received_at: Instant::now(),
         };
-        snapshots.frames.insert("local:wrist", frame(*b"first"));
+        let first_capture = Arc::new(CapturedI420Frame {
+            captured_at_unix_ns: 12345,
+            i420: camera_media::I420Frame::new(16, 8, [vec![60; 128], vec![128; 64]].concat())?,
+        });
+        let pending_capture = Arc::downgrade(&first_capture);
+        snapshots.store_local_frame("wrist", &first_capture);
+        drop(first_capture);
         snapshots.frames.insert("remote", frame(*b"phone"));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
@@ -470,18 +502,88 @@ mod tests {
             local_list,
             serde_json::json!([{"name":"wrist","available":true}])
         );
+        assert!(pending_capture.upgrade().is_some());
         snapshots.store_local_frame(
             "wrist",
-            &CapturedI420Frame {
+            &Arc::new(CapturedI420Frame {
                 captured_at_unix_ns: 987_654_321,
                 i420: camera_media::I420Frame::new(16, 8, [vec![80; 128], vec![128; 64]].concat())?,
-            },
+            }),
         );
+        assert!(pending_capture.upgrade().is_none());
         let still_image = client.get(format!("{base}/cameras/wrist")).send().await?;
         assert_eq!(still_image.headers()["x-captured-at-unix-ns"], "987654321");
         assert!(still_image.bytes().await?.starts_with(&[0xff, 0xd8]));
         server.abort();
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn camera_listings_skip_encoding_and_snapshot_uses_only_the_newest_track() {
+        let snapshots = Snapshots::default();
+        let (encoded, received) = std::sync::mpsc::channel();
+        let publish = |track_sid: &'static str, received_at| {
+            let writer = snapshots.frames.register_writer(TrackIdentity {
+                participant: "front".into(),
+                track_sid: track_sid.into(),
+            });
+            let encoded = encoded.clone();
+            let _ = writer.publish_deferred(received_at, move || {
+                encoded.send(track_sid).unwrap();
+                Some(CameraFrame {
+                    jpeg: Arc::from([1_u8, 2, 3]),
+                    width: 1,
+                    height: 1,
+                    captured_at_unix_ns: None,
+                    received_at,
+                })
+            });
+            writer
+        };
+        let now = Instant::now();
+        let _local = publish(
+            "local:front",
+            now.checked_sub(Duration::from_secs(1)).unwrap(),
+        );
+        let _remote = publish("remote", now);
+        assert!(list(State(snapshots.clone())).await.0[0].available);
+        assert!(local_cameras(State(snapshots.clone())).await.0[0].available);
+        assert!(received.try_recv().is_err());
+
+        let response = snapshot(State(snapshots), Path("front".into())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(received.try_iter().collect::<Vec<_>>(), ["remote"]);
+    }
+
+    #[tokio::test]
+    async fn failed_newest_track_stays_unavailable_until_a_newer_frame_arrives() {
+        let snapshots = Snapshots::default();
+        snapshots.register_local_frames("front");
+        let remote = snapshots.frames.register_writer(TrackIdentity {
+            participant: "front".into(),
+            track_sid: "remote".into(),
+        });
+        let frame = |received_at, timestamp| CameraFrame {
+            jpeg: Arc::from([1_u8, 2, 3]),
+            width: 1,
+            height: 1,
+            captured_at_unix_ns: Some(timestamp),
+            received_at,
+        };
+        let now = Instant::now();
+        let previous = now.checked_sub(Duration::from_secs(2)).unwrap();
+        let failed = now.checked_sub(Duration::from_secs(1)).unwrap();
+        assert!(snapshots.frames.insert("local:front", frame(previous, 1)));
+        let _ = remote.publish_deferred(failed, || None);
+        for _ in 0..2 {
+            let response = snapshot(State(snapshots.clone()), Path("front".into())).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert!(!list(State(snapshots.clone())).await.0[0].available);
+        }
+        assert!(snapshots.frames.insert("local:front", frame(now, 3)));
+        assert!(list(State(snapshots.clone())).await.0[0].available);
+        let response = snapshot(State(snapshots), Path("front".into())).await;
+        assert_eq!(response.headers()["x-captured-at-unix-ns"], "3");
     }
 
     #[tokio::test]

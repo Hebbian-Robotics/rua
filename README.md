@@ -55,7 +55,7 @@ start with the examples for OpenAI, Claude, and Gemini.
 | Connect to a robot | [Session guide](docs/sessions.md) for sharing control and a recording |
 | Record and replay a session | [MCAP recording guide](docs/recording.md) for saving robot telemetry and camera video |
 
-Public packages provide the client SDKs and CLI. To host a robot, [build the server, controller and media companion from source](docs/install-from-source.md).
+The Linux and macOS CLI releases let you control an assigned robot, [connect a provisioned controller](docs/controller.md#enrolling-a-remote-so-101) or [publish a local camera](docs/cameras.md#publish-a-camera-from-another-computer). To self-host, [build the server and media companion from source](docs/install-from-source.md).
 
 ### Install the RUA CLI
 

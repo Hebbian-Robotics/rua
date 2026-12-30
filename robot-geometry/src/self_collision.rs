@@ -3,7 +3,11 @@
 
 mod grouped;
 
-pub use grouped::{SweptBody, grouped_clearance};
+pub use grouped::{
+    StationaryDrift, SweptBody, grouped_clearance, grouped_clearance_with_drift,
+    sampled_stationary_clearance, sampled_stationary_clearance_with_drift,
+    swept_inter_body_clearance, swept_inter_body_clearance_with_drift,
+};
 
 use std::sync::Arc;
 
@@ -744,6 +748,50 @@ mod tests {
         assert!(
             format!("{same:#}").contains("A collision allowance needs two different links"),
             "{same:#}"
+        );
+    }
+
+    #[test]
+    fn swept_inter_body_clearance_detects_mid_path_sibling_overlap_and_allows_clear_paths() {
+        let model = cubes_model("geometry-swept-inter-body");
+        let moving = SweptBody {
+            start: CollisionBody {
+                model: &model,
+                joints: &[0.0, 0.0],
+                base: Isometry3::identity(),
+            },
+            end: &[0.0, 1.0],
+            independent_jaw: false,
+            surface_floor: None,
+        };
+        let blocked_obstacle = SweptBody {
+            start: CollisionBody {
+                model: &model,
+                joints: &[0.0, 0.0],
+                base: Isometry3::translation(0.0, 0.0, 0.1),
+            },
+            end: &[0.0, 0.0],
+            independent_jaw: false,
+            surface_floor: None,
+        };
+        let clear_obstacle = SweptBody {
+            start: CollisionBody {
+                model: &model,
+                joints: &[0.0, 0.0],
+                base: Isometry3::translation(4.0, 0.0, 0.0),
+            },
+            end: &[0.0, 0.0],
+            independent_jaw: false,
+            surface_floor: None,
+        };
+        let hit = swept_inter_body_clearance(&moving, &[blocked_obstacle], 0.003)
+            .unwrap()
+            .expect("overlapping sibling must be caught");
+        assert_eq!(hit.bodies, [0, 1]);
+        assert!(
+            swept_inter_body_clearance(&moving, &[clear_obstacle], 0.003)
+                .unwrap()
+                .is_none()
         );
     }
 }

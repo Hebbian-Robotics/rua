@@ -61,7 +61,8 @@ target/debug/hebbian-rua-server serve \
   --http-address 127.0.0.1:18792 --local-only-no-remote-cameras
 ```
 
-In another terminal, run the [two-step job](../examples/mobile_manipulator/move.json).
+Run the printed [controller command](controller.md#start-a-controller-on-the-server-host)
+in a separate terminal. After feedback arrives, run the [two-step job](../examples/mobile_manipulator/move.json).
 
 ```sh
 export RUA_API_URL=http://127.0.0.1:18792
@@ -164,7 +165,9 @@ camera permissions remain provisioned. A camera-only change can keep the
 controller connected. An unavailable camera and a controller fault appear
 separately in status.
 
-Once the server has applied the configuration, verify the **exact revision**
+If the assignment changed, start the controller with the new connection file
+after the old controller and any guard have exited. A service manager can
+handle this restart. Once feedback returns, verify the **exact revision**
 returned by apply. Arms and cameras may be offline. For a fresh example the
 new revision is 2.
 
@@ -253,7 +256,12 @@ JSONB [configuration revision](../contracts/src/server/configuration.rs).
 | `read_camera` | namespace text, camera ID text |
 | `read_camera_revision` | namespace text, camera ID text, revision bigint |
 | `commit_camera` | namespace text, camera ID text, expected revision bigint, camera jsonb, `p_proof` text |
-| `import_cameras` | namespace text, camera revisions jsonb |
+| `record_robot` | namespace text, controller text, composition jsonb, composition SHA-256 text |
+| `current_robot` | namespace text, controller text |
+| `read_robot` | namespace text, robot ID text |
+| `list_robot_records` | namespace text |
+| `record_robot_correction` | namespace text, recorded correction jsonb |
+| `list_robot_corrections` | namespace text |
 
 Controller reads and writes return a [provisioning revision](../contracts/src/server/controller_provisioning.rs)
 with `controller`, `revision`, `provisioning` and optional `retired_unix_millis`.
@@ -267,15 +275,31 @@ The camera functions return a JSONB [camera revision](../contracts/src/server/ca
 or an array of them for `list_cameras`. `read_camera` returns null for an
 unknown camera. `commit_camera` creates the camera when the expected revision
 is 0, and otherwise advances it by one. Keep every revision readable.
-`import_cameras` writes the given first revisions only while the namespace
-has no cameras, in one transaction, and returns the registry like
-`list_cameras`.
 
-The server passes the credential by the argument name `p_proof`. Restrict
-the runtime role to its namespace and grant execution of these
-functions without direct table writes. The database must authenticate and
-consume the proof in the same transaction as the write. Bind it to the
-authenticated operator, group, operation and expected revision. Recheck
+`record_robot` returns the [robot record](../contracts/src/server/robot_registry.rs)
+for the controller's composition. Serialize calls for each namespace and
+controller, including the first call. If the composition matches the current
+record, return it unchanged. Keep the robot ID when filling in a missing
+composition or when the only change is identifying a previously unknown
+host board. For any other composition change, retire the current record
+and create a new robot ID in the same transaction. Returning to an earlier
+composition also creates a new ID.
+
+`current_robot` looks up the current record by controller. `read_robot`
+looks up a record by ID, including retired robots.
+Both lookups return null if there is no match. `list_robot_records` returns
+a JSONB array of all records, including retired robots.
+
+`record_robot_correction` appends the supplied `RecordedRobotCorrection` and
+returns it unchanged. `list_robot_corrections` returns a JSONB array of
+corrections in insertion order.
+
+Restrict the runtime role to its namespace and grant execution of these
+functions without direct table writes. For functions that require a proof,
+the server passes the credential by the argument name `p_proof`.
+The database must authenticate and consume the proof in the same
+transaction as the write. Bind it to the authenticated operator, group,
+operation and expected revision. Recheck
 current access, reject expired or replayed proofs and derive the audit
 identity from the verified grant. Never use the proof itself as the author.
 

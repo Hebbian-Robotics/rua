@@ -7,6 +7,7 @@ mod live;
 mod mcp;
 mod recordings;
 mod robots;
+mod routes;
 mod session_limits;
 mod tokens;
 mod viewers;
@@ -92,7 +93,7 @@ pub(super) fn configured_catalog(
     let tokens = external.account_tokens();
     runtime.block_on(tokens::move_local_tokens(database(), tokens.as_ref()))?;
     Ok(WorkspaceStores {
-        tokens: external.account_tokens(),
+        tokens,
         viewer_grants: Some(external.viewer_grants()),
         catalog: Catalog::external(external),
     })
@@ -279,7 +280,7 @@ pub(super) fn routes(
             .with_state(state)
             .layer(Extension(Actor::Local))
             .route_layer(middleware::from_fn_with_state(address, local_operator)),
-        Access::SharedIdentity(provider) => identity::routes(*provider, state, minimum),
+        Access::SharedIdentity(provider) => routes::routes(*provider, state, minimum),
     }
 }
 

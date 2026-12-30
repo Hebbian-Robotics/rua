@@ -350,6 +350,10 @@ impl Shared {
         self
     }
 
+    pub(crate) fn stream_closed(&self) -> bool {
+        self.read(Inner::stream_closed)
+    }
+
     pub(crate) fn warn_diagnostic(&self, message: &str) {
         if let Some(reporter) = &self.diagnostic_reporter {
             reporter(message);
